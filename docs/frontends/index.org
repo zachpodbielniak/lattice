@@ -3,12 +3,13 @@
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
-lattice ships three frontends in the =lattice= binary, all =LatticeBackend= subclasses (see [[file:../backends/index.org][backends]]): =gtk4= (alias =gtk=), =tui= and =web= (alias =htmx=). All are presentation only. They bind the same library objects and call the same library functions, so a room reads, sorts, groups and sends the same way in each; only pixels and keys differ.
+lattice has four frontends in the =lattice= binary, all =LatticeBackend= subclasses (see [[file:../backends/index.org][backends]]): =gtk4= (alias =gtk=), =tui=, =web= (alias =htmx=) and, in a build that asks for it, =libregnum= (alias =lrg=). All are presentation only. They bind the same library objects and call the same library functions, so a room reads, sorts, groups and sends the same way in each; only pixels and keys differ.
 
 - [[file:gtk.org][gtk.org]] — the GTK4/libadwaita window: layout, widgets per model, keys, theming, screenshots.
 - [[file:tui.org][tui.org]] — the ncursesw terminal client: panes, keymaps, wide characters, inline images, the smoke test.
 - [[file:send-later.org][send-later.org]] — send later: =/later=, the Send later menu, =M-x scheduled-messages=; on the homeserver (MSC4140) or kept by lattice.
 - [[file:web.org][web.org]] — the browser frontend: a server-rendered HTMX page on htmx-glib, on a loopback port behind a per-launch token; the room list, the timeline with run grouping, the composer (send, reply, react, edit), live updates over server-sent events, the theme as CSS custom properties. The table below names GTK and the terminal; the web frontend takes the same objects (its own table is in web.org).
+- [[file:lrg/index.org][lrg/index.org]] — the libregnum frontend (=lattice --lrg=, alias =lrg=): glass, a moving scene and particles, drawn on the graphics card; built only with =make LRG_BACKEND=1=. What it covers so far is a table there.
 
 * What both frontends take from liblattice
 

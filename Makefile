@@ -84,6 +84,7 @@ LIB_SOURCES = \
 	src/keys/lattice-commands-ai.c \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
+	src/theme/lattice-scene.c \
 	src/theme/lattice-theme.c \
 	src/theme/lattice-theme-json.c \
 	src/theme/lattice-theme-import.c \
@@ -236,6 +237,7 @@ PUBLIC_HEADERS = \
 	src/keys/lattice-commands.h \
 	src/config/lattice-config-schema.h \
 	src/config/lattice-config.h \
+	src/theme/lattice-scene.h \
 	src/theme/lattice-theme.h \
 	src/backend/lattice-backend.h \
 	src/backend/lattice-backend-registry.h \
@@ -328,20 +330,22 @@ PUBLIC_HEADERS = \
 	src/call/lattice-call.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
-                    $(OUTDIR)/lattice-tallow-host.h
+                    $(OUTDIR)/lattice-tallow-host.h $(OUTDIR)/lattice-scenes.h
 
 # ── the binary: presentation only ──────────────────────────────────────
 CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c \
 	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c) \
 	$(if $(filter 1,$(GTK)),$(wildcard clients/gtk/*.c)) \
 	$(if $(filter 1,$(TUI)),$(wildcard clients/tui/*.c)) \
-	$(if $(filter 1,$(WEB)),$(wildcard clients/web/*.c))
+	$(if $(filter 1,$(WEB)),$(wildcard clients/web/*.c)) \
+	$(if $(filter 1,$(LRG_BACKEND)),$(wildcard clients/lrg/*.c))
 
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o)
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
-TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c),$(wildcard tests/test-*.c))
+# tests/test-lrgui.c lays out the real libregnum frontend: only with LRG_BACKEND=1
+TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c) $(if $(filter 1,$(LRG_BACKEND)),,tests/test-lrgui.c),$(wildcard tests/test-*.c))
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 # The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
 INTEGRATION_BIN = $(OUTDIR)/tests/integration/test-synapse
@@ -387,6 +391,14 @@ $(OUTDIR)/lattice-tallow-host.h: src/plugin/lattice-tallow-host.tlw | $(OBJ_DIRS
 	@echo 'static const gchar lattice_tallow_host_source[] =' >> $@.tmp
 	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@.tmp
 	@echo ';' >> $@.tmp
+	@mv -f $@.tmp $@
+
+# data/scenes/*.yaml, the libregnum frontend's looks, embedded: a copied
+# binary has them all, and each is a commented file to start one's own
+# from.  The default comes first.
+SCENE_FILES = data/scenes/deep-space.yaml data/scenes/holographic.yaml data/scenes/aurora.yaml data/scenes/underwater.yaml
+$(OUTDIR)/lattice-scenes.h: $(SCENE_FILES) tools/lattice-embed-scenes.sh | $(OBJ_DIRS_STAMP)
+	@tools/lattice-embed-scenes.sh $(SCENE_FILES) > $@.tmp
 	@mv -f $@.tmp $@
 
 # ── dependencies ───────────────────────────────────────────────────────
@@ -486,6 +498,32 @@ $(OBJDIR)/clients/web/lattice-web-resources.o: $(WEB_RESOURCES_C) $(BUILD_FLAGS_
 $(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(HTMX_GLIB_LIB)
 	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
 
+# ── libregnum (LRG_BACKEND=1) ──────────────────────────────────────────
+#
+# Not a submodule (config.mk).  `lrg-lib` rebuilds the checkout's archive
+# when it is missing, older than its sources or lacks a symbol we link;
+# order-only with an empty rule, so a fresh archive relinks the binary and
+# an untouched one does not.
+ifeq ($(LRG_BACKEND),1)
+.PHONY: lrg-lib  ## Rebuild LRG_DIR's libregnum archive when missing or stale (LRG_BACKEND=1)
+lrg-lib: lrg-yaml-check
+	@LRG_LIB="$(LRG_LIB)" LRG_DIR="$(LRG_DIR)" LRG_SYMBOLS="$(LRG_REQUIRED_SYMBOLS)" \
+		MAKE_CMD="$(MAKE)" tools/lattice-lrg-lib.sh
+
+.PHONY: lrg-yaml-check  ## Refuse a libregnum whose yaml-glib does not contain ours (LRG_BACKEND=1)
+lrg-yaml-check:
+	@tools/lattice-lrg-lib.sh --yaml-check "$(YAML_GLIB_DIR)" "$(LRG_YAML_DIR)"
+
+.PHONY: lrg-check  ## Compile one clients/lrg file and keep nothing: make LRG_BACKEND=1 lrg-check F=<file>
+lrg-check: $(GENERATED_HEADERS)
+	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) -c -o /dev/null $(F)
+
+$(LRG_LIB): | lrg-lib ;
+
+$(OBJDIR)/clients/lrg/%.o: clients/lrg/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) lrg-lib
+	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) -MMD -MP -c $< -o $@
+endif
+
 .PHONY: deps  ## Build the vendored dependencies
 deps: $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_BUILT) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB)) \
       $(if $(filter 1,$(AI)),$(AI_GLIB_LIB))
@@ -518,7 +556,7 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 # No rpath: nothing of ours is looked up at run time.
 $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
                $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \
-               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(WEB_LINK)
+               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(WEB_LINK) $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LIB))
 	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(BIN_PIE) \
 		$(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) $(CLIENT_LIBS) \
 		$(MVZ_NATIVE_LIBS) -lm)
@@ -638,6 +676,12 @@ layering-check:
 		echo "layering-check: src/ (liblattice) must not use htmx-glib; it belongs to clients/web" >&2; bad=1; fi; \
 	if grep -rnE '#include *<(gtk|adwaita|ncurses|curses)' clients/web/; then \
 		echo "layering-check: clients/web/ must not include a toolkit header" >&2; bad=1; fi; \
+	if grep -rnE '#include *[<"](libregnum|graylib|raylib|rlgl)' src/ clients/gtk clients/tui clients/web; then \
+		echo "layering-check: libregnum belongs to clients/lrg only" >&2; bad=1; fi; \
+	if grep -rnE '#include *<(gtk|adwaita|ncurses|curses|htmx)' clients/lrg/; then \
+		echo "layering-check: clients/lrg/ must not include another frontend's toolkit" >&2; bad=1; fi; \
+	if grep -lE '#include *[<"](libregnum|graylib|raylib)' clients/lrg/*-model.c clients/lrg/*-model.h 2>/dev/null; then \
+		echo "layering-check: clients/lrg/*-model.[ch] are tested without libregnum and must not include it" >&2; bad=1; fi; \
 	test -d clients/web || { echo "layering-check: clients/web is missing" >&2; bad=1; }; \
 	exit $$bad
 
@@ -655,6 +699,9 @@ gi-check: $(TYPELIB_FILE)
 docs-check:
 	@bad=0; for h in $(PUBLIC_HEADERS); do b=$$(basename $$h); \
 		grep -rqF "$$b" docs || { echo "docs-check: $$b is not documented in docs/" >&2; bad=1; }; done; \
+	for f in clients/gtk/*.c; do b=$$(basename $$f); \
+		grep -qF "=$$b=" docs/frontends/lrg/index.org || \
+		{ echo "docs-check: docs/frontends/lrg/index.org has no row for $$b" >&2; bad=1; }; done; \
 	exit $$bad
 
 .PHONY: check-submodules  ## Warn when a submodule is not at the recorded commit
@@ -1084,6 +1131,31 @@ gui-smoke: $(BIN_TARGET) $(MOCK_HS)
 .PHONY: gui-drive  ## Click through the GTK demo headless via its accessibility tree
 gui-drive: $(BIN_TARGET)
 	tools/lattice-gui-drive.sh $(OUTDIR)
+
+# The libregnum frontend's headless runs (clients/lrg/lattice-lrg-script.c),
+# always under tools/lattice-headless.sh.  They need LRG_BACKEND=1; the
+# command-line check runs with either build, and should on both.
+.PHONY: lrg-cli-check  ## Check every way to ask for the libregnum frontend, and a build without its checkout
+lrg-cli-check: $(BIN_TARGET)
+	tools/lattice-lrg-cli-check.sh $(BIN_TARGET)
+
+ifeq ($(LRG_BACKEND),1)
+.PHONY: lrg-smoke  ## Sign the libregnum frontend in to a mock homeserver, headless: send and receive (LRG_BACKEND=1)
+lrg-smoke: $(BIN_TARGET) $(MOCK_HS)
+	tools/lattice-lrg-smoke.sh $(OUTDIR)
+
+.PHONY: lrg-drive  ## Click and type through the libregnum frontend's demo, headless (LRG_BACKEND=1)
+lrg-drive: $(BIN_TARGET)
+	tools/lattice-lrg-drive.sh $(OUTDIR)
+
+.PHONY: lrg-screenshots  ## Render docs/screenshots/lrg-*.png on private headless displays (LRG_BACKEND=1)
+lrg-screenshots: $(BIN_TARGET)
+	tools/lattice-lrg-screenshots.sh $(OUTDIR) docs/screenshots
+else
+.PHONY: lrg-smoke lrg-drive lrg-screenshots
+lrg-smoke lrg-drive lrg-screenshots:
+	@echo '$@: needs a build with the libregnum frontend: make LRG_BACKEND=1 $@' >&2; exit 1
+endif
 
 # ── the web frontend's smoke test and screenshot ───────────────────────
 #

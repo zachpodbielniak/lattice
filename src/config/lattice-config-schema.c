@@ -34,7 +34,7 @@ static const LatticeConfigOption schema[] = {
 	/* ── ui ─────────────────────────────────────────────────────────── */
 	{ "ui", S, NF, NULL, NULL, 0, 0, NULL,
 	  "User interface settings shared by every backend." },
-	{ "ui.backend", E, RS, "gtk4", "gtk4|gtk|tui|web|htmx", 0, 0, NULL,
+	{ "ui.backend", E, RS, "gtk4", "gtk4|gtk|tui|web|htmx|libregnum|lrg", 0, 0, NULL,
 	  "Frontend started when --backend is not given. `gtk` is an alias of `gtk4`; `htmx` is an alias of `web` (the browser frontend, see `web`).\n"
 	  "Precedence: --backend, then $LATTICE_BACKEND, then this option.\n"
 	  "When this is left at the default and no display is available, lattice falls back to `tui` with a notice." },
@@ -91,7 +91,7 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.thread_replies_in_timeline", B, NF, "false", NULL, 0, 0, NULL,
 	  "Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message." },
 	{ "ui.animations", B, NF, "true", NULL, 0, 0, NULL,
-	  "Enable interface animations (GTK)." },
+	  "Enable interface animations (GTK and libregnum)." },
 	{ "ui.scroll_speed", I, NF, "100", NULL, 25, 400, NULL,
 	  "How far one notch of a mouse wheel scrolls, in percent (GTK and terminal). 100 moves a tall transcript "
 	  "about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK "
@@ -547,6 +547,24 @@ static const LatticeConfigOption schema[] = {
 	  "The largest attachment the browser may upload (POST /upload), in MiB; the homeserver's own limit (m.upload.size) applies first when it is smaller. Only /upload takes a body larger than web.max_request_kb." },
 	{ "web.session_hours", I, NF, "12", NULL, 1, 720, NULL,
 	  "How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits." },
+
+	/* ── lrg ────────────────────────────────────────────────────────── */
+	{ "lrg", S, NF, NULL, NULL, 0, 0, NULL,
+	  "The libregnum frontend (`lattice --lrg`, a build with LRG_BACKEND=1): the interface drawn on the graphics card, with living backgrounds, glass and particles.\n"
+	  "Colours come from ui.theme; a scene says what they are painted on. ui.animations off stops everything that moves here." },
+	{ "lrg.scene", T, NF, "deep-space", NULL, 0, 0, NULL,
+	  "The look. Built in: deep-space, holographic, aurora, underwater. Your own are *.yaml files in ~/.config/lattice/scenes/; the file name (without .yaml) is the name.\n"
+	  "Every key of a scene file: docs/frontends/lrg/scenes.org." },
+	{ "lrg.effects", E, NF, "balanced", "off|subtle|balanced|full", 0, 0, NULL,
+	  "How much moves and glows. `off`: a still, plain background and no particles; `subtle`: a still background, glass and short transitions; `balanced`: a slowly moving background, glow and particles for events; `full`: every particle at the full frame rate while the window is visible." },
+	{ "lrg.particles", B, NF, "true", NULL, 0, 0, NULL,
+	  "Particles: drifting ones, and bursts when a message is sent, a reaction appears or you are mentioned." },
+	{ "lrg.glass", B, NF, "true", NULL, 0, 0, NULL,
+	  "Blur and bend the background behind panels. Off: plain, tinted panels, for slow graphics cards." },
+	{ "lrg.bloom", B, NF, "true", NULL, 0, 0, NULL,
+	  "Let the background's bright parts glow. Text never does." },
+	{ "lrg.background_fps", I, NF, "30", NULL, 1, 240, NULL,
+	  "Frames a second while only the background moves (`full` ignores it). Input and animations always get the display's full rate, and a window without the focus gets a third of this." },
 };
 
 /**

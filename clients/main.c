@@ -32,10 +32,22 @@ static gchar    *opt_query = NULL;
 static gchar    *opt_format = NULL;
 static gboolean  opt_describe = FALSE;
 static gboolean  opt_standalone = FALSE;
+static gboolean  opt_lrg = FALSE;
+static gchar    *opt_lrg_mode = NULL;
+
+static gboolean
+on_lrg_option(
+	const gchar  *name,
+	const gchar  *value,
+	gpointer      data,
+	GError      **error
+);
 
 static GOptionEntry entries[] = {
 	{ "backend", 'b', 0, G_OPTION_ARG_STRING, &opt_backend,
-	  "Frontend to run: gtk4 (alias gtk), tui or web (alias htmx)", "NAME" },
+	  "Frontend to run: gtk4 (alias gtk), tui, web (alias htmx) or libregnum (alias lrg)", "NAME" },
+	{ "lrg", 0, G_OPTION_FLAG_OPTIONAL_ARG, G_OPTION_ARG_CALLBACK, (gpointer)on_lrg_option,
+	  "Same as --backend libregnum. MODE is 2d (the default); 3d, 3dvr and vr are reserved", "MODE" },
 	{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &opt_config,
 	  "Read configuration from PATH instead of searching", "PATH" },
 	{ "generate-yaml-config", 0, 0, G_OPTION_ARG_NONE, &opt_generate,
@@ -74,6 +86,8 @@ static const gchar description[] =
 	"  lattice --backend web                 Serve the browser frontend on 127.0.0.1 (prints a link)\n"
 	"  lattice daemon status                 The background daemon: run, start, stop, restart, status\n"
 	"  lattice --standalone                  Without the daemon, one program at a time\n"
+	"  lattice --lrg                         The libregnum frontend (a build with LRG_BACKEND=1)\n"
+	"  lattice --lrg 2d --demo               The same, naming the mode, on the demo account\n"
 	"  LATTICE_DEMO=1 lattice                The same demo, chosen from the environment\n"
 	"  lattice -q 'from:alice has:image since:30d'\n"
 	"                                        Search your history from the shell\n"
@@ -104,6 +118,81 @@ static const gchar license_text[] =
 	"\n"
 	"You should have received a copy of the GNU Affero General Public License\n"
 	"along with this program.  If not, see <https://www.gnu.org/licenses/>.\n";
+
+/* `--lrg` or `--lrg MODE` (also `--lrg=MODE`): only kept here */
+static gboolean
+on_lrg_option(
+	const gchar  *name,
+	const gchar  *value,
+	gpointer      data,
+	GError      **error
+){
+	(void)name;
+	(void)data;
+	(void)error;
+	opt_lrg = TRUE;
+	g_free(opt_lrg_mode);
+	opt_lrg_mode = g_strdup(value != NULL ? value : "2d");
+	return TRUE;
+}
+
+/* Whether @name is the libregnum frontend, in a build with or without it. */
+static gboolean
+names_lrg(
+	const gchar *name
+){
+	return name != NULL && (g_ascii_strcasecmp(name, "libregnum") == 0 || g_ascii_strcasecmp(name, "lrg") == 0);
+}
+
+/*
+ * resolve_lrg:
+ *
+ * Turns --lrg into --backend libregnum, and refuses what cannot work with
+ * a reason: a mode that is reserved or unknown, another frontend asked for
+ * at the same time, and a build without the frontend.
+ */
+static gboolean
+resolve_lrg(
+	LatticeApp *app
+){
+	static const gchar *reserved[] = { "3d", "3dvr", "vr" };
+	const gchar *env = g_getenv("LATTICE_BACKEND");
+	g_autofree gchar *configured = lattice_config_get_string(lattice_app_get_config(app), "ui.backend");
+	const gchar *asked;
+	guint i;
+
+	if (opt_lrg)
+	{
+		for (i = 0; i < G_N_ELEMENTS(reserved); i++)
+			if (g_ascii_strcasecmp(opt_lrg_mode, reserved[i]) == 0)
+			{
+				g_printerr("lattice: --lrg %s is reserved for a later version; use --lrg or --lrg 2d\n",
+				           reserved[i]);
+				return FALSE;
+			}
+		if (g_ascii_strcasecmp(opt_lrg_mode, "2d") != 0)
+		{
+			g_printerr("lattice: unknown --lrg mode \"%s\"; it is 2d (3d, 3dvr and vr are reserved)\n",
+			           opt_lrg_mode);
+			return FALSE;
+		}
+		if (opt_backend != NULL && !names_lrg(opt_backend))
+		{
+			g_printerr("lattice: --lrg and --backend %s ask for two frontends; give one of them\n", opt_backend);
+			return FALSE;
+		}
+		g_free(opt_backend);
+		opt_backend = g_strdup("libregnum");
+	}
+	/* wherever it was asked for, in the order the library asks */
+	asked = opt_backend != NULL && *opt_backend != '\0' ? opt_backend : env != NULL && *env != '\0' ? env : configured;
+	if (names_lrg(asked) && lattice_backend_registry_lookup(lattice_app_get_backends(app), asked) == NULL)
+	{
+		g_printerr("lattice: this build has no libregnum frontend; build it with: make LRG_BACKEND=1\n");
+		return FALSE;
+	}
+	return TRUE;
+}
 
 /*
  * list_plugins:
@@ -357,8 +446,8 @@ attach(
 		return TRUE;
 	command = lattice_daemon_command(opt_config);
 	*client = lattice_daemon_client_attach(app, name, LATTICE_DAEMON_CLIENT_START |
-	                                       (g_strcmp0(name, "gtk4") == 0 ? LATTICE_DAEMON_CLIENT_WINDOW
-	                                                                     : LATTICE_DAEMON_CLIENT_NONE),
+	                                       (strcmp(name, "gtk4") == 0 || strcmp(name, "libregnum") == 0
+	                                        ? LATTICE_DAEMON_CLIENT_WINDOW : LATTICE_DAEMON_CLIENT_NONE),
 	                                       (const gchar * const *)command, &error);
 	if (*client != NULL)
 		return TRUE;
@@ -485,6 +574,15 @@ register_builtin_backends(
 			g_warning("%s", error->message);
 	}
 #endif
+#ifdef LATTICE_HAVE_LRG
+	{
+		g_autoptr(LatticeBackend) lrg = lattice_lrg_backend_new();
+
+		g_clear_error(&error);
+		if (!lattice_backend_registry_register(registry, lrg, &error))
+			g_warning("%s", error->message);
+	}
+#endif
 	(void)registry;
 }
 
@@ -530,9 +628,14 @@ main(
 	if (opt_version)
 	{
 		g_print("lattice %s (%s)\n", lattice_get_version(), lattice_get_git_sha());
-		/* what this build was made with (make AI=1, CALLS=1) */
+		/* what this build was made with (make AI=1, CALLS=1, LRG_BACKEND=1) */
 		g_print("ai: %s\ncalls: %s\n", lattice_ai_is_supported() ? "yes" : "no",
 		        lattice_call_is_supported() ? "yes" : "no");
+#ifdef LATTICE_HAVE_LRG
+		g_print("libregnum: yes\n");
+#else
+		g_print("libregnum: no\n");
+#endif
 		return EXIT_SUCCESS;
 	}
 	if (opt_generate)
@@ -559,6 +662,9 @@ main(
 
 	app = lattice_app_new(config);
 	register_builtin_backends(app);
+
+	if (!resolve_lrg(app))
+		return EXIT_FAILURE;
 
 	if (opt_list_themes)
 	{
@@ -587,9 +693,9 @@ main(
 			gboolean ok = lattice_backend_is_available(b, &why);
 
 			if (ok)
-				g_print("%-6s %s\n", lattice_backend_get_name(b), lattice_backend_get_description(b));
+				g_print("%-10s %s\n", lattice_backend_get_name(b), lattice_backend_get_description(b));
 			else
-				g_print("%-6s %s  [unavailable: %s]\n", lattice_backend_get_name(b),
+				g_print("%-10s %s  [unavailable: %s]\n", lattice_backend_get_name(b),
 				        lattice_backend_get_description(b), why->message);
 		}
 		return EXIT_SUCCESS;

@@ -1,0 +1,445 @@
+/* lattice-lrg-surface.c - the window, its input and the frame loop
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The only file that knows there is a window.  It gives the canvas a size,
+ * input and frames; a 3D or VR surface would do the same from elsewhere.
+ *
+ * The loop is GLib's as much as the screen's.  When nothing moves it sleeps
+ * in the main context, which also watches the window system's connection:
+ * a key press wakes it at once and an idle window costs nothing.  Three
+ * speeds: the display's rate while something is touched or animating;
+ * lrg.background_fps while only the background drifts (a third of it
+ * without the focus); asleep otherwise.
+ *
+ * The buffer swap never waits for the display (no vsync flag): on Wayland
+ * it would block for as long as the window is on another workspace, and
+ * with it the sync loop.  The pace is kept here instead.
+ */
+
+#include "lattice-lrg-private.h"
+
+#include <glib-unix.h>
+#include <math.h>
+#include <raylib.h>
+#include <rlgl.h>
+#include <string.h>
+
+/* Main-context callbacks run before a frame at most */
+#define DISPATCH_LIMIT (64)
+
+/* Longest sleep: the clock in the corner and expiring messages */
+#define IDLE_MS (500)
+
+/* From GLFW, which raylib carries; its header is not ours to include */
+extern int   glfwGetPlatform(void);
+extern void  glfwInitHint(int hint, int value);
+extern void *glfwGetWaylandDisplay(void);
+extern int   wl_display_get_fd(void *display);
+extern void *glfwGetX11Display(void);
+extern int   XConnectionNumber(void *display);
+#define PLATFORM_WAYLAND (0x00060003)
+#define PLATFORM_X11     (0x00060004)
+#define HINT_LIBDECOR    (0x00053001)
+#define DISABLE_LIBDECOR (0x00038002)
+
+typedef struct
+{
+	LatticeLrgBackend *self;
+	GMainContext      *context;
+	guint              fd_source;
+	guint              signals[2];
+	gboolean           event;          /* the window system has something */
+	gdouble            frame_time;     /* seconds between frames at full rate */
+	gdouble            last_frame;
+	gdouble            settle_until;   /* stay at full rate a moment after input */
+	gfloat             last_x;
+	gfloat             last_y;
+	gint               last_w;
+	gint               last_h;
+} Loop;
+
+/* Something changed: draw soon. */
+void
+lattice_lrg_wake(
+	LatticeLrgBackend *self
+){
+	self->dirty = TRUE;
+	g_main_context_wakeup(NULL);
+}
+
+static gboolean
+on_window_event(
+	gint         fd,
+	GIOCondition condition,
+	gpointer     user_data
+){
+	(void)fd;
+	(void)condition;
+	((Loop *)user_data)->event = TRUE;
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean
+on_signal(
+	gpointer user_data
+){
+	((Loop *)user_data)->self->quit = TRUE;
+	return G_SOURCE_CONTINUE;
+}
+
+static gboolean
+on_timeout(
+	gpointer user_data
+){
+	*(gboolean *)user_data = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+/* Sleeps in the main context for @ms, or until anything happens. */
+static void
+sleep_in_context(
+	Loop *loop,
+	guint ms
+){
+	gboolean done = FALSE;
+	guint id = g_timeout_add_full(G_PRIORITY_HIGH, ms, on_timeout, &done, NULL);
+
+	while (!done && !loop->event && !loop->self->dirty && !loop->self->quit)
+		g_main_context_iteration(loop->context, TRUE);
+	if (!done)
+		g_source_remove(id);
+}
+
+/* Watches the connection to the compositor or the X server. */
+static void
+watch_window_system(
+	Loop *loop
+){
+	gint platform = glfwGetPlatform();
+	gint fd = -1;
+
+	if (platform == PLATFORM_WAYLAND && glfwGetWaylandDisplay() != NULL)
+		fd = wl_display_get_fd(glfwGetWaylandDisplay());
+	else if (platform == PLATFORM_X11 && glfwGetX11Display() != NULL)
+		fd = XConnectionNumber(glfwGetX11Display());
+	if (fd >= 0)
+		loop->fd_source = g_unix_fd_add(fd, G_IO_IN, on_window_event, loop);
+}
+
+/* ── input ────────────────────────────────────────────────────────────── */
+
+static gboolean
+modifier(
+	const LrgCanvasInput *input,
+	LrgInputModifiers     which
+){
+	return (input->modifiers & which) != 0;
+}
+
+/*
+ * feed_keys:
+ *
+ * Offers every key to the key maps before any widget sees it, and takes
+ * out what was used.  A plain character is offered as typed; anything with
+ * Ctrl or Alt, and keys that type nothing, by their name.
+ */
+static void
+feed_keys(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
+){
+	gboolean ctrl = modifier(input, LRG_INPUT_MODIFIER_CTRL);
+	gboolean alt = modifier(input, LRG_INPUT_MODIFIER_ALT);
+	gboolean altgr = ctrl && alt && input->n_chars > 0;
+	guint kept = 0;
+	guint i;
+
+	for (i = 0; i < input->n_keys; i++)
+	{
+		g_autofree gchar *name = NULL;
+
+		/* a script presses keys where there may be no keyboard to name them */
+		if (!altgr)
+			name = lattice_lrg_key_name((gint)input->keys[i],
+			                            self->smoke_keys == NULL ? GetKeyName((gint)input->keys[i]) : NULL, ctrl, alt,
+			                            modifier(input, LRG_INPUT_MODIFIER_SHIFT),
+			                            modifier(input, LRG_INPUT_MODIFIER_SUPER));
+		if (name != NULL && lattice_lrg_keys_feed(self, name))
+			continue;
+		input->keys[kept++] = input->keys[i];
+	}
+	if (kept < input->n_keys)
+	{
+		/* what the canvas made of the key is used up with it */
+		input->nav = LRG_NAV_DIRECTION_NONE;
+		input->activate = FALSE;
+		input->cancel = FALSE;
+	}
+	input->n_keys = kept;
+	for (i = 0, kept = 0; i < input->n_chars; i++)
+	{
+		g_autofree gchar *name = (ctrl || alt) && !altgr ? NULL : lattice_lrg_char_name(input->chars[i], FALSE);
+
+		if (name != NULL && lattice_lrg_keys_feed(self, name))
+			continue;
+		input->chars[kept++] = input->chars[i];
+	}
+	input->n_chars = kept;
+}
+
+/* Whether anything was touched since the last look. */
+static gboolean
+is_active(
+	Loop                 *loop,
+	const LrgCanvasInput *input
+){
+	gboolean moved = input->pointer_x != loop->last_x || input->pointer_y != loop->last_y;
+	gboolean resized = GetScreenWidth() != loop->last_w || GetScreenHeight() != loop->last_h;
+
+	loop->last_x = input->pointer_x;
+	loop->last_y = input->pointer_y;
+	loop->last_w = GetScreenWidth();
+	loop->last_h = GetScreenHeight();
+	return moved || resized || input->n_keys > 0 || input->n_chars > 0 || input->buttons_down != 0 ||
+	       input->buttons_released != 0 || input->wheel_x != 0.0f || input->wheel_y != 0.0f || input->n_touches > 0;
+}
+
+/* Files dropped on the window go to the composer. */
+static void
+take_dropped_files(
+	LatticeLrgBackend *self
+){
+	FilePathList files;
+
+	if (!IsFileDropped())
+		return;
+	files = LoadDroppedFiles();
+	if (files.count > 0 && !lattice_lrg_is_locked(self))
+		lattice_lrg_not_yet(self, "Sending files");
+	UnloadDroppedFiles(files);
+}
+
+/* ── frames ───────────────────────────────────────────────────────────── */
+
+/* One frame.  Returns whether something is still animating. */
+static gboolean
+draw_frame(
+	Loop           *loop,
+	LrgCanvasInput *input,
+	gdouble         delta
+){
+	LatticeLrgBackend *self = loop->self;
+	gfloat dt = (gfloat)CLAMP(delta, 0.0, 0.1);
+	gboolean busy;
+
+	self->dirty = FALSE;
+	self->clock += dt;
+	if (self->focused != IsWindowFocused())
+	{
+		self->focused = !self->focused;
+		lattice_lrg_timeline_seen(self);
+	}
+	self->scale = (gfloat)lattice_config_get_int(self->config, "ui.zoom") / 100.0f;
+	self->width = (gint)lroundf(GetScreenWidth() / self->scale);
+	self->height = (gint)lroundf(GetScreenHeight() / self->scale);
+	input->pointer_x /= self->scale;
+	input->pointer_y /= self->scale;
+	input->delta_time = dt;
+	self->pointer_x = input->pointer_x;
+	self->pointer_y = input->pointer_y;
+
+	lrg_widget_set_size(LRG_WIDGET(self->canvas), (gfloat)self->width, (gfloat)self->height);
+	lrg_widget_set_size(LRG_WIDGET(self->shell), (gfloat)self->width, (gfloat)self->height);
+	take_dropped_files(self);
+	feed_keys(self, input);
+	lrg_canvas_process_input(self->canvas, input);
+
+	busy = lattice_lrg_scene_step(self, dt);
+	busy |= lrg_canvas_update(self->canvas, dt);
+
+	BeginDrawing();
+	ClearBackground(BLACK);
+	rlPushMatrix();
+	rlScalef(self->scale, self->scale, 1.0f);
+	lattice_lrg_scene_render(self, dt);
+	lrg_canvas_render(self->canvas);
+	rlDrawRenderBatchActive();
+	rlPopMatrix();
+	return busy;
+}
+
+/* raylib's messages go where lattice's go, at their level. */
+static void
+on_raylib_log(
+	int         level,
+	const char *format,
+	va_list     args
+){
+	g_autofree gchar *text = NULL;
+
+	if (level < LOG_WARNING)
+		return;
+	/* Wayland tells no window its place: asked at every start */
+	if (strstr(format, "Description") != NULL)
+		level = LOG_DEBUG;
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+	text = g_strdup_vprintf(format, args);
+G_GNUC_END_IGNORE_DEPRECATIONS
+	/* a scene's shader: what its author needs to see */
+	if (g_str_has_prefix(text, "SHADER:"))
+		g_warning("raylib: %s", text);
+	else
+		g_log(G_LOG_DOMAIN, level >= LOG_ERROR ? G_LOG_LEVEL_WARNING : G_LOG_LEVEL_DEBUG, "raylib: %s", text);
+}
+
+/* The wait until the next frame is due, in milliseconds; 0 for now. */
+static guint
+wait_for_next(
+	Loop     *loop,
+	gboolean  busy
+){
+	LatticeLrgBackend *self = loop->self;
+	gdouble now = GetTime();
+	gdouble period;
+	gdouble left;
+
+	if (busy || now < loop->settle_until || self->shot_path != NULL)
+		period = loop->frame_time;
+	else if (self->effects.moving && (self->background != LRG_PAINT_EFFECT_NONE || self->effects.particles > 0.0))
+	{
+		period = self->effects.fps > 0.0 ? MAX(loop->frame_time, 1.0 / self->effects.fps) : loop->frame_time;
+		if (!IsWindowFocused())
+			period *= 3.0;
+		if (IsWindowHidden() || IsWindowMinimized())
+			period = IDLE_MS / 1000.0;
+	}
+	else
+		period = IDLE_MS / 1000.0;
+	left = loop->last_frame + period - now;
+	return left <= 0.0005 ? 0 : (guint)ceil(left * 1000.0);
+}
+
+/*
+ * lattice_lrg_raise:
+ *
+ * Brings the window up (the daemon's icon, a click on a notification).
+ * The window library takes no activation token, so on Wayland it is the
+ * compositor's choice whether it comes in front or only asks to.
+ */
+void
+lattice_lrg_raise(
+	LatticeLrgBackend *self
+){
+	if (!self->has_window)
+		return;
+	if (IsWindowMinimized())
+		RestoreWindow();
+	SetWindowFocused();
+	lattice_lrg_wake(self);
+}
+
+/*
+ * lattice_lrg_surface_run:
+ *
+ * Opens the window, builds the interface and runs until it closes.
+ */
+gint
+lattice_lrg_surface_run(
+	LatticeLrgBackend *self
+){
+	const gchar *size = g_getenv("LATTICE_SCREENSHOT_SIZE");
+	Loop loop;
+	gint w = 1360;
+	gint h = 860;
+	gint rate;
+	gboolean busy = TRUE;
+
+	memset(&loop, 0, sizeof(loop));
+	loop.self = self;
+	loop.context = g_main_context_default();
+	lattice_lrg_script_start(self);
+	if (self->shot_path != NULL && size != NULL)
+		(void)sscanf(size, "%dx%d", &w, &h);
+
+	SetTraceLogCallback(on_raylib_log);
+
+	/* libdecor's usual plugin draws title bars with GTK 3, which cannot
+	 * live in a process that is linked with GTK 4: every GTK type would be
+	 * registered twice.  The compositor's own decorations, or GLFW's plain
+	 * ones, do without it */
+	glfwInitHint(HINT_LIBDECOR, DISABLE_LIBDECOR);
+	SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+	InitWindow(CLAMP(w, LRG_MIN_WIDTH, 8192), CLAMP(h, LRG_MIN_HEIGHT, 8192), "lattice");
+	if (!IsWindowReady())
+	{
+		g_printerr("lattice: cannot open a window with OpenGL 3.3\n");
+		return 1;
+	}
+	self->has_window = TRUE;
+	SetWindowMinSize(LRG_MIN_WIDTH, LRG_MIN_HEIGHT);
+	SetExitKey(KEY_NULL);
+	rate = GetMonitorRefreshRate(GetCurrentMonitor());
+	loop.frame_time = 1.0 / CLAMP(rate, 30, 360);
+	watch_window_system(&loop);
+	loop.signals[0] = g_unix_signal_add(SIGINT, on_signal, &loop);
+	loop.signals[1] = g_unix_signal_add(SIGTERM, on_signal, &loop);
+
+	self->width = GetScreenWidth();
+	self->height = GetScreenHeight();
+	lattice_lrg_setup(self, self->app);
+	loop.last_frame = GetTime();
+
+	while (!self->quit && !WindowShouldClose())
+	{
+		LrgCanvasInput input;
+		gboolean active;
+		guint dispatched = 0;
+		guint wait;
+		gdouble now;
+
+		while (dispatched < DISPATCH_LIMIT && g_main_context_iteration(loop.context, FALSE))
+			dispatched++;
+		wait = self->dirty ? 0 : wait_for_next(&loop, busy);
+		if (wait > 0 && !loop.event)
+			sleep_in_context(&loop, wait);
+
+		/* A swap makes the compositor answer, which wakes the loop too:
+		 * look first whether there is anything to draw for */
+		loop.event = FALSE;
+		PollInputEvents();
+		lrg_canvas_input_init(&input);
+		lrg_canvas_input_poll(&input, 0.0f);
+		active = is_active(&loop, &input);
+		now = GetTime();
+		if (active)
+		{
+			loop.settle_until = now + 0.5;
+			lattice_app_lock_report_activity(lattice_app_get_app_lock(self->app));
+		}
+		if (!active && !self->dirty && wait_for_next(&loop, busy) > 0)
+			continue;
+
+		/* never faster than the display, whatever asks for it */
+		if (now - loop.last_frame < loop.frame_time * 0.9)
+			g_usleep((gulong)((loop.frame_time - (now - loop.last_frame)) * 1e6));
+		now = GetTime();
+		lattice_lrg_script_input(self, &input);
+		busy = draw_frame(&loop, &input, now - loop.last_frame);
+		loop.last_frame = now;
+		lattice_lrg_script_step(self);
+		EndDrawing();
+	}
+
+	lattice_lrg_teardown(self);
+	if (loop.fd_source != 0)
+		g_source_remove(loop.fd_source);
+	g_source_remove(loop.signals[0]);
+	g_source_remove(loop.signals[1]);
+	self->has_window = FALSE;
+	CloseWindow();
+	SetTraceLogCallback(NULL);
+	lattice_lrg_script_stop(self);
+	return self->script_failed ? 1 : 0;
+}

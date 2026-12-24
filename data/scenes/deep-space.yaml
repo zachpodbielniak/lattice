@@ -1,0 +1,120 @@
+# Deep-space glass: the default scene of `lattice --lrg`.
+#
+# A scene says what the theme's colours are painted on.  To make your own,
+# put a file in ~/.config/lattice/scenes/ that names only what it changes:
+#
+#     name: My space
+#     extends: deep-space
+#     background:
+#       color2: "#ff5fa2"
+#
+# Colours are the theme's names (window_bg_color, accent_bg_color,
+# lattice_link, ...) or "#rrggbb" in quotes.  Every key, its limits and a
+# tutorial: docs/frontends/lrg/scenes.org and custom-scenes.org.
+name: Deep-space glass
+
+# What fills the window: nebula, hologrid, flow, caustics, plasma,
+# mesh-gradient, grain, none, or the name of a .glsl file beside the scene.
+background:
+  effect: nebula
+  color1: window_bg_color
+  color2: accent_bg_color
+  color3: lattice_link
+  intensity: 1.0
+  speed: 1.0
+  scale: 1.0
+  dim: 0.0
+
+# The panels everything is written on.  opacity is how much the panel's own
+# colour covers: text needs a calm ground.
+panel:
+  material: glass
+  opacity: 0.72
+  blur: 22
+  refraction: 14
+  rim: 0.55
+  dispersion: 0.15
+  radius: 18
+  gap: 12
+  border: accent_color
+  border-width: 1
+  border-opacity: 0.16
+  glow: 0
+  brackets: 0
+
+# Selection, focus, buttons and message bubbles.
+accent:
+  color: accent_bg_color
+  glow: 14
+  radius: 12
+
+# How things settle, and how far the background follows the pointer.
+motion:
+  response: 0.28
+  damping: 0.86
+  parallax: 6
+
+# The background's bright parts glow.  Text never does.
+bloom:
+  threshold: 0.6
+  intensity: 0.7
+
+# Always there: a little dust drifting by.
+ambient:
+  glyph: glow
+  color: window_fg_color
+  count: 14
+  size: 1.4
+  speed: 9
+  life: 16
+  direction: -20
+  spread: 70
+  gravity: 0
+
+# You sent a message: a comet leaves the composer.
+send:
+  glyph: streak
+  color: accent_color
+  count: 46
+  size: 3
+  speed: 620
+  life: 0.9
+  direction: -90
+  spread: 46
+  gravity: 120
+
+# A message arrived in the open room.
+receive:
+  glyph: glow
+  color: lattice_link
+  count: 14
+  size: 2.2
+  speed: 90
+  life: 1.1
+  direction: -90
+  spread: 120
+  gravity: 0
+
+# Somebody reacted: a starburst.
+react:
+  glyph: spark
+  color: warning_color
+  count: 26
+  size: 3.2
+  speed: 240
+  life: 0.9
+  direction: -90
+  spread: 360
+  gravity: 160
+
+# Somebody mentioned you.
+mention:
+  glyph: spark
+  color: error_color
+  count: 44
+  size: 3.6
+  speed: 320
+  life: 1.4
+  direction: -90
+  spread: 360
+  gravity: 60

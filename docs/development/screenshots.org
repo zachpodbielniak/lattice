@@ -101,3 +101,7 @@ Build dependency (Fedora): =vte291-gtk4-devel=. It is optional: without it, =mak
 * The web frontend
 
 =make web-smoke= renders =web-chat-demo.png=: =lattice --demo --backend web= on an ephemeral loopback port, after a message sent by the smoke test, loaded in a WebKitGTK view (=tools/lattice-web-shot.c=, an ephemeral network session that writes nothing to disk) on the private headless display at 1280x800. The login link reaches the tool through =$LATTICE_WEB_SHOT_URL=, never its command line. Build dependency (Fedora): =webkitgtk6.0-devel=; without it the smoke test runs and the screenshot is skipped. See [[file:../frontends/web.org][web.org]].
+
+* The libregnum frontend
+
+=make LRG_BACKEND=1 lrg-screenshots= renders =lrg-*.png= (=tools/lattice-lrg-screenshots.sh=): the demo in every scene, light and dark, the minibuffer, a burst, pictures, a narrow window and the sign-in page, four displays at a time. Add a picture as a line of =SHOTS= in that script: name, scene, theme, key profile, size, script.

@@ -19,7 +19,7 @@ FORCE:
 $(BUILD_FLAGS_STAMP): FORCE
 	@mkdir -p $(OUTDIR)
 	@printf '%s\n' "CC=$(CC)" "LIB_CFLAGS=$(LIB_CFLAGS)" "CLIENT=$(CLIENT_ALL_CFLAGS)" \
-		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" "AI=$(AI)" > $@.tmp
+		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" "AI=$(AI)" "LRG=$(LRG_BACKEND) $(LRG_CFLAGS)" > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
@@ -68,6 +68,21 @@ $(OUTDIR)/tests/test-tui-text: clients/tui/lattice-tui-text.c clients/tui/lattic
 $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_CFLAGS = -Iclients/tui
 $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(TUI_PKG_DEPS))
 
+# test-lrg-models #includes clients/lrg/*-model.c: no libregnum, every build
+LRG_MODEL_FILES = $(wildcard clients/lrg/*-model.c) clients/lrg/lattice-lrg-models.h
+$(OUTDIR)/tests/test-lrg-models: $(LRG_MODEL_FILES)
+$(OUTDIR)/tests/test-lrg-models: TEST_EXTRA_CFLAGS = -Iclients/lrg
+
+# test-lrgui is linked like the binary, from the static archives: the
+# frontend's objects, liblattice and libregnum with its yaml-glib
+ifeq ($(LRG_BACKEND),1)
+LRG_TEST_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(wildcard clients/lrg/*.c))
+$(OUTDIR)/tests/test-lrgui: tests/test-lrgui.c $(LRG_TEST_OBJECTS) $(LIB_STATIC) $(LRG_LIB) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP)
+	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) -Iclients/lrg -MMD -MP -o $@ $< $(LRG_TEST_OBJECTS) $(LDFLAGS_SAN) \
+		$(HARDEN_LDFLAGS) $(BIN_PIE) $(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) \
+		$(CLIENT_LIBS) $(MVZ_NATIVE_LIBS) -lm)
+endif
+
 # The integration test (tests/integration/) is a pure liblattice consumer:
 # unlike the suites above it gets no matrix-glib include path, so only
 # <lattice.h> can be used.  One directory deeper, hence $$ORIGIN/../..
@@ -112,5 +127,6 @@ help:
 		printf "  %-17s %s\n", t[j], (desc == "" ? "(undocumented)" : desc); } }' Makefile rules.mk
 	@echo ""
 	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 WEB=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 QRENCODE=0|1 ZBAR=0|1 GST=0|1 CALLS=0|1 SPELL=0|1 PREFIX=/path"
+	@echo "         LRG_BACKEND=1 (the libregnum frontend) LRG_DIR=/path (its checkout; default ../libregnum)"
 
 -include $(shell find $(OUTDIR) -name '*.d' 2>/dev/null)

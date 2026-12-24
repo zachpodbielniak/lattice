@@ -1,0 +1,98 @@
+# Holographic HUD: thin glowing lines over a scanned grid.
+# What is left out here comes from deep-space.yaml, where every key is explained.
+name: Holographic HUD
+extends: deep-space
+
+background:
+  effect: hologrid
+  color2: accent_color
+  color3: success_color
+  intensity: 1.0
+
+# Little of the panel itself: lines and brackets carry it.
+panel:
+  material: frosted
+  opacity: 0.66
+  blur: 5
+  refraction: 0
+  rim: 0
+  dispersion: 0
+  radius: 3
+  gap: 10
+  border-width: 1
+  border-opacity: 0.55
+  glow: 9
+  brackets: 18
+
+accent:
+  glow: 16
+  radius: 2
+
+motion:
+  response: 0.18
+  damping: 1.0
+  parallax: 10
+
+bloom:
+  threshold: 0.42
+  intensity: 1.0
+
+# Points of light rising along the grid.
+ambient:
+  glyph: dot
+  color: accent_color
+  count: 18
+  size: 1.1
+  speed: 16
+  life: 12
+  direction: -90
+  spread: 14
+  gravity: 0
+
+# Data shards leave the composer.
+send:
+  glyph: shard
+  color: accent_color
+  count: 34
+  size: 6
+  speed: 480
+  life: 0.8
+  direction: -90
+  spread: 40
+  gravity: 0
+
+# A message arrives in pieces.
+receive:
+  glyph: shard
+  color: success_color
+  count: 12
+  size: 4
+  speed: 150
+  life: 0.8
+  direction: 0
+  spread: 360
+  gravity: 0
+
+# Somebody reacted.
+react:
+  glyph: shard
+  color: warning_color
+  count: 24
+  size: 5
+  speed: 260
+  life: 0.8
+  direction: 0
+  spread: 360
+  gravity: 0
+
+# Somebody mentioned you.
+mention:
+  glyph: streak
+  color: error_color
+  count: 36
+  size: 2.4
+  speed: 420
+  life: 1.1
+  direction: 0
+  spread: 360
+  gravity: 0

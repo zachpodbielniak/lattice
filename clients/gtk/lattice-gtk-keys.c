@@ -1341,39 +1341,6 @@ on_composer_text(
 
 /* ── set up ──────────────────────────────────────────────────────────── */
 
-/* The normal state's keys (doom and vim): out of the composer. */
-static void
-bind_normal_keys(
-	LatticeGtkBackend *self
-){
-	static const struct
-	{
-		const gchar *keys;
-		const gchar *command;
-	} normal[] = {
-		/* moving: the message cursor (lattice-gtk-cursor.c), counts allowed (5k) */
-		{ "j", "select-next" },        { "k", "select-previous" },       { "g g", "select-first" },
-		{ "G", "select-last" },        { "ESC", "select-none" },      { "l", "thread-enter" },
-		{ "h", "thread-leave" },
-		{ "C-d", "scroll-half-down" }, { "C-u", "scroll-half-up" },
-		{ "C-e", "scroll-line-down" }, { "C-y", "scroll-line-up" },
-		/* on the selected message */
-		{ "r", "message-reply" },      { "t", "message-thread" },        { "e", "message-edit" },
-		{ "+", "message-react" },      { "p", "message-pin" },           { "f", "message-forward" },
-		{ "s", "message-share" },      { "y", "message-copy" },          { "Y", "message-copy-link" },
-		{ "v", "message-source" },     { "d d", "message-remove" },      { "RET", "message-menu" },
-		/* elsewhere */
-		{ "i", "focus-composer" },     { "a", "focus-composer" },        { "o", "focus-composer" },
-		{ "J", "next-room" },          { "K", "previous-room" },         { "/", "search-rooms" },
-	};
-	gsize i;
-
-	if (!lattice_keymap_is_modal(self->keymap))
-		return;
-	for (i = 0; i < G_N_ELEMENTS(normal); i++)
-		lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_NORMAL, normal[i].keys, normal[i].command, NULL);
-}
-
 /*
  * Ctrl+F, in every profile and also while writing: search the open room,
  * where desktop applications have their search.  The none profile has it
@@ -1416,7 +1383,7 @@ apply_profile(
 
 	/* a new keymap: the frontend's normal keys depend on the profile */
 	self->keymap = g_steal_pointer(&fresh);
-	bind_normal_keys(self);
+	lattice_keymap_bind_messages(self->keymap);
 	bind_desktop_keys(self);
 	bind_user_keys(self);
 	if (old != NULL)

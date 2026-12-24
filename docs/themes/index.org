@@ -3,13 +3,14 @@
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
-One theme colours both frontends. A theme is a palette of named colours in libadwaita's =@define-color= vocabulary plus a few lattice names. The GTK frontend loads the palette as CSS; the terminal frontend reads the same names as RGB. The code is =src/theme/lattice-theme.c= (=LatticeTheme=, declared in =lattice-theme.h=), with JSON themes in =lattice-theme-json.c= and importing and removing in =lattice-theme-import.c=.
+One theme colours every frontend. A theme is a palette of named colours in libadwaita's =@define-color= vocabulary plus a few lattice names. The GTK frontend loads the palette as CSS; the terminal frontend reads the same names as RGB. The code is =src/theme/lattice-theme.c= (=LatticeTheme=, declared in =lattice-theme.h=), with JSON themes in =lattice-theme-json.c= and importing and removing in =lattice-theme-import.c=.
 
 * Choosing a theme
 
 - In the config: =ui.theme: "catppuccin-mocha"= (any nick; see =lattice --list-themes=).
 - GTK: Preferences (=Ctrl+,=), Interface, Colour theme. Each theme has a swatch, a tiny lattice window in its colours (=system=: half light, half dark). Applied immediately and saved. The row below it, "Your own themes", imports a theme file ("Import theme…") and removes the theme in use when it is one of yours ("Remove", after a question).
 - TUI: =t= cycles to the next theme and saves it.
+- libregnum: =M-x next-theme= goes to the next theme and saves it, or =ui.theme= in the configuration. What the colours are painted on, the /scene/, is chosen separately ([[file:../frontends/lrg/scenes.org][scenes]]); every theme works with every scene, and text is kept readable whatever the two are.
 
 Both UI paths call =lattice_app_set_theme()=, which stores =ui.theme= (with the config's comments kept) and saves the file. An unknown nick in the config (for example a user theme that was deleted) logs a warning and falls back to =system=.
 

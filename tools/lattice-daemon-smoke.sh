@@ -101,6 +101,7 @@ main () {
 	local after
 	local pid
 	local url=""
+	local lrg_pid=""
 	local i
 
 	build="$(realpath "${1}")"
@@ -142,6 +143,18 @@ main () {
 	wait_until 15 "the terminal did not start the daemon" clients_are tui
 	say "a terminal client started the daemon"
 
+	# the libregnum frontend, when it is built in: open at its sign-in page
+	# while another program signs in, then asked for a room by the daemon
+	if "${lattice}" --list-backends | grep -q '^libregnum'
+	then
+		LATTICE_SCREENSHOT="${build}/daemon-smoke-lrg.png" LATTICE_SCREENSHOT_SIZE=1100x720 \
+			LATTICE_GUI_SMOKE_KEYS='await:page=login await:page=none await:rooms=2 await:room=!lobby:mock.test' \
+			timeout 60 "${lattice}" --lrg > "${home}/lrg.log" 2>&1 &
+		lrg_pid=$!
+		wait_until 20 "the libregnum window beside the terminal" clients_are "tui, libregnum"
+		wait_until 20 "the sign-in page of the libregnum window" grep -q 'page=login' "${home}/lrg.log"
+	fi
+
 	tools/lattice-daemon-ask.py --passphrase 'smoke test' account.login \
 		"{\"how\":\"password\",\"homeserver\":\"${url}\",\"user\":\"alice\",\"password\":\"correct horse\"}" \
 		> "${home}/login.json" || fail "signing in over the socket: $(cat "${home}/login.json")"
@@ -149,6 +162,14 @@ main () {
 	# the first one still asked who to sign in: there is somebody now
 	wait_until 10 "the sign-in screen goes" bash -c \
 		"! tmux -L '${tmux_socket}' capture-pane -p -t one | grep -qF 'sign in to Matrix'"
+	if [[ -n "${lrg_pid}" ]]
+	then
+		tools/lattice-daemon-ask.py window.present \
+			"{\"room\":\"$(tools/lattice-daemon-ask.py --find-room "Smoke test lobby")\"}" > /dev/null
+		wait "${lrg_pid}" || { tail -20 "${home}/lrg.log" >&2; fail "the libregnum window"; }
+		[[ -s "${build}/daemon-smoke-lrg.png" ]] || fail "no picture of the libregnum window"
+		say "the libregnum window left its sign-in page and showed the room asked for"
+	fi
 	terminal two
 	wait_until 15 "two terminals at once" clients_are "tui, tui"
 	wait_until 20 "the rooms in the first terminal" pane_shows one "Smoke test lobby"

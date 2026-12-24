@@ -39,6 +39,7 @@ Submodules are fetched by the script (=git submodule update --init --recursive=,
 | =tui-smoke= | =make tui-smoke= | the terminal frontend in a private tmux server, including =/export= |
 | =gui-smoke= | =make gui-smoke= | the GTK frontend signs in to the mock homeserver on a headless display |
 | =web-smoke= | =make web-smoke= | the web frontend over =curl= on a loopback port (token, Host, CSRF, a send), then a headless WebKitGTK screenshot |
+| =lrg= | =make LRG_BACKEND=1= against libregnum at the tag =LRG_TAG= names in the script | a build without the frontend and one with it, =lrg-cli-check= on both, the tests with =test-lrgui=, =lrg-smoke=, =lrg-drive= (needs =bwrap=, like the image jobs) |
 | =integration= | =make test-integration= | E2EE against a real Synapse in rootless podman; nightly or manual only |
 
 Zero warnings is enforced, not just hoped for: =run_logged= tees each build into =ci-logs/<step>.log= and fails the job if any line holds a compiler =warning:=. The logs are uploaded as artifacts on every run (=ci-logs/=).
@@ -92,3 +93,11 @@ On an immutable host (Immutablue, Silverblue) this is also the way to run the fu
 - The CI definitions are validated for YAML syntax (=yq=) and the script with ShellCheck, and every job has been run locally in =ci/Containerfile= on a fresh clone of the pushed tree (=build-tests=, =sanitizers=, =no-toolkit=, =checks=, =tui-smoke=, =gui-smoke=; =integration= runs on the host). What only a forge can show is the runner setup itself (labels, container options, registry access).
 - =fedora:latest= moves: a new Fedora release can bring a new GCC with new warnings, which the zero-warnings gate turns into failures. That is intended; pin =LATTICE_CI_IMAGE= to a prebuilt image to decouple a release branch.
 - The camera path of QR scanning (GStreamer, a real camera) cannot run in CI; its message helper and the frame decoder are unit-tested ([[file:../e2ee-ux/index.org][e2ee-ux]]).
+
+* The libregnum job
+
+libregnum is not a submodule, so =lrg= clones it from GitLab over https at =LRG_TAG=, with graylib and yaml-glib only; its other submodules are optional. Raise =LRG_TAG= in =ci/lattice-ci.sh= when =clients/lrg/= needs a newer one. By hand, with a checkout you have:
+
+#+begin_src sh
+LATTICE_CI_LRG_DIR=$HOME/source/projects/libregnum ci/lattice-ci.sh lrg
+#+end_src

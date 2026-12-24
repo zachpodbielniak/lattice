@@ -1,0 +1,95 @@
+# Underwater: caustics, shafts of light, drifting plankton.
+# What is left out here comes from deep-space.yaml, where every key is explained.
+name: Underwater
+extends: deep-space
+
+background:
+  effect: caustics
+  color2: lattice_link
+  color3: success_color
+  intensity: 0.8
+
+panel:
+  material: glass
+  opacity: 0.7
+  blur: 18
+  refraction: 28
+  rim: 0.75
+  dispersion: 0.25
+  radius: 22
+  border: lattice_link
+  border-opacity: 0.2
+
+accent:
+  color: lattice_link
+  glow: 14
+  radius: 16
+
+motion:
+  response: 0.5
+  damping: 0.8
+  parallax: 9
+
+bloom:
+  threshold: 0.7
+  intensity: 0.6
+
+# Bubbles on their way up.
+ambient:
+  glyph: ring
+  color: lattice_link
+  count: 16
+  size: 5
+  speed: 34
+  life: 18
+  direction: -90
+  spread: 24
+  gravity: -3
+
+# You sent a message: a stream of bubbles.
+send:
+  glyph: ring
+  color: window_fg_color
+  count: 40
+  size: 13
+  speed: 210
+  life: 2.2
+  direction: -90
+  spread: 50
+  gravity: -150
+
+# A message arrives.
+receive:
+  glyph: ring
+  color: lattice_link
+  count: 9
+  size: 7
+  speed: 90
+  life: 1.8
+  direction: -90
+  spread: 70
+  gravity: -80
+
+# Pearls for a reaction.
+react:
+  glyph: glow
+  color: warning_color
+  count: 20
+  size: 4
+  speed: 190
+  life: 1.4
+  direction: -90
+  spread: 360
+  gravity: 90
+
+# Somebody mentioned you.
+mention:
+  glyph: glow
+  color: error_color
+  count: 30
+  size: 5
+  speed: 240
+  life: 1.8
+  direction: -90
+  spread: 360
+  gravity: -60

@@ -1,0 +1,131 @@
+#+title: The libregnum frontend
+#+description: lattice --lrg: the client drawn on the graphics card over a moving scene; starting it, a tour, what it does and what is still to come
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+=lattice --lrg= draws the client on the graphics card with libregnum, the author's GObject game engine: panels of glass over a slowly moving scene, soft light on what is selected, and particles when something happens. It is the same single =lattice= binary, the same accounts and the same library as every other frontend; only the drawing is new.
+
+[[file:../../screenshots/lrg-deep-space.png]]
+
+It is built only when asked for (=make LRG_BACKEND=1=, [[file:building.org][building.org]]) and runs only when asked for: it is never what lattice falls back to.
+
+* Starting it
+
+#+begin_src sh
+lattice --lrg                 # the libregnum frontend
+lattice --lrg --demo          # the same on the offline demo account
+lattice -b libregnum          # the same, as every other frontend is named
+lattice -b lrg                # its short name
+LATTICE_BACKEND=lrg lattice   # from the environment
+#+end_src
+
+To start it every time, set =ui.backend: libregnum= in the configuration.
+
+=--lrg= takes a mode. Only =2d= exists, and is what =--lrg= alone means:
+
+| Command | Answer |
+|---------+--------|
+| =--lrg=, =--lrg 2d=, =--lrg=2d=, =-b lrg=, =-b libregnum= | starts it |
+| =--lrg 3d=, =--lrg 3dvr=, =--lrg vr= | refused: reserved for a later version |
+| =--lrg 4d= | refused: unknown mode |
+| =--lrg --backend tui= | refused: two frontends |
+| any of them in a build without it | refused, naming =make LRG_BACKEND=1= |
+| without a display | refused, saying so |
+
+Every refusal exits with status 1. =lattice --version= says =libregnum: yes= or =libregnum: no=.
+
+* A tour
+
+- *The rail* on the left: all rooms, then your spaces. The button at its foot opens the command list.
+- *The room list*: a filter at the top, then invitations, favourites, people, rooms, low priority. A click on a heading folds it.
+- *The conversation*: messages in runs, yours on the right in the accent colour; replies, edits, reactions, link previews, pictures, read receipts, the line above what is new.
+- *The composer*: grows with what you write; completes commands, people, rooms and emoji.
+- *The minibuffer* over the bottom of the window: every command by name, rooms, search ([[file:keys-and-minibuffer.org][keys]]).
+- *A narrow window* (below 820 units) shows the room list or the conversation; the arrow in the header goes back.
+
+[[file:../../screenshots/lrg-minibuffer.png]]
+
+[[file:../../screenshots/lrg-narrow.png]]
+
+Sending, receiving, reactions and mentions each have their particles; here the underwater scene lets a sent message rise as bubbles:
+
+[[file:../../screenshots/lrg-burst.png]]
+
+* Make it yours
+
+- [[file:scenes.org][Scenes]]: the four that ship, and every key of a scene file.
+- [[file:custom-scenes.org][Your own scene]]: a tutorial, up to a shader of your own.
+- [[file:effects.org][Effects]]: how much moves and glows, frame rates, battery, reduced motion.
+- [[file:../../themes/index.org][Themes]]: the colours, shared with every frontend.
+
+* The other pages
+
+- [[file:building.org][building.org]]: the build, its packages, how it ends up in one binary.
+- [[file:keys-and-minibuffer.org][keys-and-minibuffer.org]]: keys, mouse, commands.
+- [[file:architecture.org][architecture.org]]: the code, for who changes it.
+- [[file:troubleshooting.org][troubleshooting.org]]: when something looks wrong.
+- [[file:../../security/lrg-frontend.org][Security]]: strangers' text and pictures, the lock, shaders.
+
+* What it does, beside GTK
+:PROPERTIES:
+:CUSTOM_ID: parity
+:END:
+
+The aim is everything the GTK frontend does, in several releases. What is not there yet says so when you ask for it and names the frontend that has it. Each row is a file of =clients/gtk/=; =make docs-check= fails when one is missing here.
+
+| GTK file | What it is | Here |
+|----------+------------+------|
+| =lattice-gtk-backend.c= | the window | yes |
+| =lattice-gtk-sidebar.c= | the room list | yes; no context menu yet |
+| =lattice-gtk-sidebar-width.c= | dragging the room list wider | not yet; =ui.sidebar_width= is followed |
+| =lattice-gtk-chat.c= | the conversation and its header | yes |
+| =lattice-gtk-timeline.c= | messages | yes |
+| =lattice-gtk-markup.c= | message text | yes |
+| =lattice-gtk-composer.c= | writing, replies, edits, completion | text, replies and edits; attachments not yet |
+| =lattice-gtk-keys.c= | key sequences, minibuffer, commands | yes |
+| =lattice-gtk-cursor.c= | the message cursor | not yet |
+| =lattice-gtk-message-actions.c= | the message menu and toolbar | not yet; =/react=, =/reply= and =/edit= work |
+| =lattice-gtk-media.c= | pictures and avatars | yes, larger ones on a click (=media.auto_download_max_mb=); animated ones show their first frame |
+| =lattice-gtk-animation.c= | GIFs that play | not yet |
+| =lattice-gtk-viewer.c= | the picture viewer | not yet |
+| =lattice-gtk-emote.c= | custom emoji as pictures | as =:shortcode:= |
+| =lattice-gtk-stickers.c= | the sticker picker | not yet |
+| =lattice-gtk-media-picker.c= | plugins' picture pickers | not yet |
+| =lattice-gtk-threads.c= | threads | a thread opens in place of the room; the list of threads not yet |
+| =lattice-gtk-poll.c= | polls | shown as a card; voting not yet |
+| =lattice-gtk-pinned.c= | pinned messages | not yet |
+| =lattice-gtk-audio.c= | playing sound | shown as a card |
+| =lattice-gtk-voice.c= | voice messages | shown as a card |
+| =lattice-gtk-video.c=, =lattice-gtk-player.c= | video | shown as a card |
+| =lattice-gtk-accounts.c= | accounts, notifications, the passphrase prompt | yes; switching accounts not yet |
+| =lattice-gtk-login.c= | signing in | password, single sign-on, account page; by QR code not yet |
+| =lattice-gtk-lock.c= | the app lock | yes |
+| =lattice-gtk-spaces.c= | spaces | the rail; browsing and managing not yet |
+| =lattice-gtk-room-groups.c= | your own groups of rooms | not yet |
+| =lattice-gtk-prefs.c= | preferences | not yet; the configuration file and the commands |
+| =lattice-gtk-security.c= | verification, devices, recovery | badges and the question before sending; the pages not yet |
+| =lattice-gtk-scan.c= | scanning a QR code | not yet |
+| =lattice-gtk-account-admin.c= | password, devices, deactivation | not yet |
+| =lattice-gtk-notifications.c= | notification settings | not yet |
+| =lattice-gtk-pushers.c= | push gateways | not yet |
+| =lattice-gtk-room-info.c=, =lattice-gtk-room-settings.c= | room info and settings | not yet |
+| =lattice-gtk-moderation.c= | moderation | the slash commands only |
+| =lattice-gtk-directory.c= | the room directory | not yet; =/join= works |
+| =lattice-gtk-export.c= | exporting a chat | not yet |
+| =lattice-gtk-plugins.c= | plugins | those turned on run; the page to turn them on not yet |
+| =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | not yet |
+| =lattice-gtk-tiles.c= | several panes | not yet |
+| =lattice-gtk-query.c= | the search pane | searching from the minibuffer only |
+| =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | not yet |
+| =lattice-gtk-ai.c= | the AI pane | not yet |
+| =lattice-gtk-call.c= | calls | not yet |
+| =lattice-gtk-game.c= | games | not yet |
+| =lattice-gtk-zoom.c=, =lattice-gtk-wheel.c=, =lattice-gtk-size-bin.c= | zoom, wheel, sizes | yes |
+
+* Known gaps
+
+- *Screen readers.* libregnum gives nothing to assistive technology, so this frontend cannot be used with a screen reader. Use GTK, or the terminal frontend in a terminal that is read aloud.
+- *Input methods.* What a keyboard types directly works, dead keys and compose included; an input method with a window of its own (Chinese, Japanese, Korean) does not yet.
+- *Joined scripts.* Right-to-left text is ordered correctly, but letters are not joined or stacked: Arabic, Hebrew with points and the Indic scripts look wrong. GTK draws them.
+- *GNOME's title bar* is a plain one, see [[file:troubleshooting.org::*The title bar is plain][troubleshooting]].
+- *Linux only.* The build refuses on macOS.

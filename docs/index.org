@@ -46,6 +46,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:frontends/tui.org][tui.org]] — the ncursesw terminal client.
   - [[file:frontends/send-later.org][send-later.org]] — send a message later (=/later=, MSC4140 delayed events or kept by lattice).
   - [[file:frontends/web.org][web.org]] — the browser frontend (=--backend web=): HTMX on htmx-glib, on a loopback port.
+  - [[file:frontends/lrg/index.org][lrg/]] — the libregnum frontend (=--lrg=): drawn on the graphics card over a moving scene; scenes, effects, building, architecture.
 - [[file:plugins/index.org][Plugins]] — Lua and Tallow plugins: manifest, host API, sandbox, capabilities, hooks.
 - [[file:plugins/venture.org][VENTURE plugins]] — the =/venture-*= suite: setup, every command, entities by ID or name, approval, security.
 - [[file:stickers/index.org][Stickers]] — local packs, MSC2545 packs, import and search.

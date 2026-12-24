@@ -33,6 +33,7 @@
 | =lattice-desktop.h= | =src/util/= | the desktop session: =lattice_desktop_tiling_window_manager()= (which tiling window manager runs, from the compositors' sockets and the desktop names), =LatticeWindowButtons=, =lattice_window_buttons_from_string()=, =lattice_window_buttons_shown()= (=ui.window_buttons=) |
 | =lattice-key.h= | =src/keys/= | key names as Emacs prints them (=lattice_key_name()=, =LatticeKeyModifiers=, =lattice_key_sequence_is_valid()=) and orderless fuzzy matching (=lattice_fuzzy_match()=); see [[file:../keys/index.org][keys]] |
 | =lattice-keymap.h= | =src/keys/= | =LatticeKeymap=: profiles (=LatticeKeymapProfile=: =DOOM=, =EMACS=, =VIM=, =NONE= (the default); append-only), =lattice_keymap_is_modal()= / =lattice_keymap_profile_is_modal()= (doom and vim have a normal state), states, bindings, =lattice_keymap_feed()= (=LatticeKeyResult=), which-key (=lattice_keymap_get_continuations()=, =LatticeKeyHint=), =lattice_keymap_bind_from_string()=, =lattice_keymap_where_is()=; a picker's keys: =lattice_keymap_feed_picker()= (=LatticePickerAction=, append-only), =lattice_keymap_get_picker_hints()= |
+| =lattice-scene.h= | =src/theme/= | =LatticeScene=, =LatticeSceneKeyType=: how the libregnum frontend looks and moves; reads and checks scene files, draws nothing |
 | =lattice-minibuffer.h= | =src/keys/= | =LatticeMinibuffer=: prompts (=lattice_minibuffer_read()=, =LatticeCandidate=, =LatticeCompleter=), =lattice_minibuffer_handle_key()=, the echo area, messages, the getters renderers draw from, =lattice_minibuffer_complete_files()=; a prompt's note and actions (=lattice_minibuffer_set_note()=, =_set_action()= with =LatticePromptAction=, =LATTICE_CANDIDATE_ACTION= rows at the end of the matches, =_get_n_actions()=), =_select()= (by value), =_choose()= (a click); a candidate's picture: =lattice_candidate_set_image()= / =lattice_candidate_get_image()= (=mxc://= or an absolute path only), =LATTICE_CANDIDATE_STICKER= |
 | =lattice-commands.h= | =src/keys/= | =LatticeCommands=: the command registry (=lattice_commands_register()=, =_run()=, =_run_slash()=, =_list()=), the library's own commands (search included), =::open-room=, =::attach-file=, =::focus-composer=, =::composer-text=, =::open-event=, =::open-query=, =::copy-text= (the clipboard), =lattice_commands_get_search_reach()= (the open room search's =LatticeSearchReach=), =::show-text= (a text to read: View source, Share), =::open-thread= (message-actions) |
 | =lattice-query-engine.h= | =src/query/= | =LatticeQueryEngine= (=lattice_app_get_query_engine()=, =_run_async()=, =_run_in_room_async()= (=here()= is the room), =_run_sync()=, =_check()=, =_complete()=, =_highlight()=, =_describe()=, the history, saved queries), =LatticeQueryCompletion=, =LatticeQuerySpan=, =lattice_query_quick_to_lql()=, =lattice_query_is_lql()=, =lattice_app_reveal_event_async()=, =lattice_app_index_room_async()=; see [[file:../search/index.org][search]] |
@@ -316,6 +317,29 @@ Final =GObject=. Properties: =nick=, =label=, =variant=. =LatticeThemeVariant=: 
 | =lattice_theme_get_web_css(self, font, monospace_font)= | transfer full: the palette for a browser, one CSS custom property per required colour (=--window-bg-color: #242424;=) on =:root= with =color-scheme=; =system= is the light palette plus the dark one under =@media (prefers-color-scheme: dark)=; colours a partial palette lacks come from the built-in palette of its variant; fonts as =lattice_theme_get_font_css()= checks them, on =body= and =code, pre, kbd=. The web frontend serves it as =/theme.css= |
 
 Details: [[file:../themes/index.org][themes]].
+
+* lattice-scene.h — LatticeScene
+
+A scene is what a theme's colours are painted on in the libregnum frontend: the background, the panels' material, motion, particles. The files are described in [[file:../frontends/lrg/scenes.org][scenes.org]]; tests: =tests/test-scene.c=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_scene_list(user_dir)= | transfer full =GListModel=: the shipped scenes, the default first, then the user's by name. Reads files: for tools and tests |
+| =lattice_scene_list_async()=, =_finish()= | the same on a worker thread; what a frontend uses |
+| =lattice_scene_find(scenes, nick)= | transfer full: that scene, else the default |
+| =lattice_scene_new_from_yaml(nick, yaml, length, parent, directory, error)= | one scene from text; =LATTICE_ERROR_THEME= when it is no scene at all, warnings for single mistakes. =directory= is where =.glsl= files may be; =NULL= allows none |
+| =lattice_scene_get_nick()=, =_get_label()=, =_is_user_scene()= | its name, what a list shows, whether it is the user's |
+| =lattice_scene_get_number()=, =_get_text()= | a key's value, inherited when the file leaves it out |
+| =lattice_scene_get_rgb()= | a colour key, looked up in a =LatticeTheme= |
+| =lattice_scene_get_shader()= | the text of the =.glsl= file a key names, or =NULL= |
+| =lattice_scene_get_warnings()= | what was wrong in the file |
+| =lattice_scene_get_n_keys()=, =_get_key()= | every key with its type, limits and meaning: the table the files are checked against |
+| =lattice_scene_get_user_dir()= | =$XDG_CONFIG_HOME/lattice/scenes= |
+| =lattice_scene_get_builtin_yaml(nick)= | the commented file of a shipped scene |
+
+=LATTICE_SCENE_DEFAULT= is ="deep-space"=; =LATTICE_SCENE_MAX_SIZE= and =LATTICE_SCENE_MAX_SHADER_SIZE= are 64 KiB each.
+
+=lattice_keymap_bind_messages()= (=lattice-keymap.h=) gives a modal profile the keys of a window's normal state (=j=, =k=, =r=, =J=, =/=, ...), shared by the GTK and libregnum frontends.
 
 * lattice-backend.h — LatticeBackend
 

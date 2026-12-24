@@ -126,7 +126,7 @@ Every change made before an answer is sent before it: when a request is answered
 A frontend that uses liblattice needs almost nothing: =clients/main.c= attaches the app before =lattice_backend_run()=, and =lattice_account_manager_load_async()= then lists the daemon's accounts. When =lattice_app_get_daemon_client()= is not NULL it
 
 - does not take the store's lock (=lattice_instance_lock()=), and shows no tray icon or notifications of its own;
-- connects to =LatticeDaemonClient::show-window= and shows itself and the room. A frontend with a window has to be given =LATTICE_DAEMON_CLIENT_WINDOW= in =attach()= in =clients/main.c=, which now does so for =gtk4= only.
+- connects to =LatticeDaemonClient::show-window= and shows itself and the room. A frontend with a window has to be given =LATTICE_DAEMON_CLIENT_WINDOW= in =attach()= in =clients/main.c=, which does so for =gtk4= and =libregnum=.
 
 A program that does not link liblattice speaks the protocol; =chat.text= and the =*.open= methods are made for it.
 

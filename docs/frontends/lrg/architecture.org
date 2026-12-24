@@ -1,0 +1,80 @@
+#+title: Architecture of the libregnum frontend
+#+description: clients/lrg for who changes it: files, the frame loop, threads, textures, models and widgets, scripts, adding a page, and where 3D and VR will fit
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+Rules first: =clients/lrg/= is presentation only, like every frontend ([[file:../../architecture/index.org][architecture]]). It includes =<lattice.h>= and =<libregnum.h>=; no other toolkit, no matrix-glib. =src/= and the other frontends never include libregnum or graylib. =make layering-check= looks at all of it.
+
+* Files
+
+| File | Holds |
+|------+-------|
+| =lattice-lrg-backend.c= | the =LatticeBackend=: start, stop, opening rooms and threads |
+| =lattice-lrg-surface.c= | the window, input, the frame loop; the only file that knows there is a window |
+| =lattice-lrg-scene.c= | theme and scene put to work: background, particles, glow, panels, fonts |
+| =lattice-lrg-shaders.c= | the shipped backgrounds, as GLSL |
+| =lattice-lrg-view.c= | a widget made of functions, and helpers to draw text, avatars, badges, buttons |
+| =lattice-lrg-shell.c= | where panels go; the space rail, the header |
+| =lattice-lrg-sidebar.c= | the room list |
+| =lattice-lrg-timeline.c= | messages |
+| =lattice-lrg-composer.c= | writing, replies, completion, the question before sending |
+| =lattice-lrg-media.c= | pictures as textures |
+| =lattice-lrg-keys.c= | keys, commands, the minibuffer |
+| =lattice-lrg-dialog.c= | pages: questions, sign-in, the lock |
+| =lattice-lrg-accounts.c= | accounts, notifications, the passphrase prompt |
+| =lattice-lrg-script.c= | headless runs driven by a script |
+| =*-model.c=, =lattice-lrg-models.h= | decisions without libregnum: colours, sections, rows, key names |
+
+A =*-model.c= never includes libregnum. That is what lets =test-lrg-models= compile and test them in every build, with or without =LRG_BACKEND=1=.
+
+=LatticeScene= (=src/theme/lattice-scene.c=) is in the library: it reads and checks scene files and draws nothing.
+
+* A frame
+
+1. =PollInputEvents()= and =lrg_canvas_input_poll()= gather input.
+2. =feed_keys()= offers each key to the key map; what it uses is taken out, the rest goes to the widget with the focus.
+3. The canvas handles pointer and keys; the scene and the springs move on by the time that passed.
+4. Drawing: the background and the drifting particles, blooming if they should; then the panels, whose glass blurs what is there already; then text, sharp; then bursts; then a page, if one is open.
+
+The loop belongs to GLib as much as to the screen. When nothing is due it sleeps in the main context, which also watches the connection to the compositor, so a key wakes it at once and the sync goes on while the window is hidden. There is no vsync flag: on Wayland a buffer swap would wait for as long as the window is on another workspace, and the sync with it. The pace is kept by the loop ([[file:effects.org::*Frame rates][frame rates]]).
+
+=lattice_lrg_wake()= asks for a frame. Call it when something changed that no signal of libregnum's would tell.
+
+* Threads
+
+Everything here runs on the main thread, and nothing here waits. Downloads, decoding, the store, scene files: the library does them on its own threads and calls back. Only textures are uploaded here, because OpenGL lives here.
+
+* Pictures
+
+=lattice_lrg_media_get(self, mxc, size)= returns a texture or =NULL= while it is on its way; ask again in the next frame. Pictures come decoded at the size they are drawn at. At most 400 are kept; the one unused for longest goes first. All are dropped when the lock closes.
+
+* Views
+
+Most of the interface is =LatticeLrgView=: one =LrgContainer= with a table of functions (=measure=, =layout=, =paint=, =paint_over=, =step=, =event=). While it paints, a view names its buttons with =lattice_lrg_view_hit()=; when a click ends on one, =lattice_lrg_view_clicked()= returns it in =event=. There is no second description of where the buttons are.
+
+The three places where text is worked with are libregnum widgets: =LrgFlowList= for the lists, =LrgTextArea= for the composer, =LrgTextInput= for the filter and the pages. All text from rooms goes through =LrgTextLayout=, which takes byte ranges and parses nothing.
+
+* Adding a page
+
+1. A value in =LrgPage= (=lattice-lrg-private.h=) and its name in =lattice-lrg-script.c=.
+2. Its decisions in a =*-model.c=, tested in =tests/test-lrg-models.c=.
+3. Its case in =lattice_lrg_open_page()= and =page_accept()= (=lattice-lrg-dialog.c=). Answer from =ask()=, never straight from the event: most answers remove the widget that is still handling it.
+4. A command for it in =lattice-lrg-keys.c=, instead of the "not yet" one.
+5. A case in =tests/test-lrgui.c=, words in =tools/lattice-lrg-drive.sh=, a line in =tools/lattice-lrg-screenshots.sh=, and its row in the [[file:index.org::#parity][table]].
+
+* Tests
+
+| What | Where | Needs libregnum |
+|------+-------+-----------------|
+| scene files | =tests/test-scene.c= | no |
+| models | =tests/test-lrg-models.c= | no |
+| the real client, laid out and recorded with no window | =tests/test-lrgui.c= | yes |
+| the command line and the build | =make lrg-cli-check= | either |
+| the real window, headless | =make LRG_BACKEND=1 lrg-smoke lrg-drive= | yes |
+| how it looks | =make LRG_BACKEND=1 lrg-screenshots= | yes |
+
+The runs with a window always go through =tools/lattice-headless.sh=. What they do is a script of words in =LATTICE_GUI_SMOKE_KEYS=, listed at the top of =lattice-lrg-script.c=: =type:=, =press:=, =click:=, =wheel:=, =await:= a condition, =expect:= one. Typing and clicking enter as the frame's input, so they take the way a person's do. The script does nothing without =LATTICE_SCREENSHOT=.
+
+* 3D and VR
+
+=lattice_lrg_setup()= builds the client on an =LrgCanvas= and needs no window; =test-lrgui= uses it that way. A 3D or VR mode is a second =lattice-lrg-surface.c=: it gives the canvas a size, input and time, and draws it on something in a room instead of a window. =--lrg 3d=, =3dvr= and =vr= are kept free for that.

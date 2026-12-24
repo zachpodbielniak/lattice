@@ -29,6 +29,8 @@ lattice --list-backends
 
 An unavailable backend is listed with =[unavailable: <reason>]=.
 
+The web and libregnum frontends run only when asked for, with =--backend web=, or =--lrg= in a build that has it ([[file:../frontends/lrg/index.org][the libregnum frontend]]).
+
 * The configuration file
 
 With no config file anywhere, lattice runs on its built-in defaults, which are exactly the text of =data/default-config.yaml= compiled into the library. The first setting changed from the UI (a theme switch, a preference toggle) saves the whole commented template to =~/.config/lattice/config.yaml= (mode =0600=, directory =0700=) with the change applied. To start from the template yourself:

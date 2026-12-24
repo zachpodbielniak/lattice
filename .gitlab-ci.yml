@@ -100,6 +100,12 @@ web-smoke:
   script:
     - ci/lattice-ci.sh web-smoke
 
+lrg:
+  extends: .lattice
+  stage: gui
+  script:
+    - ci/lattice-ci.sh lrg
+
 integration:
   extends: .lattice
   stage: integration

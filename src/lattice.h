@@ -32,6 +32,7 @@
 #include "keys/lattice-minibuffer.h"
 #include "keys/lattice-commands.h"
 #include "theme/lattice-theme.h"
+#include "theme/lattice-scene.h"
 #include "backend/lattice-backend.h"
 #include "backend/lattice-backend-registry.h"
 #include "plugin/lattice-plugin.h"

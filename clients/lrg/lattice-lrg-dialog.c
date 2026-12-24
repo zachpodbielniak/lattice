@@ -1,0 +1,1129 @@
+/* lattice-lrg-dialog.c - pages over the window: sign-in, lock, questions
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * One page at a time, in the middle of the window, over a veil that keeps
+ * the pointer from everything behind it.  The page is rebuilt when it is
+ * opened and thrown away when it closes, so no field outlives its page.
+ *
+ * Secrets: password, PIN and passphrase fields are masked, their text is
+ * overwritten as soon as it is handed over (take_secret()), and none is
+ * ever shown, logged or kept.
+ *
+ * Locked, the lock page is all there is: the shell hides every panel, the
+ * pictures are dropped, and only the scene moves behind the page.
+ */
+
+#include "lattice-lrg-private.h"
+
+#include <math.h>
+#include <string.h>
+
+#define PAGE_PAD (26.0f)
+#define ROW_GAP  (12.0f)
+
+enum
+{
+	HIT_YES = 1,
+	HIT_NO,
+	HIT_METHOD_PASSWORD,
+	HIT_METHOD_SSO,
+	HIT_METHOD_OIDC
+};
+
+typedef enum
+{
+	LOGIN_SERVER,
+	LOGIN_PROBING,
+	LOGIN_METHOD,
+	LOGIN_PASSWORD,
+	LOGIN_BROWSER,
+	LOGIN_WORKING
+} LoginStep;
+
+/* The open page's state; there is one, kept on the page's view. */
+typedef struct
+{
+	LrgPage           page;
+	gchar            *title;
+	gchar            *text;
+	gchar            *yes;
+	gchar            *error;
+	LrgTextLayout    *layout;         /* the text, wrapped */
+	LrgTextInput     *fields[2];
+	guint             n_fields;
+	LrgTextArea      *reader;
+	LatticeLrgAnswer  answer;
+	gpointer          answer_data;
+	GTask            *task;           /* a passphrase being asked for */
+	gboolean          create;
+	gboolean          busy;
+	gint              asked;          /* the button answered next, see ask() */
+
+	LoginStep         step;
+	LatticeHomeserver *server;
+	LatticeAccount    *account;
+	GCancellable      *cancel;
+	gchar            *address;
+} Page;
+
+static Page *
+page_of(
+	LatticeLrgBackend *self
+){
+	return self->page_view != NULL ? self->page_view->data : NULL;
+}
+
+/*
+ * take_secret:
+ *
+ * The text of a field, whose own copy is overwritten and emptied.  Free
+ * with lattice_secret_free().
+ */
+static gchar *
+take_secret(
+	LrgTextInput *field
+){
+	const gchar *text = lrg_text_input_get_text(field);
+	gchar *copy = g_strdup(text != NULL ? text : "");
+	gsize n = strlen(copy);
+	g_autofree gchar *blank = g_strnfill(n, 'x');
+	volatile gchar *p = (volatile gchar *)text;
+	gsize i;
+
+	for (i = 0; i < n; i++)
+		p[i] = 'x';
+	lrg_text_input_set_text(field, blank);
+	lrg_text_input_set_text(field, "");
+	return copy;
+}
+
+/* An ordinary field's text without the space around it; never NULL. */
+static gchar *
+field_text(
+	LrgTextInput *field
+){
+	const gchar *text = lrg_text_input_get_text(field);
+
+	return g_strstrip(g_strdup(text != NULL ? text : ""));
+}
+
+static void
+page_free(
+	gpointer data
+){
+	Page *page = data;
+
+	g_free(page->title);
+	g_free(page->text);
+	g_free(page->yes);
+	g_free(page->error);
+	g_free(page->address);
+	g_clear_object(&page->layout);
+	if (page->task != NULL)
+	{
+		g_task_return_new_error(page->task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+		g_clear_object(&page->task);
+	}
+	if (page->cancel != NULL)
+		g_cancellable_cancel(page->cancel);
+	g_clear_object(&page->cancel);
+	g_clear_object(&page->server);
+	g_clear_object(&page->account);
+	g_free(page);
+}
+
+/* ── the page as a widget ─────────────────────────────────────────────── */
+
+static gboolean
+is_wide(
+	Page *page
+){
+	return page->page == LRG_PAGE_TEXT;
+}
+
+/* The buttons of a page that offers more than one way on. */
+static guint
+n_choices(
+	Page *page
+){
+	if (page->page != LRG_PAGE_LOGIN || page->step != LOGIN_METHOD || page->server == NULL)
+		return 0;
+	return (lattice_homeserver_supports_password(page->server) ? 1 : 0) +
+	       (lattice_homeserver_supports_sso(page->server) ? 1 : 0) +
+	       (lattice_homeserver_supports_oidc(page->server) ? 1 : 0);
+}
+
+static gfloat
+text_height(
+	Page   *page,
+	gfloat  width
+){
+	gfloat h = 0.0f;
+
+	if (page->layout == NULL)
+		return 0.0f;
+	lrg_text_layout_set_width(page->layout, width - PAGE_PAD * 2.0f);
+	lrg_text_layout_get_size(page->layout, NULL, &h);
+	return h + ROW_GAP;
+}
+
+static gboolean
+has_buttons(
+	Page *page
+){
+	return !(page->page == LRG_PAGE_LOGIN && (page->step == LOGIN_PROBING || page->step == LOGIN_WORKING));
+}
+
+static gfloat
+page_measure(
+	LatticeLrgView *view,
+	gfloat          width
+){
+	Page *page = view->data;
+	gfloat h = PAGE_PAD * 2.0f + 34.0f + text_height(page, width);
+
+	h += (gfloat)page->n_fields * (40.0f + ROW_GAP);
+	h += (gfloat)n_choices(page) * (40.0f + ROW_GAP);
+	if (is_wide(page))
+		h += (gfloat)view->lattice->height;     /* as tall as there is room for */
+	if (page->error != NULL)
+		h += 26.0f;
+	if (has_buttons(page))
+		h += 48.0f;
+	return h;
+}
+
+static void
+page_layout(
+	LatticeLrgView *view,
+	gfloat          width,
+	gfloat          height
+){
+	Page *page = view->data;
+	gfloat y = PAGE_PAD + 34.0f + text_height(page, width);
+	guint i;
+
+	for (i = 0; i < page->n_fields; i++)
+	{
+		lrg_widget_allocate(LRG_WIDGET(page->fields[i]), PAGE_PAD, y, width - PAGE_PAD * 2.0f, 40.0f);
+		y += 40.0f + ROW_GAP;
+	}
+	if (page->reader != NULL)
+		lrg_widget_allocate(LRG_WIDGET(page->reader), PAGE_PAD, y, width - PAGE_PAD * 2.0f,
+		                    MAX(40.0f, height - y - PAGE_PAD - 48.0f));
+}
+
+static const gchar *
+yes_label(
+	Page *page
+){
+	switch (page->page)
+	{
+	case LRG_PAGE_LOCK:
+		return "Unlock";
+	case LRG_PAGE_LOGIN:
+		return page->step == LOGIN_SERVER ? "Continue" : page->step == LOGIN_PASSWORD ? "Sign in" : NULL;
+	case LRG_PAGE_TEXT:
+		return "Close";
+	case LRG_PAGE_PIN:
+		return "Set PIN";
+	default:
+		return page->yes != NULL ? page->yes : "Continue";
+	}
+}
+
+static const gchar *
+no_label(
+	Page *page
+){
+	switch (page->page)
+	{
+	case LRG_PAGE_CONFIRM:
+	case LRG_PAGE_PIN:
+	case LRG_PAGE_PASSPHRASE:
+		return "Cancel";
+	case LRG_PAGE_LOGIN:
+		return page->step == LOGIN_SERVER ? NULL : "Back";
+	default:
+		return NULL;
+	}
+}
+
+static void
+page_paint(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height
+){
+	LatticeLrgBackend *self = view->lattice;
+	Page *page = view->data;
+	GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
+	GrlColor dim = lattice_lrg_color(self->palette.dim, 1.0);
+	gfloat at = y + PAGE_PAD + 34.0f;
+
+	lattice_lrg_paint_sheet(self, list, x, y, width, height);
+	lattice_lrg_paint_label(self, list, page->title, x + PAGE_PAD, y + PAGE_PAD - 4.0f, width - PAGE_PAD * 2.0f, 20.0f,
+	                        LRG_FACE_BOLD, &fg);
+	if (page->layout != NULL)
+	{
+		lrg_text_layout_paint(page->layout, list, x + PAGE_PAD, at, &dim);
+		at += text_height(page, width);
+	}
+	at += (gfloat)page->n_fields * (40.0f + ROW_GAP);
+	if (n_choices(page) > 0)
+	{
+		static const struct { gint id; const gchar *label; } ways[] = {
+			{ HIT_METHOD_PASSWORD, "With a password" }, { HIT_METHOD_SSO, "Single sign-on, in your browser" },
+			{ HIT_METHOD_OIDC, "With your account page, in your browser" }
+		};
+		guint i;
+		gboolean first = TRUE;
+
+		for (i = 0; i < G_N_ELEMENTS(ways); i++)
+		{
+			gboolean offered = ways[i].id == HIT_METHOD_PASSWORD ? lattice_homeserver_supports_password(page->server)
+			                   : ways[i].id == HIT_METHOD_SSO ? lattice_homeserver_supports_sso(page->server)
+			                   : lattice_homeserver_supports_oidc(page->server);
+
+			if (!offered)
+				continue;
+			lattice_lrg_paint_button(view, list, LRG_ICON_NONE, ways[i].label, x + PAGE_PAD, at, width - PAGE_PAD * 2.0f, 40.0f,
+			                         first, ways[i].id);
+			first = FALSE;
+			at += 40.0f + ROW_GAP;
+		}
+	}
+	if (page->error != NULL)
+	{
+		GrlColor bad = lattice_lrg_color(self->palette.error, 1.0);
+
+		lattice_lrg_paint_label(self, list, page->error, x + PAGE_PAD, y + height - PAGE_PAD - (has_buttons(page) ? 70.0f : 22.0f),
+		                        width - PAGE_PAD * 2.0f, 13.0f, LRG_FACE_REGULAR, &bad);
+	}
+	if (!has_buttons(page))
+		return;
+	{
+		const gchar *yes = yes_label(page);
+		const gchar *no = no_label(page);
+		gfloat right = x + width - PAGE_PAD;
+		gfloat top = y + height - PAGE_PAD - 38.0f;
+
+		if (yes != NULL)
+		{
+			gfloat w = MAX(96.0f, lattice_lrg_label_width(self, yes, 13.0f, LRG_FACE_BOLD) + 36.0f);
+
+			lattice_lrg_paint_button(view, list, LRG_ICON_NONE, page->busy ? "One moment" : yes, right - w, top, w, 38.0f, TRUE,
+			                         HIT_YES);
+			right -= w + 10.0f;
+		}
+		if (no != NULL)
+			lattice_lrg_paint_button(view, list, LRG_ICON_NONE, no, right - 90.0f, top, 90.0f, 38.0f, FALSE, HIT_NO);
+	}
+}
+
+static void page_accept(LatticeLrgBackend *self, Page *page);
+static void login_step(LatticeLrgBackend *self, LoginStep step);
+static void login_browser(LatticeLrgBackend *self, Page *page, gboolean oidc);
+
+/* Does what the page was last asked for, see ask(). */
+static gboolean
+on_asked(
+	gpointer user_data
+){
+	LatticeLrgBackend *self = user_data;
+	Page *page = page_of(self);
+	gint id = page != NULL ? page->asked : 0;
+
+	if (page != NULL)
+		page->asked = 0;
+	switch (id)
+	{
+	case HIT_YES:
+		page_accept(self, page);
+		break;
+	case HIT_NO:
+		if (page->page == LRG_PAGE_LOGIN)
+			login_step(self, LOGIN_SERVER);
+		else
+			lattice_lrg_close_page(self);
+		break;
+	case HIT_METHOD_PASSWORD:
+		login_step(self, LOGIN_PASSWORD);
+		break;
+	case HIT_METHOD_SSO:
+		login_browser(self, page, FALSE);
+		break;
+	case HIT_METHOD_OIDC:
+		login_browser(self, page, TRUE);
+		break;
+	default:
+		break;
+	}
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * ask:
+ *
+ * A button or Enter: answered from the main loop, not here.  Most answers
+ * remove the page or its entries, and the canvas is still handing the
+ * event to one of them.
+ */
+static void
+ask(
+	LatticeLrgBackend *self,
+	Page              *page,
+	gint               id
+){
+	page->asked = id;
+	g_idle_add_full(G_PRIORITY_HIGH, on_asked, g_object_ref(self), g_object_unref);
+	lattice_lrg_wake(self);
+}
+
+static gboolean
+page_event(
+	LatticeLrgView   *view,
+	const LrgUIEvent *event
+){
+	const LatticeLrgHit *hit = lattice_lrg_view_clicked(view, event);
+
+	if (hit != NULL)
+		ask(view->lattice, view->data, hit->id);
+	return TRUE;
+}
+
+static const LatticeLrgViewFuncs page_funcs = { page_measure, page_layout, page_paint, NULL, NULL, page_event };
+static const LatticeLrgViewFuncs empty_funcs = { NULL, NULL, NULL, NULL, NULL, NULL };
+
+/* ── opening and closing ──────────────────────────────────────────────── */
+
+static void
+set_error(
+	LatticeLrgBackend *self,
+	const gchar       *text
+){
+	Page *page = page_of(self);
+
+	if (page == NULL)
+		return;
+	g_free(page->error);
+	page->error = g_strdup(text);
+	page->busy = FALSE;
+	lattice_lrg_shell_relayout(self);
+}
+
+static void
+set_text(
+	LatticeLrgBackend *self,
+	Page              *page,
+	const gchar       *title,
+	const gchar       *text
+){
+	g_free(page->title);
+	page->title = g_strdup(title);
+	g_clear_object(&page->layout);
+	if (text != NULL && *text != '\0')
+	{
+		page->layout = lrg_text_layout_new(text);
+		lrg_text_layout_set_fonts(page->layout, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL,
+		                          self->faces[LRG_FACE_MONO]);
+		lrg_text_layout_set_font_size(page->layout, 13.5f);
+	}
+}
+
+static void
+on_field_submitted(
+	LrgTextInput *input,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	Page *page = page_of(self);
+
+	if (page == NULL)
+		return;
+	/* Enter in the first of two fields goes to the second */
+	if (page->n_fields == 2 && input == page->fields[0])
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(page->fields[1]));
+	else
+		ask(self, page, HIT_YES);
+}
+
+static LrgTextInput *
+add_field(
+	LatticeLrgBackend *self,
+	Page              *page,
+	const gchar       *hint,
+	const gchar       *text,
+	gboolean           secret
+){
+	LrgTextInput *field = lrg_text_input_new_with_placeholder(hint);
+
+	lrg_text_input_set_password_mode(field, secret);
+	if (text != NULL)
+		lrg_text_input_set_text(field, text);
+	g_signal_connect(field, "submitted", G_CALLBACK(on_field_submitted), self);
+	lrg_container_add_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(field));
+	g_object_unref(field);
+	page->fields[page->n_fields++] = field;
+	return field;
+}
+
+/* Overwrites and removes the page's fields. */
+static void
+drop_fields(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	guint n = page->n_fields;
+	guint i;
+
+	/* removing one lays the page out, which must not find it */
+	page->n_fields = 0;
+	for (i = 0; i < n; i++)
+	{
+		LrgTextInput *field = g_steal_pointer(&page->fields[i]);
+
+		if (lrg_text_input_get_password_mode(field))
+			lattice_secret_free(take_secret(field));
+		lrg_container_remove_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(field));
+	}
+}
+
+/* Puts an empty page of kind @which in place of the one there is. */
+static Page *
+new_page(
+	LatticeLrgBackend *self,
+	LrgPage            which
+){
+	Page *old = page_of(self);
+	Page *page = NULL;
+
+	if (old != NULL)
+		drop_fields(self, old);
+	if (self->page_view != NULL)
+	{
+		LatticeLrgView *gone = self->page_view;
+
+		/* removing it lays the shell out, which must not find it */
+		self->page_view = NULL;
+		lrg_canvas_set_focused_widget(self->canvas, NULL);
+		lrg_container_remove_child(LRG_CONTAINER(self->shell), LRG_WIDGET(gone));
+	}
+	if (which != LRG_PAGE_NONE)
+	{
+		page = g_new0(Page, 1);
+		page->page = which;
+	}
+	self->page = which;
+	self->page_view = lattice_lrg_view_new(self, page != NULL ? &page_funcs : &empty_funcs, page, page != NULL ? page_free : NULL);
+	lrg_container_add_child(LRG_CONTAINER(self->shell), LRG_WIDGET(self->page_view));
+	g_object_unref(self->page_view);
+	if (page != NULL)
+		lrg_widget_set_appear(LRG_WIDGET(self->page_view), LRG_APPEAR_ZOOM, 0.0f);
+	lrg_canvas_set_navigation_enabled(self->canvas, page != NULL);
+	lattice_lrg_shell_relayout(self);
+	return page;
+}
+
+/* How many entries the page has; for the headless scripts. */
+guint
+lattice_lrg_dialog_n_fields(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	return page != NULL ? page->n_fields : 0;
+}
+
+/* How many ways to sign in the page offers; for the headless scripts. */
+guint
+lattice_lrg_dialog_n_choices(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	return page != NULL ? n_choices(page) : 0;
+}
+
+/*
+ * lattice_lrg_dialog_key:
+ *
+ * A key on a page without an entry: Enter takes the first way to sign in or
+ * puts a text away; "y" answers a question, never Enter, which may still be
+ * meant for what was there before.  Returns whether it was used.
+ */
+gboolean
+lattice_lrg_dialog_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+){
+	Page *page = page_of(self);
+	gboolean enter = strcmp(key, "RET") == 0;
+
+	if (page == NULL || page->n_fields > 0)
+		return FALSE;
+	if (enter && n_choices(page) > 0)
+		ask(self, page, lattice_homeserver_supports_password(page->server) ? HIT_METHOD_PASSWORD
+		                : lattice_homeserver_supports_sso(page->server) ? HIT_METHOD_SSO : HIT_METHOD_OIDC);
+	else if ((enter && page->page == LRG_PAGE_TEXT) || (page->page == LRG_PAGE_CONFIRM && strcmp(key, "y") == 0))
+		ask(self, page, HIT_YES);
+	else
+		return FALSE;
+	return TRUE;
+}
+
+void
+lattice_lrg_close_page(
+	LatticeLrgBackend *self
+){
+	if (lattice_lrg_is_locked(self) && self->page == LRG_PAGE_LOCK)
+		return;
+	(void)new_page(self, LRG_PAGE_NONE);
+	/* the store's passphrase may be asked for while the lock is closed */
+	if (lattice_lrg_is_locked(self))
+	{
+		lattice_lrg_open_page(self, LRG_PAGE_LOCK);
+		return;
+	}
+	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap))
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	else
+		lrg_canvas_set_focused_widget(self->canvas, NULL);
+	lattice_lrg_timeline_seen(self);
+}
+
+static void
+focus_first(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	if (page == NULL)
+		return;
+	lrg_canvas_set_focused_widget(self->canvas, page->n_fields > 0 ? LRG_WIDGET(page->fields[0])
+	                              : page->reader != NULL ? LRG_WIDGET(page->reader) : NULL);
+}
+
+/* Something to read and copy: a message's source, a list of keys. */
+void
+lattice_lrg_show_text(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text
+){
+	Page *page;
+
+	if (lattice_lrg_is_locked(self))
+		return;
+	/* a plugin may show something at any time: not in place of a question */
+	if (self->page != LRG_PAGE_NONE && self->page != LRG_PAGE_TEXT)
+	{
+		lattice_lrg_set_status(self, title);
+		return;
+	}
+	page = new_page(self, LRG_PAGE_TEXT);
+	set_text(self, page, title, NULL);
+	page->reader = lrg_text_area_new();
+	lrg_text_area_set_editable(page->reader, FALSE);
+	lrg_text_layout_set_fonts(lrg_text_area_get_layout(page->reader), self->faces[LRG_FACE_MONO], NULL, NULL,
+	                          self->faces[LRG_FACE_MONO]);
+	lrg_text_layout_set_font_size(lrg_text_area_get_layout(page->reader), 13.0f);
+	lrg_text_area_set_text(page->reader, text);
+	lrg_container_add_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(page->reader));
+	g_object_unref(page->reader);
+	focus_first(self, page);
+}
+
+/* A question; @answer runs only when it is answered with yes. */
+void
+lattice_lrg_ask(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data
+){
+	Page *page;
+
+	if (lattice_lrg_is_locked(self))
+		return;
+	page = new_page(self, LRG_PAGE_CONFIRM);
+	set_text(self, page, title, text);
+	page->yes = g_strdup(yes);
+	page->answer = answer;
+	page->answer_data = user_data;
+	focus_first(self, page);
+}
+
+/* The passphrase of the secret store; @task gets it or is cancelled. */
+void
+lattice_lrg_ask_passphrase(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *detail,
+	gboolean           create,
+	GTask             *task
+){
+	Page *page = new_page(self, LRG_PAGE_PASSPHRASE);
+
+	set_text(self, page, title, detail);
+	page->create = create;
+	page->task = g_object_ref(task);
+	add_field(self, page, "Passphrase", NULL, TRUE);
+	if (create)
+		add_field(self, page, "The same again", NULL, TRUE);
+	focus_first(self, page);
+}
+
+/* ── the app lock ─────────────────────────────────────────────────────── */
+
+gboolean
+lattice_lrg_is_locked(
+	LatticeLrgBackend *self
+){
+	return self->app == NULL || lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app));
+}
+
+static void
+on_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_app_lock_unlock_finish(LATTICE_APP_LOCK(source), result, &error) && self->page == LRG_PAGE_LOCK)
+	{
+		set_error(self, error->message);
+		focus_first(self, page_of(self));
+	}
+	g_object_unref(self);
+}
+
+static void
+on_pin_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	lattice_lrg_set_status(self, lattice_app_lock_set_secret_finish(LATTICE_APP_LOCK(source), result, &error)
+	                       ? "The app-lock PIN is set" : error->message);
+	g_object_unref(self);
+}
+
+/*
+ * lattice_lrg_lock_changed:
+ *
+ * The app lock closed or opened.  Closing it drops what the graphics card
+ * holds of the rooms: the pictures, the laid out texts and any particle
+ * still flying.
+ */
+void
+lattice_lrg_lock_changed(
+	LatticeLrgBackend *self
+){
+	guint i;
+
+	if (!lattice_lrg_is_locked(self))
+	{
+		if (self->page == LRG_PAGE_LOCK)
+			lattice_lrg_close_page(self);
+		lattice_lrg_accounts_check(self);
+		return;
+	}
+	lattice_minibuffer_cancel(self->minibuffer);
+	lattice_lrg_media_clear(self);
+	g_hash_table_remove_all(self->labels);
+	g_clear_pointer(&self->status, g_free);
+	for (i = LRG_BURST_SEND; i < LRG_N_BURSTS; i++)
+		lrg_particle_system_clear(self->particles[i]);
+	lattice_lrg_open_page(self, LRG_PAGE_LOCK);
+}
+
+/* ── signing in ───────────────────────────────────────────────────────── */
+
+static void
+on_probed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	LatticeHomeserver *server = lattice_account_manager_probe_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
+	Page *page = page_of(self);
+
+	/* the page may have gone back, or away */
+	if (page != NULL && page->page == LRG_PAGE_LOGIN && page->step == LOGIN_PROBING)
+	{
+		if (server != NULL)
+		{
+			g_set_object(&page->server, server);
+			login_step(self, n_choices(page) == 0 && lattice_homeserver_supports_password(server) &&
+			                 !lattice_homeserver_supports_sso(server) && !lattice_homeserver_supports_oidc(server)
+			                 ? LOGIN_PASSWORD : LOGIN_METHOD);
+			if (page->step == LOGIN_METHOD && n_choices(page) == 0)
+				set_error(self, "This server offers no way to sign in that this frontend knows");
+		}
+		else
+		{
+			login_step(self, LOGIN_SERVER);
+			if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+				set_error(self, error->message);
+		}
+	}
+	g_clear_object(&server);
+	g_object_unref(self);
+}
+
+static void
+probe(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	g_clear_object(&page->cancel);
+	page->cancel = g_cancellable_new();
+	lattice_account_manager_probe_async(lattice_app_get_accounts(self->app), page->address, page->cancel, on_probed,
+	                                    g_object_ref(self));
+}
+
+/*
+ * on_store_unlocked:
+ *
+ * The secret store is open, or not.  Asking for its passphrase took the
+ * place of the sign-in page, which comes back here with what was typed.
+ */
+static void
+on_store_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
+	g_autofree gchar *address = g_steal_pointer(&self->login_address);
+	Page *page;
+
+	/* closing, locked meanwhile (the sign-in page returns with the lock's
+	 * end), or gone back */
+	if (self->app == NULL || lattice_lrg_is_locked(self) || address == NULL)
+	{
+		g_object_unref(self);
+		return;
+	}
+	if (self->page == LRG_PAGE_NONE)
+		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
+	page = page_of(self);
+	if (page != NULL && page->page == LRG_PAGE_LOGIN)
+	{
+		g_free(page->address);
+		page->address = g_steal_pointer(&address);
+		login_step(self, ok ? LOGIN_PROBING : LOGIN_SERVER);
+		if (ok)
+			probe(self, page);
+		else
+			set_error(self, error->message);
+	}
+	g_object_unref(self);
+}
+
+static void
+on_signed_in(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_account_login_finish(LATTICE_ACCOUNT(source), result, &error);
+	Page *page = page_of(self);
+
+	/* only the sign-in the page is waiting for: one that was cancelled with
+	 * Back, or belongs to a page that is gone, has nothing to say here */
+	if (page != NULL && page->page == LRG_PAGE_LOGIN && page->account == LATTICE_ACCOUNT(source) &&
+	    (page->step == LOGIN_BROWSER || page->step == LOGIN_WORKING))
+	{
+		if (ok)
+			lattice_lrg_close_page(self);
+		else
+		{
+			login_step(self, page->step == LOGIN_BROWSER ? LOGIN_METHOD : LOGIN_PASSWORD);
+			if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+				set_error(self, error->message);
+		}
+	}
+	g_object_unref(self);
+}
+
+static void
+on_open_uri(
+	LatticeAccount *account,
+	const gchar    *uri,
+	gpointer        user_data
+){
+	(void)account;
+	lattice_lrg_open_uri(user_data, uri);
+}
+
+/* The account signing in; NULL with the page's error set. */
+static LatticeAccount *
+login_account(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	g_autoptr(GError) error = NULL;
+
+	if (page->account != NULL)
+		g_signal_handlers_disconnect_by_data(page->account, self);
+	g_clear_object(&page->account);
+	page->account = lattice_account_manager_new_account(lattice_app_get_accounts(self->app),
+	                                                    lattice_homeserver_get_base_url(page->server), &error);
+	if (page->account == NULL)
+	{
+		set_error(self, error->message);
+		return NULL;
+	}
+	g_signal_connect(page->account, "open-uri", G_CALLBACK(on_open_uri), self);
+	return page->account;
+}
+
+static void
+login_browser(
+	LatticeLrgBackend *self,
+	Page              *page,
+	gboolean           oidc
+){
+	LatticeAccount *account = login_account(self, page);
+
+	if (account == NULL)
+		return;
+	login_step(self, LOGIN_BROWSER);
+	g_clear_object(&page->cancel);
+	page->cancel = g_cancellable_new();
+	if (oidc)
+		lattice_account_login_oidc_async(account, page->cancel, on_signed_in, g_object_ref(self));
+	else
+		lattice_account_login_sso_async(account, NULL, page->cancel, on_signed_in, g_object_ref(self));
+}
+
+/* Shows one step of signing in, with its fields. */
+static void
+login_step(
+	LatticeLrgBackend *self,
+	LoginStep          step
+){
+	Page *page = page_of(self);
+
+	if (page == NULL || page->page != LRG_PAGE_LOGIN)
+		return;
+	if (step == LOGIN_SERVER && page->cancel != NULL)
+	{
+		g_cancellable_cancel(page->cancel);
+		g_clear_object(&page->cancel);
+	}
+	if (step == LOGIN_SERVER)
+		g_clear_pointer(&self->login_address, g_free);
+	drop_fields(self, page);
+	g_clear_pointer(&page->error, g_free);
+	page->step = step;
+	switch (step)
+	{
+	case LOGIN_SERVER:
+		set_text(self, page, "Sign in", "Which homeserver is your account on?");
+		add_field(self, page, "matrix.org", page->address != NULL ? page->address : "matrix.org", FALSE);
+		break;
+	case LOGIN_PROBING:
+		set_text(self, page, "Sign in", "Asking the server how to sign in\xe2\x80\xa6");
+		break;
+	case LOGIN_METHOD:
+		set_text(self, page, lattice_homeserver_get_server_name(page->server), "How do you want to sign in?");
+		break;
+	case LOGIN_PASSWORD:
+		set_text(self, page, lattice_homeserver_get_server_name(page->server), NULL);
+		add_field(self, page, "User name", NULL, FALSE);
+		add_field(self, page, "Password", NULL, TRUE);
+		break;
+	case LOGIN_BROWSER:
+		set_text(self, page, "Continue in your browser",
+		         "Sign in on the page that opened. This window goes on by itself when you are done.");
+		break;
+	case LOGIN_WORKING:
+		set_text(self, page, "Signing in\xe2\x80\xa6", NULL);
+		break;
+	default:
+		break;
+	}
+	focus_first(self, page);
+	lattice_lrg_shell_relayout(self);
+}
+
+/* ── Enter, or the main button ────────────────────────────────────────── */
+
+static void
+page_accept(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	gchar *first = NULL;
+	gchar *second = NULL;
+
+	if (page->busy)
+		return;
+	switch (page->page)
+	{
+	case LRG_PAGE_CONFIRM:
+	{
+		LatticeLrgAnswer answer = page->answer;
+		gpointer data = page->answer_data;
+
+		/* the answer may open the next page */
+		page->answer = NULL;
+		lattice_lrg_close_page(self);
+		if (answer != NULL)
+			answer(self, TRUE, data);
+		break;
+	}
+	case LRG_PAGE_TEXT:
+		lattice_lrg_close_page(self);
+		break;
+	case LRG_PAGE_LOCK:
+		first = take_secret(page->fields[0]);
+		if (*first != '\0')
+		{
+			set_error(self, NULL);
+			page->busy = TRUE;
+			lattice_app_lock_unlock_async(lattice_app_get_app_lock(self->app), first, NULL, on_unlocked, g_object_ref(self));
+		}
+		break;
+	case LRG_PAGE_PIN:
+	case LRG_PAGE_PASSPHRASE:
+		first = take_secret(page->fields[0]);
+		second = page->n_fields > 1 ? take_secret(page->fields[1]) : NULL;
+		if (*first == '\0')
+			set_error(self, "Enter something first");
+		else if (second != NULL && strcmp(first, second) != 0)
+			set_error(self, "The two entries differ");
+		else if (page->page == LRG_PAGE_PIN)
+		{
+			lattice_app_lock_set_secret_async(lattice_app_get_app_lock(self->app), first, NULL, on_pin_set, g_object_ref(self));
+			lattice_lrg_close_page(self);
+		}
+		else
+		{
+			g_autoptr(GTask) task = g_steal_pointer(&page->task);
+
+			lattice_lrg_close_page(self);
+			g_task_return_pointer(task, g_steal_pointer(&first), (GDestroyNotify)lattice_secret_free);
+		}
+		break;
+	case LRG_PAGE_LOGIN:
+		if (page->step == LOGIN_SERVER)
+		{
+			g_autofree gchar *address = field_text(page->fields[0]);
+
+			if (*address == '\0')
+			{
+				set_error(self, "Enter the homeserver's name");
+				break;
+			}
+			g_free(page->address);
+			page->address = g_steal_pointer(&address);
+			login_step(self, LOGIN_PROBING);
+			/* the store before the server: a session that cannot be kept
+			 * would leave a device behind at every try */
+			g_free(self->login_address);
+			self->login_address = g_strdup(page->address);
+			lattice_account_manager_unlock_async(lattice_app_get_accounts(self->app), NULL, on_store_unlocked,
+			                                     g_object_ref(self));
+		}
+		else if (page->step == LOGIN_PASSWORD)
+		{
+			g_autofree gchar *user = field_text(page->fields[0]);
+			LatticeAccount *account;
+
+			first = take_secret(page->fields[1]);
+			if (*user == '\0' || *first == '\0')
+			{
+				set_error(self, "Enter your user name and password");
+				break;
+			}
+			account = login_account(self, page);
+			if (account == NULL)
+				break;
+			login_step(self, LOGIN_WORKING);
+			lattice_account_login_password_async(account, user, first, NULL, on_signed_in, g_object_ref(self));
+		}
+		break;
+	default:
+		break;
+	}
+	lattice_secret_free(first);
+	lattice_secret_free(second);
+}
+
+/* Opens one of the pages that need nothing but their kind. */
+void
+lattice_lrg_open_page(
+	LatticeLrgBackend *self,
+	LrgPage            which
+){
+	Page *page;
+
+	if (which == LRG_PAGE_LOGIN && lattice_app_get_demo(self->app))
+	{
+		lattice_lrg_set_status(self, "The offline demo has no accounts to add");
+		return;
+	}
+	page = new_page(self, which);
+	switch (which)
+	{
+	case LRG_PAGE_LOCK:
+		set_text(self, page, "lattice is locked",
+		         lattice_app_lock_get_method(lattice_app_get_app_lock(self->app)) == LATTICE_APP_LOCK_METHOD_PASSPHRASE
+		         ? "Enter your passphrase to continue." : "Enter your app-lock PIN or passphrase to continue.");
+		add_field(self, page, "PIN or passphrase", NULL, TRUE);
+		focus_first(self, page);
+		break;
+	case LRG_PAGE_PIN:
+		set_text(self, page, "Set an app-lock PIN", "Only a salted hash is kept, in your keyring. At least 4 characters.");
+		add_field(self, page, "New PIN", NULL, TRUE);
+		add_field(self, page, "The same again", NULL, TRUE);
+		focus_first(self, page);
+		break;
+	case LRG_PAGE_LOGIN:
+		login_step(self, LOGIN_SERVER);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * lattice_lrg_leave_login:
+ *
+ * Another client of the daemon signed in while this one still asks who to
+ * be.  The page goes, unless a server is typed in or being asked.
+ */
+void
+lattice_lrg_leave_login(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+	g_autofree gchar *typed = NULL;
+
+	if (page == NULL || page->page != LRG_PAGE_LOGIN || page->step != LOGIN_SERVER || page->n_fields == 0)
+		return;
+	typed = field_text(page->fields[0]);
+	if (page->address == NULL && (*typed == '\0' || strcmp(typed, "matrix.org") == 0))
+		lattice_lrg_close_page(self);
+}
