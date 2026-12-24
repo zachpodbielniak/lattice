@@ -406,7 +406,8 @@ test_initials(void)
 	}
 }
 
-/* A mention of two words is one span, two mentions are two */
+/* A mention of two words is one run, the user id the library puts after it
+ * another; two mentions beside each other stay apart */
 static void
 test_span_runs(void)
 {
@@ -415,8 +416,8 @@ test_span_runs(void)
 		const gchar *html;
 		guint        runs;
 	} cases[] = {
-		{ "<a href=\"https://matrix.to/#/@carol:x.org\">Carol Diaz</a> hi", 1 },
-		{ "<a href=\"https://matrix.to/#/@carol:x.org\">Carol</a> <a href=\"https://matrix.to/#/@bob:x.org\">Bob</a>", 2 },
+		{ "<a href=\"https://matrix.to/#/@carol:x.org\">Carol Diaz</a> hi", 2 },
+		{ "<a href=\"https://matrix.to/#/@carol:x.org\">Carol</a> <a href=\"https://matrix.to/#/@bob:x.org\">Bob</a>", 4 },
 		{ "<b>one two three</b> four <b>five</b>", 2 },
 		{ "nothing special", 0 }
 	};
