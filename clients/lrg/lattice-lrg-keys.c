@@ -231,6 +231,64 @@ cmd_send(
 }
 
 static void
+cmd_focus_composer(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self->controller != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+}
+
+/* Out of every field: normal mode, and nothing marked. */
+static void
+cmd_select_none(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lrg_canvas_set_focused_widget(owner(commands)->canvas, NULL);
+}
+
+/* The marked text of the field with the focus. */
+static void
+cmd_copy_selection(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	LrgWidget *focus = lrg_canvas_get_focused_widget(self->canvas);
+
+	(void)argument;
+	(void)user_data;
+	if (focus != NULL && LRG_IS_TEXT_AREA(focus) && lrg_text_area_copy(LRG_TEXT_AREA(focus)))
+		lattice_minibuffer_message(self->minibuffer, "Copied");
+	else if (focus != NULL && LRG_IS_TEXT_INPUT(focus) && !lrg_text_input_get_password_mode(LRG_TEXT_INPUT(focus)))
+		lrg_text_input_copy_clipboard(LRG_TEXT_INPUT(focus));
+	else
+		lattice_minibuffer_message(self->minibuffer, "Nothing is selected");
+}
+
+/* There is one pane so far: closing it closes the room. */
+static void
+cmd_close_pane(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_room(owner(commands), NULL);
+}
+
+static void
 cmd_clear(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -447,13 +505,22 @@ register_commands(
 		{ "message-copy-link", "Selecting messages" }, { "message-source", "Selecting messages" },
 		{ "message-remove", "Selecting messages" }, { "preferences", "The preferences dialog" },
 		{ "room-info", "Room info" }, { "room-settings", "Room settings" }, { "threads", "The list of threads" },
-		{ "dashboard", "The dashboard" }, { "split-right", "Split panes" }, { "split-below", "Split panes" }
+		{ "dashboard", "The dashboard" }, { "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
+		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
+		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
+		{ "edit-in-editor", "Writing in your editor" }, { "room-people", "Room info" }, { "room-files", "Room info" },
+		{ "room-polls", "Room info" }, { "room-extensions", "Room info" }, { "copy-room-link", "Room info" },
+		{ "message-copy-plain", "Selecting messages" }, { "message-copy-org", "Selecting messages" }, { "split-right", "Split panes" }, { "split-below", "Split panes" }
 	};
 	LatticeCommands *c = self->commands;
 	guint i;
 
 	g_object_set_data(G_OBJECT(c), "lattice-lrg-backend", self);
 	lattice_commands_register(c, "send-message", "Send what is written", cmd_send, NULL, NULL);
+	lattice_commands_register(c, "focus-composer", "Write a message", cmd_focus_composer, NULL, NULL);
+	lattice_commands_register(c, "select-none", "Leave the field that has the focus", cmd_select_none, NULL, NULL);
+	lattice_commands_register(c, "copy-selection", "Copy the marked text", cmd_copy_selection, NULL, NULL);
+	lattice_commands_register(c, "close-pane", "Close the open room", cmd_close_pane, NULL, NULL);
 	lattice_commands_register(c, "clear-message", "Clear the composer", cmd_clear, NULL, NULL);
 	lattice_commands_register(c, "scroll-down", "Scroll down a page", scroll, "page-down", NULL);
 	lattice_commands_register(c, "scroll-up", "Scroll up a page", scroll, "page-up", NULL);
@@ -728,8 +795,8 @@ paint_prompt(
 	for (i = first; i < total && i < first + MB_ROWS; i++)
 	{
 		const LatticeCandidate *c = lattice_minibuffer_get_match(mb, i);
-		g_autoptr(GArray) in_label = lattice_minibuffer_get_match_positions(mb, i, FALSE);
-		g_autoptr(GArray) in_detail = lattice_minibuffer_get_match_positions(mb, i, TRUE);
+		GArray *in_label = lattice_minibuffer_get_match_positions(mb, i, FALSE);
+		GArray *in_detail = lattice_minibuffer_get_match_positions(mb, i, TRUE);
 		LrgIcon icon = candidate_icon(lattice_candidate_get_kind(c));
 		gboolean over = lattice_lrg_view_hit(view, x + 8.0f, at, width - 16.0f, MB_ROW, (gint)i, NULL);
 		gfloat w;
@@ -823,7 +890,7 @@ minibuffer_paint(
 	{
 		gfloat top = y + height - h - 16.0f;
 
-		lattice_lrg_paint_panel(self, list, left, top, w, h);
+		lattice_lrg_paint_sheet(self, list, left, top, w, h);
 		if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 			paint_prompt(view, list, left, top, w, h);
 		else
@@ -837,7 +904,7 @@ minibuffer_paint(
 		gfloat text = MIN(lattice_lrg_label_width(self, message, 13.5f, LRG_FACE_REGULAR), w - 40.0f);
 		gfloat mx = x + (width - text) * 0.5f;
 
-		lattice_lrg_paint_panel(self, list, mx - 20.0f, y + height - 60.0f, text + 40.0f, 40.0f);
+		lattice_lrg_paint_sheet(self, list, mx - 20.0f, y + height - 60.0f, text + 40.0f, 40.0f);
 		lattice_lrg_paint_label(self, list, message, mx, y + height - 48.0f, w - 40.0f, 13.5f, LRG_FACE_REGULAR, &fg);
 	}
 }

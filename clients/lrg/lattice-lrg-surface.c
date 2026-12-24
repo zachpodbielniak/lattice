@@ -291,11 +291,14 @@ script_step(
 		const gchar *key = self->smoke_keys[self->smoke_next++];
 		gint64 pause = 60000;
 
-		/* "wait:500" lets something finish; other words are key names */
+		/* "wait:500" lets something finish, "text:x" types, SEND sends;
+		 * other words are key names */
 		if (g_str_has_prefix(key, "wait:"))
 			pause = CLAMP(g_ascii_strtoll(key + 5, NULL, 10), 1, 60000) * 1000;
 		else if (g_str_has_prefix(key, "text:"))
 			lrg_text_area_insert(self->entry, key + 5);
+		else if (strcmp(key, "SEND") == 0)
+			lattice_lrg_composer_send(self);
 		else if (!lattice_lrg_keys_feed(self, key))
 			g_printerr("lattice: key %s was not used\n", key);
 		self->shot_at += pause;

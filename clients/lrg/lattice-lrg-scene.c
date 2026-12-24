@@ -187,8 +187,8 @@ apply_theme(
 /*
  * effect_for:
  *
- * The id of a scene's background.  A shader is registered once and kept
- * for the process; libregnum allows 32, after which (somebody editing one
+ * The id of a scene's background.  A shader is registered once, under a
+ * name made from its text, and kept for the process; libregnum allows 32, after which (somebody editing one
  * for an hour) and for one it refuses, the parent look is a plain nebula.
  */
 static gint
@@ -198,25 +198,25 @@ effect_for(
 	const gchar *name = lattice_scene_get_text(self->scene, "background.effect");
 	const gchar *source = lattice_scene_get_shader(self->scene, "background.effect");
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *key = NULL;
 	gint id;
 
 	if (source == NULL)
 		source = lattice_lrg_shader(name);
 	if (source == NULL)
 		return g_strcmp0(name, "none") == 0 ? LRG_PAINT_EFFECT_NONE : lrg_paint_effect_lookup(name);
-	id = GPOINTER_TO_INT(g_hash_table_lookup(self->user_effects, source));
-	if (id == 0)
+	digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, source, -1);
+	key = g_strdup_printf("lattice-%.16s", digest);
+	id = lrg_paint_effect_lookup(key);
+	if (id > 0)
+		return id;
+	id = lrg_paint_effect_register(key, source, &error);
+	if (error != NULL)
 	{
-		g_autofree gchar *key = g_strdup_printf("lattice-%u", g_hash_table_size(self->user_effects));
-
-		id = lrg_paint_effect_register(key, source, &error);
-		if (error != NULL)
-		{
-			g_warning("scene %s: %s", lattice_scene_get_nick(self->scene), error->message);
-			lattice_lrg_set_status(self, "This scene's background cannot be drawn; see the log");
-			return lrg_paint_effect_lookup("mesh-gradient");
-		}
-		g_hash_table_insert(self->user_effects, g_strdup(source), GINT_TO_POINTER(id));
+		g_message("scene %s: %s", lattice_scene_get_nick(self->scene), error->message);
+		lattice_lrg_set_status(self, "This scene's background cannot be drawn; see the log");
+		return lrg_paint_effect_lookup("mesh-gradient");
 	}
 	return id;
 }
@@ -561,6 +561,27 @@ lattice_lrg_paint_panel(
 	}
 }
 
+/*
+ * lattice_lrg_paint_sheet:
+ *
+ * A panel over other panels (the minibuffer, a page): what is under it is
+ * text, not a background, so most of it is covered before the glass.
+ */
+void
+lattice_lrg_paint_sheet(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             height
+){
+	GrlColor cover = lattice_lrg_color(self->palette.panel, 0.88);
+
+	lrg_paint_list_rect(list, x, y, width, height, MIN(self->look_radius, MIN(width, height) * 0.5f), &cover);
+	lattice_lrg_paint_panel(self, list, x, y, width, height);
+}
+
 /* The ground of what is selected or pointed at; @strength 0 to 1. */
 void
 lattice_lrg_paint_selection(
@@ -683,7 +704,6 @@ lattice_lrg_look_init(
 	}
 	self->scenes = G_LIST_MODEL(store);
 	self->labels = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
-	self->user_effects = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->scene_list = lrg_paint_list_new();
 	self->scene_renderer = lrg_paint_renderer_new();
 	load_fonts(self);
@@ -710,7 +730,6 @@ lattice_lrg_look_clear(
 	g_clear_object(&self->scene_list);
 	g_clear_object(&self->scene_renderer);
 	g_clear_pointer(&self->labels, g_hash_table_unref);
-	g_clear_pointer(&self->user_effects, g_hash_table_unref);
 	for (i = 0; i < LRG_N_FACES; i++)
 		g_clear_object(&self->faces[i]);
 	g_clear_object(&self->theme);

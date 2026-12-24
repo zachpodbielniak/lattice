@@ -181,9 +181,10 @@ text_from(
 		}
 		if (token != LATTICE_CODE_TOKEN_NONE)
 		{
+			g_autofree gchar *hex = lattice_theme_get_code_color(theme, token);
 			GrlColor code;
 
-			if (parse_hex(lattice_theme_get_code_color(theme, token), &code))
+			if (parse_hex(hex, &code))
 			{
 				rgb.r = code.r;
 				rgb.g = code.g;

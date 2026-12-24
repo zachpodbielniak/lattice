@@ -186,7 +186,6 @@ struct _LatticeLrgBackend
 	LrgPaintFont              *faces[LRG_N_FACES];
 	GHashTable                *labels;         /* text drawn often, laid out once */
 	gint                       background;     /* effect id, 0 none */
-	GHashTable                *user_effects;   /* shader source -> id */
 	LrgPaintList              *scene_list;
 	LrgPaintRenderer          *scene_renderer;
 	LrgPostProcessor          *post;
@@ -325,6 +324,16 @@ lattice_lrg_shader(
 
 void
 lattice_lrg_paint_panel(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             height
+);
+
+void
+lattice_lrg_paint_sheet(
 	LatticeLrgBackend *self,
 	LrgPaintList      *list,
 	gfloat             x,

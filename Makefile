@@ -324,7 +324,8 @@ LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o)
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
-TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c),$(wildcard tests/test-*.c))
+# tests/test-lrgui.c lays out the real libregnum frontend: only with LRG_BACKEND=1
+TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c) $(if $(filter 1,$(LRG_BACKEND)),,tests/test-lrgui.c),$(wildcard tests/test-*.c))
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 # The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
 INTEGRATION_BIN = $(OUTDIR)/tests/integration/test-synapse

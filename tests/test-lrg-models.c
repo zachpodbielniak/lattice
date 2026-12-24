@@ -1,0 +1,427 @@
+/* test-lrg-models.c - the libregnum frontend's decisions, without libregnum
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The model files of clients/lrg hold what the frontend decides: colours that stay
+ * readable, the rows of the room list, key names, what a message row
+ * shows.  They include no libregnum header, so this runs in every build.
+ */
+
+#include <lattice.h>
+#include <string.h>
+
+#include "lattice-lrg-look-model.c"
+#include "lattice-lrg-sidebar-model.c"
+#include "lattice-lrg-keys-model.c"
+#include "lattice-lrg-timeline-model.c"
+
+/* ── colours ──────────────────────────────────────────────────────────── */
+
+static void
+test_contrast(void)
+{
+	const LatticeLrgRgb black = { 0, 0, 0 };
+	const LatticeLrgRgb white = { 255, 255, 255 };
+	const LatticeLrgRgb grey = { 119, 119, 119 };
+
+	g_assert_cmpfloat_with_epsilon(lattice_lrg_contrast(black, white), 21.0, 0.01);
+	g_assert_cmpfloat_with_epsilon(lattice_lrg_contrast(white, black), 21.0, 0.01);
+	g_assert_cmpfloat_with_epsilon(lattice_lrg_contrast(grey, grey), 1.0, 0.001);
+	/* text that cannot be read is moved; text that can is left alone */
+	g_assert_cmpfloat(lattice_lrg_contrast(lattice_lrg_readable(grey, grey, 4.5), grey), >=, 4.48);
+	g_assert_cmpint(lattice_lrg_readable(white, black, 4.5).r, ==, 255);
+	g_assert_cmpfloat(lattice_lrg_panel_opacity(white, black, white, 0.2, 4.5), >, 0.2);
+	g_assert_cmpfloat(lattice_lrg_panel_opacity(white, black, black, 0.2, 4.5), ==, 0.2);
+}
+
+/* Every theme with every scene: whatever is drawn as text can be read. */
+static void
+test_every_look_is_readable(void)
+{
+	g_autoptr(GListModel) themes = lattice_theme_list("/nonexistent");
+	g_autoptr(GListModel) scenes = lattice_scene_list("/nonexistent");
+	guint i;
+	guint k;
+	guint c;
+
+	g_assert_cmpuint(g_list_model_get_n_items(themes), >=, 7);
+	for (i = 0; i < g_list_model_get_n_items(themes); i++)
+		for (k = 0; k < g_list_model_get_n_items(scenes); k++)
+		{
+			g_autoptr(LatticeTheme) theme = g_list_model_get_item(themes, i);
+			g_autoptr(LatticeScene) scene = g_list_model_get_item(scenes, k);
+			LatticeLrgPalette p;
+
+			g_test_message("%s, %s", lattice_theme_get_nick(theme), lattice_scene_get_nick(scene));
+			lattice_lrg_palette_init(&p, theme, scene);
+			for (c = 0; c < 3; c++)
+			{
+				LatticeLrgRgb seen = lattice_lrg_mix(lattice_lrg_mix(p.background[0], p.background[c], EFFECT_SHARE),
+				                                     p.panel, p.panel_opacity);
+
+				g_assert_cmpfloat(lattice_lrg_contrast(p.text, seen), >=, 4.45);
+				g_assert_cmpfloat(lattice_lrg_contrast(p.dim, seen), >=, 4.0);
+			}
+			g_assert_cmpfloat(lattice_lrg_contrast(p.on_accent, p.accent), >=, 4.45);
+			g_assert_cmpfloat(lattice_lrg_contrast(p.bubble_text, p.bubble), >=, 4.45);
+			g_assert_cmpfloat(p.panel_opacity, <=, 1.0);
+			g_assert_cmpfloat(lattice_lrg_contrast(lattice_lrg_sender_color(&p, "@alice:example.org"), p.panel), >=, 4.45);
+		}
+}
+
+static void
+effects(
+	const gchar       *level,
+	gboolean           animations,
+	LatticeLrgEffects *out
+){
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+
+	g_assert_true(lattice_config_set_string(config, "lrg.effects", level, NULL));
+	g_assert_true(lattice_config_set_boolean(config, "ui.animations", animations, NULL));
+	lattice_lrg_effects_init(out, config);
+}
+
+static void
+test_effects(void)
+{
+	static const gchar *levels[] = { "off", "subtle", "balanced", "full" };
+	LatticeLrgEffects e;
+	guint i;
+
+	effects("off", TRUE, &e);
+	g_assert_false(e.glass || e.bloom || e.moving || e.animations);
+	g_assert_cmpfloat(e.particles, ==, 0.0);
+	effects("subtle", TRUE, &e);
+	g_assert_true(e.glass && e.animations);
+	g_assert_false(e.moving || e.bloom);
+	effects("balanced", TRUE, &e);
+	g_assert_true(e.glass && e.bloom && e.moving && e.animations);
+	g_assert_cmpfloat(e.particles, <, 1.0);
+	g_assert_cmpfloat(e.fps, ==, 30.0);
+	effects("full", TRUE, &e);
+	g_assert_cmpfloat(e.particles, ==, 1.0);
+	g_assert_cmpfloat(e.fps, ==, 0.0);
+
+	/* reduced motion wins over any level */
+	for (i = 0; i < G_N_ELEMENTS(levels); i++)
+	{
+		effects(levels[i], FALSE, &e);
+		g_assert_false(e.moving || e.animations);
+		g_assert_cmpfloat(e.particles, ==, 0.0);
+	}
+}
+
+/* ── the sidebar ──────────────────────────────────────────────────────── */
+
+static void
+add_room(
+	LatticeRoomListModel *rooms,
+	const gchar          *id,
+	const gchar          *name,
+	gint64                activity,
+	LatticeRoomFlags      flags
+){
+	g_autoptr(LatticeRoomData) data = lattice_room_data_new(id, name);
+
+	lattice_room_data_set_activity(data, activity, "hello");
+	lattice_room_data_set_flags(data, flags);
+	lattice_room_list_model_update_room(rooms, data);
+}
+
+typedef struct
+{
+	guint n;
+	guint position;
+	guint removed;
+	guint added;
+} Changes;
+
+static void
+on_changes(
+	GListModel *model,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	Changes *c = user_data;
+
+	(void)model;
+	c->n++;
+	c->position = position;
+	c->removed = removed;
+	c->added = added;
+}
+
+/* The list as text: headings in brackets. */
+static gchar *
+describe(
+	LatticeLrgSidebarModel *model
+){
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(model)); i++)
+	{
+		g_autoptr(LatticeLrgSidebarEntry) e = g_list_model_get_item(G_LIST_MODEL(model), i);
+		LatticeRoomListItem *room = lattice_lrg_sidebar_entry_get_room(e);
+
+		if (room != NULL)
+			g_string_append_printf(out, "%s ", lattice_room_list_item_get_name(room));
+		else
+			g_string_append_printf(out, "[%s%s] ", lattice_lrg_sidebar_entry_get_folded(e) ? "+" : "",
+			                       lattice_lrg_sidebar_entry_get_group(e));
+	}
+	return g_string_free(out, FALSE);
+}
+
+static void
+test_sidebar(void)
+{
+	g_autoptr(LatticeRoomListModel) rooms = lattice_room_list_model_new();
+	g_autoptr(LatticeLrgSidebarModel) model = lattice_lrg_sidebar_model_new(rooms);
+	g_autofree gchar *all = NULL;
+	Changes c = { 0, 0, 0, 0 };
+	guint n;
+
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(model)), ==, 0);
+	g_assert_null(lattice_lrg_sidebar_model_step(model, NULL, 1));
+	add_room(rooms, "!a:x", "A", 300, LATTICE_ROOM_FLAGS_FAVOURITE);
+	add_room(rooms, "!b:x", "B", 200, LATTICE_ROOM_FLAGS_NONE);
+	add_room(rooms, "!c:x", "C", 100, LATTICE_ROOM_FLAGS_NONE);
+	all = describe(model);
+	g_test_message("%s", all);
+	n = g_list_model_get_n_items(G_LIST_MODEL(model));
+	g_assert_cmpuint(n, ==, 5);
+	g_assert_cmpint(lattice_lrg_sidebar_model_find_room(model, "!a:x"), ==, 1);
+	g_assert_cmpint(lattice_lrg_sidebar_model_find_room(model, "!nope:x"), ==, -1);
+	g_assert_cmpint(lattice_lrg_sidebar_model_find_room(model, NULL), ==, -1);
+
+	/* stepping skips headings and stops at the ends */
+	g_assert_cmpstr(lattice_lrg_sidebar_model_step(model, NULL, 1), ==, "!a:x");
+	g_assert_cmpstr(lattice_lrg_sidebar_model_step(model, NULL, -1), ==, "!c:x");
+	g_assert_cmpstr(lattice_lrg_sidebar_model_step(model, "!a:x", 1), ==, "!b:x");
+	g_assert_cmpstr(lattice_lrg_sidebar_model_step(model, "!a:x", 2), ==, "!c:x");
+	g_assert_cmpstr(lattice_lrg_sidebar_model_step(model, "!a:x", 50), ==, "!c:x");
+	g_assert_cmpstr(lattice_lrg_sidebar_model_step(model, "!a:x", -1), ==, "!a:x");
+
+	/* a room that says something new is one row, not a new list */
+	g_signal_connect(model, "items-changed", G_CALLBACK(on_changes), &c);
+	add_room(rooms, "!b:x", "B2", 200, LATTICE_ROOM_FLAGS_NONE);
+	g_assert_cmpuint(c.removed, ==, 1);
+	g_assert_cmpuint(c.added, ==, 1);
+	g_assert_cmpint((gint)c.position, ==, lattice_lrg_sidebar_model_find_room(model, "!b:x"));
+
+	/* nothing to say, nothing said */
+	c.n = 0;
+	lattice_lrg_sidebar_model_refresh(model);
+	g_assert_cmpuint(c.n, ==, 0);
+
+	lattice_room_list_model_set_filter_text(rooms, "no such room");
+	g_assert_null(lattice_lrg_sidebar_model_step(model, NULL, 1));
+}
+
+static void
+test_sidebar_folding(void)
+{
+	g_autoptr(LatticeRoomListModel) rooms = lattice_room_list_model_new();
+	g_autoptr(LatticeLrgSidebarModel) model = lattice_lrg_sidebar_model_new(rooms);
+	g_autoptr(LatticeLrgSidebarEntry) heading = NULL;
+	const gchar *collapsed[2] = { NULL, NULL };
+
+	add_room(rooms, "!a:x", "A", 300, LATTICE_ROOM_FLAGS_FAVOURITE);
+	add_room(rooms, "!b:x", "B", 200, LATTICE_ROOM_FLAGS_NONE);
+	heading = g_list_model_get_item(G_LIST_MODEL(model), 0);
+	collapsed[0] = lattice_lrg_sidebar_entry_get_group(heading);
+	lattice_room_list_model_set_collapsed_groups(rooms, collapsed);
+	lattice_lrg_sidebar_model_refresh(model);
+	/* the heading stays, its rooms go */
+	g_assert_cmpint(lattice_lrg_sidebar_model_find_room(model, "!a:x"), ==, -1);
+	g_assert_cmpint(lattice_lrg_sidebar_model_find_room(model, "!b:x"), >, 0);
+	g_clear_object(&heading);
+	heading = g_list_model_get_item(G_LIST_MODEL(model), 0);
+	g_assert_null(lattice_lrg_sidebar_entry_get_room(heading));
+	g_assert_true(lattice_lrg_sidebar_entry_get_folded(heading));
+}
+
+/* ── keys ─────────────────────────────────────────────────────────────── */
+
+static void
+test_key_names(void)
+{
+	static const struct
+	{
+		gint         code;
+		const gchar *layout;
+		gboolean     ctrl;
+		gboolean     alt;
+		gboolean     shift;
+		const gchar *name;
+	} cases[] = {
+		{ 257, NULL, FALSE, FALSE, FALSE, "RET" }, { 335, NULL, FALSE, FALSE, FALSE, "RET" },
+		{ 256, NULL, FALSE, FALSE, FALSE, "ESC" }, { 259, NULL, FALSE, FALSE, FALSE, "DEL" },
+		{ 265, NULL, FALSE, FALSE, FALSE, "Up" }, { 267, NULL, FALSE, FALSE, FALSE, "Page_Down" },
+		{ 294, NULL, FALSE, FALSE, FALSE, "F5" }, { 88, "x", TRUE, FALSE, FALSE, "C-x" },
+		{ 88, "x", FALSE, TRUE, FALSE, "M-x" }, { 32, NULL, TRUE, FALSE, FALSE, "C-SPC" },
+		/* the letter printed on the key, not where it sits (AZERTY) */
+		{ 81, "a", TRUE, FALSE, FALSE, "C-a" },
+		/* these type a character, which comes by itself */
+		{ 65, "a", FALSE, FALSE, FALSE, NULL }, { 32, NULL, FALSE, FALSE, FALSE, NULL },
+		/* modifiers and keys nobody knows */
+		{ 341, NULL, TRUE, FALSE, FALSE, NULL }, { 9999, NULL, TRUE, FALSE, FALSE, NULL }, { 0, NULL, TRUE, TRUE, FALSE, NULL },
+		{ 88, "\xff", TRUE, FALSE, FALSE, "C-x" }
+	};
+	g_autofree gchar *super = lattice_lrg_key_name(88, "x", TRUE, FALSE, FALSE, TRUE);
+	g_autofree gchar *space = lattice_lrg_char_name(' ', FALSE);
+	g_autofree gchar *umlaut = lattice_lrg_char_name(0xe4, FALSE);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *name = lattice_lrg_key_name(cases[i].code, cases[i].layout, cases[i].ctrl, cases[i].alt,
+		                                              cases[i].shift, FALSE);
+
+		g_assert_cmpstr(name, ==, cases[i].name);
+	}
+	/* Super belongs to the desktop */
+	g_assert_null(super);
+	g_assert_cmpstr(space, ==, "SPC");
+	g_assert_cmpstr(umlaut, ==, "\xc3\xa4");
+	g_assert_null(lattice_lrg_char_name(0x1b, FALSE));
+}
+
+static void
+test_counts(void)
+{
+	guint count = 0;
+
+	g_assert_false(lattice_lrg_count_feed(&count, "0"));
+	g_assert_false(lattice_lrg_count_feed(&count, "j"));
+	g_assert_false(lattice_lrg_count_feed(&count, "12"));
+	g_assert_false(lattice_lrg_count_feed(&count, NULL));
+	g_assert_true(lattice_lrg_count_feed(&count, "1"));
+	g_assert_true(lattice_lrg_count_feed(&count, "0"));
+	g_assert_cmpuint(count, ==, 10);
+	while (count < 9999)
+		g_assert_true(lattice_lrg_count_feed(&count, "9"));
+	g_assert_true(lattice_lrg_count_feed(&count, "9"));
+	g_assert_cmpuint(count, ==, 9999);
+}
+
+/* The normal-mode table every window shares: only in modal profiles. */
+static void
+test_message_keys(void)
+{
+	g_autoptr(LatticeKeymap) doom = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(LatticeKeymap) none = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_NONE);
+
+	lattice_keymap_bind_messages(doom);
+	lattice_keymap_bind_messages(none);
+	g_assert_cmpstr(lattice_keymap_lookup(doom, LATTICE_KEYMAP_STATE_NORMAL, "j"), ==, "select-next");
+	g_assert_cmpstr(lattice_keymap_lookup(doom, LATTICE_KEYMAP_STATE_NORMAL, "d d"), ==, "message-remove");
+	g_assert_null(lattice_keymap_lookup(none, LATTICE_KEYMAP_STATE_NORMAL, "j"));
+}
+
+/* ── rows ─────────────────────────────────────────────────────────────── */
+
+/* Every row of the demo's showcase room gets a shape and never crashes. */
+static void
+test_rows(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	LatticeTimelineModel *timeline;
+	guint seen[4] = { 0, 0, 0, 0 };
+	guint cards = 0;
+	guint i;
+
+	lattice_app_activate_demo(app);
+	timeline = lattice_app_get_timeline(app, "!lattice-dev:lattice.demo");
+	g_assert_nonnull(timeline);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+		const gchar *icon = NULL;
+		g_autofree gchar *detail = NULL;
+		g_autofree gchar *card = lattice_lrg_row_card(item, &icon, &detail);
+		gboolean bad = FALSE;
+		const gchar *shield = lattice_lrg_row_shield(item, &bad);
+
+		seen[lattice_lrg_row_kind(item)]++;
+		if (card != NULL)
+		{
+			cards++;
+			g_assert_nonnull(detail);
+		}
+		/* a tick means verified, and nothing else does */
+		if (g_strcmp0(shield, "check") == 0)
+			g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_VERIFIED);
+		if (lattice_timeline_item_get_verification(item) == LATTICE_VERIFICATION_VERIFIED)
+			g_assert_false(bad);
+	}
+	g_assert_cmpuint(seen[LATTICE_LRG_ROW_MESSAGE], >, 5);
+	g_assert_cmpuint(seen[LATTICE_LRG_ROW_DIVIDER], >, 0);
+	g_assert_cmpuint(cards, >, 1);
+}
+
+static void
+test_sizes(void)
+{
+	static const struct { guint w; guint h; } wild[] = {
+		{ 0, 0 }, { 1, 1 }, { 100000, 1 }, { 1, 100000 }, { G_MAXUINT, G_MAXUINT }, { 20000, 20000 }, { 800, 600 }
+	};
+	gdouble w;
+	gdouble h;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(wild); i++)
+	{
+		lattice_lrg_fit_size(wild[i].w, wild[i].h, 440.0, 340.0, &w, &h);
+		g_assert_cmpfloat(w, <=, 440.001);
+		g_assert_cmpfloat(h, <=, 340.001);
+		g_assert_cmpfloat(w, >=, 24.0);
+		g_assert_cmpfloat(h, >=, 24.0);
+	}
+	/* never enlarged */
+	lattice_lrg_fit_size(200, 100, 440.0, 340.0, &w, &h);
+	g_assert_cmpfloat(w, ==, 200.0);
+}
+
+static void
+test_initials(void)
+{
+	static const struct { const gchar *name; const gchar *want; } cases[] = {
+		{ "Alice Chen", "AC" }, { "bob", "B" }, { "lattice-dev", "LD" }, { "\xc3\xa4nne m\xc3\xbcller", "\xc3\x84M" },
+		{ "  ", "#" }, { "", "#" }, { NULL, "#" }, { "\xf0\x9f\x9a\x80", "#" }, { "a b c d", "AB" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *got = lattice_lrg_initials(cases[i].name);
+
+		g_assert_cmpstr(got, ==, cases[i].want);
+	}
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/lrg/look/contrast", test_contrast);
+	g_test_add_func("/lrg/look/every-look-is-readable", test_every_look_is_readable);
+	g_test_add_func("/lrg/look/effects", test_effects);
+	g_test_add_func("/lrg/sidebar/rows", test_sidebar);
+	g_test_add_func("/lrg/sidebar/folding", test_sidebar_folding);
+	g_test_add_func("/lrg/keys/names", test_key_names);
+	g_test_add_func("/lrg/keys/counts", test_counts);
+	g_test_add_func("/lrg/keys/messages", test_message_keys);
+	g_test_add_func("/lrg/rows/demo", test_rows);
+	g_test_add_func("/lrg/rows/sizes", test_sizes);
+	g_test_add_func("/lrg/rows/initials", test_initials);
+	return g_test_run();
+}

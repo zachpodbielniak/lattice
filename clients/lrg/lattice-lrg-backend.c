@@ -17,7 +17,7 @@
  *   LATTICE_SCREENSHOT_ROOM=ID      open this room first
  *   LATTICE_SCREENSHOT_LOGIN=1      show the sign-in page
  *   LATTICE_GUI_SMOKE_KEYS='...'    keys to press, by name; wait:MS and
- *                                   text:WORD between them
+ *                                   text:WORD between them, SEND sends
  *
  * They do nothing without LATTICE_SCREENSHOT.
  */

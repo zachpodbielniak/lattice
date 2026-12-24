@@ -82,7 +82,7 @@ lattice_lrg_row_card(
 		what = "Video";
 		break;
 	case LATTICE_TIMELINE_ITEM_KIND_POLL:
-		*icon = "list";
+		*icon = "check";
 		*detail = g_strdup("Poll");
 		return g_strdup(lattice_timeline_item_get_body(item));
 	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:

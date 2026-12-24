@@ -84,10 +84,11 @@ static gchar *
 take_secret(
 	LrgTextInput *field
 ){
-	gchar *copy = g_strdup(lrg_text_input_get_text(field));
+	const gchar *text = lrg_text_input_get_text(field);
+	gchar *copy = g_strdup(text != NULL ? text : "");
 	gsize n = strlen(copy);
 	g_autofree gchar *blank = g_strnfill(n, 'x');
-	volatile gchar *p = (volatile gchar *)lrg_text_input_get_text(field);
+	volatile gchar *p = (volatile gchar *)text;
 	gsize i;
 
 	for (i = 0; i < n; i++)
@@ -95,6 +96,16 @@ take_secret(
 	lrg_text_input_set_text(field, blank);
 	lrg_text_input_set_text(field, "");
 	return copy;
+}
+
+/* An ordinary field's text without the space around it; never NULL. */
+static gchar *
+field_text(
+	LrgTextInput *field
+){
+	const gchar *text = lrg_text_input_get_text(field);
+
+	return g_strstrip(g_strdup(text != NULL ? text : ""));
 }
 
 static void
@@ -254,7 +265,7 @@ page_paint(
 	GrlColor dim = lattice_lrg_color(self->palette.dim, 1.0);
 	gfloat at = y + PAGE_PAD + 34.0f;
 
-	lattice_lrg_paint_panel(self, list, x, y, width, height);
+	lattice_lrg_paint_sheet(self, list, x, y, width, height);
 	lattice_lrg_paint_label(self, list, page->title, x + PAGE_PAD, y + PAGE_PAD - 4.0f, width - PAGE_PAD * 2.0f, 20.0f,
 	                        LRG_FACE_BOLD, &fg);
 	if (page->layout != NULL)
@@ -436,16 +447,19 @@ drop_fields(
 	LatticeLrgBackend *self,
 	Page              *page
 ){
+	guint n = page->n_fields;
 	guint i;
 
-	for (i = 0; i < page->n_fields; i++)
-	{
-		if (lrg_text_input_get_password_mode(page->fields[i]))
-			lattice_secret_free(take_secret(page->fields[i]));
-		lrg_container_remove_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(page->fields[i]));
-		page->fields[i] = NULL;
-	}
+	/* removing one lays the page out, which must not find it */
 	page->n_fields = 0;
+	for (i = 0; i < n; i++)
+	{
+		LrgTextInput *field = g_steal_pointer(&page->fields[i]);
+
+		if (lrg_text_input_get_password_mode(field))
+			lattice_secret_free(take_secret(field));
+		lrg_container_remove_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(field));
+	}
 }
 
 /* Puts an empty page of kind @which in place of the one there is. */
@@ -460,7 +474,14 @@ new_page(
 	if (old != NULL)
 		drop_fields(self, old);
 	if (self->page_view != NULL)
-		lrg_container_remove_child(LRG_CONTAINER(self->shell), LRG_WIDGET(self->page_view));
+	{
+		LatticeLrgView *gone = self->page_view;
+
+		/* removing it lays the shell out, which must not find it */
+		self->page_view = NULL;
+		lrg_canvas_set_focused_widget(self->canvas, NULL);
+		lrg_container_remove_child(LRG_CONTAINER(self->shell), LRG_WIDGET(gone));
+	}
 	if (which != LRG_PAGE_NONE)
 	{
 		page = g_new0(Page, 1);
@@ -860,7 +881,7 @@ page_accept(
 	case LRG_PAGE_LOGIN:
 		if (page->step == LOGIN_SERVER)
 		{
-			g_autofree gchar *address = g_strstrip(g_strdup(lrg_text_input_get_text(page->fields[0])));
+			g_autofree gchar *address = field_text(page->fields[0]);
 
 			if (*address == '\0')
 			{
@@ -876,7 +897,7 @@ page_accept(
 		}
 		else if (page->step == LOGIN_PASSWORD)
 		{
-			g_autofree gchar *user = g_strstrip(g_strdup(lrg_text_input_get_text(page->fields[0])));
+			g_autofree gchar *user = field_text(page->fields[0]);
 			LatticeAccount *account;
 
 			first = take_secret(page->fields[1]);

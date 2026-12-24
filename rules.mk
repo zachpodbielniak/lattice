@@ -61,6 +61,21 @@ $(OUTDIR)/tests/test-tui-text: clients/tui/lattice-tui-text.c clients/tui/lattic
 $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_CFLAGS = -Iclients/tui
 $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(TUI_PKG_DEPS))
 
+# test-lrg-models #includes clients/lrg/*-model.c: no libregnum, every build
+LRG_MODEL_FILES = $(wildcard clients/lrg/*-model.c) clients/lrg/lattice-lrg-models.h
+$(OUTDIR)/tests/test-lrg-models: $(LRG_MODEL_FILES)
+$(OUTDIR)/tests/test-lrg-models: TEST_EXTRA_CFLAGS = -Iclients/lrg
+
+# test-lrgui is linked like the binary, from the static archives: the
+# frontend's objects, liblattice and libregnum with its yaml-glib
+ifeq ($(LRG_BACKEND),1)
+LRG_TEST_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(wildcard clients/lrg/*.c))
+$(OUTDIR)/tests/test-lrgui: tests/test-lrgui.c $(LRG_TEST_OBJECTS) $(LIB_STATIC) $(LRG_LIB) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP)
+	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) -Iclients/lrg -MMD -MP -o $@ $< $(LRG_TEST_OBJECTS) $(LDFLAGS_SAN) \
+		$(HARDEN_LDFLAGS) $(BIN_PIE) $(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) \
+		$(CLIENT_LIBS) $(MVZ_NATIVE_LIBS) -lm)
+endif
+
 # The integration test (tests/integration/) is a pure liblattice consumer:
 # unlike the suites above it gets no matrix-glib include path, so only
 # <lattice.h> can be used.  One directory deeper, hence $$ORIGIN/../..

@@ -18,6 +18,9 @@
 /* WCAG AA for ordinary text */
 #define LATTICE_LRG_CONTRAST (4.5)
 
+/* The most of its second or third colour a background shows behind text */
+#define EFFECT_SHARE (0.55)
+
 /* Relative luminance (WCAG 2). */
 static gdouble
 luminance(
@@ -151,22 +154,24 @@ lattice_lrg_palette_init(
 	self->background[2] = scene_rgb(scene, "background.color3", theme);
 
 	/* the background colour furthest from the panel is what shows through
-	 * at its worst; a panel's blur spreads it but may not average it out */
+	 * at its worst; the effects lay their light over the ground, and under
+	 * a panel's blur no place keeps more than this much of it */
 	self->text = lattice_lrg_readable(self->text, self->panel, 7.0);
 	worst = self->background[0];
 	for (i = 0; i < 3; i++)
 	{
-		gdouble d = lattice_lrg_contrast(self->background[i], self->panel);
+		LatticeLrgRgb c = lattice_lrg_mix(self->background[0], self->background[i], EFFECT_SHARE);
+		gdouble d = lattice_lrg_contrast(c, self->panel);
 
 		if (d > farthest)
 		{
 			farthest = d;
-			worst = self->background[i];
+			worst = c;
 		}
 	}
 	self->panel_opacity = lattice_lrg_panel_opacity(self->text, self->panel, worst,
 	                                                lattice_scene_get_number(scene, "panel.opacity"),
-	                                                LATTICE_LRG_CONTRAST + 1.0);
+	                                                LATTICE_LRG_CONTRAST + 0.2);
 	seen = lattice_lrg_mix(worst, self->panel, self->panel_opacity);
 
 	self->dim = lattice_lrg_readable(lattice_lrg_theme_rgb(theme, "lattice_dim_fg",
