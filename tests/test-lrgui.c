@@ -520,7 +520,8 @@ test_looks(void)
 	client_up(&c, "none", "balanced");
 	themes = lattice_app_list_themes(c.app);
 	lattice_lrg_open_room(c.self, PLAIN);
-	lrg_text_area_insert(c.self->entry, "kept");
+	/* an earlier case may have left a draft here */
+	lrg_text_area_set_text(c.self->entry, "kept");
 	for (i = 0; i < G_N_ELEMENTS(scenes); i++)
 	{
 		g_assert_true(lattice_config_set_string(c.config, "lrg.scene", scenes[i], NULL));
