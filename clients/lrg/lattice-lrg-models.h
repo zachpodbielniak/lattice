@@ -235,6 +235,21 @@ lattice_lrg_initials(
 	const gchar *name
 );
 
+gboolean
+lattice_lrg_auto_load(
+	LatticeConfig *config,
+	guint64        size
+);
+
+gchar *
+lattice_lrg_copied_text(
+	LatticeRichText *rich,
+	const gchar     *text,
+	gsize            from,
+	gsize            to,
+	gboolean         reveal
+);
+
 guint
 lattice_lrg_span_run(
 	GListModel  *spans,

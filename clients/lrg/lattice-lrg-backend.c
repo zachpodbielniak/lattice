@@ -462,6 +462,7 @@ lattice_lrg_teardown(
 	self->page = LRG_PAGE_NONE;
 	g_clear_object(&self->sidebar);
 	g_clear_object(&self->rooms);
+	g_clear_object(&self->unverified_for);
 	g_clear_object(&self->completion);
 	g_clear_object(&self->matches);
 	g_clear_object(&self->media_cancel);
@@ -469,6 +470,7 @@ lattice_lrg_teardown(
 	g_clear_pointer(&self->seen_reactions, g_hash_table_unref);
 	g_clear_pointer(&self->pending_room, g_free);
 	g_clear_pointer(&self->reveal_id, g_free);
+	g_clear_pointer(&self->login_address, g_free);
 	g_clear_pointer(&self->status, g_free);
 	lattice_lrg_look_clear(self);
 	self->app = NULL;

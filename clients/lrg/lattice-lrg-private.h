@@ -35,9 +35,10 @@
 
 #include "lattice-lrg-models.h"
 
-/* the text layout, the text area, the flow list and painted particles */
-#if !defined(LRG_TYPE_TEXT_LAYOUT) || !defined(LRG_TYPE_FLOW_LIST) || !defined(LRG_TYPE_PARTICLE_GLYPH)
-#error "clients/lrg needs libregnum 0.35.1 or newer (LRG_DIR)"
+/* 0.35.1: the text layout, the text area, the flow list, checked effects;
+ * 0.35.2: a password entry that wipes the texts it held */
+#if !LRG_CHECK_VERSION(0, 35, 2)
+#error "clients/lrg needs libregnum 0.35.2 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
@@ -239,6 +240,7 @@ struct _LatticeLrgBackend
 	GListModel                *matches;
 	gint                       match;
 	gboolean                   loading_draft;
+	LatticeChatController     *unverified_for; /* whose send is being asked about */
 
 	/* keys */
 	LatticeKeymap             *keymap;
@@ -251,6 +253,9 @@ struct _LatticeLrgBackend
 	GObject                   *prompt;
 	GObject                   *notifier;
 	GObject                   *login;          /* the page's state */
+	gboolean                   accounts_loaded;
+	gboolean                   accounts_again; /* loading was cut short by the lock */
+	gchar                     *login_address;  /* while the store is being unlocked */
 	gchar                     *status;
 	gint64                     status_until;
 
@@ -436,6 +441,13 @@ lattice_lrg_media_get(
 	guint              size
 );
 
+gboolean
+lattice_lrg_media_has(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	guint              size
+);
+
 GrlTexture *
 lattice_lrg_media_blurhash(
 	LatticeLrgBackend *self,
@@ -524,6 +536,11 @@ lattice_lrg_timeline_build(
 
 void
 lattice_lrg_timeline_rebind(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_timeline_seen(
 	LatticeLrgBackend *self
 );
 
@@ -655,6 +672,11 @@ lattice_lrg_lock_changed(
 
 void
 lattice_lrg_accounts_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_accounts_check(
 	LatticeLrgBackend *self
 );
 

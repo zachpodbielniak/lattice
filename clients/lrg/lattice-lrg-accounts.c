@@ -317,10 +317,35 @@ on_loaded(
 		}
 	}
 	watch_account(self);
-	if (self->page == LRG_PAGE_NONE && !lattice_lrg_is_locked(self) &&
-	    (self->account == NULL || !lattice_account_get_signed_in(self->account)))
-		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
+	/* the lock took the place of the question for the passphrase */
+	if (!ok && lattice_lrg_is_locked(self))
+		self->accounts_again = TRUE;
+	else
+		self->accounts_loaded = TRUE;
+	lattice_lrg_accounts_check(self);
 	g_object_unref(self);
+}
+
+/*
+ * lattice_lrg_accounts_check:
+ *
+ * With the accounts loaded and nobody signed in, the sign-in page.  Asked
+ * after loading and whenever the lock opens, which may have been closed
+ * when the page was due, or have taken its place.
+ */
+void
+lattice_lrg_accounts_check(
+	LatticeLrgBackend *self
+){
+	if (lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
+		return;
+	if (self->accounts_again)
+	{
+		self->accounts_again = FALSE;
+		lattice_account_manager_load_async(lattice_app_get_accounts(self->app), NULL, on_loaded, g_object_ref(self));
+	}
+	else if (self->accounts_loaded && (self->account == NULL || !lattice_account_get_signed_in(self->account)))
+		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
 }
 
 /* Installs the prompt and the notifier and loads the stored accounts. */

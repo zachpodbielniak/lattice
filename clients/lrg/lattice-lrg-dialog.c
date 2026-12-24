@@ -584,10 +584,17 @@ lattice_lrg_close_page(
 	if (lattice_lrg_is_locked(self) && self->page == LRG_PAGE_LOCK)
 		return;
 	(void)new_page(self, LRG_PAGE_NONE);
+	/* the store's passphrase may be asked for while the lock is closed */
+	if (lattice_lrg_is_locked(self))
+	{
+		lattice_lrg_open_page(self, LRG_PAGE_LOCK);
+		return;
+	}
 	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap))
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
 	else
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
+	lattice_lrg_timeline_seen(self);
 }
 
 static void
@@ -612,6 +619,12 @@ lattice_lrg_show_text(
 
 	if (lattice_lrg_is_locked(self))
 		return;
+	/* a plugin may show something at any time: not in place of a question */
+	if (self->page != LRG_PAGE_NONE && self->page != LRG_PAGE_TEXT)
+	{
+		lattice_lrg_set_status(self, title);
+		return;
+	}
 	page = new_page(self, LRG_PAGE_TEXT);
 	set_text(self, page, title, NULL);
 	page->reader = lrg_text_area_new();
@@ -625,7 +638,7 @@ lattice_lrg_show_text(
 	focus_first(self, page);
 }
 
-/* A question; @answer runs with FALSE too when it is waved away. */
+/* A question; @answer runs only when it is answered with yes. */
 void
 lattice_lrg_ask(
 	LatticeLrgBackend *self,
@@ -724,8 +737,7 @@ lattice_lrg_lock_changed(
 	{
 		if (self->page == LRG_PAGE_LOCK)
 			lattice_lrg_close_page(self);
-		if (self->room_id != NULL && self->thread_root == NULL)
-			lattice_app_mark_read(self->app, self->room_id);
+		lattice_lrg_accounts_check(self);
 		return;
 	}
 	lattice_minibuffer_cancel(self->minibuffer);
@@ -774,6 +786,58 @@ on_probed(
 }
 
 static void
+probe(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	g_clear_object(&page->cancel);
+	page->cancel = g_cancellable_new();
+	lattice_account_manager_probe_async(lattice_app_get_accounts(self->app), page->address, page->cancel, on_probed,
+	                                    g_object_ref(self));
+}
+
+/*
+ * on_store_unlocked:
+ *
+ * The secret store is open, or not.  Asking for its passphrase took the
+ * place of the sign-in page, which comes back here with what was typed.
+ */
+static void
+on_store_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
+	g_autofree gchar *address = g_steal_pointer(&self->login_address);
+	Page *page;
+
+	/* closing, locked meanwhile (the sign-in page returns with the lock's
+	 * end), or gone back */
+	if (self->app == NULL || lattice_lrg_is_locked(self) || address == NULL)
+	{
+		g_object_unref(self);
+		return;
+	}
+	if (self->page == LRG_PAGE_NONE)
+		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
+	page = page_of(self);
+	if (page != NULL && page->page == LRG_PAGE_LOGIN)
+	{
+		g_free(page->address);
+		page->address = g_steal_pointer(&address);
+		login_step(self, ok ? LOGIN_PROBING : LOGIN_SERVER);
+		if (ok)
+			probe(self, page);
+		else
+			set_error(self, error->message);
+	}
+	g_object_unref(self);
+}
+
+static void
 on_signed_in(
 	GObject      *source,
 	GAsyncResult *result,
@@ -784,7 +848,10 @@ on_signed_in(
 	gboolean ok = lattice_account_login_finish(LATTICE_ACCOUNT(source), result, &error);
 	Page *page = page_of(self);
 
-	if (page != NULL && page->page == LRG_PAGE_LOGIN)
+	/* only the sign-in the page is waiting for: one that was cancelled with
+	 * Back, or belongs to a page that is gone, has nothing to say here */
+	if (page != NULL && page->page == LRG_PAGE_LOGIN && page->account == LATTICE_ACCOUNT(source) &&
+	    (page->step == LOGIN_BROWSER || page->step == LOGIN_WORKING))
 	{
 		if (ok)
 			lattice_lrg_close_page(self);
@@ -864,6 +931,8 @@ login_step(
 		g_cancellable_cancel(page->cancel);
 		g_clear_object(&page->cancel);
 	}
+	if (step == LOGIN_SERVER)
+		g_clear_pointer(&self->login_address, g_free);
 	drop_fields(self, page);
 	g_clear_pointer(&page->error, g_free);
 	page->step = step;
@@ -970,9 +1039,12 @@ page_accept(
 			g_free(page->address);
 			page->address = g_steal_pointer(&address);
 			login_step(self, LOGIN_PROBING);
-			page->cancel = g_cancellable_new();
-			lattice_account_manager_probe_async(lattice_app_get_accounts(self->app), page->address, page->cancel, on_probed,
-			                                    g_object_ref(self));
+			/* the store before the server: a session that cannot be kept
+			 * would leave a device behind at every try */
+			g_free(self->login_address);
+			self->login_address = g_strdup(page->address);
+			lattice_account_manager_unlock_async(lattice_app_get_accounts(self->app), NULL, on_store_unlocked,
+			                                     g_object_ref(self));
 		}
 		else if (page->step == LOGIN_PASSWORD)
 		{

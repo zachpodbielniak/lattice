@@ -236,7 +236,11 @@ draw_frame(
 
 	self->dirty = FALSE;
 	self->clock += dt;
-	self->focused = IsWindowFocused();
+	if (self->focused != IsWindowFocused())
+	{
+		self->focused = !self->focused;
+		lattice_lrg_timeline_seen(self);
+	}
 	self->scale = (gfloat)lattice_config_get_int(self->config, "ui.zoom") / 100.0f;
 	self->width = (gint)lroundf(GetScreenWidth() / self->scale);
 	self->height = (gint)lroundf(GetScreenHeight() / self->scale);

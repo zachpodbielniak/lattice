@@ -201,3 +201,59 @@ lattice_lrg_span_run(
 	}
 	return end;
 }
+
+/*
+ * lattice_lrg_auto_load:
+ *
+ * Whether media.auto_download_max_mb lets a picture of @size bytes (0 when
+ * its sender did not say) load by itself; 0 there means none does.
+ */
+gboolean
+lattice_lrg_auto_load(
+	LatticeConfig *config,
+	guint64        size
+){
+	gint64 max = lattice_config_get_int(config, "media.auto_download_max_mb");
+
+	return max > 0 && size <= (guint64)max * 1024 * 1024;
+}
+
+/*
+ * lattice_lrg_copied_text:
+ *
+ * The bytes @from to @to of @text, as marking them copies them.  What a
+ * spoiler still covers becomes one ellipsis: nobody saw it.  @rich is NULL
+ * for a text without spans.
+ */
+gchar *
+lattice_lrg_copied_text(
+	LatticeRichText *rich,
+	const gchar     *text,
+	gsize            from,
+	gsize            to,
+	gboolean         reveal
+){
+	GListModel *spans = rich != NULL ? lattice_rich_text_get_spans(rich) : NULL;
+	GString *out = g_string_new(NULL);
+	gsize length = strlen(text);
+	guint i;
+
+	to = MIN(to, length);
+	from = MIN(from, to);
+	for (i = 0; !reveal && spans != NULL && i < g_list_model_get_n_items(spans) && from < to; i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, i);
+		gsize start = lattice_text_span_get_start(span);
+		gsize end = lattice_text_span_get_end(span);
+
+		if ((lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_SPOILER) == 0 || end <= from || start >= to)
+			continue;
+		if (start > from)
+			g_string_append_len(out, text + from, (gssize)(start - from));
+		if (out->len < 3 || !g_str_has_suffix(out->str, "\xe2\x80\xa6"))
+			g_string_append(out, "\xe2\x80\xa6");
+		from = MIN(end, to);
+	}
+	g_string_append_len(out, text + from, (gssize)(to - from));
+	return g_string_free(out, FALSE);
+}

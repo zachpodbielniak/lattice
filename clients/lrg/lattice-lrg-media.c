@@ -18,10 +18,14 @@
 /* Textures kept at most; an avatar is 36 KiB, a large picture 2 MiB */
 #define MAX_TEXTURES (400)
 
+/* How long a picture that did not come is left alone */
+#define RETRY_US (30 * G_USEC_PER_SEC)
+
 typedef struct
 {
 	GrlTexture *texture;   /* NULL while loading, or when it failed */
 	guint64     used;
+	gint64      retry_at;  /* it failed: when to try again, 0 otherwise */
 } LatticeLrgTexture;
 
 typedef struct
@@ -114,6 +118,8 @@ on_decoded(
 		t->texture = upload(pixels, w, h);
 		lattice_lrg_wake(r->self);
 	}
+	else if (t != NULL && t->texture == NULL)
+		t->retry_at = g_get_monotonic_time() + RETRY_US;
 	request_free(r);
 }
 
@@ -130,6 +136,10 @@ on_downloaded(
 	data = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
 	if (data == NULL || r->self->textures == NULL)
 	{
+		LatticeLrgTexture *t = r->self->textures != NULL ? g_hash_table_lookup(r->self->textures, r->key) : NULL;
+
+		if (t != NULL && t->texture == NULL)
+			t->retry_at = g_get_monotonic_time() + RETRY_US;
 		request_free(r);
 		return;
 	}
@@ -159,17 +169,35 @@ lattice_lrg_media_get(
 	if (t != NULL)
 	{
 		t->used = ++self->texture_clock;
-		return t->texture;
+		if (t->retry_at == 0 || g_get_monotonic_time() < t->retry_at)
+			return t->texture;
+		t->retry_at = 0;
 	}
-	t = g_new0(LatticeLrgTexture, 1);
-	t->used = ++self->texture_clock;
-	g_hash_table_insert(self->textures, g_strdup(key), t);
+	else
+	{
+		t = g_new0(LatticeLrgTexture, 1);
+		t->used = ++self->texture_clock;
+		g_hash_table_insert(self->textures, g_strdup(key), t);
+		lattice_lrg_media_trim(self);
+	}
 	r = g_new0(Request, 1);
 	r->self = g_object_ref(self);
 	r->key = g_steal_pointer(&key);
 	r->size = size;
 	lattice_app_download_media_async(self->app, mxc, size, size, self->media_cancel, on_downloaded, r);
 	return NULL;
+}
+
+/* Whether that picture was asked for already; asks for nothing. */
+gboolean
+lattice_lrg_media_has(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	guint              size
+){
+	g_autofree gchar *key = g_strdup_printf("%s %u", mxc != NULL ? mxc : "", size);
+
+	return self->textures != NULL && g_hash_table_contains(self->textures, key);
 }
 
 /* A blurhash as a small texture: what a picture shows while it loads. */

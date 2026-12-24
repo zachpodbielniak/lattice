@@ -9,19 +9,25 @@ The rules of [[file:index.org][the security section]] apply unchanged; every dec
 
 libregnum has a markup of its own (BBCode, Markdown, animated text). Nothing from a room reaches it. Messages are =LatticeRichText=: plain text and spans the library made after the HTML sanitizer. The spans become byte ranges of an =LrgTextLayout=, which has no syntax: =[color=red]= in a message is those eleven characters. Names, topics and previews are drawn the same way. Control characters draw nothing. =/lrgui/hostile-text= sends such messages through the real client.
 
-A link carries only an address the sanitizer let through, and a click opens =http=, =https= and =mailto= only, through the desktop. =file:=, =javascript:= and everything else is refused with a line saying so.
+A link carries only an address the sanitizer let through, is not followed while a spoiler still covers it (the click opens the spoiler; marking copies an ellipsis in its place), and a click opens =http=, =https= and =mailto= only, through the desktop. =file:=, =javascript:= and everything else is refused with a line saying so.
 
 * Pictures from rooms
 
-Only the library fetches (=mxc://=, authenticated, through =matrix.proxy=) and only the library decodes, bounded in size and off the main thread. The frontend gets pixels, checks that their number fits the size they claim, and uploads them. An address in a message is never loaded.
+Only the library fetches (=mxc://=, authenticated, through =matrix.proxy=) and only the library decodes, bounded in size and off the main thread. The frontend gets pixels, checks that their number fits the size they claim, and uploads them. An address in a message is never loaded. A picture larger than =media.auto_download_max_mb=, or any when that is 0, waits for a click on "Load".
 
 * The app lock
 
 While locked the panels are not laid out, not blurred behind the page, not there: only the scene and the lock page are drawn. Textures of avatars and pictures are dropped from the graphics card's memory, and none is loaded until it opens. No particle tells that something arrived. Keys reach the lock's entry and nothing else; no command, no minibuffer, no other page. Nothing is marked as read. =/lrgui/lock= checks each of these.
 
+* What is asked, and of whom
+
+"Send anyway" counts for the conversation the question was asked in. If another room opened meanwhile, the answer sends nothing.
+
+A message is marked as read only while its end is on the screen of a focused, unlocked window with no page over it.
+
 * Secrets
 
-Passwords, PINs and passphrases are typed into masked entries. Their memory is overwritten when they are taken, when the page changes and when it closes. They are not written anywhere and not logged. =make lrg-smoke= signs in with two accounts and then searches every file and log of the run for the passwords and access tokens.
+Passwords, PINs and passphrases are typed into masked entries. Their memory is overwritten with every key (libregnum's entry does that from 0.35.2 on), when they are taken, when the page changes and when it closes. They are not written anywhere and not logged. =make lrg-smoke= signs in with two accounts and then searches every file and log of the run for the passwords and access tokens.
 
 The input goes to masked entries as ordinary key presses. No input method is asked for help with any text in this version.
 

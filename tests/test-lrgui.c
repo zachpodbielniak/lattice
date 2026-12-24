@@ -502,6 +502,277 @@ test_sign_in_page(void)
 	client_down(&c);
 }
 
+/* An answer to a question about one conversation does nothing in another. */
+static void
+test_unverified_other_room(void)
+{
+	Client c;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lrg_text_area_set_text(c.self->entry, "for the hikers only");
+	lattice_lrg_open_room(c.self, "!dm-bob:lattice.demo");
+	lrg_text_area_set_text(c.self->entry, "is this you?");
+	lattice_lrg_composer_send(c.self);
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	/* a room joined earlier arrives and opens under the question */
+	lattice_lrg_open_room(c.self, PLAIN);
+	before = g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline));
+	press(&c, "y");
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline)), ==, before);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "for the hikers only");
+	lattice_lrg_open_room(c.self, "!dm-bob:lattice.demo");
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "is this you?");
+	client_down(&c);
+}
+
+/* A message by somebody else arrives in a room, unread. */
+static void
+arrive(
+	Client      *c,
+	const gchar *room,
+	const gchar *id
+){
+	LatticeRoomData *data = lattice_room_data_new(room, "Weekend plans");
+	LatticeEventData *event = lattice_event_data_new(id, "@dana:lattice.demo", g_get_real_time() / 1000,
+	                                                 LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+	lattice_room_data_set_counts(data, 1, 0);
+	lattice_room_list_model_update_room(c->self->rooms, data);
+	lattice_event_data_set_body(event, "one more thing", NULL);
+	lattice_timeline_model_append_event(lattice_app_get_timeline(c->app, room), event);
+	lattice_event_data_free(event);
+	lattice_room_data_free(data);
+	frames(c, 1280, 800, 3);
+}
+
+static guint
+unread(
+	Client      *c,
+	const gchar *room
+){
+	return lattice_room_list_item_get_unread_count(lattice_room_list_model_lookup(c->self->rooms, room));
+}
+
+/* What arrives at the end of a room somebody looks at is read at once; not
+ * without the focus, under a page, or scrolled away from. */
+static void
+test_seen(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lrg_flow_list_get_at_end(c.self->timeline_list));
+
+	c.self->focused = FALSE;
+	arrive(&c, PLAIN, "$seen-1");
+	g_assert_cmpuint(unread(&c, PLAIN), ==, 1);
+	c.self->focused = TRUE;
+	lattice_lrg_timeline_seen(c.self);
+	g_assert_cmpuint(unread(&c, PLAIN), ==, 0);
+
+	arrive(&c, PLAIN, "$seen-2");
+	g_assert_cmpuint(unread(&c, PLAIN), ==, 0);
+
+	lattice_lrg_show_text(c.self, "title", "text");
+	arrive(&c, PLAIN, "$seen-3");
+	g_assert_cmpuint(unread(&c, PLAIN), ==, 1);
+	press(&c, "ESC");
+	g_assert_cmpuint(unread(&c, PLAIN), ==, 0);
+	client_down(&c);
+}
+
+/* A reply in a thread leaves the room's draft alone. */
+static void
+test_thread_keeps_draft(void)
+{
+	Client c;
+	guint i;
+	g_autofree gchar *root = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	for (i = 0; root == NULL && i < g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(c.self->timeline), i);
+
+		if (lattice_timeline_item_get_thread(item) != NULL)
+			root = g_strdup(lattice_timeline_item_get_event_id(item));
+	}
+	g_assert_nonnull(root);
+	lrg_text_area_set_text(c.self->entry, "still thinking");
+	lattice_lrg_open_thread(c.self, DEV, root);
+	g_assert_nonnull(c.self->thread_root);
+	lrg_text_area_set_text(c.self->entry, "in the thread");
+	lattice_lrg_composer_send(c.self);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "");
+	lattice_lrg_open_room(c.self, DEV);
+	g_assert_null(c.self->thread_root);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "still thinking");
+	client_down(&c);
+}
+
+/* An edit that is given up takes the old text along. */
+static void
+test_edit_cancelled(void)
+{
+	Client c;
+	guint spins;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lrg_text_area_set_text(c.self->entry, "see you at eight");
+	lattice_lrg_composer_send(c.self);
+	frames(&c, 1280, 800, 2);
+	lrg_canvas_set_focused_widget(c.self->canvas, LRG_WIDGET(c.self->entry));
+	/* once the server has it */
+	for (spins = 0; lattice_chat_controller_get_editing(c.self->controller) == NULL && spins < 600; spins++)
+	{
+		g_usleep(5000);
+		press(&c, "Up");
+	}
+	g_assert_nonnull(lattice_chat_controller_get_editing(c.self->controller));
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "see you at eight");
+	press(&c, "ESC");
+	g_assert_null(lattice_chat_controller_get_editing(c.self->controller));
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "");
+	client_down(&c);
+}
+
+/* media.auto_download_max_mb: 0 fetches nothing until it is asked for. */
+static void
+test_pictures_on_request(void)
+{
+	Client c;
+	GHashTableIter iter;
+	gpointer key;
+	guint pictures = 0;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	g_assert_true(lattice_config_set_int(c.config, "media.auto_download_max_mb", 0, NULL));
+	lattice_lrg_open_room(c.self, ALICE);
+	frames(&c, 1280, 2400, 6);
+	g_assert_true(drew(&c, "Load"));
+	g_hash_table_iter_init(&iter, c.self->textures);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+		pictures += g_str_has_suffix(key, " 900") ? 1 : 0;
+	g_assert_cmpuint(pictures, ==, 0);
+
+	g_assert_true(lattice_config_set_int(c.config, "media.auto_download_max_mb", 20, NULL));
+	frames(&c, 1280, 2400, 3);
+	g_hash_table_iter_init(&iter, c.self->textures);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+		pictures += g_str_has_suffix(key, " 900") ? 1 : 0;
+	g_assert_cmpuint(pictures, >, 0);
+	client_down(&c);
+}
+
+/* Waits until @page is shown with @fields entries. */
+static void
+until_page(
+	Client  *c,
+	LrgPage  page,
+	guint    fields
+){
+	guint spins = 0;
+
+	while ((c->self->page != page || lattice_lrg_dialog_n_fields(c->self) != fields) && spins++ < 6000)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(2000);
+	}
+	g_assert_cmpint(c->self->page, ==, page);
+	g_assert_cmpuint(lattice_lrg_dialog_n_fields(c->self), ==, fields);
+}
+
+static void
+fill(
+	Client      *c,
+	const gchar *text
+){
+	LrgWidget *field = lrg_canvas_get_focused_widget(c->self->canvas);
+
+	g_assert_true(LRG_IS_TEXT_INPUT(field));
+	lrg_text_input_set_text(LRG_TEXT_INPUT(field), text);
+	press_enter(c);
+}
+
+/*
+ * Signing in with security.secret_backend: passphrase asks for the store's
+ * passphrase before it asks the server, and comes back to the page.
+ */
+static void
+test_sign_in_passphrase(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	memset(&c, 0, sizeof(c));
+	c.config = lattice_config_new();
+	g_assert_true(lattice_config_set_string(c.config, "security.secret_backend", "passphrase", NULL));
+	c.app = lattice_app_new(c.config);
+	c.self = g_object_new(LATTICE_TYPE_LRG_BACKEND, NULL);
+	lattice_lrg_setup(c.self, c.app);
+	until_page(&c, LRG_PAGE_LOGIN, 1);
+	frames(&c, 1280, 800, 2);
+	fill(&c, "https://127.0.0.1:1");
+	until_page(&c, LRG_PAGE_PASSPHRASE, 2);
+	frames(&c, 1280, 800, 2);
+	fill(&c, "correct horse battery");
+	fill(&c, "correct horse battery");
+	/* back, the server asked: nothing listens there */
+	until_page(&c, LRG_PAGE_LOGIN, 1);
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpstr(lrg_text_input_get_text(LRG_TEXT_INPUT(lrg_canvas_get_focused_widget(c.self->canvas))), ==,
+	                "https://127.0.0.1:1");
+	client_down(&c);
+}
+
+/* The lock closed over the sign-in page: it is there again afterwards. */
+static void
+test_sign_in_after_lock(void)
+{
+	Client c;
+	LatticeAppLock *lock;
+	gboolean set = FALSE;
+
+	if (no_font())
+		return;
+	memset(&c, 0, sizeof(c));
+	c.config = lattice_config_new();
+	c.app = lattice_app_new(c.config);
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(c.app));
+	lock = lattice_app_get_app_lock(c.app);
+	lattice_app_lock_set_secret_async(lock, "1234-secret", NULL, on_secret_set, &set);
+	while (!set)
+		g_main_context_iteration(NULL, TRUE);
+	c.self = g_object_new(LATTICE_TYPE_LRG_BACKEND, NULL);
+	lattice_lrg_setup(c.self, c.app);
+	until_page(&c, LRG_PAGE_LOGIN, 1);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&c, LRG_PAGE_LOCK, 1);
+	frames(&c, 1280, 800, 2);
+	fill(&c, "1234-secret");
+	until_page(&c, LRG_PAGE_LOGIN, 1);
+	client_down(&c);
+}
+
 /* Reduced motion: once laid out, nothing moves and nothing flies. */
 static void
 test_still(void)
@@ -673,6 +944,13 @@ main(
 	g_test_add_func("/lrgui/bindings", test_bindings);
 	g_test_add_func("/lrgui/lock", test_lock);
 	g_test_add_func("/lrgui/sign-in-page", test_sign_in_page);
+	g_test_add_func("/lrgui/sign-in-passphrase", test_sign_in_passphrase);
+	g_test_add_func("/lrgui/sign-in-after-lock", test_sign_in_after_lock);
+	g_test_add_func("/lrgui/unverified-other-room", test_unverified_other_room);
+	g_test_add_func("/lrgui/seen", test_seen);
+	g_test_add_func("/lrgui/thread-keeps-draft", test_thread_keeps_draft);
+	g_test_add_func("/lrgui/edit-cancelled", test_edit_cancelled);
+	g_test_add_func("/lrgui/pictures-on-request", test_pictures_on_request);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

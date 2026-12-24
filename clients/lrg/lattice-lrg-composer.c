@@ -235,6 +235,20 @@ bar_paint(
 	}
 }
 
+/* Leaves a reply or an edit; the text of a message being edited goes too,
+ * or the next Enter would send it again. */
+static void
+cancel_mode(
+	LatticeLrgBackend *self
+){
+	gboolean editing = lattice_chat_controller_get_editing(self->controller) != NULL;
+
+	lattice_chat_controller_cancel(self->controller);
+	if (editing)
+		lrg_text_area_set_text(self->entry, "");
+	lattice_lrg_composer_mode_changed(self);
+}
+
 static gboolean
 bar_event(
 	LatticeLrgView   *view,
@@ -248,8 +262,7 @@ bar_event(
 	switch (hit->id)
 	{
 	case HIT_CANCEL:
-		lattice_chat_controller_cancel(self->controller);
-		lattice_lrg_composer_mode_changed(self);
+		cancel_mode(self);
 		break;
 	case HIT_SEND:
 		lattice_lrg_composer_send(self);
@@ -274,9 +287,17 @@ on_unverified_answer(
 	gboolean           yes,
 	gpointer           user_data
 ){
+	g_autoptr(LatticeChatController) asked = g_steal_pointer(&self->unverified_for);
+
 	(void)user_data;
-	if (!yes || self->controller == NULL)
+	if (!yes || asked == NULL)
 		return;
+	/* another room may have opened under the question, with its own text */
+	if (asked != self->controller)
+	{
+		lattice_lrg_set_status(self, "Not sent: another conversation is open now");
+		return;
+	}
 	lattice_chat_controller_accept_unverified(self->controller);
 	lattice_lrg_composer_send(self);
 }
@@ -306,7 +327,10 @@ lattice_lrg_composer_send(
 	if (!lattice_chat_controller_send_text(self->controller, text, &feedback, &error))
 	{
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			g_set_object(&self->unverified_for, self->controller);
 			lattice_lrg_ask(self, "Send to unverified devices?", error->message, "Send anyway", on_unverified_answer, NULL);
+		}
 		else
 			lattice_lrg_set_status(self, error->message);
 		return;
@@ -320,7 +344,9 @@ lattice_lrg_composer_send(
 	self->loading_draft = TRUE;
 	lrg_text_area_set_text(self->entry, "");
 	self->loading_draft = FALSE;
-	(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), self->room_id, NULL, NULL);
+	/* a thread keeps no draft: the one stored is the room's */
+	if (self->thread_root == NULL)
+		(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), self->room_id, NULL, NULL);
 	lattice_app_set_typing(self->app, self->room_id, FALSE);
 	if (text[0] != '/')
 	{
@@ -394,8 +420,7 @@ lattice_lrg_composer_key(
 
 		if (mode == NULL)
 			return FALSE;
-		lattice_chat_controller_cancel(self->controller);
-		lattice_lrg_composer_mode_changed(self);
+		cancel_mode(self);
 		return TRUE;
 	}
 	/* Up in an empty entry: the last message, to correct it */

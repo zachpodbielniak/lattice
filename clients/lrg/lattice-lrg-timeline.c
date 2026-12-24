@@ -43,8 +43,12 @@ enum
 	HIT_RETRY,
 	HIT_DISCARD,
 	HIT_PREVIEW,
-	HIT_CARD
+	HIT_CARD,
+	HIT_IMAGE
 };
+
+/* The side a picture in a message is asked for at */
+#define IMAGE_SIDE (900)
 
 typedef struct
 {
@@ -518,15 +522,26 @@ paint_bubble(
 	}
 }
 
+/*
+ * paint_image:
+ *
+ * A picture, or what stands for it.  One larger than
+ * media.auto_download_max_mb allows (or any, when that is 0) is fetched
+ * only once it was clicked.
+ */
 static void
 paint_image(
-	LatticeLrgBackend *self,
+	LatticeLrgView    *view,
 	Row               *row,
 	LrgPaintList      *list,
 	gfloat             x,
 	gfloat             y
 ){
-	GrlTexture *texture = lattice_lrg_media_get(self, lattice_timeline_item_get_media_mxc(row->item), 900);
+	LatticeLrgBackend *self = view->lattice;
+	const gchar *mxc = lattice_timeline_item_get_media_mxc(row->item);
+	guint64 size = lattice_timeline_item_get_media_size(row->item);
+	gboolean allowed = lattice_lrg_auto_load(self->config, size) || lattice_lrg_media_has(self, mxc, IMAGE_SIDE);
+	GrlTexture *texture = allowed ? lattice_lrg_media_get(self, mxc, IMAGE_SIDE) : NULL;
 	gfloat w = (gfloat)row->image_w;
 	gfloat h = (gfloat)row->image_h;
 
@@ -535,14 +550,26 @@ paint_image(
 	if (texture != NULL)
 	{
 		lrg_paint_list_image(list, texture, NULL, x, y, w, h, 8.0f, NULL);
-		return;
+		if (allowed)
+			return;
 	}
+	else
 	{
 		GrlColor bg = lattice_lrg_color(self->palette.dim, 0.20);
 		GrlColor fg = lattice_lrg_color(self->palette.dim, 1.0);
 
 		lrg_paint_list_rect(list, x, y, w, h, 8.0f, &bg);
-		lrg_paint_list_icon(list, LRG_ICON_FILE, x + w * 0.5f - 12.0f, y + h * 0.5f - 12.0f, 24.0f, 1.8f, &fg);
+		if (allowed)
+			lrg_paint_list_icon(list, LRG_ICON_FILE, x + w * 0.5f - 12.0f, y + h * 0.5f - 12.0f, 24.0f, 1.8f, &fg);
+	}
+	if (!allowed)
+	{
+		g_autofree gchar *amount = size > 0 ? lattice_text_format_size(size) : NULL;
+		g_autofree gchar *label = amount != NULL ? g_strdup_printf("Load (%s)", amount) : g_strdup("Load");
+		gfloat bw = MIN(w - 8.0f, lattice_lrg_label_width(self, label, 13.0f, LRG_FACE_BOLD) + 28.0f);
+
+		lattice_lrg_paint_button(view, list, LRG_ICON_NONE, label, x + (w - bw) * 0.5f, y + h * 0.5f - 15.0f, bw, 30.0f,
+		                         TRUE, HIT_IMAGE);
 	}
 }
 
@@ -737,7 +764,7 @@ row_paint(
 	}
 	if (row->has_image)
 	{
-		paint_image(self, row, list, bx + PAD_X, at);
+		paint_image(view, row, list, bx + PAD_X, at);
 		at += (gfloat)row->image_h + (row->text != NULL ? 6.0f : 0.0f);
 	}
 	if (row->card != NULL)
@@ -870,6 +897,9 @@ act(
 	case HIT_PREVIEW:
 		lattice_lrg_open_uri(self, hit->data);
 		break;
+	case HIT_IMAGE:
+		(void)lattice_lrg_media_get(self, lattice_timeline_item_get_media_mxc(row->item), IMAGE_SIDE);
+		break;
 	case HIT_CARD:
 		lattice_lrg_not_yet(self, row->card_detail != NULL ? row->card_detail : "Opening this");
 		break;
@@ -942,9 +972,11 @@ row_event(
 		}
 		else if (self->has_window)
 		{
-			gsize from = MIN(row->anchor, row->cursor);
-			g_autofree gchar *text = g_strndup(lrg_text_layout_get_text(row->text) + from,
-			                                   MAX(row->anchor, row->cursor) - from);
+			g_autofree gchar *text = lattice_lrg_copied_text(row->has_image || row->card != NULL ? NULL
+			                                                 : lattice_timeline_item_get_rich_text(row->item),
+			                                                 lrg_text_layout_get_text(row->text),
+			                                                 MIN(row->anchor, row->cursor), MAX(row->anchor, row->cursor),
+			                                                 row->reveal);
 
 			SetClipboardText(text);
 			lattice_lrg_set_status(self, "Copied");
@@ -1029,6 +1061,27 @@ on_scrolled(
 	}
 }
 
+/*
+ * lattice_lrg_timeline_seen:
+ *
+ * Marks the open room or thread as read if somebody can see its end: the
+ * newest message shown, nothing over it, the window focused, not locked.
+ * Called whenever one of these may have come true.
+ */
+void
+lattice_lrg_timeline_seen(
+	LatticeLrgBackend *self
+){
+	if (self->room_id == NULL || self->timeline_list == NULL || !self->focused || self->page != LRG_PAGE_NONE ||
+	    lattice_lrg_is_locked(self) || !lrg_flow_list_get_at_end(self->timeline_list))
+		return;
+	self->unseen = 0;
+	if (self->thread_root != NULL)
+		lattice_app_mark_thread_read(self->app, self->room_id, self->thread_root);
+	else
+		lattice_app_mark_read(self->app, self->room_id);
+}
+
 static void
 on_at_end(
 	GObject    *object,
@@ -1038,12 +1091,9 @@ on_at_end(
 	LatticeLrgBackend *self = user_data;
 
 	(void)pspec;
-	if (!lrg_flow_list_get_at_end(LRG_FLOW_LIST(object)))
-		return;
-	self->unseen = 0;
-	/* only what somebody can see is read */
-	if (self->room_id != NULL && self->thread_root == NULL && self->focused && !lattice_lrg_is_locked(self))
-		lattice_app_mark_read(self->app, self->room_id);
+	if (lrg_flow_list_get_at_end(LRG_FLOW_LIST(object)))
+		self->unseen = 0;
+	lattice_lrg_timeline_seen(self);
 }
 
 /* How many reactions a message has, all kinds together. */
@@ -1135,6 +1185,9 @@ on_timeline_changed(
 			                  lrg_widget_get_world_y(area) + lrg_widget_get_height(area) - 34.0f);
 		}
 	}
+	/* following the end, the list stays there without saying so again */
+	if (added > removed && position + added == n)
+		lattice_lrg_timeline_seen(self);
 }
 
 /* ── the "jump to latest" pill ────────────────────────────────────────── */

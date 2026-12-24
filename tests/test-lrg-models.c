@@ -444,6 +444,51 @@ test_span_runs(void)
 	}
 }
 
+/* Marking over a covered spoiler does not copy what it covers */
+static void
+test_copied_text(void)
+{
+	g_autoptr(LatticeRichText) rich = lattice_html_sanitize("the killer is <span data-mx-spoiler>the kind butler</span>, sorry",
+	                                                        -1, NULL);
+	const gchar *text = lattice_rich_text_get_text(rich);
+	g_autofree gchar *covered = lattice_lrg_copied_text(rich, text, 0, G_MAXSIZE, FALSE);
+	g_autofree gchar *open = lattice_lrg_copied_text(rich, text, 0, G_MAXSIZE, TRUE);
+	g_autofree gchar *part = lattice_lrg_copied_text(rich, text, 4, 10, FALSE);
+	g_autofree gchar *plain = lattice_lrg_copied_text(NULL, "plain", 1, 3, FALSE);
+	const gchar *word;
+
+	g_assert_cmpstr(open, ==, text);
+	g_assert_nonnull(strstr(open, "kind"));
+	g_assert_null(strstr(covered, "kind"));
+	g_assert_null(strstr(covered, "butler"));
+	g_assert_nonnull(strstr(covered, "sorry"));
+	g_assert_cmpstr(part, ==, "killer");
+	g_assert_cmpstr(plain, ==, "la");
+	/* starting inside of it */
+	word = strstr(text, "butler");
+	g_assert_nonnull(word);
+	{
+		g_autofree gchar *inside = lattice_lrg_copied_text(rich, text, (gsize)(word - text) + 1, G_MAXSIZE, FALSE);
+
+		g_assert_null(strstr(inside, "utler"));
+	}
+}
+
+/* media.auto_download_max_mb, as GTK takes it */
+static void
+test_auto_load(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+
+	g_assert_true(lattice_config_set_int(config, "media.auto_download_max_mb", 2, NULL));
+	g_assert_true(lattice_lrg_auto_load(config, 0));
+	g_assert_true(lattice_lrg_auto_load(config, 2 * 1024 * 1024));
+	g_assert_false(lattice_lrg_auto_load(config, 2 * 1024 * 1024 + 1));
+	g_assert_true(lattice_config_set_int(config, "media.auto_download_max_mb", 0, NULL));
+	g_assert_false(lattice_lrg_auto_load(config, 0));
+	g_assert_false(lattice_lrg_auto_load(config, 1));
+}
+
 int
 main(
 	int   argc,
@@ -462,5 +507,7 @@ main(
 	g_test_add_func("/lrg/rows/sizes", test_sizes);
 	g_test_add_func("/lrg/rows/initials", test_initials);
 	g_test_add_func("/lrg/span-runs", test_span_runs);
+	g_test_add_func("/lrg/copied-text", test_copied_text);
+	g_test_add_func("/lrg/auto-load", test_auto_load);
 	return g_test_run();
 }
