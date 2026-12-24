@@ -151,6 +151,9 @@ resolve_lrg(
 	LatticeApp *app
 ){
 	static const gchar *reserved[] = { "3d", "3dvr", "vr" };
+	const gchar *env = g_getenv("LATTICE_BACKEND");
+	g_autofree gchar *configured = lattice_config_get_string(lattice_app_get_config(app), "ui.backend");
+	const gchar *asked;
 	guint i;
 
 	if (opt_lrg)
@@ -176,8 +179,9 @@ resolve_lrg(
 		g_free(opt_backend);
 		opt_backend = g_strdup("libregnum");
 	}
-	if (names_lrg(opt_backend) &&
-	    lattice_backend_registry_lookup(lattice_app_get_backends(app), opt_backend) == NULL)
+	/* wherever it was asked for, in the order the library asks */
+	asked = opt_backend != NULL && *opt_backend != '\0' ? opt_backend : env != NULL && *env != '\0' ? env : configured;
+	if (names_lrg(asked) && lattice_backend_registry_lookup(lattice_app_get_backends(app), asked) == NULL)
 	{
 		g_printerr("lattice: this build has no libregnum frontend; build it with: make LRG_BACKEND=1\n");
 		return FALSE;

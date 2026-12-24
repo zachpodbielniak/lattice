@@ -89,6 +89,12 @@ main () {
 	extra=(LATTICE_BACKEND=lrg)
 	refuses "${chosen}" --demo
 	extra=()
+	# and the configuration, which the command line goes over
+	mkdir -p "${home}/.config/lattice"
+	printf 'ui:\n  backend: libregnum\n' > "${home}/.config/lattice/config.yaml"
+	refuses "${chosen}" --demo
+	refuses 'backend "tui" (from --backend) cannot run here' --demo --backend tui
+	rm -- "${home}/.config/lattice/config.yaml"
 
 	# the build: no checkout is an error, but only for those who asked
 	if out="$(make -n LRG_BACKEND=1 LRG_DIR="${home}/nowhere" lib 2>&1)"
