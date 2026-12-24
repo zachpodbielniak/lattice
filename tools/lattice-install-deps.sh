@@ -9,7 +9,8 @@
 # The distribution is detected from /etc/os-release (ID, then ID_LIKE),
 # macOS from uname, unless given.  `install` refuses on an ostree/bootc host (Silverblue,
 # Immutablue, ...): there the packages belong in the image build, and
-# `list` prints them for that purpose.
+# `list` prints them for that purpose.  With LRG_BACKEND=1 in the
+# environment the libregnum frontend's packages are included.
 
 # macOS runs this with bash 3.2: no associative arrays.
 
@@ -22,6 +23,18 @@ packages_for () {
 		arch) echo "gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 glycin gobject-introspection rust qrencode zbar gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad libnice gst-plugin-pipewire vte4 enchant libspelling gtksourceview5 hunspell-en_us webkitgtk-6.0 curl yt-dlp gst-libav ffmpeg libdex libxml2" ;;
 		# Homebrew; the runtime half is also in Formula/lattice.rb
 		macos) echo "make pkgconf rust gobject-introspection adwaita-icon-theme cmark enchant gdk-pixbuf glib gstreamer gtk4 json-glib libadwaita libarchive libsecret libsoup libspelling libyaml luajit ncurses openssl@4 qrencode sqlcipher zbar" ;;
+		*) return 1 ;;
+	esac
+}
+
+# lrg_packages_for: what LRG_BACKEND=1 needs beyond that, to build libregnum
+# (another checkout, LRG_DIR) and to link its archive into the binary.  It
+# finds python3, gjs and OpenXR by itself and links them when they are there.
+lrg_packages_for () {
+	case "${1}" in
+		fedora) echo "zlib-ng-compat-devel libpq-devel sqlite-devel fribidi-devel readline-devel wayland-devel wayland-protocols-devel libxkbcommon-devel libX11-devel libXcursor-devel libXext-devel libXfixes-devel libXi-devel libXinerama-devel libXrandr-devel mesa-libGL-devel alsa-lib-devel python3-devel" ;;
+		debian) echo "zlib1g-dev libpq-dev libsqlite3-dev libfribidi-dev libreadline-dev libwayland-dev wayland-protocols libxkbcommon-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libgl-dev libasound2-dev python3-dev" ;;
+		arch) echo "zlib postgresql-libs sqlite fribidi readline wayland wayland-protocols libxkbcommon libx11 libxcursor libxext libxfixes libxi libxinerama libxrandr mesa alsa-lib python" ;;
 		*) return 1 ;;
 	esac
 }
@@ -136,6 +149,18 @@ main () {
 	then
 		echo "install-deps: unknown distribution '${distro}' (fedora|debian|arch|macos)" >&2
 		exit 1
+	fi
+
+	# make hands its command line on: `make LRG_BACKEND=1 list-deps`
+	if [[ "${LRG_BACKEND:-0}" == 1 ]]
+	then
+		local more
+		if ! more="$(lrg_packages_for "${distro}")"
+		then
+			echo "install-deps: the libregnum frontend (LRG_BACKEND=1) is not available on ${distro}" >&2
+			exit 1
+		fi
+		packages="${packages} ${more}"
 	fi
 
 	case "${action}" in

@@ -59,6 +59,7 @@ Design goals, in order:
 - This round (matrix-glib v0.6.2): voice messages (recorded with GStreamer on your action, sent with their waveform, played in both frontends), link previews (=security.url_previews=, off by default, never in encrypted rooms), mention pills with =m.mentions=, creating spaces, an app lock (idle timeout, a PIN or the start-up passphrase kept only as a salted PBKDF2 verifier), the external editor (Ctrl+G) and spell checking in the composers, a consent UI for plugin capabilities, plugin timers and the network capability, push gateways, manual trust by fingerprint, deleting the dehydrated device when offline keys are turned off, the terminal's ACL / restricted-join / upgrade editors and sticker picker, =logging.level= and =logging.file=, =ui.font=, and four shipped themes.
 
 - The browser frontend (=--backend web=) matches GTK beyond calls, spaces, preferences and several accounts: the dashboard and room info with live widgets and SVG charts, the query pane and quick search, AI with the same confirmations, message actions (thread, pin, forward, copy as, source, report, remove), pins, file uploads, polls and export. See [[file:docs/frontends/web.org][web.org]].
+- The libregnum frontend (0.52.0, =lattice --lrg=, only in a build with =make LRG_BACKEND=1=): the client drawn on the graphics card, glass panels over a moving scene, with particles when you send, receive, react or are mentioned. Four scenes (deep-space glass, holographic, aurora, underwater) and your own in YAML, down to a shader; four levels of effects; the minibuffer and all key profiles. Chat, spaces, threads, sign-in and the app lock work; [[file:docs/frontends/lrg/index.org][what is still to come]] says so and names GTK.
 
 Not yet: screen sharing in calls. The phases are in [[file:roadmap.org][roadmap.org]].
 
@@ -144,6 +145,12 @@ A poll with live tallies, a location pin with its "Open map" link and a live loc
 A video call in the demo (test-pattern video, no camera or network: =lattice --demo=), the incoming-call card, and the banner for a call in progress; the terminal's call line:
 
 [[file:docs/screenshots/tui-call.png]]
+
+The libregnum frontend (=lattice --lrg --demo=, a build with =make LRG_BACKEND=1=; [[file:docs/frontends/lrg/index.org][lrg]]), in two of its four scenes:
+
+[[file:docs/screenshots/lrg-deep-space.png]]
+
+[[file:docs/screenshots/lrg-holographic.png]]
 
 The browser frontend (=lattice --demo --backend web=, served on 127.0.0.1 behind a per-launch token; [[file:docs/frontends/web.org][web.org]]):
 

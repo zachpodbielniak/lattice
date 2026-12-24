@@ -285,7 +285,7 @@ G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 G_GNUC_END_IGNORE_DEPRECATIONS
 	/* a scene's shader: what its author needs to see */
 	if (g_str_has_prefix(text, "SHADER:"))
-		g_message("raylib: %s", text);
+		g_warning("raylib: %s", text);
 	else
 		g_log(G_LOG_DOMAIN, level >= LOG_ERROR ? G_LOG_LEVEL_WARNING : G_LOG_LEVEL_DEBUG, "raylib: %s", text);
 }

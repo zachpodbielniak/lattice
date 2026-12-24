@@ -101,6 +101,12 @@ drive () {
 		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_GUI_SMOKE_KEYS="${4}" LATTICE_SCREENSHOT="$(realpath -m "${out}")" \
 		"${build}/lattice" --lrg --demo > "${log}" 2>&1 || rc=$?
+	# the scenes run makes a mistake on purpose, and must be told about it
+	if [[ "${subject}" == scenes ]]
+	then
+		grep -q 'scene own: the effect does not compile' "${log}" && grep -q 'SHADER: .*no_such_thing' "${log}" || rc=1
+		sed -i '/scene own: the effect does not compile\|SHADER: /d' "${log}"
+	fi
 	if (( rc != 0 )) || [[ ! -s "${out}" ]] || grep -qE 'CRITICAL|WARNING' "${log}"
 	then
 		sed "s/^/lrg-drive: ${subject}: /" "${log}" >&2

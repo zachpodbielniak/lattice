@@ -236,7 +236,7 @@ effect_for(
 		if (own > 0)
 			return own;
 	}
-	g_message("scene %s: %s", lattice_scene_get_nick(self->scene), error->message);
+	g_warning("scene %s: %s", lattice_scene_get_nick(self->scene), error->message);
 	lattice_lrg_set_status(self, "This scene's shader has a mistake; it is in the log. Showing the nebula instead");
 	return named_effect(FALLBACK_EFFECT);
 }
@@ -679,12 +679,15 @@ on_scenes_listed(
 	if (scenes != NULL && self->app != NULL)
 	{
 		g_auto(GStrv) warnings = NULL;
+		guint i;
 
 		g_set_object(&self->scenes, scenes);
 		lattice_lrg_look_refresh(self);
 
 		/* a mistake in the scene being used is worth a line on screen */
 		warnings = lattice_scene_get_warnings(self->scene);
+		for (i = 0; warnings[i] != NULL; i++)
+			g_warning("scene %s: %s", lattice_scene_get_nick(self->scene), warnings[i]);
 		if (warnings[0] != NULL)
 		{
 			g_autofree gchar *text = g_strdup_printf("Scene %s: %s", lattice_scene_get_nick(self->scene), warnings[0]);

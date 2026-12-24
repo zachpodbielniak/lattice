@@ -3,3 +3,4 @@ trees/
 *.o
 *.d
 __pycache__/
+ci-libregnum/

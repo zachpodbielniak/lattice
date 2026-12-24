@@ -134,6 +134,7 @@ text_from(
 		gboolean has_color = FALSE;
 		gboolean has_back = FALSE;
 		gfloat scale = 1.0f;
+		guint end = lattice_lrg_span_run(spans, lattice_rich_text_get_text(rich), &i);
 
 		if (style & LATTICE_TEXT_STYLE_BOLD)
 			out |= LRG_TEXT_LAYOUT_STYLE_BOLD;
@@ -214,7 +215,7 @@ text_from(
 		else if (has_color)
 			rgb = lattice_lrg_readable(rgb, ground, 4.5);
 		color = lattice_lrg_color(rgb, 1.0);
-		lrg_text_layout_add_span(layout, lattice_text_span_get_start(span), lattice_text_span_get_end(span), out,
+		lrg_text_layout_add_span(layout, lattice_text_span_get_start(span), end, out,
 		                         has_color ? &color : NULL, has_back ? &back : NULL, scale,
 		                         lattice_text_span_get_link(span));
 	}

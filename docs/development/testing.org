@@ -393,3 +393,21 @@ Not part of =make tests=: they need tmux, a headless compositor, or podman.
 - Calls against real servers (LiveKit, =lk-jwt-service=, Element Call) are a manual run, not a target: see =docs/calls/index.org=, "Interoperability", for the setup and the last result. =LATTICE_CALL_TEST_SOURCES=1= makes such a call use test patterns and silent sinks instead of the machine's camera, microphone and speakers.
 - =make test-integration= runs =tests/integration/test-synapse.c= against a real Synapse in a throwaway rootless podman container on 127.0.0.1 (=tools/lattice-integration.sh=): password sign-in, an encrypted DM with an accepted invite, the unverified-send gate, SAS verification, verified badges, an encrypted image downloaded and compared byte for byte, edit/reaction/redaction, recovery with a recovery key, a second session that unlocks and decrypts history, sign-out. It needs podman and (once) the network to pull the pinned image, skips with 77 without podman, and is built separately (=make integration-bin=; it is not a =tests/test-*.c=, so =make tests= never picks it up). =INTEGRATION_ARGS=--dry-run= prints the commands instead. See [[file:integration.org][integration.org]].
 - The GTK frontend is also exercised by =make screenshots=, on the private headless display only; check its output for GTK criticals after visible changes.
+
+* The libregnum frontend
+
+** In every build
+
+- =test-scene=: the four shipped scenes set every key and have no warnings; =extends= changes only what is named; reserved names, cycles, missing parents; wrong values, unknown keys, malformed, oversized, binary and non-UTF-8 files; shaders outside the folder, through links, too large; =/scene/documented= compares [[file:../frontends/lrg/scenes.org][scenes.org]] with the key table.
+- =test-lrg-models= includes =clients/lrg/*-model.c=: contrast of every theme with every scene, effects levels, room list sections, message runs, key names, counts.
+- =/backend/libregnum=, =/config/lrg-options=, =/keys/messages=.
+
+** With LRG_BACKEND=1
+
+- =test-lrgui= builds the real client on a canvas with no window, on the demo: rooms and sizes, sending, the unverified question, drafts, completion, the minibuffer in each profile, that every bound key has a command, the lock, the sign-in and PIN pages, reduced motion, hostile text, every theme in every scene, a scene of one's own saved again. It skips where no font is installed.
+
+** Headless, opt-in
+
+- =make LRG_BACKEND=1 lrg-smoke= (=tools/lattice-lrg-smoke.sh=): two accounts against =lattice-mock-hs=. A wrong password is refused, history fills the view and more comes on scrolling, the question about an unverified session is answered, the encrypted message arrives and is read; then no file and no log holds a password or token.
+- =make LRG_BACKEND=1 lrg-drive= (=tools/lattice-lrg-drive.sh=): the demo by mouse, by typing, by keys, and a scene whose shader is saved, broken and mended while it shows.
+- =make lrg-cli-check= (=tools/lattice-lrg-cli-check.sh=): the command line in either kind of build.

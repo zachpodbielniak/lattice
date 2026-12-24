@@ -114,6 +114,7 @@ Never hand-edit =data/default-config.yaml= or =options.org=. Renaming or removin
 | =notifications= | enabling, content (hidden by default), sound, mentions only |
 | =matrix= | sync mode and timeouts, lazy loading, retries, proxy, loopback =http://= |
 | =security= | key sharing and forwarding policy, device warnings, key backup, secret backend, receipts, typing, URL previews, app lock |
+| =lrg= | the libregnum frontend: scene, effects level, particles, glass, glow, frame rate ([[file:../frontends/lrg/effects.org][effects]]) |
 | =media= | auto-download limit, cache size, metadata stripping, compression |
 | =plugins= | enabling, search directories, disabled list, capability grants, runtime limits |
 | =stickers= | pack directories, room packs, import size limit |

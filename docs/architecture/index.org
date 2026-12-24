@@ -48,7 +48,7 @@ Why: a Matrix client is mostly state and policy (sync, decryption, trust, orderi
 | render | =src/render/= | =LatticeRichText=, the HTML sanitizer, Markdown and org (libcmark; org is built into a cmark tree and written by the same walk), text helpers, BlurHash, the generated emoji table; see [[file:../rendering/index.org][rendering]] | core, GLib, libcmark |
 | model | =src/model/= | =LatticeTimelineModel=, =LatticeRoomListModel=, run grouping, =LatticeFollow=, composer completion, =LatticeDraftStore=; plain-data inputs, no matrix-glib; see [[file:../models/index.org][models]] | render, util, yaml-glib |
 | (planned) account, sync, plugins, stickers | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
-| frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend=, =LatticeWebBackend= | =<lattice.h>= and one toolkit (GTK4, ncursesw, or htmx-glib for the web frontend) |
+| frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend=, =LatticeWebBackend=, =LatticeLrgBackend= | =<lattice.h>= and one toolkit (GTK4, ncursesw, htmx-glib for the web frontend, libregnum for =clients/lrg/=: [[file:../frontends/lrg/architecture.org][its architecture]]) |
 
 Rules, enforced by =make layering-check= (grep over the tree, part of the release gate):
 

@@ -406,6 +406,43 @@ test_initials(void)
 	}
 }
 
+/* A mention of two words is one span, two mentions are two */
+static void
+test_span_runs(void)
+{
+	static const struct
+	{
+		const gchar *html;
+		guint        runs;
+	} cases[] = {
+		{ "<a href=\"https://matrix.to/#/@carol:x.org\">Carol Diaz</a> hi", 1 },
+		{ "<a href=\"https://matrix.to/#/@carol:x.org\">Carol</a> <a href=\"https://matrix.to/#/@bob:x.org\">Bob</a>", 2 },
+		{ "<b>one two three</b> four <b>five</b>", 2 },
+		{ "nothing special", 0 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(LatticeRichText) rich = lattice_html_sanitize(cases[i].html, -1, NULL);
+		GListModel *spans = lattice_rich_text_get_spans(rich);
+		const gchar *text = lattice_rich_text_get_text(rich);
+		guint runs = 0;
+		guint k;
+
+		for (k = 0; k < g_list_model_get_n_items(spans); k++)
+		{
+			g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, k);
+			guint end = lattice_lrg_span_run(spans, text, &k);
+
+			g_assert_cmpuint(end, >, lattice_text_span_get_start(span));
+			g_assert_cmpuint(end, <=, strlen(text));
+			runs++;
+		}
+		g_assert_cmpuint(runs, ==, cases[i].runs);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -423,5 +460,6 @@ main(
 	g_test_add_func("/lrg/rows/demo", test_rows);
 	g_test_add_func("/lrg/rows/sizes", test_sizes);
 	g_test_add_func("/lrg/rows/initials", test_initials);
+	g_test_add_func("/lrg/span-runs", test_span_runs);
 	return g_test_run();
 }

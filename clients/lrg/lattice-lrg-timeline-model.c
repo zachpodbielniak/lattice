@@ -160,3 +160,44 @@ lattice_lrg_initials(
 		g_string_append_c(out, '#');
 	return g_string_free(out, FALSE);
 }
+
+/*
+ * lattice_lrg_span_run:
+ *
+ * The library gives a mention or a link of several words as one span a
+ * word.  Drawn that way the line under it and the tint behind it break at
+ * every space, so spans that say the same with nothing but spaces between
+ * them are taken together.  Returns where the one at @index ends, and moves
+ * @index to the last of them.
+ */
+guint
+lattice_lrg_span_run(
+	GListModel  *spans,
+	const gchar *text,
+	guint       *index
+){
+	g_autoptr(LatticeTextSpan) first = g_list_model_get_item(spans, *index);
+	guint end = lattice_text_span_get_end(first);
+
+	while (*index + 1 < g_list_model_get_n_items(spans))
+	{
+		g_autoptr(LatticeTextSpan) next = g_list_model_get_item(spans, *index + 1);
+		guint start = lattice_text_span_get_start(next);
+		guint i;
+
+		if (start < end || lattice_text_span_get_style(next) != lattice_text_span_get_style(first) ||
+		    lattice_text_span_get_token(next) != lattice_text_span_get_token(first) ||
+		    lattice_text_span_get_heading_level(next) != lattice_text_span_get_heading_level(first) ||
+		    g_strcmp0(lattice_text_span_get_link(next), lattice_text_span_get_link(first)) != 0 ||
+		    g_strcmp0(lattice_text_span_get_foreground(next), lattice_text_span_get_foreground(first)) != 0 ||
+		    g_strcmp0(lattice_text_span_get_background(next), lattice_text_span_get_background(first)) != 0)
+			break;
+		for (i = end; i < start && text[i] == ' '; i++)
+			;
+		if (i < start)
+			break;
+		end = lattice_text_span_get_end(next);
+		(*index)++;
+	}
+	return end;
+}

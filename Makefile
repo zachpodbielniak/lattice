@@ -679,6 +679,9 @@ gi-check: $(TYPELIB_FILE)
 docs-check:
 	@bad=0; for h in $(PUBLIC_HEADERS); do b=$$(basename $$h); \
 		grep -rqF "$$b" docs || { echo "docs-check: $$b is not documented in docs/" >&2; bad=1; }; done; \
+	for f in clients/gtk/*.c; do b=$$(basename $$f); \
+		grep -qF "=$$b=" docs/frontends/lrg/index.org || \
+		{ echo "docs-check: docs/frontends/lrg/index.org has no row for $$b" >&2; bad=1; }; done; \
 	exit $$bad
 
 .PHONY: check-submodules  ## Warn when a submodule is not at the recorded commit

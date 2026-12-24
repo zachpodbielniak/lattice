@@ -15,7 +15,8 @@ Options are parsed with GLib's =GOptionContext= in =clients/main.c=. Unknown opt
 
 | Option | Argument | Effect |
 |--------+----------+--------|
-| =-b=, =--backend= | =NAME= | Frontend to run: =gtk4= (alias =gtk=) or =tui=, matched case-insensitively. An explicit choice must exist in this build and be able to run here, or lattice exits with an error; it never silently runs a different frontend. |
+| =-b=, =--backend= | =NAME= | Frontend to run: =gtk4= (alias =gtk=), =tui=, =web= (alias =htmx=) or =libregnum= (alias =lrg=), matched case-insensitively. An explicit choice must exist in this build and be able to run here, or lattice exits with an error; it never silently runs a different frontend. |
+| | =--lrg= | =[MODE]= | The libregnum frontend, as =--backend libregnum=. =MODE= is =2d= (the default); =3d=, =3dvr= and =vr= are reserved and refused. Not together with another =--backend=. Needs a build with =LRG_BACKEND=1= ([[file:../frontends/lrg/index.org][lrg]]) |
 | =-c=, =--config= | =PATH= | Read configuration from =PATH= instead of searching. The file must exist. Settings changed in the UI are saved back to =PATH=. |
 | =--generate-yaml-config= | | Print the complete, commented default configuration (the text of =data/default-config.yaml=) and exit. Reads no config file. |
 | =--list-backends= | | List the frontends compiled into this binary with their descriptions; an unusable one shows =[unavailable: reason]=. |
@@ -25,7 +26,7 @@ Options are parsed with GLib's =GOptionContext= in =clients/main.c=. Unknown opt
 | =-q=, =--query= | =QUERY= | Search your history with LQL or quick-search words, print the result and exit. Reads the local search index without signing in, syncing or touching the network (safe while lattice runs); a passphrase secret store asks on the terminal. See [[file:../search/cli.org][search from the command line]]. |
 | =-f=, =--format= | =FORMAT= | How =--query= prints: =text= (default), =csv=, =json= or =chart= (the query's =chart= as text bars). |
 | =--describe-query= | | Print what =--query= can read (sources and their columns, commands, functions) as JSON, and exit. |
-| =-V=, =--version= | | Print =lattice <version> (<git sha>)= and exit. The SHA carries =-UNSTAGED= when built from a dirty tree. |
+| =-V=, =--version= | | Print =lattice <version> (<git sha>)=, then what the build was made with (=ai:=, =calls:=, =libregnum:=, each =yes= or =no=), and exit. The SHA carries =-UNSTAGED= when built from a dirty tree. |
 | =--license= | | Print the AGPL-3.0-or-later notice and exit. |
 | =-h=, =--help= | | Usage, options and examples. |
 
@@ -64,6 +65,7 @@ lattice -c ~/alt.yaml -b gtk               # another config file, GTK frontend
 lattice --generate-yaml-config > ~/.config/lattice/config.yaml
 LATTICE_BACKEND=tui lattice                # frontend from the environment
 lattice --demo --backend tui               # the terminal client on the offline demo account
+lattice --lrg --demo                       # drawn on the graphics card (LRG_BACKEND=1)
 lattice -q 'from:alice has:image since:30d'   # search history from the shell
 lattice -q 'attachments | summarize bytes = sum(size), by: {kind}' -f csv
 lattice --list-backends

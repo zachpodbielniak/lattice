@@ -235,6 +235,13 @@ lattice_lrg_initials(
 	const gchar *name
 );
 
+guint
+lattice_lrg_span_run(
+	GListModel  *spans,
+	const gchar *text,
+	guint       *index
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_LRG_MODELS_H */

@@ -1,0 +1,110 @@
+#+title: A scene of your own
+#+description: Tutorial for the libregnum frontend: a first scene, extending another, writing a background shader, sharing and debugging
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+Keep =lattice --lrg --demo= open beside your editor. Every time you save, the window changes.
+
+* A first scene
+
+Make the folder and a file in it:
+
+#+begin_src sh
+mkdir -p ~/.config/lattice/scenes
+cat > ~/.config/lattice/scenes/rose.yaml <<'EOF'
+name: Rose
+background:
+  color2: "#ff5fa2"
+EOF
+#+end_src
+
+In lattice: =M-x switch-scene=, choose Rose. Everything the file leaves out is =deep-space='s: this is its nebula with one cloud pink. (If the folder did not exist when lattice started, =M-x reload-scenes= first.)
+
+* Starting from another one
+
+=extends= names the scene to start from. This is the holographic look with soft corners, no scan line racing, and a comet instead of shards:
+
+#+begin_src yaml
+name: Soft hologram
+extends: holographic
+background:
+  speed: 0.3
+panel:
+  radius: 16
+  brackets: 0
+accent:
+  radius: 12
+send:
+  glyph: streak
+  count: 60
+  speed: 700
+  life: 1.0
+#+end_src
+
+A scene can extend one of your own too. Every key, its limits and its default is in [[file:scenes.org::*The keys][the reference]].
+
+Things worth knowing:
+
+- =panel.opacity= is how much of the background text lies on. Low values look good empty and tire the eyes; lattice raises them when text would become hard to read.
+- =motion.damping= below 1 lets things overshoot and swing back: 0.7 is springy, 0.9 calm.
+- =count= is what =lrg.effects: full= uses; =balanced= shows 60 % of it.
+- Directions are degrees with 0 to the right and 90 *down*, so =-90= is up. Negative =gravity= makes particles rise, like bubbles.
+
+* A background of your own
+
+=background.effect= also takes the name of a =.glsl= file in the same folder: one function that says what colour a pixel has.
+
+#+begin_src glsl
+/* ~/.config/lattice/scenes/dunes.glsl: soft waves of sand */
+float dunes_height(vec2 p, float t)
+{
+	return lrg_fbm(p * 2.0 + vec2(t * 0.02, 0.0)) + 0.3 * sin(p.y * 9.0 + 4.0 * lrg_fbm(p * 1.3));
+}
+
+vec4 lrg_effect(LrgEffect fx)
+{
+	vec2 p = (fx.pixel - 0.5 * fx.size) / fx.size.y * fx.scale;
+	float h = dunes_height(p, fx.time);
+	vec3 c = mix(fx.color1.rgb, fx.color2.rgb, smoothstep(0.3, 1.1, h) * 0.5 * fx.intensity);
+
+	return vec4(mix(c, fx.color3.rgb, smoothstep(0.9, 1.2, h) * 0.3 * fx.intensity), 1.0);
+}
+#+end_src
+
+#+begin_src yaml
+# ~/.config/lattice/scenes/dunes.yaml
+name: Dunes
+background:
+  effect: dunes.glsl
+  color3: warning_color
+  speed: 0.8
+#+end_src
+
+What the function is given:
+
+| Field | Meaning |
+|-------+---------|
+| =fx.pixel=, =fx.size= | the place in the window and the window's size |
+| =fx.uv= | the same place from 0 to 1 |
+| =fx.time= | seconds, already multiplied by =background.speed= |
+| =fx.color1=, =fx.color2=, =fx.color3= | the scene's colours, from the theme in use |
+| =fx.intensity=, =fx.scale= | =background.intensity= and =background.scale= |
+
+It may call =lrg_hash(vec2)= (0 to 1, the same for the same point), =lrg_noise(vec2)=, =lrg_fbm(vec2)= (noise in four octaves), =lrg_palette(vec3, vec3, vec3, float)=, and everything of GLSL 330. It may have functions of its own; start their names with something of yours. It must not contain =#version=, =main= or a =uniform=.
+
+Advice:
+
+- Take the ground from =color1= and stay near it: that is the colour the text was made for.
+- In a light theme =color1= is bright. Mix towards the other colours; adding light turns everything white.
+- It runs for every pixel of every frame. Loops of more than a few rounds are felt on a laptop.
+
+* When it does not work
+
+- *Nothing changes.* Look at the bottom of the window: the first mistake of the scene in use is shown there. All of them: =lattice --lrg --demo 2>&1 | grep scene=.
+- *"This scene's shader has a mistake".* The nebula is shown instead, and the driver's message, with the line, is in the log: =lattice --lrg --demo 2>&1 | grep SHADER=. Line numbers count lattice's own code above yours, so go by the text of the message. Correct the file, save, and it is tried again.
+- *The shader is not found.* It must lie in the scenes folder or below it, be named with a relative path, be at most 64 KiB, and not be reached through a link that leaves the folder.
+- *The name is not in the list.* A file named like one of the four shipped scenes is skipped.
+
+* Sharing
+
+Send the =.yaml= file and its =.glsl= beside it. A scene can only choose looks: it holds words and numbers, and a shader can only compute colours. It reads no files, reaches no network and sees none of your messages. lattice never takes one from a room or the web by itself; you put the files there. A careless shader can still make the graphics card crawl: look at one before you use it, and hold on to =lattice --backend gtk= to change =lrg.scene= back.

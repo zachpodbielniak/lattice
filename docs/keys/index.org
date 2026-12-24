@@ -10,7 +10,7 @@
 
 Since 0.24.0 lattice binds key *sequences*, as Emacs (and gsurf) do: =C-x C-f= is Ctrl+x then Ctrl+f, =SPC b b= is Space, b, b. While a sequence is half typed the *minibuffer* at the bottom of the window shows the keys so far and, under them, every key that may follow and what it does (which-key). Commands that ask for something ask there, with fuzzy completion: =C-x C-f= for a file to attach, =C-x b= for a room, =C-x C-s= for what to save, =M-x= for any command by name.
 
-It works in the GTK and terminal frontends (the web frontend has its own keys). Everything but the drawing lives in liblattice, toolkit-free and tested headless:
+It works in the GTK, terminal and libregnum frontends (the web frontend has its own keys). Everything but the drawing lives in liblattice, toolkit-free and tested headless:
 
 | Part | Where | What it does |
 |------+-------+--------------|
@@ -20,6 +20,7 @@ It works in the GTK and terminal frontends (the web frontend has its own keys). 
 | the commands | =src/keys/lattice-commands.c= (=LatticeCommands=) | the names keys run; M-x; the commands the library carries out itself |
 | GTK | =clients/gtk/lattice-gtk-keys.c= | the window's keys, normal mode, its commands, the minibuffer over the window's bottom |
 | terminal | =clients/tui/lattice-tui-keys.c= | the terminal's keys, its commands, the minibuffer over the bottom rows |
+| libregnum | =clients/lrg/lattice-lrg-keys.c= | the window's keys, its commands (scenes, effects), the minibuffer as a panel over the bottom ([[file:../frontends/lrg/keys-and-minibuffer.org][its page]]) |
 
 * Profiles (=ui.keymap=)
 

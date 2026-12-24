@@ -24,6 +24,9 @@
 #   tui-smoke     make tui-smoke (private tmux server)
 #   gui-smoke     make gui-smoke (headless mutter, mock homeserver)
 #   web-smoke     make web-smoke (the web frontend over curl; headless WebKitGTK screenshot)
+#   lrg           the libregnum frontend: libregnum at a fixed tag, make
+#                 LRG_BACKEND=1 clean all tests, lrg-cli-check on both kinds
+#                 of build, lrg-smoke and lrg-drive (headless mutter)
 #   integration   make test-integration as an unprivileged user (rootless
 #                 podman inside the container; needs a runner that allows
 #                 nested user namespaces; pulls the pinned Synapse image)
@@ -51,9 +54,14 @@ readonly IMAGE_MARKER="/etc/lattice-ci-image"
 
 readonly LOG_DIR="ci-logs"
 
+# The libregnum the `lrg` job builds against; clients/lrg needs at least
+# this one.  LATTICE_CI_LRG_DIR names a checkout to use instead.
+readonly LRG_TAG="v0.35.1"
+readonly LRG_URL="https://gitlab.com/copyleft-games/libregnum.git"
+
 usage () {
 	echo 'lattice-ci.sh requires 1 positional argument'
-	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|web-smoke|integration>'
+	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|web-smoke|lrg|integration>'
 	exit 2
 }
 
@@ -94,7 +102,7 @@ job_deps () {
 	local -a build_packages
 
 	dnf -y install make bash
-	read -r -a build_packages <<< "$(make -s list-deps DISTRO=fedora)"
+	read -r -a build_packages <<< "$(make -s LRG_BACKEND=1 list-deps DISTRO=fedora)"
 	dnf -y install "${build_packages[@]}" "${CI_EXTRA_PACKAGES[@]}"
 	dnf clean all
 }
@@ -176,6 +184,42 @@ job_web_smoke () {
 	make web-smoke
 }
 
+# libregnum with the two dependencies its library cannot do without, over
+# https (its submodule URLs are ssh); the others are optional and skipped.
+fetch_libregnum () {
+	if [[ $# -ne 1 ]]
+	then
+		echo 'fetch_libregnum() requires a directory'
+		exit 2
+	fi
+
+	rm -rf -- "${1}"
+	git clone --depth 1 --branch "${LRG_TAG}" "${LRG_URL}" "${1}"
+	git -C "${1}" -c url.https://gitlab.com/.insteadOf=git@gitlab.com: \
+		submodule update --init --recursive deps/graylib deps/yaml-glib
+}
+
+job_lrg () {
+	local dir="${LATTICE_CI_LRG_DIR:-}"
+	local -a with
+
+	require_bwrap
+	if [[ -z "${dir}" ]]
+	then
+		dir="${PWD}/ci-libregnum"
+		fetch_libregnum "${dir}"
+	fi
+	with=(LRG_BACKEND=1 "LRG_DIR=${dir}")
+	# first a build without it, which must say so and need no checkout
+	run_logged lrg0-build make clean all -j"$(ncpu)"
+	make lrg-cli-check
+	run_logged lrg-build make "${with[@]}" clean all -j"$(ncpu)"
+	make "${with[@]}" lrg-cli-check
+	run_logged lrg-tests make "${with[@]}" tests -j"$(ncpu)"
+	make "${with[@]}" lrg-smoke
+	make "${with[@]}" lrg-drive
+}
+
 # The integration test refuses root podman (rootless only), so it runs
 # as an unprivileged user with its own subordinate ids.
 job_integration () {
@@ -244,6 +288,7 @@ main () {
 		tui-smoke) job_tui_smoke ;;
 		gui-smoke) job_gui_smoke ;;
 		web-smoke) job_web_smoke ;;
+		lrg) job_lrg ;;
 		integration) job_integration ;;
 		*) usage ;;
 	esac

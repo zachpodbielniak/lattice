@@ -70,3 +70,7 @@ Only the process tree started by the script ever sees the private variables. Do 
 
 - [[file:../development/screenshots.org][screenshots.org]] — the screenshot workflow built on this script.
 - [[file:../development/testing.org][testing.org]] — the hermetic =make tests= sandbox for non-GUI tests.
+
+* The libregnum frontend
+
+=make LRG_BACKEND=1 lrg-smoke=, =lrg-drive= and =lrg-screenshots= open its window on the same private display, never yours: each run has its own headless compositor, scratch =HOME= and, for =lrg-smoke=, a mock homeserver on 127.0.0.1 with secrets kept in memory. The window is acted on by a script of words (=LATTICE_GUI_SMOKE_KEYS=, =clients/lrg/lattice-lrg-script.c=) that becomes the frame's input; it does nothing without =LATTICE_SCREENSHOT=. The graphics card is used when the machine has one.

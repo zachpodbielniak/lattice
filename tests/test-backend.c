@@ -366,6 +366,40 @@ test_explicit_only(void)
 	g_assert_true(chosen == web);
 }
 
+/*
+ * The libregnum frontend's names: found by either, never a fallback, and a
+ * configuration naming it where it cannot run is an error, not GTK.
+ */
+static void
+test_libregnum(void)
+{
+	static const gchar *const names[] = { "libregnum", "lrg", "LRG" };
+	g_autoptr(LatticeBackendRegistry) r = make_registry(TRUE);
+	g_autoptr(LatticeBackend) lrg = fake_new("libregnum", "lrg", TRUE);
+	g_autoptr(LatticeBackend) thief = fake_new("mine", "lrg", TRUE);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	TEST_FAKE(lrg)->explicit_only = TRUE;
+	g_assert_true(lattice_backend_registry_register(r, lrg, NULL));
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+	{
+		g_assert_cmpstr(pick(r, names[i], "tui", "tui", TRUE, NULL, NULL), ==, "libregnum");
+		g_assert_cmpstr(pick(r, NULL, names[i], NULL, FALSE, NULL, NULL), ==, "libregnum");
+	}
+	g_assert_cmpstr(pick(r, NULL, NULL, "lrg", TRUE, NULL, NULL), ==, "libregnum");
+	g_assert_cmpstr(pick(r, NULL, NULL, NULL, FALSE, NULL, NULL), ==, "gtk4");
+
+	/* its alias is taken */
+	g_assert_false(lattice_backend_registry_register(r, thief, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND);
+	g_clear_error(&error);
+
+	TEST_FAKE(lrg)->available = FALSE;
+	g_assert_null(pick(r, NULL, NULL, "lrg", TRUE, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND);
+}
+
 int
 main(
 	int   argc,
@@ -377,6 +411,7 @@ main(
 	g_test_add_func("/backend/errors", test_errors);
 	g_test_add_func("/backend/no-shadowing", test_no_shadowing);
 	g_test_add_func("/backend/explicit-only", test_explicit_only);
+	g_test_add_func("/backend/libregnum", test_libregnum);
 	g_test_add_func("/app/selection", test_app_selection);
 	g_test_add_func("/app/theme", test_app_theme);
 	g_test_add_func("/app/unknown-theme", test_app_unknown_theme);

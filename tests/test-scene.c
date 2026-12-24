@@ -157,6 +157,49 @@ test_keys(void)
 	}
 }
 
+/* docs/frontends/lrg/scenes.org has every key as the program checks it */
+static void
+test_documented(void)
+{
+	g_autofree gchar *path = g_build_filename(LATTICE_SRCDIR, "docs", "frontends", "lrg", "scenes.org", NULL);
+	g_autofree gchar *page = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeScene) scene = lattice_scene_new_from_yaml(LATTICE_SCENE_DEFAULT,
+	                                                            lattice_scene_get_builtin_yaml(LATTICE_SCENE_DEFAULT), -1,
+	                                                            NULL, NULL, &error);
+	guint missing = 0;
+	guint i;
+
+	g_assert_no_error(error);
+	g_assert_true(g_file_get_contents(path, &page, NULL, &error));
+	g_assert_no_error(error);
+	for (i = 0; i < lattice_scene_get_n_keys(); i++)
+	{
+		static const gchar *const types[] = { "number", "choice", "color", "effect" };
+		LatticeSceneKeyType type;
+		gdouble min;
+		gdouble max;
+		const gchar *choices;
+		const gchar *description;
+		const gchar *name = lattice_scene_get_key(i, &type, &min, &max, &choices, &description);
+		g_auto(GStrv) words = g_strsplit(choices != NULL ? choices : "", "|", -1);
+		g_autofree gchar *list = g_strjoinv(", ", words);
+		g_autofree gchar *allowed = type == LATTICE_SCENE_KEY_NUMBER ? g_strdup_printf("%g to %g", min, max)
+		                            : type == LATTICE_SCENE_KEY_COLOR ? g_strdup("a colour")
+		                            : type == LATTICE_SCENE_KEY_EFFECT ? g_strconcat(list, ", or a =.glsl= file", NULL)
+		                            : g_strdup(list);
+		g_autofree gchar *row = g_strdup_printf("| =%s= | %s | %s | =%s= | %s |\n", name, types[type], allowed,
+		                                        lattice_scene_get_text(scene, name), description);
+
+		if (strstr(page, row) == NULL)
+		{
+			g_printerr("docs/frontends/lrg/scenes.org lacks: %s", row);
+			missing++;
+		}
+	}
+	g_assert_cmpuint(missing, ==, 0);
+}
+
 static void
 test_find(void)
 {
@@ -541,6 +584,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/scene/shipped", test_shipped);
 	g_test_add_func("/scene/keys", test_keys);
+	g_test_add_func("/scene/documented", test_documented);
 	g_test_add_func("/scene/find", test_find);
 	g_test_add_func("/scene/extends", test_extends);
 	g_test_add_func("/scene/bad-extends", test_bad_extends);

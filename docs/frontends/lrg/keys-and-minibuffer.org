@@ -1,0 +1,70 @@
+#+title: Keys and the minibuffer in the libregnum frontend
+#+description: Key profiles, mouse, the minibuffer and the commands of lattice --lrg
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+Keys, the minibuffer and the commands are the library's, the same as in the GTK and terminal frontends: the profiles (=ui.keymap=: =none=, =doom=, =emacs=, =vim=), your own =keys.bindings=, which-key, fuzzy matching. They are described in [[file:../../keys/index.org][keys]]. This page has what is particular here.
+
+[[file:../../screenshots/lrg-minibuffer.png]]
+
+* Without a profile
+
+With =ui.keymap: none=, the default, it behaves like any desktop program. The keyboard is in the composer; when it is nowhere, typing goes there.
+
+| Key | Does |
+|-----+------|
+| =Enter=, =Shift+Enter= | send; a new line (with =composer.send_on_enter: false=, Enter is the new line and Ctrl+Enter sends) |
+| =Up= in an empty composer | correct your last message |
+| =Escape= | closes the completion list, leaves a reply or edit |
+| =Tab=, =Enter=, =Up=, =Down= in the completion list | take the match; move |
+| =Ctrl+K= | go to a room by name |
+| =Ctrl+P=, =Ctrl+Shift+P= | every command by name |
+| =F1= | every key in force |
+
+* With doom or vim keys
+
+=Escape= leaves the composer for the normal state, =i= goes back. There =J= and =K= change rooms, =/= filters them, =Ctrl+D= and =Ctrl+U= scroll half a page. A number before a command repeats it: =3 J=.
+
+The keys for the message cursor (=j=, =k=, =r=, =y= and the others) are bound, but this frontend has no message cursor yet; they say so.
+
+* The minibuffer
+
+It rises over the bottom of the window: the matches, then the line you type in. Ten are shown at a time. A key sequence that is not finished (=C-x …=) shows what can follow after a moment.
+
+| Key | Does |
+|-----+------|
+| =Up=, =Down=, =C-p=, =C-n= | the match before, the next |
+| =Tab= | completes |
+| =Enter= | takes it |
+| =Escape=, =C-g= | leaves |
+
+* Commands only this frontend has
+
+| Command | Does |
+|---------+------|
+| =switch-scene= | choose the look, from a list; saved |
+| =next-scene= | the next look; saved |
+| =reload-scenes= | read your scene files again |
+| =effects-level= | =off=, =subtle=, =balanced= or =full=; saved |
+
+Bind them like any other:
+
+#+begin_src yaml
+keys:
+  bindings:
+    - "C-c v = next-scene"
+    - "C-c V = effects-level"
+#+end_src
+
+A command another frontend has and this one does not yet is listed with "(not in this frontend yet)" and says the same when run.
+
+* The mouse
+
+- Click a room, a space, a heading, a reaction (yours is added or taken back), a reply (goes to the message), a thread, a link preview.
+- Drag over a message to copy that part of it. Click a hidden part (a spoiler) to show it.
+- Links open in the desktop's program for them; only =http=, =https= and =mailto= do.
+- The wheel scrolls what it is over; the button above the composer goes back to the newest message.
+
+* Pages
+
+Questions, signing in and the lock are pages over the window. =Tab= moves, =Enter= goes on, =Escape= closes what may be closed. A question is answered with =y= or a click, never with =Enter=, which may still have been meant for the composer.

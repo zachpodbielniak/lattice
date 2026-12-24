@@ -37,6 +37,9 @@ GNU make (4.3 or newer) and gcc only, clang on macOS ([[file:macos.org][macos.or
 | =integration-bin= | build =build/<type>/tests/integration/test-synapse= only (no container, no network) |
 | =tui-smoke= | drive =lattice --demo --backend tui= in a private tmux and check what it draws (opt-in; needs tmux) |
 | =web-smoke= | drive =lattice --demo --backend web= on an ephemeral loopback port with =curl= (token, Host, CSRF, a send round-trip) and, with =WEBKIT=1=, render =docs/screenshots/web-chat-demo.png= in a WebKitGTK view on the private headless display (=tools/lattice-web-smoke.sh=; opt-in; see [[file:../frontends/web.org][web.org]]) |
+| =lrg-cli-check= | every way to ask for the libregnum frontend and what it answers, and that a missing checkout stops the build; run it on a build with it and one without |
+| =lrg-smoke=, =lrg-drive=, =lrg-screenshots= | the libregnum frontend headless: sign-in and an encrypted message between two accounts; the demo clicked and typed through; the documentation's pictures (=LRG_BACKEND=1=, opt-in) |
+| =lrg-lib=, =lrg-yaml-check=, =lrg-check F=…= | build =LRG_DIR='s archive when stale; compare the two yaml-glib; compile one file of =clients/lrg/= (=LRG_BACKEND=1=) |
 | =version= | print the version from =config.mk= |
 | =run= | build and run =lattice $(ARGS)= on *your* display; interactive use by a human only |
 | =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured), including the desktop entry and icon |
@@ -55,6 +58,7 @@ GNU make (4.3 or newer) and gcc only, clang on macOS ([[file:macos.org][macos.or
 | =GTK=0= or =GTK=1= | 1 if =gtk4= and =libadwaita-1= are found by pkg-config | build the GTK frontend (=-DLATTICE_HAVE_GTK=1=) |
 | =TUI=0= or =TUI=1= | 1 if =ncursesw= is found | build the terminal frontend (=-DLATTICE_HAVE_TUI=1=) |
 | =WEB=0= or =WEB=1= | 1 if =deps/htmx-glib= is checked out and =glib-compile-resources= exists | build the browser frontend (=-DLATTICE_HAVE_WEB=1=): =deps/htmx-glib= as a static archive (release, sanitizers off, lattice's hardening flags) linked into the binary only, =data/web/= compiled in as a GResource; no package beyond liblattice's own |
+| =LRG_BACKEND=1= | 0, never detected | build the libregnum frontend (=-DLATTICE_HAVE_LRG=1=) from another checkout, =LRG_DIR= (default =../libregnum=, at least 0.35.1), and link it into the binary: [[file:../frontends/lrg/building.org][building it]] |
 | =WEBKIT=0= or =WEBKIT=1= | 1 if =webkitgtk-6.0= and =gtk4= are found | build =tools/lattice-web-shot.c= for =make web-smoke='s screenshot (a build tool, never linked into lattice; Fedora =webkitgtk6.0-devel=) |
 | =GIR=0= or =GIR=1= | 1 if =g-ir-scanner= exists, forced 0 under =ASAN= / =UBSAN= | build the GIR and typelib |
 | =LUA=0= or =LUA=1= | 1 if =luajit= is found by pkg-config | Lua plugins on LuaJIT (=-DLATTICE_HAVE_LUA=1=); without it Lua plugins fail with =LATTICE_ERROR_NOT_SUPPORTED= |
