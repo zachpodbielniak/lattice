@@ -254,6 +254,40 @@ test_video(void)
 	g_object_unref(video);
 }
 
+/*
+ * What follows the demo's GIF in Alice's chat is short: the room opens at
+ * its end, and a tall card there (the video's, a picture) would push the
+ * GIF out of view, where the list does not even build its row.  Then
+ * make gui-drive finds no GIF and its screenshot shows none.
+ */
+static void
+test_gif_in_view(void)
+{
+	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
+	LatticeTimelineModel *tl = lattice_demo_source_get_timeline(demo, "!dm-alice:lattice.demo");
+	gboolean after = FALSE;
+	guint below = 0;
+	guint i;
+
+	g_assert_nonnull(tl);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(tl)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(tl), i);
+		LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
+
+		if (after)
+		{
+			g_assert_cmpint(kind, !=, LATTICE_TIMELINE_ITEM_KIND_VIDEO);
+			g_assert_cmpint(kind, !=, LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+			below++;
+		}
+		if (g_strcmp0(lattice_timeline_item_get_media_filename(item), "lattice-drift.gif") == 0)
+			after = TRUE;
+	}
+	g_assert_true(after);
+	g_assert_cmpuint(below, <=, 4);
+}
+
 static void
 test_server(void)
 {
@@ -438,6 +472,7 @@ main(
 	g_test_add_func("/demo/showcase", test_showcase);
 	g_test_add_func("/demo/gif", test_gif);
 	g_test_add_func("/demo/video", test_video);
+	g_test_add_func("/demo/gif-in-view", test_gif_in_view);
 	g_test_add_func("/demo/server", test_server);
 	g_test_add_func("/demo/pins", test_pins);
 	g_test_add_func("/demo/app", test_app);
