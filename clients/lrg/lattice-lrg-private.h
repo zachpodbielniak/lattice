@@ -37,7 +37,8 @@
 
 /* 0.35.1: the text layout, the text area, the flow list, checked effects;
  * 0.35.2: a password entry that wipes the texts it held */
-#if !LRG_CHECK_VERSION(0, 35, 2)
+#if LRG_CHECK_VERSION(0, 35, 2)
+#else
 #error "clients/lrg needs libregnum 0.35.2 or newer (LRG_DIR)"
 #endif
 
