@@ -884,27 +884,29 @@ fill_rooms(
 	}
 	{
 		LatticeEventData *data;
-		g_autoptr(GBytes) gif = demo_gif();
-
-		/* an animated GIF (ui.gif_autoplay): plays in GTK and the web page */
-		data = message("$a-4g", &user_alice, today + span * 62 / 100 + 1, LATTICE_TIMELINE_ITEM_KIND_IMAGE, NULL,
-		               TRUE);
-		lattice_event_data_set_body(data, "lattice-drift.gif", NULL);
-		lattice_event_data_set_media(data, DEMO_GIF_MXC, "image/gif", g_bytes_get_size(gif), DEMO_GIF_W, DEMO_GIF_H,
-		                             DEMO_BLURHASH_A);
-		lattice_event_data_set_media_filename(data, "lattice-drift.gif");
-		post(tl, data);
-	}
-	{
-		LatticeEventData *data;
 
 		/* a video file (m.video): plays in its card, like a linked video */
-		data = message("$a-4v", &user_alice, today + span * 62 / 100 + 2, LATTICE_TIMELINE_ITEM_KIND_VIDEO, NULL,
+		data = message("$a-4v", &user_alice, today + span * 62 / 100 + 1, LATTICE_TIMELINE_ITEM_KIND_VIDEO, NULL,
 		               TRUE);
 		lattice_event_data_set_body(data, "Weaving test pattern \xf0\x9f\xa7\xb5", NULL);
 		lattice_event_data_set_media(data, DEMO_VIDEO_MXC, "video/x-msvideo", demo_avi_size(), DEMO_VIDEO_W,
 		                             DEMO_VIDEO_H, DEMO_BLURHASH_A);
 		lattice_event_data_set_media_filename(data, "lattice-weave.avi");
+		post(tl, data);
+	}
+	{
+		LatticeEventData *data;
+		g_autoptr(GBytes) gif = demo_gif();
+
+		/* an animated GIF (ui.gif_autoplay): plays in GTK and the web page.
+		 * Below the video, whose card is tall: it is in view when the
+		 * room opens (make gui-drive, the GIF screenshot) */
+		data = message("$a-4g", &user_alice, today + span * 62 / 100 + 2, LATTICE_TIMELINE_ITEM_KIND_IMAGE, NULL,
+		               TRUE);
+		lattice_event_data_set_body(data, "lattice-drift.gif", NULL);
+		lattice_event_data_set_media(data, DEMO_GIF_MXC, "image/gif", g_bytes_get_size(gif), DEMO_GIF_W, DEMO_GIF_H,
+		                             DEMO_BLURHASH_A);
+		lattice_event_data_set_media_filename(data, "lattice-drift.gif");
 		post(tl, data);
 	}
 	{

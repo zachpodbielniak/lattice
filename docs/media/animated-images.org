@@ -94,7 +94,7 @@ The page cannot run our hover or click modes, so only =always= animates: an anim
 
 * The demo's GIF
 
-=lattice --demo= has an animated GIF in the chat with Alice Chen (=mxc://lattice.demo/lattice-drift=, 240 × 150, 12 frames): diamonds drifting by, written by =lattice-demo-source.c= itself (an uncompressed GIF: a 128-colour palette, every LZW code one byte, a clear code every 126 pixels), so the demo needs no image encoder and no network. The screenshots, =make gui-drive= and the smoke runs use it.
+=lattice --demo= has an animated GIF in the chat with Alice Chen (=mxc://lattice.demo/lattice-drift=, 240 × 150, 12 frames): diamonds drifting by, written by =lattice-demo-source.c= itself (an uncompressed GIF: a 128-colour palette, every LZW code one byte, a clear code every 126 pixels), so the demo needs no image encoder and no network. The screenshots, =make gui-drive= and the smoke runs use it. Only short rows follow it there (=/demo/gif-in-view= in =test-demo-source= checks), so it is in view when the room opens: a tall card below it, as the demo's video once was, keeps the list from building its row at all.
 
 * Packages
 
