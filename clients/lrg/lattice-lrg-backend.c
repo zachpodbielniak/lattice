@@ -16,8 +16,8 @@
  *   LATTICE_SCREENSHOT_WAIT_MS=N    how long to settle first (1500)
  *   LATTICE_SCREENSHOT_ROOM=ID      open this room first
  *   LATTICE_SCREENSHOT_LOGIN=1      show the sign-in page
- *   LATTICE_GUI_SMOKE_KEYS='...'    keys to press, by name; wait:MS and
- *                                   text:WORD between them, SEND sends
+ *   LATTICE_GUI_SMOKE=1             keep the session's secrets in memory
+ *   LATTICE_GUI_SMOKE_KEYS='...'    what to do, see lattice-lrg-script.c
  *
  * They do nothing without LATTICE_SCREENSHOT.
  */
@@ -263,7 +263,9 @@ lattice_lrg_reveal_event(
 	lattice_lrg_wake(self);
 }
 
-/* Rooms came, went or changed: open the one waited for. */
+static void apply_start_page(LatticeLrgBackend *self);
+
+/* Rooms came, went or changed: open the one waited for, or the first. */
 static void
 on_rooms_changed(
 	GListModel *rooms,
@@ -284,6 +286,8 @@ on_rooms_changed(
 
 		lattice_lrg_open_room(self, room);
 	}
+	/* after signing in the rooms come with the first sync */
+	apply_start_page(self);
 	lattice_lrg_wake(self);
 }
 
@@ -297,6 +301,8 @@ apply_start_page(
 	g_autofree gchar *room = NULL;
 
 	if (self->started || lattice_lrg_is_locked(self) || g_list_model_get_n_items(G_LIST_MODEL(self->sidebar)) == 0)
+		return;
+	if (asked != NULL && *asked != '\0' && lattice_room_list_model_lookup(self->rooms, asked) == NULL)
 		return;
 	self->started = TRUE;
 	if (asked != NULL)
@@ -427,6 +433,7 @@ lattice_lrg_setup(
 
 	/* what needs the disk, once there is something to look at */
 	lattice_lrg_look_load_scenes(self);
+	lattice_lrg_look_watch_scenes(self);
 	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
 	lattice_app_preload(app);
 }

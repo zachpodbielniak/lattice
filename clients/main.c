@@ -584,9 +584,14 @@ main(
 	if (opt_version)
 	{
 		g_print("lattice %s (%s)\n", lattice_get_version(), lattice_get_git_sha());
-		/* what this build was made with (make AI=1, CALLS=1) */
+		/* what this build was made with (make AI=1, CALLS=1, LRG_BACKEND=1) */
 		g_print("ai: %s\ncalls: %s\n", lattice_ai_is_supported() ? "yes" : "no",
 		        lattice_call_is_supported() ? "yes" : "no");
+#ifdef LATTICE_HAVE_LRG
+		g_print("libregnum: yes\n");
+#else
+		g_print("libregnum: no\n");
+#endif
 		return EXIT_SUCCESS;
 	}
 	if (opt_generate)

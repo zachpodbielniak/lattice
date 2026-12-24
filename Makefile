@@ -1101,6 +1101,31 @@ gui-smoke: $(BIN_TARGET) $(MOCK_HS)
 gui-drive: $(BIN_TARGET)
 	tools/lattice-gui-drive.sh $(OUTDIR)
 
+# The libregnum frontend's headless runs (clients/lrg/lattice-lrg-script.c),
+# always under tools/lattice-headless.sh.  They need LRG_BACKEND=1; the
+# command-line check runs with either build, and should on both.
+.PHONY: lrg-cli-check  ## Check every way to ask for the libregnum frontend, and a build without its checkout
+lrg-cli-check: $(BIN_TARGET)
+	tools/lattice-lrg-cli-check.sh $(BIN_TARGET)
+
+ifeq ($(LRG_BACKEND),1)
+.PHONY: lrg-smoke  ## Sign the libregnum frontend in to a mock homeserver, headless: send and receive (LRG_BACKEND=1)
+lrg-smoke: $(BIN_TARGET) $(MOCK_HS)
+	tools/lattice-lrg-smoke.sh $(OUTDIR)
+
+.PHONY: lrg-drive  ## Click and type through the libregnum frontend's demo, headless (LRG_BACKEND=1)
+lrg-drive: $(BIN_TARGET)
+	tools/lattice-lrg-drive.sh $(OUTDIR)
+
+.PHONY: lrg-screenshots  ## Render docs/screenshots/lrg-*.png on private headless displays (LRG_BACKEND=1)
+lrg-screenshots: $(BIN_TARGET)
+	tools/lattice-lrg-screenshots.sh $(OUTDIR) docs/screenshots
+else
+.PHONY: lrg-smoke lrg-drive lrg-screenshots
+lrg-smoke lrg-drive lrg-screenshots:
+	@echo '$@: needs a build with the libregnum frontend: make LRG_BACKEND=1 $@' >&2; exit 1
+endif
+
 # ── the web frontend's smoke test and screenshot ───────────────────────
 #
 # `lattice --demo --backend web` on an ephemeral 127.0.0.1 port in a

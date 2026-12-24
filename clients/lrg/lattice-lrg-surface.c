@@ -160,8 +160,10 @@ feed_keys(
 	{
 		g_autofree gchar *name = NULL;
 
+		/* a script presses keys where there may be no keyboard to name them */
 		if (!altgr)
-			name = lattice_lrg_key_name((gint)input->keys[i], GetKeyName((gint)input->keys[i]), ctrl, alt,
+			name = lattice_lrg_key_name((gint)input->keys[i],
+			                            self->smoke_keys == NULL ? GetKeyName((gint)input->keys[i]) : NULL, ctrl, alt,
 			                            modifier(input, LRG_INPUT_MODIFIER_SHIFT),
 			                            modifier(input, LRG_INPUT_MODIFIER_SUPER));
 		if (name != NULL && lattice_lrg_keys_feed(self, name))
@@ -264,57 +266,6 @@ draw_frame(
 	return busy;
 }
 
-/*
- * script_step:
- *
- * LATTICE_SCREENSHOT and LATTICE_GUI_SMOKE_KEYS, for headless runs: keys
- * go in one a frame once the start has settled, the picture is taken
- * LATTICE_SCREENSHOT_WAIT_MS later and the program ends.
- */
-static void
-script_step(
-	LatticeLrgBackend *self
-){
-	gint64 now = g_get_monotonic_time();
-
-	if (self->shot_path == NULL)
-		return;
-	if (self->shot_at == 0)
-	{
-		const gchar *wait = g_getenv("LATTICE_SCREENSHOT_WAIT_MS");
-
-		self->shot_at = now + CLAMP(wait != NULL ? g_ascii_strtoll(wait, NULL, 10) : 1500, 100, 120000) * 1000;
-		return;
-	}
-	if (self->smoke_keys != NULL && self->smoke_keys[self->smoke_next] != NULL)
-	{
-		const gchar *key = self->smoke_keys[self->smoke_next++];
-		gint64 pause = 60000;
-
-		/* "wait:500" lets something finish, "text:x" types, SEND sends;
-		 * other words are key names */
-		if (g_str_has_prefix(key, "wait:"))
-			pause = CLAMP(g_ascii_strtoll(key + 5, NULL, 10), 1, 60000) * 1000;
-		else if (g_str_has_prefix(key, "text:"))
-			lrg_text_area_insert(self->entry, key + 5);
-		else if (strcmp(key, "SEND") == 0)
-			lattice_lrg_composer_send(self);
-		else if (!lattice_lrg_keys_feed(self, key))
-			g_printerr("lattice: key %s was not used\n", key);
-		self->shot_at += pause;
-		return;
-	}
-	if (now >= self->shot_at)
-	{
-		Image shot = LoadImageFromScreen();
-
-		if (!ExportImage(shot, self->shot_path))
-			g_printerr("lattice: cannot write %s\n", self->shot_path);
-		UnloadImage(shot);
-		self->quit = TRUE;
-	}
-}
-
 /* raylib's messages go where lattice's go, at their level. */
 static void
 on_raylib_log(
@@ -332,7 +283,11 @@ on_raylib_log(
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 	text = g_strdup_vprintf(format, args);
 G_GNUC_END_IGNORE_DEPRECATIONS
-	g_log(G_LOG_DOMAIN, level >= LOG_ERROR ? G_LOG_LEVEL_WARNING : G_LOG_LEVEL_DEBUG, "raylib: %s", text);
+	/* a scene's shader: what its author needs to see */
+	if (g_str_has_prefix(text, "SHADER:"))
+		g_message("raylib: %s", text);
+	else
+		g_log(G_LOG_DOMAIN, level >= LOG_ERROR ? G_LOG_LEVEL_WARNING : G_LOG_LEVEL_DEBUG, "raylib: %s", text);
 }
 
 /* The wait until the next frame is due, in milliseconds; 0 for now. */
@@ -372,7 +327,6 @@ lattice_lrg_surface_run(
 	LatticeLrgBackend *self
 ){
 	const gchar *size = g_getenv("LATTICE_SCREENSHOT_SIZE");
-	const gchar *keys = g_getenv("LATTICE_GUI_SMOKE_KEYS");
 	Loop loop;
 	gint w = 1360;
 	gint h = 860;
@@ -382,11 +336,9 @@ lattice_lrg_surface_run(
 	memset(&loop, 0, sizeof(loop));
 	loop.self = self;
 	loop.context = g_main_context_default();
-	self->shot_path = g_strdup(g_getenv("LATTICE_SCREENSHOT"));
+	lattice_lrg_script_start(self);
 	if (self->shot_path != NULL && size != NULL)
 		(void)sscanf(size, "%dx%d", &w, &h);
-	if (self->shot_path != NULL && keys != NULL)
-		self->smoke_keys = g_strsplit(keys, " ", -1);
 
 	SetTraceLogCallback(on_raylib_log);
 
@@ -450,9 +402,10 @@ lattice_lrg_surface_run(
 		if (now - loop.last_frame < loop.frame_time * 0.9)
 			g_usleep((gulong)((loop.frame_time - (now - loop.last_frame)) * 1e6));
 		now = GetTime();
+		lattice_lrg_script_input(self, &input);
 		busy = draw_frame(&loop, &input, now - loop.last_frame);
 		loop.last_frame = now;
-		script_step(self);
+		lattice_lrg_script_step(self);
 		EndDrawing();
 	}
 
@@ -464,7 +417,6 @@ lattice_lrg_surface_run(
 	self->has_window = FALSE;
 	CloseWindow();
 	SetTraceLogCallback(NULL);
-	g_clear_pointer(&self->shot_path, g_free);
-	g_clear_pointer(&self->smoke_keys, g_strfreev);
-	return 0;
+	lattice_lrg_script_stop(self);
+	return self->script_failed ? 1 : 0;
 }

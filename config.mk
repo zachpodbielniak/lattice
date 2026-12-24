@@ -417,7 +417,8 @@ LRG_LIB      = $(LRG_DIR)/build/release/lib/liblibregnum.a
 LRG_YAML_DIR = $(LRG_DIR)/deps/yaml-glib
 # checked with nm before a link: an older archive would fail obscurely
 LRG_REQUIRED_SYMBOLS = lrg_canvas_new lrg_text_layout_new lrg_text_area_new lrg_flow_list_new \
-                       lrg_particle_system_paint lrg_paint_effect_register lrg_post_processor_new
+                       lrg_particle_system_paint lrg_paint_effect_register lrg_paint_effect_update \
+                       lrg_paint_renderer_check_effect lrg_post_processor_new
 ifeq ($(LRG_BACKEND),1)
     ifeq ($(DARWIN),1)
         $(error LRG_BACKEND=1 is for Linux; the libregnum frontend is not ported to macOS)

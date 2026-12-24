@@ -59,6 +59,7 @@ typedef struct
 	GTask            *task;           /* a passphrase being asked for */
 	gboolean          create;
 	gboolean          busy;
+	gint              asked;          /* the button answered next, see ask() */
 
 	LoginStep         step;
 	LatticeHomeserver *server;
@@ -329,39 +330,70 @@ static void page_accept(LatticeLrgBackend *self, Page *page);
 static void login_step(LatticeLrgBackend *self, LoginStep step);
 static void login_browser(LatticeLrgBackend *self, Page *page, gboolean oidc);
 
+/* Does what the page was last asked for, see ask(). */
+static gboolean
+on_asked(
+	gpointer user_data
+){
+	LatticeLrgBackend *self = user_data;
+	Page *page = page_of(self);
+	gint id = page != NULL ? page->asked : 0;
+
+	if (page != NULL)
+		page->asked = 0;
+	switch (id)
+	{
+	case HIT_YES:
+		page_accept(self, page);
+		break;
+	case HIT_NO:
+		if (page->page == LRG_PAGE_LOGIN)
+			login_step(self, LOGIN_SERVER);
+		else
+			lattice_lrg_close_page(self);
+		break;
+	case HIT_METHOD_PASSWORD:
+		login_step(self, LOGIN_PASSWORD);
+		break;
+	case HIT_METHOD_SSO:
+		login_browser(self, page, FALSE);
+		break;
+	case HIT_METHOD_OIDC:
+		login_browser(self, page, TRUE);
+		break;
+	default:
+		break;
+	}
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * ask:
+ *
+ * A button or Enter: answered from the main loop, not here.  Most answers
+ * remove the page or its entries, and the canvas is still handing the
+ * event to one of them.
+ */
+static void
+ask(
+	LatticeLrgBackend *self,
+	Page              *page,
+	gint               id
+){
+	page->asked = id;
+	g_idle_add_full(G_PRIORITY_HIGH, on_asked, g_object_ref(self), g_object_unref);
+	lattice_lrg_wake(self);
+}
+
 static gboolean
 page_event(
 	LatticeLrgView   *view,
 	const LrgUIEvent *event
 ){
-	LatticeLrgBackend *self = view->lattice;
-	Page *page = view->data;
 	const LatticeLrgHit *hit = lattice_lrg_view_clicked(view, event);
 
 	if (hit != NULL)
-		switch (hit->id)
-		{
-		case HIT_YES:
-			page_accept(self, page);
-			break;
-		case HIT_NO:
-			if (page->page == LRG_PAGE_LOGIN)
-				login_step(self, LOGIN_SERVER);
-			else
-				lattice_lrg_close_page(self);
-			break;
-		case HIT_METHOD_PASSWORD:
-			login_step(self, LOGIN_PASSWORD);
-			break;
-		case HIT_METHOD_SSO:
-			login_browser(self, page, FALSE);
-			break;
-		case HIT_METHOD_OIDC:
-			login_browser(self, page, TRUE);
-			break;
-		default:
-			break;
-		}
+		ask(view->lattice, view->data, hit->id);
 	return TRUE;
 }
 
@@ -418,7 +450,7 @@ on_field_submitted(
 	if (page->n_fields == 2 && input == page->fields[0])
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(page->fields[1]));
 	else
-		page_accept(self, page);
+		ask(self, page, HIT_YES);
 }
 
 static LrgTextInput *
@@ -496,6 +528,53 @@ new_page(
 	lrg_canvas_set_navigation_enabled(self->canvas, page != NULL);
 	lattice_lrg_shell_relayout(self);
 	return page;
+}
+
+/* How many entries the page has; for the headless scripts. */
+guint
+lattice_lrg_dialog_n_fields(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	return page != NULL ? page->n_fields : 0;
+}
+
+/* How many ways to sign in the page offers; for the headless scripts. */
+guint
+lattice_lrg_dialog_n_choices(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	return page != NULL ? n_choices(page) : 0;
+}
+
+/*
+ * lattice_lrg_dialog_key:
+ *
+ * A key on a page without an entry: Enter takes the first way to sign in or
+ * puts a text away; "y" answers a question, never Enter, which may still be
+ * meant for what was there before.  Returns whether it was used.
+ */
+gboolean
+lattice_lrg_dialog_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+){
+	Page *page = page_of(self);
+	gboolean enter = strcmp(key, "RET") == 0;
+
+	if (page == NULL || page->n_fields > 0)
+		return FALSE;
+	if (enter && n_choices(page) > 0)
+		ask(self, page, lattice_homeserver_supports_password(page->server) ? HIT_METHOD_PASSWORD
+		                : lattice_homeserver_supports_sso(page->server) ? HIT_METHOD_SSO : HIT_METHOD_OIDC);
+	else if ((enter && page->page == LRG_PAGE_TEXT) || (page->page == LRG_PAGE_CONFIRM && strcmp(key, "y") == 0))
+		ask(self, page, HIT_YES);
+	else
+		return FALSE;
+	return TRUE;
 }
 
 void

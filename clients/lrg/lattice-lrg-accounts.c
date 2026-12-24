@@ -346,6 +346,9 @@ lattice_lrg_accounts_start(
 	self->notifier = G_OBJECT(notifier);
 	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
 	lattice_app_set_notifier(self->app, LATTICE_NOTIFIER(notifier));
+	/* make lrg-smoke: nothing reaches a keyring; the session lives in memory */
+	if (self->shot_path != NULL && g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0)
+		lattice_account_manager_use_memory_secrets(manager);
 	lattice_account_manager_load_async(manager, NULL, on_loaded, g_object_ref(self));
 }
 

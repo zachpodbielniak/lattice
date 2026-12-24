@@ -11,6 +11,7 @@
 
 #include "lattice-lrg-private.h"
 
+#include <glib/gstdio.h>
 #include <string.h>
 
 #define DEV   "!lattice-dev:lattice.demo"
@@ -433,6 +434,7 @@ test_lock(void)
 		g_assert_true(LRG_IS_TEXT_INPUT(field));
 		lrg_text_input_set_text(LRG_TEXT_INPUT(field), "1234-secret");
 		g_signal_emit_by_name(field, "submitted");
+		g_main_context_iteration(NULL, FALSE);
 		g_assert_cmpstr(lrg_text_input_get_text(LRG_TEXT_INPUT(field)), ==, "");
 		while (lattice_app_lock_get_locked(lock) && spins++ < 2000)
 		{
@@ -444,6 +446,59 @@ test_lock(void)
 		g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
 		g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->chat)));
 	}
+	client_down(&c);
+}
+
+/* Enter given to the entry that has the focus, as the window gives it. */
+static void
+press_enter(
+	Client *c
+){
+	LrgCanvasInput input;
+
+	lrg_canvas_input_init(&input);
+	input.keys[0] = GRL_KEY_ENTER;
+	input.n_keys = 1;
+	lrg_canvas_process_input(c->self->canvas, &input);
+}
+
+/* Enter on the sign-in page takes the entry away it was pressed in. */
+static void
+test_sign_in_page(void)
+{
+	Client c;
+	guint spins = 0;
+
+	if (no_font())
+		return;
+	memset(&c, 0, sizeof(c));
+	c.config = lattice_config_new();
+	c.app = lattice_app_new(c.config);
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(c.app));
+	c.self = g_object_new(LATTICE_TYPE_LRG_BACKEND, NULL);
+	lattice_lrg_setup(c.self, c.app);
+	while (c.self->page != LRG_PAGE_LOGIN && spins++ < 2000)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(2000);
+	}
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_LOGIN);
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpuint(lattice_lrg_dialog_n_fields(c.self), ==, 1);
+
+	/* nothing listens there: refused, and the page asks again */
+	lrg_text_input_set_text(LRG_TEXT_INPUT(lrg_canvas_get_focused_widget(c.self->canvas)), "https://127.0.0.1:1");
+	press_enter(&c);
+	g_assert_cmpuint(lattice_lrg_dialog_n_fields(c.self), ==, 1);
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpuint(lattice_lrg_dialog_n_fields(c.self), ==, 0);
+	for (spins = 0; lattice_lrg_dialog_n_fields(c.self) == 0 && spins < 4000; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(5000);
+	}
+	g_assert_cmpuint(lattice_lrg_dialog_n_fields(c.self), ==, 1);
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_LOGIN);
 	client_down(&c);
 }
 
@@ -539,6 +594,43 @@ test_looks(void)
 	client_down(&c);
 }
 
+/* A scene of one's own is found, and seen again when it is saved. */
+static void
+test_own_scene(void)
+{
+	g_autofree gchar *dir = lattice_scene_get_user_dir();
+	g_autofree gchar *path = g_build_filename(dir, "mine.yaml", NULL);
+	g_autoptr(GError) error = NULL;
+	Client c;
+	guint spins;
+
+	if (no_font())
+		return;
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path, "extends: aurora\npanel:\n  radius: 3\n", -1, &error));
+	g_assert_no_error(error);
+	client_up(&c, "none", "balanced");
+	g_assert_true(lattice_config_set_string(c.config, "lrg.scene", "mine", NULL));
+	lattice_lrg_look_load_scenes(c.self);
+	for (spins = 0; c.self->look_radius != 3.0f && spins < 2000; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(2000);
+	}
+	g_assert_cmpfloat(c.self->look_radius, ==, 3.0f);
+
+	g_assert_true(g_file_set_contents(path, "extends: aurora\npanel:\n  radius: 7\n", -1, &error));
+	g_assert_no_error(error);
+	for (spins = 0; c.self->look_radius != 7.0f && spins < 4000; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(2000);
+	}
+	g_assert_cmpfloat(c.self->look_radius, ==, 7.0f);
+	client_down(&c);
+	g_unlink(path);
+}
+
 /* Secret fields are masked and empty as soon as they are used. */
 static void
 test_pin_page(void)
@@ -580,9 +672,11 @@ main(
 	g_test_add_func("/lrgui/modes", test_modes);
 	g_test_add_func("/lrgui/bindings", test_bindings);
 	g_test_add_func("/lrgui/lock", test_lock);
+	g_test_add_func("/lrgui/sign-in-page", test_sign_in_page);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);
+	g_test_add_func("/lrgui/own-scene", test_own_scene);
 	g_test_add_func("/lrgui/pin-page", test_pin_page);
 	return g_test_run();
 }

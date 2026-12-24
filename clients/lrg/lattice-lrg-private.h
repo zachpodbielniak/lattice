@@ -6,6 +6,7 @@
  * clients/lrg/ is laid out like clients/gtk/:
  *
  *   lattice-lrg-backend.c     LatticeBackend: start, stop, rooms, signals
+ *   lattice-lrg-script.c      headless runs driven by a script
  *   lattice-lrg-surface.c     the window, input and the frame loop; the only
  *                             file that knows there is a window, so 3D and VR
  *                             can present the same canvas elsewhere
@@ -179,6 +180,8 @@ struct _LatticeLrgBackend
 
 	/* look */
 	GListModel                *scenes;
+	GFileMonitor              *scenes_watch;
+	guint                      scenes_due;
 	LatticeScene              *scene;
 	LatticeLrgPalette          palette;
 	LatticeLrgEffects          effects;
@@ -261,6 +264,15 @@ struct _LatticeLrgBackend
 	gint64                     shot_at;
 	gchar                    **smoke_keys;
 	guint                      smoke_next;
+	gint64                     script_deadline;
+	gchar                     *script_text;    /* being typed; may be a password */
+	gsize                      script_offset;
+	gint                       script_key;
+	gint                       script_button;
+	gfloat                     script_x;
+	gfloat                     script_y;
+	gfloat                     script_wheel;
+	gboolean                   script_failed;
 };
 
 /* ── colours and drawing (lattice-lrg-scene.c, lattice-lrg-view.c) ───── */
@@ -283,6 +295,11 @@ lattice_lrg_look_refresh(
 
 void
 lattice_lrg_look_load_scenes(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_look_watch_scenes(
 	LatticeLrgBackend *self
 );
 
@@ -435,6 +452,29 @@ lattice_lrg_media_trim(
 	LatticeLrgBackend *self
 );
 
+/* ── headless scripts (lattice-lrg-script.c) ─────────────────────────── */
+
+void
+lattice_lrg_script_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_script_stop(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_script_input(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
+);
+
+void
+lattice_lrg_script_step(
+	LatticeLrgBackend *self
+);
+
 /* ── the parts ───────────────────────────────────────────────────────── */
 
 gint
@@ -548,6 +588,22 @@ void
 lattice_lrg_open_page(
 	LatticeLrgBackend *self,
 	LrgPage            page
+);
+
+guint
+lattice_lrg_dialog_n_fields(
+	LatticeLrgBackend *self
+);
+
+guint
+lattice_lrg_dialog_n_choices(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_dialog_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
 );
 
 void

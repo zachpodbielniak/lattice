@@ -184,41 +184,61 @@ apply_theme(
 
 /* ── background and particles ─────────────────────────────────────────── */
 
+/* The background when a scene's own cannot be drawn */
+#define FALLBACK_EFFECT "nebula"
+
+/* The one effect that is a file's: its source is replaced, never added to,
+ * so editing a shader for an hour uses up nothing */
+#define OWN_EFFECT "lattice-own"
+
+/* The id of one of lattice's backgrounds, or of one of libregnum's. */
+static gint
+named_effect(
+	const gchar *name
+){
+	const gchar *source = lattice_lrg_shader(name);
+	g_autofree gchar *key = NULL;
+	gint id;
+
+	if (g_strcmp0(name, "none") == 0)
+		return LRG_PAINT_EFFECT_NONE;
+	if (source == NULL)
+		return lrg_paint_effect_lookup(name);
+	key = g_strconcat("lattice-", name, NULL);
+	id = lrg_paint_effect_lookup(key);
+	return id > 0 ? id : lrg_paint_effect_register(key, source, NULL);
+}
+
 /*
  * effect_for:
  *
- * The id of a scene's background.  A shader is registered once, under a
- * name made from its text, and kept for the process; libregnum allows 32, after which (somebody editing one
- * for an hour) and for one it refuses, the parent look is a plain nebula.
+ * The id of the scene's background.  A shader out of a file is compiled by
+ * itself first: libregnum makes one program of all of them, and a mistake
+ * in one would leave every background blank.  One that is refused gives way
+ * to the default scene's.
  */
 static gint
 effect_for(
 	LatticeLrgBackend *self
 ){
-	const gchar *name = lattice_scene_get_text(self->scene, "background.effect");
 	const gchar *source = lattice_scene_get_shader(self->scene, "background.effect");
 	g_autoptr(GError) error = NULL;
-	g_autofree gchar *digest = NULL;
-	g_autofree gchar *key = NULL;
-	gint id;
+	gint own = lrg_paint_effect_lookup(OWN_EFFECT);
 
 	if (source == NULL)
-		source = lattice_lrg_shader(name);
-	if (source == NULL)
-		return g_strcmp0(name, "none") == 0 ? LRG_PAINT_EFFECT_NONE : lrg_paint_effect_lookup(name);
-	digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, source, -1);
-	key = g_strdup_printf("lattice-%.16s", digest);
-	id = lrg_paint_effect_lookup(key);
-	if (id > 0)
-		return id;
-	id = lrg_paint_effect_register(key, source, &error);
-	if (error != NULL)
+		return named_effect(lattice_scene_get_text(self->scene, "background.effect"));
+	if (!self->has_window || lrg_paint_renderer_check_effect(self->scene_renderer, source, own, &error))
 	{
-		g_message("scene %s: %s", lattice_scene_get_nick(self->scene), error->message);
-		lattice_lrg_set_status(self, "This scene's background cannot be drawn; see the log");
-		return lrg_paint_effect_lookup("mesh-gradient");
+		if (own < 0)
+			own = lrg_paint_effect_register(OWN_EFFECT, source, &error);
+		else if (!lrg_paint_effect_update(own, source, &error))
+			own = -1;
+		if (own > 0)
+			return own;
 	}
-	return id;
+	g_message("scene %s: %s", lattice_scene_get_nick(self->scene), error->message);
+	lattice_lrg_set_status(self, "This scene's shader has a mistake; it is in the log. Showing the nebula instead");
+	return named_effect(FALLBACK_EFFECT);
 }
 
 static gdouble
@@ -683,6 +703,49 @@ lattice_lrg_look_load_scenes(
 	lattice_scene_list_async(NULL, NULL, on_scenes_listed, g_object_ref(self));
 }
 
+static gboolean
+on_scenes_settled(
+	gpointer user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	self->scenes_due = 0;
+	lattice_lrg_look_load_scenes(self);
+	return G_SOURCE_REMOVE;
+}
+
+/* A file in the scenes folder was saved: an editor writes several times */
+static void
+on_scenes_changed(
+	GFileMonitor      *monitor,
+	GFile             *file,
+	GFile             *other,
+	GFileMonitorEvent  event,
+	gpointer           user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)monitor;
+	(void)file;
+	(void)other;
+	(void)event;
+	g_clear_handle_id(&self->scenes_due, g_source_remove);
+	self->scenes_due = g_timeout_add(250, on_scenes_settled, self);
+}
+
+/* Watches the user's scenes, so a saved change is seen at once. */
+void
+lattice_lrg_look_watch_scenes(
+	LatticeLrgBackend *self
+){
+	g_autofree gchar *dir = lattice_scene_get_user_dir();
+	g_autoptr(GFile) file = g_file_new_for_path(dir);
+
+	self->scenes_watch = g_file_monitor_directory(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+	if (self->scenes_watch != NULL)
+		g_signal_connect(self->scenes_watch, "changed", G_CALLBACK(on_scenes_changed), self);
+}
+
 /* The look before anything is read from disk: the shipped scenes. */
 void
 lattice_lrg_look_init(
@@ -717,6 +780,13 @@ lattice_lrg_look_clear(
 ){
 	guint i;
 
+	g_clear_handle_id(&self->scenes_due, g_source_remove);
+	if (self->scenes_watch != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->scenes_watch, self);
+		g_file_monitor_cancel(self->scenes_watch);
+	}
+	g_clear_object(&self->scenes_watch);
 	if (self->post != NULL)
 		lrg_post_processor_release(self->post);
 	g_clear_object(&self->post);
