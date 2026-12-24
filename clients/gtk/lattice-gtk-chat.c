@@ -851,6 +851,8 @@ close_room(
 		g_clear_object(&chat->presence_item);
 	}
 	chat->toolbar_menus = 0;
+	/* the sticker picker is this room's */
+	lattice_gtk_stickers_close(chat);
 	/* a page still loading for this room must not reach the next one */
 	if (chat->older_cancel != NULL)
 		g_cancellable_cancel(chat->older_cancel);

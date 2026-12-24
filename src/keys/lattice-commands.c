@@ -21,6 +21,8 @@
  *   mark-all-read      every room read
  *   reply-last         reply to the newest message from someone else
  *   edit-last          edit your newest editable message
+ *   sticker-picker     C-c i s: the room's stickers, with their images; RET
+ *                      sends the one chosen
  *   keyboard-quit      C-g: "Quit"
  *   search-room        C-c s: search the open room as you type; RET jumps;
  *                      says how far back it reached and offers to fetch older
@@ -1820,6 +1822,242 @@ cmd_keyboard_quit(
 		say(self, "Stopped the AI request");
 	else
 		say(self, "Quit");
+}
+
+/* ── stickers ────────────────────────────────────────────────────────── */
+
+/* The most stickers the prompt offers. */
+#define STICKER_MAX (2000)
+
+/* An open sticker prompt, or a sticker waiting for a yes. */
+typedef struct
+{
+	LatticeCommands     *self;       /* ref */
+	gchar               *room_id;
+	GPtrArray           *offered;    /* LatticeSticker*: a candidate's value is its index */
+	LatticeStickerStore *store;      /* ref, while the local packs load */
+	gulong               loaded_id;
+} StickerAsk;
+
+static void
+sticker_ask_free(
+	gpointer p
+){
+	StickerAsk *a = p;
+
+	if (a->loaded_id != 0)
+		g_signal_handler_disconnect(a->store, a->loaded_id);
+	g_clear_object(&a->store);
+	g_ptr_array_unref(a->offered);
+	g_free(a->room_id);
+	g_object_unref(a->self);
+	g_free(a);
+}
+
+static StickerAsk *
+sticker_ask_new(
+	LatticeCommands *self,
+	const gchar     *room_id
+){
+	StickerAsk *a = g_new0(StickerAsk, 1);
+
+	a->self = g_object_ref(self);
+	a->room_id = g_strdup(room_id);
+	a->offered = g_ptr_array_new_with_free_func(g_object_unref);
+	return a;
+}
+
+/* @text on one line: a pack's words are a stranger's. */
+static gchar *
+sticker_words(
+	const gchar *text
+){
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = text != NULL ? text : ""; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		g_string_append_unichar(out, g_unichar_isprint(c) ? c : ' ');
+	}
+	g_strstrip(out->str);
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * sticker_complete:
+ *
+ * The prompt's completer: every sticker of the room's packs in the order
+ * the picker has them, by shortcode, with its description and pack as the
+ * detail (matched too) and its image.
+ */
+static GPtrArray *
+sticker_complete(
+	const gchar  *input,
+	gchar       **query,
+	gpointer      user_data
+){
+	StickerAsk *a = user_data;
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autoptr(GListModel) packs = NULL;
+	guint i;
+
+	(void)input;
+	(void)query;
+	g_ptr_array_set_size(a->offered, 0);
+	if (a->self->app == NULL)
+		return out;
+	packs = lattice_app_get_sticker_packs(a->self->app, a->room_id, LATTICE_STICKER_USAGE_STICKER);
+	for (i = 0; i < g_list_model_get_n_items(packs); i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
+		g_autofree gchar *pack_name = sticker_words(lattice_sticker_pack_get_display_name(pack));
+		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
+		guint j;
+
+		for (j = 0; j < g_list_model_get_n_items(stickers) && out->len < STICKER_MAX; j++)
+		{
+			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, j);
+			g_autofree gchar *body = sticker_words(lattice_sticker_get_body(sticker));
+			g_autofree gchar *detail = NULL;
+			g_autofree gchar *value = NULL;
+			LatticeCandidate *c;
+
+			if ((lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_STICKER) == 0)
+				continue;
+			/* the description, unless it only repeats the shortcode */
+			detail = (*body == '\0' || strcmp(body, lattice_sticker_get_shortcode(sticker)) == 0)
+			         ? g_strdup(pack_name) : g_strdup_printf("%s \xc2\xb7 %s", body, pack_name);
+			value = g_strdup_printf("%u", a->offered->len);
+			c = lattice_candidate_new(LATTICE_CANDIDATE_STICKER, lattice_sticker_get_shortcode(sticker), detail,
+			                          value);
+			lattice_candidate_set_image(c, lattice_sticker_get_path(sticker) != NULL
+			                               ? lattice_sticker_get_path(sticker) : lattice_sticker_get_url(sticker));
+			g_ptr_array_add(out, c);
+			g_ptr_array_add(a->offered, g_steal_pointer(&sticker));
+		}
+	}
+	return out;
+}
+
+static void sticker_confirmed(gpointer data);
+
+/* Sends @sticker to @room_id; unverified sessions there ask first. */
+static void
+sticker_send(
+	LatticeCommands *self,
+	const gchar     *room_id,
+	LatticeSticker  *sticker
+){
+	LatticeChatController *controller;
+	g_autoptr(GError) error = NULL;
+
+	controller = self->app != NULL ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	if (controller == NULL)
+	{
+		say(self, "This room cannot be written to");
+		return;
+	}
+	if (lattice_chat_controller_send_sticker(controller, sticker, &error))
+		return;
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		StickerAsk *next = sticker_ask_new(self, room_id);
+		g_autofree gchar *question = g_strdup_printf("%s. Send anyway?", error->message);
+
+		g_ptr_array_add(next->offered, g_object_ref(sticker));
+		ask_yes_no(self, question, sticker_confirmed, next, sticker_ask_free);
+		return;
+	}
+	say(self, error->message);
+}
+
+static void
+sticker_confirmed(
+	gpointer data
+){
+	StickerAsk *a = data;
+	LatticeChatController *controller;
+
+	controller = a->self->app != NULL ? lattice_app_get_chat_controller(a->self->app, a->room_id) : NULL;
+	if (controller == NULL)
+		return;
+	lattice_chat_controller_accept_unverified(controller);
+	sticker_send(a->self, a->room_id, g_ptr_array_index(a->offered, 0));
+}
+
+static void
+on_sticker_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	StickerAsk *a = user_data;
+	guint64 index;
+
+	if (value == NULL || candidate == NULL ||
+	    !g_ascii_string_to_unsigned(value, 10, 0, G_MAXUINT, &index, NULL) || index >= a->offered->len)
+		return;
+	sticker_send(a->self, a->room_id, g_ptr_array_index(a->offered, (guint)index));
+}
+
+/* The local packs are in: the open prompt lists them. */
+static void
+on_sticker_packs_loaded(
+	LatticeStickerStore *store,
+	gpointer             user_data
+){
+	StickerAsk *a = user_data;
+	LatticeMinibuffer *mb = a->self->minibuffer;
+
+	g_signal_handler_disconnect(store, a->loaded_id);
+	a->loaded_id = 0;
+	lattice_minibuffer_refresh(mb);
+	lattice_minibuffer_set_note(mb, a->offered->len == 0 ? "No sticker packs (import one, or enable a room's)" : NULL);
+}
+
+/*
+ * cmd_sticker_picker:
+ *
+ * M-x sticker-picker (C-c i s, SPC i s): the room's stickers in the
+ * minibuffer, narrowed as you type; RET sends the selected one.  What
+ * follows the name is typed already.  The local packs load off the main
+ * loop: until they are in, the prompt says so.
+ */
+static void
+cmd_sticker_picker(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeStickerStore *store;
+	StickerAsk *a;
+	g_autoptr(GListModel) packs = NULL;
+
+	(void)user_data;
+	if (current_room(self, "send a sticker") == NULL)
+		return;
+	/* asking for the packs starts loading the local ones */
+	packs = lattice_app_get_sticker_packs(self->app, self->room_id, LATTICE_STICKER_USAGE_STICKER);
+	store = lattice_app_get_stickers(self->app);
+	if (g_list_model_get_n_items(packs) == 0 && lattice_sticker_store_is_loaded(store))
+	{
+		say(self, "No sticker packs (import one, or enable a room's)");
+		return;
+	}
+	a = sticker_ask_new(self, self->room_id);
+	if (!lattice_sticker_store_is_loaded(store))
+	{
+		a->store = g_object_ref(store);
+		a->loaded_id = g_signal_connect(store, "loaded", G_CALLBACK(on_sticker_packs_loaded), a);
+	}
+	/* the completer and the answer share @a, freed with the answer (as in
+	 * search_prompt()) */
+	lattice_minibuffer_read(self->minibuffer, "Sticker:", argument, NULL, sticker_complete, a, NULL, TRUE,
+	                        on_sticker_chosen, a, sticker_ask_free);
+	if (a->loaded_id != 0)
+		lattice_minibuffer_set_note(self->minibuffer, "Loading sticker packs\xe2\x80\xa6");
 }
 
 /* ── message actions ─────────────────────────────────────────────────── */
@@ -3957,6 +4195,8 @@ lattice_commands_new(
 	                          "A message, then what to do with it: react, reply, thread, edit, pin, forward, share, "
 	                          "copy as, source, report, remove", cmd_message_actions, NULL, NULL);
 	lattice_commands_register(self, "edit-last", "Edit your newest message", cmd_edit_last, NULL, NULL);
+	lattice_commands_register(self, "sticker-picker", "Send a sticker: choose one of the room's by name",
+	                          cmd_sticker_picker, NULL, NULL);
 	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
 	lattice_commands_register(self, "search-room", "Search the open room's messages", cmd_search_room, NULL, NULL);
 	lattice_commands_register(self, "search-all", "Search the messages of every room", cmd_search_all, NULL, NULL);

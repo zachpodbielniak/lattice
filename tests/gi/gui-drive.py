@@ -154,6 +154,19 @@ class Drive(object):
         self.check("the card shows Ironwood without our vote (2 votes)",
                    find(self.app, "button", lambda s: s.startswith("Ironwood · 2 votes")) is not None)
 
+    def stickers(self) -> None:
+        """The composer's Stickers button opens the picker; a click on a sticker sends it and closes it."""
+        button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Stickers")
+        if not self.check("stickers button found", button is not None):
+            return
+        press(button)
+        sticker: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "ship")
+        if not self.check("the picker lists the ship sticker", sticker is not None):
+            return
+        press(sticker)
+        self.check("the sticker picker closes once it is sent",
+                   self.wait_gone(lambda: find(self.app, "button", lambda s: s == "ship", 0.3) is not None))
+
     def threads(self) -> None:
         """The header's Threads button opens the pane with the review thread, and closes it."""
         button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Threads")
@@ -351,6 +364,7 @@ def main() -> int:
     drive.open_showcase()
     drive.send_message()
     drive.vote()
+    drive.stickers()
     drive.threads()
     drive.room_info()
     drive.switch_room()

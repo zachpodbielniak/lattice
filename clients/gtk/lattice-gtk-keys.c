@@ -36,6 +36,10 @@
 #include <string.h>
 
 #define MB_ROWS (12)
+/* stickers: taller rows, fewer of them; their thumbnails, and how many are kept */
+#define MB_STICKER_ROWS (8)
+#define MB_STICKER_SIZE (32)
+#define MB_PICTURES_MAX (512)
 
 static void apply_profile(LatticeGtkBackend *self);
 
@@ -90,6 +94,38 @@ clear_box(
 		gtk_box_remove(GTK_BOX(box), child);
 }
 
+/*
+ * match_picture:
+ *
+ * The thumbnail of a sticker's row.  The rows are drawn again at every
+ * key: the pictures are kept meanwhile (until the prompt closes), so each
+ * is read and decoded once.  A local file or an mxc:// image only (the
+ * library lets no other through), decoded off the UI thread.
+ */
+static GtkWidget *
+match_picture(
+	LatticeGtkBackend *self,
+	const gchar       *image
+){
+	GtkWidget *picture = NULL;
+
+	if (self->mb_pictures == NULL)
+		self->mb_pictures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	if (image != NULL)
+		picture = g_hash_table_lookup(self->mb_pictures, image);
+	/* free once its old row is gone; the same image twice in view needs two */
+	if (picture != NULL && gtk_widget_get_parent(picture) == NULL)
+		return picture;
+	picture = lattice_gtk_stickers_thumbnail(self, image, MB_STICKER_SIZE);
+	if (image == NULL)
+		return picture;
+	if (g_hash_table_size(self->mb_pictures) >= MB_PICTURES_MAX)
+		g_hash_table_remove_all(self->mb_pictures);
+	if (!g_hash_table_contains(self->mb_pictures, image))
+		g_hash_table_insert(self->mb_pictures, g_strdup(image), g_object_ref_sink(picture));
+	return picture;
+}
+
 /* The row of match @i: its label, its detail, its number for a click. */
 static GtkWidget *
 match_row(
@@ -116,6 +152,8 @@ match_row(
 		gtk_box_append(GTK_BOX(row), gtk_image_new_from_icon_name(kind == LATTICE_CANDIDATE_ROOM
 		                                                           ? "user-available-symbolic"
 		                                                           : "folder-symbolic"));
+	if (kind == LATTICE_CANDIDATE_STICKER)
+		gtk_box_append(GTK_BOX(row), match_picture(self, lattice_candidate_get_image(c)));
 	append_highlighted(markup, lattice_candidate_get_label(c), lattice_minibuffer_get_match_positions(mb, i, FALSE),
 	                   hl);
 	gtk_label_set_markup(GTK_LABEL(label), markup->str);
@@ -162,7 +200,9 @@ draw_list(
 	gboolean prompt = lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT;
 	guint n = lattice_minibuffer_get_n_matches(mb);
 	guint rows = n - lattice_minibuffer_get_n_actions(mb);
-	guint first = lattice_minibuffer_get_first_visible(mb, MB_ROWS);
+	guint most = n > 0 && lattice_candidate_get_kind(lattice_minibuffer_get_match(mb, 0)) == LATTICE_CANDIDATE_STICKER
+	             ? MB_STICKER_ROWS : MB_ROWS;
+	guint first = lattice_minibuffer_get_first_visible(mb, most);
 	const gchar *note = lattice_minibuffer_get_note(mb);
 	guint i;
 
@@ -172,10 +212,12 @@ draw_list(
 	gtk_widget_set_visible(self->mb_actions, prompt && n > rows);
 	gtk_widget_set_visible(self->mb_note, prompt && note != NULL);
 	gtk_label_set_text(GTK_LABEL(self->mb_note), note != NULL ? note : "");
-	for (i = first; i < rows && i < first + MB_ROWS; i++)
+	for (i = first; i < rows && i < first + most; i++)
 		gtk_box_append(GTK_BOX(self->mb_list), match_row(self, i));
 	for (i = rows; i < n; i++)
 		gtk_box_append(GTK_BOX(self->mb_actions), match_row(self, i));
+	if (!prompt)
+		g_clear_pointer(&self->mb_pictures, g_hash_table_unref);
 }
 
 /*
@@ -322,8 +364,8 @@ on_minibuffer_changed(
 /* ── keys ────────────────────────────────────────────────────────────── */
 
 /* A GDK key's canonical name, or NULL (a bare modifier). */
-static gchar *
-gdk_key_name(
+gchar *
+lattice_gtk_key_name(
 	guint           keyval,
 	GdkModifierType state
 ){
@@ -556,7 +598,7 @@ on_key_pressed(
 	/* a dialog has its own keys (the viewer, preferences, ...) */
 	if (adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window)) != NULL)
 		return FALSE;
-	key = gdk_key_name(keyval, state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK));
+	key = lattice_gtk_key_name(keyval, state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK));
 	return lattice_gtk_keys_feed_name(self, key, is_typing(self));
 }
 

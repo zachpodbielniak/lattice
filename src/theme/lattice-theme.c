@@ -231,6 +231,10 @@ static const gchar structure_css[] =
 	".lattice-minibuffer-row.selected .lattice-minibuffer-name { font-weight: bold; }\n"
 	".lattice-minibuffer-row:hover { background-color: alpha(@accent_bg_color, 0.14); }\n"
 	".lattice-minibuffer-row.selected:hover { background-color: alpha(@accent_bg_color, 0.36); }\n"
+	/* the sticker picker's selection, whoever has the keyboard */
+	".lattice-sticker-cell { padding: 4px; }\n"
+	".lattice-sticker-cell.lattice-sticker-selected { background-color: alpha(@accent_bg_color, 0.30);"
+	" box-shadow: inset 0 0 0 2px @accent_bg_color; }\n"
 	".lattice-minibuffer-note { background-color: alpha(@popover_bg_color, 0.92); padding: 4px 14px 6px 14px; }\n"
 	".lattice-minibuffer-action .lattice-minibuffer-name { color: @accent_color; }\n"
 	".lattice-minibuffer-status { background-color: alpha(@headerbar_bg_color, 0.95); padding: 6px 14px;"

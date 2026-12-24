@@ -28,6 +28,8 @@ G_BEGIN_DECLS
  * @LATTICE_CANDIDATE_ACTION: something to do while the prompt stays open
  *   (value: which; lattice_minibuffer_set_action()).  Actions come last
  *   in the candidates and are drawn under the others, always in view
+ * @LATTICE_CANDIDATE_STICKER: a sticker, with its image
+ *   (lattice_candidate_get_image()).  Since 0.51.6
  *
  * What a candidate stands for, for its icon or colour.
  */
@@ -39,7 +41,8 @@ typedef enum
 	LATTICE_CANDIDATE_DIRECTORY,
 	LATTICE_CANDIDATE_COMMAND,
 	LATTICE_CANDIDATE_MESSAGE,
-	LATTICE_CANDIDATE_ACTION
+	LATTICE_CANDIDATE_ACTION,
+	LATTICE_CANDIDATE_STICKER
 } LatticeCandidateKind;
 
 GType
@@ -93,6 +96,17 @@ lattice_candidate_get_detail(
 
 const gchar *
 lattice_candidate_get_value(
+	const LatticeCandidate *self
+);
+
+void
+lattice_candidate_set_image(
+	LatticeCandidate *self,
+	const gchar      *image
+);
+
+const gchar *
+lattice_candidate_get_image(
 	const LatticeCandidate *self
 );
 

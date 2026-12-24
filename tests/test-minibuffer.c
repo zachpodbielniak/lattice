@@ -1347,6 +1347,145 @@ test_smart_folder_commands(void)
 	fixture_teardown(&f);
 }
 
+/* a candidate's picture: an mxc:// or an absolute path, copied with it;
+ * nothing a frontend would fetch from elsewhere */
+static void
+test_candidate_image(void)
+{
+	g_autoptr(LatticeCandidate) c = lattice_candidate_new(LATTICE_CANDIDATE_STICKER, "party", "Party", "0");
+	g_autoptr(LatticeCandidate) copy = NULL;
+
+	g_assert_null(lattice_candidate_get_image(c));
+	lattice_candidate_set_image(c, "mxc://example.org/abc");
+	copy = lattice_candidate_copy(c);
+	g_assert_cmpstr(lattice_candidate_get_image(copy), ==, "mxc://example.org/abc");
+	g_assert_cmpint(lattice_candidate_get_kind(copy), ==, LATTICE_CANDIDATE_STICKER);
+	lattice_candidate_set_image(c, "/tmp/party.png");
+	g_assert_cmpstr(lattice_candidate_get_image(c), ==, "/tmp/party.png");
+	lattice_candidate_set_image(c, "https://example.org/track.png");
+	g_assert_null(lattice_candidate_get_image(c));
+	lattice_candidate_set_image(c, "party.png");
+	g_assert_null(lattice_candidate_get_image(c));
+	lattice_candidate_set_image(c, "file:///etc/passwd");
+	g_assert_null(lattice_candidate_get_image(c));
+	lattice_candidate_set_image(c, NULL);
+	g_assert_null(lattice_candidate_get_image(c));
+}
+
+static void
+on_sticker_out(
+	LatticeChatController *controller,
+	LatticeEventData      *data,
+	const gchar           *local_path,
+	gpointer               user_data
+){
+	(void)controller;
+	(void)data;
+	(void)local_path;
+	(*(guint *)user_data)++;
+}
+
+/*
+ * test_sticker_picker:
+ *
+ * M-x sticker-picker on the demo (its pack: lattice, party, ship): the
+ * prompt, its candidates with their images, the local packs arriving
+ * while it is open, RET sending, C-g not, an argument typed already, no
+ * room, nothing matching, and unverified sessions asking first.
+ */
+static void
+test_sticker_picker(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	LatticeStickerStore *store;
+	const LatticeCandidate *c;
+	guint sent = 0;
+
+	fixture_setup(&f);
+	store = lattice_app_get_stickers(f.app);
+
+	/* no room open */
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker"));
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), ==, LATTICE_MINIBUFFER_MESSAGE);
+
+	lattice_commands_set_room_id(f.cmds, LATTICE_DEMO_ROOM_ID);
+	controller = lattice_app_get_chat_controller(f.app, LATTICE_DEMO_ROOM_ID);
+	g_signal_connect(controller, "outgoing", G_CALLBACK(on_sticker_out), &sent);
+
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Sticker:");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(f.mb), ==, 3);
+	c = lattice_minibuffer_get_match(f.mb, 0);
+	g_assert_cmpint(lattice_candidate_get_kind(c), ==, LATTICE_CANDIDATE_STICKER);
+	g_assert_cmpstr(lattice_candidate_get_label(c), ==, "lattice");
+	g_assert_cmpstr(lattice_candidate_get_detail(c), ==, "The lattice logo \xc2\xb7 Lattice");
+	g_assert_true(g_str_has_prefix(lattice_candidate_get_image(c), "mxc://"));
+
+	/* the local packs load meanwhile: said, then not */
+	if (!lattice_sticker_store_is_loaded(store))
+	{
+		gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+		g_assert_nonnull(lattice_minibuffer_get_note(f.mb));
+		while (!lattice_sticker_store_is_loaded(store) && g_get_monotonic_time() < until)
+			g_main_context_iteration(NULL, FALSE);
+		g_assert_true(lattice_sticker_store_is_loaded(store));
+	}
+	g_assert_null(lattice_minibuffer_get_note(f.mb));
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(f.mb), ==, 3);
+
+	/* narrowed by name, by description; nothing sent by C-g */
+	type(f.mb, "ship");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(f.mb), ==, 1);
+	keys(f.mb, "C-u");
+	type(f.mb, "logo");
+	g_assert_cmpstr(lattice_candidate_get_label(lattice_minibuffer_get_match(f.mb, 0)), ==, "lattice");
+	keys(f.mb, "C-g");
+	g_assert_cmpuint(sent, ==, 0);
+
+	/* only a sticker answers */
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker"));
+	type(f.mb, "zzz");
+	keys(f.mb, "RET");
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	keys(f.mb, "C-g");
+	g_assert_cmpuint(sent, ==, 0);
+
+	/* the second one */
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker"));
+	keys(f.mb, "C-n RET");
+	g_assert_cmpuint(sent, ==, 1);
+
+	/* a name after the command is typed already */
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker ship"));
+	g_assert_cmpstr(lattice_minibuffer_get_input(f.mb), ==, "ship");
+	keys(f.mb, "RET");
+	g_assert_cmpuint(sent, ==, 2);
+
+	/* unverified sessions: no sends nothing, yes sends it */
+	lattice_chat_controller_set_unverified(controller, "@bob:example.org|PHONE", "1 session is not verified");
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker party"));
+	keys(f.mb, "RET");
+	g_assert_cmpuint(sent, ==, 2);
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	type(f.mb, "no");
+	keys(f.mb, "RET");
+	g_assert_cmpuint(sent, ==, 2);
+	g_assert_nonnull(lattice_chat_controller_get_unverified(controller));
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker party"));
+	keys(f.mb, "RET");
+	type(f.mb, "yes");
+	keys(f.mb, "RET");
+	g_assert_cmpuint(sent, ==, 3);
+
+	/* left open as everything goes away */
+	g_assert_true(lattice_commands_run(f.cmds, "sticker-picker"));
+	lattice_minibuffer_cancel(f.mb);
+	g_signal_handlers_disconnect_by_func(controller, on_sticker_out, &sent);
+	fixture_teardown(&f);
+}
+
 int
 main(
 	int    argc,
@@ -1358,7 +1497,9 @@ main(
 	g_test_add_func("/minibuffer/files", test_files);
 	g_test_add_func("/minibuffer/files-async", test_files_async);
 	g_test_add_func("/minibuffer/echo", test_echo);
+	g_test_add_func("/minibuffer/candidate-image", test_candidate_image);
 	g_test_add_func("/commands/rooms", test_rooms);
+	g_test_add_func("/commands/sticker-picker", test_sticker_picker);
 	g_test_add_func("/commands/find-file-attaches", test_find_file_attaches);
 	g_test_add_func("/commands/save", test_save);
 	g_test_add_func("/commands/save-video", test_save_video);

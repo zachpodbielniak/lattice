@@ -134,8 +134,9 @@ Publishing builds a =MatrixEmotePack= image by image: an image with an =mxc://= 
 
 * Frontends
 
-- GTK: the sticker picker lists local and server packs (remote images as mxc:// thumbnails); each pack header offers *Publish* (to the account) and *To room* (when the library allows it) for a local pack, and an *Everywhere* toggle for a room pack. =/sticker NAME= sends the best match, =/sticker= opens the picker. Custom emoji are drawn inline and completed.
-- Terminal: =/sticker NAME= sends the best match; =/sticker= lists shortcodes in the status line. Custom emoji are completed and drawn as their shortcode.
+- GTK: the sticker picker lists local and server packs (remote images as mxc:// thumbnails); each pack header offers *Publish* (to the account) and *To room* (when the library allows it) for a local pack, and an *Everywhere* toggle for a room pack. =/sticker NAME= sends the best match; =/sticker= or the composer's sticker button opens the picker, a dialog inside the window (=lattice-gtk-stickers.c=) with a search and the keys of =ui.keymap=. Custom emoji are drawn inline and completed.
+- Terminal: =/sticker NAME= sends the best match; =/sticker= opens the picker, a list (shortcode, description, pack) with a filter and the keys of =ui.keymap=. Custom emoji are completed and drawn as their shortcode.
+- Both: =M-x sticker-picker= (=C-c i s=, doom =SPC i s=) offers the same stickers in the minibuffer, with their images in GTK. The keys of all of these: [[file:../keys/index.org::*Stickers][keys]].
 
 * Not yet
 

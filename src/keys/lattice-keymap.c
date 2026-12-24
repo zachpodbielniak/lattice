@@ -61,6 +61,7 @@ struct _LatticeKeymap
 	GPtrArray            *bindings;          /* Binding*: frontends' and the user's, over them */
 	GHashTable           *labels;            /* prefix -> "+file" */
 	gchar                *pending;           /* the half-typed sequence, or NULL */
+	gboolean              picker_g;          /* a picker's g, waiting for the second one */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeKeymap, lattice_keymap, G_TYPE_OBJECT)
@@ -114,6 +115,35 @@ lattice_key_result_get_type(void)
 
 	if (g_once_init_enter(&type_id))
 		g_once_init_leave(&type_id, g_enum_register_static(g_intern_static_string("LatticeKeyResult"), values));
+	return type_id;
+}
+
+GType
+lattice_picker_action_get_type(void)
+{
+	static gsize type_id = 0;
+	static const GEnumValue values[] = {
+		{ LATTICE_PICKER_PASS, "LATTICE_PICKER_PASS", "pass" },
+		{ LATTICE_PICKER_PENDING, "LATTICE_PICKER_PENDING", "pending" },
+		{ LATTICE_PICKER_LEFT, "LATTICE_PICKER_LEFT", "left" },
+		{ LATTICE_PICKER_RIGHT, "LATTICE_PICKER_RIGHT", "right" },
+		{ LATTICE_PICKER_UP, "LATTICE_PICKER_UP", "up" },
+		{ LATTICE_PICKER_DOWN, "LATTICE_PICKER_DOWN", "down" },
+		{ LATTICE_PICKER_HALF_PAGE_UP, "LATTICE_PICKER_HALF_PAGE_UP", "half-page-up" },
+		{ LATTICE_PICKER_HALF_PAGE_DOWN, "LATTICE_PICKER_HALF_PAGE_DOWN", "half-page-down" },
+		{ LATTICE_PICKER_PAGE_UP, "LATTICE_PICKER_PAGE_UP", "page-up" },
+		{ LATTICE_PICKER_PAGE_DOWN, "LATTICE_PICKER_PAGE_DOWN", "page-down" },
+		{ LATTICE_PICKER_FIRST, "LATTICE_PICKER_FIRST", "first" },
+		{ LATTICE_PICKER_LAST, "LATTICE_PICKER_LAST", "last" },
+		{ LATTICE_PICKER_CHOOSE, "LATTICE_PICKER_CHOOSE", "choose" },
+		{ LATTICE_PICKER_SEARCH, "LATTICE_PICKER_SEARCH", "search" },
+		{ LATTICE_PICKER_BROWSE, "LATTICE_PICKER_BROWSE", "browse" },
+		{ LATTICE_PICKER_CLOSE, "LATTICE_PICKER_CLOSE", "close" },
+		{ 0, NULL, NULL }
+	};
+
+	if (g_once_init_enter(&type_id))
+		g_once_init_leave(&type_id, g_enum_register_static(g_intern_static_string("LatticePickerAction"), values));
 	return type_id;
 }
 
@@ -286,7 +316,7 @@ static const struct
 	{ "a s", "ai-summarize" },     { "a r", "ai-summarize-range" }, { "a m", "ai-catch-up" },
 	{ "a p", "ai-rephrase" },      { "a a", "ai-ask" },          { "a t", "ai-action-items" },
 	{ "a v", "ai-media-summary" }, { "a i", "ai-describe-image" }, { "a n", "ai-call-notes" },
-	{ "a c", "ai-record-call" },
+	{ "a c", "ai-record-call" },     { "i s", "sticker-picker" },
 	{ "q q", "quit" },
 };
 
@@ -297,7 +327,7 @@ static const struct
 } doom_leader_labels[] = {
 	{ "b", "+room" }, { "f", "+file" }, { "w", "+window" }, { "t", "+toggle" }, { "r", "+room-info" },
 	{ "o", "+open" }, { "h", "+help" }, { "q", "+quit" }, { "s", "+search" }, { "d", "+dashboard" },
-	{ "a", "+ai" },
+	{ "a", "+ai" }, { "i", "+insert" },
 };
 
 /* Emacs's chords: doom and emacs. */
@@ -323,6 +353,7 @@ static const struct
 	{ "C-c a v", "ai-media-summary" }, { "C-c a i", "ai-describe-image" }, { "C-c a n", "ai-call-notes" },
 	{ "C-c a c", "ai-record-call" },
 	{ "C-c F", "smart-folder" },      { "C-c C-f", "smart-folder-new" },
+	{ "C-c i s", "sticker-picker" },
 };
 
 static const struct
@@ -331,6 +362,7 @@ static const struct
 	const gchar *label;
 } emacs_labels[] = {
 	{ "C-x", "+ctl-x" }, { "C-c", "+room" }, { "C-h", "+help" }, { "C-c a", "+ai" },
+	{ "C-c i", "+insert" },
 };
 
 /*
@@ -875,7 +907,7 @@ lattice_keymap_get_pending(
  * lattice_keymap_reset:
  * @self: a #LatticeKeymap
  *
- * Forgets a half-typed sequence (focus moved, a click).
+ * Forgets a half-typed sequence (focus moved, a click, a picker opened).
  */
 void
 lattice_keymap_reset(
@@ -883,6 +915,7 @@ lattice_keymap_reset(
 ){
 	g_return_if_fail(LATTICE_IS_KEYMAP(self));
 	g_clear_pointer(&self->pending, g_free);
+	self->picker_g = FALSE;
 }
 
 typedef struct
@@ -969,6 +1002,169 @@ lattice_keymap_get_continuations(
 	c.len = strlen(self->pending);
 	foreach_binding(self, typing, continue_one, &c);
 	return c.out;
+}
+
+/* ── pickers ─────────────────────────────────────────────────────────── */
+
+/* the profiles a picker key belongs to, and when */
+#define IN_DOOM   (1 << LATTICE_KEYMAP_PROFILE_DOOM)
+#define IN_EMACS  (1 << LATTICE_KEYMAP_PROFILE_EMACS)
+#define IN_VIM    (1 << LATTICE_KEYMAP_PROFILE_VIM)
+#define IN_NONE   (1 << LATTICE_KEYMAP_PROFILE_NONE)
+#define IN_MODAL  (IN_DOOM | IN_VIM)
+#define IN_PLAIN  (IN_EMACS | IN_NONE)
+#define IN_ALL    (IN_MODAL | IN_PLAIN)
+#define BROWSING  (1)
+#define TYPING    (2)
+#define ALWAYS    (BROWSING | TYPING)
+
+static const struct
+{
+	guint                profiles;
+	guint                when;
+	const gchar         *key;
+	LatticePickerAction  action;
+} picker_keys[] = {
+	/* every profile: the keys any grid has */
+	{ IN_ALL, ALWAYS, "Up", LATTICE_PICKER_UP },
+	{ IN_ALL, ALWAYS, "Down", LATTICE_PICKER_DOWN },
+	{ IN_ALL, ALWAYS, "Page_Up", LATTICE_PICKER_PAGE_UP },
+	{ IN_ALL, ALWAYS, "Page_Down", LATTICE_PICKER_PAGE_DOWN },
+	{ IN_ALL, ALWAYS, "Home", LATTICE_PICKER_FIRST },
+	{ IN_ALL, ALWAYS, "End", LATTICE_PICKER_LAST },
+	{ IN_ALL, ALWAYS, "RET", LATTICE_PICKER_CHOOSE },
+	/* doom and vim edit the search with Left / Right */
+	{ IN_PLAIN, ALWAYS, "Left", LATTICE_PICKER_LEFT },
+	{ IN_PLAIN, ALWAYS, "Right", LATTICE_PICKER_RIGHT },
+	{ IN_MODAL, BROWSING, "Left", LATTICE_PICKER_LEFT },
+	{ IN_MODAL, BROWSING, "Right", LATTICE_PICKER_RIGHT },
+	/* Escape leaves the search first, where there is a state to go to */
+	{ IN_MODAL, TYPING, "ESC", LATTICE_PICKER_BROWSE },
+	{ IN_MODAL, BROWSING, "ESC", LATTICE_PICKER_CLOSE },
+	{ IN_PLAIN, ALWAYS, "ESC", LATTICE_PICKER_CLOSE },
+	/* Emacs's motions */
+	{ IN_DOOM | IN_EMACS, ALWAYS, "C-g", LATTICE_PICKER_CLOSE },
+	{ IN_DOOM | IN_EMACS | IN_VIM, ALWAYS, "C-n", LATTICE_PICKER_DOWN },
+	{ IN_DOOM | IN_EMACS | IN_VIM, ALWAYS, "C-p", LATTICE_PICKER_UP },
+	{ IN_EMACS, ALWAYS, "C-f", LATTICE_PICKER_RIGHT },
+	{ IN_EMACS, ALWAYS, "C-b", LATTICE_PICKER_LEFT },
+	{ IN_DOOM | IN_EMACS, ALWAYS, "C-v", LATTICE_PICKER_PAGE_DOWN },
+	{ IN_DOOM | IN_EMACS, ALWAYS, "M-v", LATTICE_PICKER_PAGE_UP },
+	{ IN_DOOM | IN_EMACS, ALWAYS, "M-<", LATTICE_PICKER_FIRST },
+	{ IN_DOOM | IN_EMACS, ALWAYS, "M->", LATTICE_PICKER_LAST },
+	/* vim's; C-j / C-k also from the search, as Doom's vertico */
+	{ IN_MODAL, ALWAYS, "C-j", LATTICE_PICKER_DOWN },
+	{ IN_MODAL, ALWAYS, "C-k", LATTICE_PICKER_UP },
+	{ IN_MODAL, BROWSING, "h", LATTICE_PICKER_LEFT },
+	{ IN_MODAL, BROWSING, "j", LATTICE_PICKER_DOWN },
+	{ IN_MODAL, BROWSING, "k", LATTICE_PICKER_UP },
+	{ IN_MODAL, BROWSING, "l", LATTICE_PICKER_RIGHT },
+	{ IN_MODAL, BROWSING, "G", LATTICE_PICKER_LAST },
+	{ IN_MODAL, BROWSING, "C-d", LATTICE_PICKER_HALF_PAGE_DOWN },
+	{ IN_MODAL, BROWSING, "C-u", LATTICE_PICKER_HALF_PAGE_UP },
+	{ IN_MODAL, BROWSING, "C-f", LATTICE_PICKER_PAGE_DOWN },
+	{ IN_MODAL, BROWSING, "C-b", LATTICE_PICKER_PAGE_UP },
+	{ IN_MODAL, BROWSING, "/", LATTICE_PICKER_SEARCH },
+	{ IN_MODAL, BROWSING, "i", LATTICE_PICKER_SEARCH },
+	{ IN_MODAL, BROWSING, "SPC", LATTICE_PICKER_CHOOSE },
+	{ IN_MODAL, BROWSING, "q", LATTICE_PICKER_CLOSE },
+};
+
+/**
+ * lattice_keymap_feed_picker:
+ * @self: a #LatticeKeymap
+ * @key: (nullable): the key's canonical name (lattice_key_name())
+ * @typing: whether the picker's search has the keyboard
+ *
+ * What @key does in a picker (the sticker grid), in the profile's style:
+ *
+ *   - none: the arrows, Page Up / Down, Home / End, Enter, Escape;
+ *   - emacs: those, and C-n C-p C-f C-b, C-v M-v, M-< M->, C-g;
+ *   - doom and vim: h j k l, g g / G, C-d / C-u, / or i to search, q to
+ *     close; from the search C-j / C-k move and Escape goes back to the
+ *     items (doom has Emacs's chords as well).
+ *
+ * In none and emacs the search always has the keyboard, so typing
+ * filters; in doom and vim (lattice_keymap_is_modal()) the picker opens on
+ * its items.  Since 0.51.6.
+ *
+ * Returns: what to do; %LATTICE_PICKER_PASS for a key that is not the
+ *   picker's
+ */
+LatticePickerAction
+lattice_keymap_feed_picker(
+	LatticeKeymap *self,
+	const gchar   *key,
+	gboolean       typing
+){
+	gboolean after_g;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_KEYMAP(self), LATTICE_PICKER_PASS);
+	if (key == NULL)
+		return LATTICE_PICKER_PASS;
+	after_g = self->picker_g;
+	self->picker_g = FALSE;
+	if (!typing && lattice_keymap_is_modal(self) && strcmp(key, "g") == 0)
+	{
+		if (after_g)
+			return LATTICE_PICKER_FIRST;
+		self->picker_g = TRUE;
+		return LATTICE_PICKER_PENDING;
+	}
+	for (i = 0; i < G_N_ELEMENTS(picker_keys); i++)
+		if ((picker_keys[i].profiles & (1u << self->profile)) != 0 &&
+		    (picker_keys[i].when & (typing ? TYPING : BROWSING)) != 0 && strcmp(picker_keys[i].key, key) == 0)
+			return picker_keys[i].action;
+	return LATTICE_PICKER_PASS;
+}
+
+/**
+ * lattice_keymap_get_picker_hints:
+ * @self: a #LatticeKeymap
+ * @typing: whether the picker's search has the keyboard
+ *
+ * The keys worth showing under a picker, in the profile's style.  Since
+ * 0.51.6.
+ *
+ * Returns: (transfer full) (element-type LatticeKeyHint): the hints
+ */
+GPtrArray *
+lattice_keymap_get_picker_hints(
+	LatticeKeymap *self,
+	gboolean       typing
+){
+	GPtrArray *out;
+
+	g_return_val_if_fail(LATTICE_IS_KEYMAP(self), NULL);
+	out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_key_hint_free);
+	if (lattice_keymap_is_modal(self) && !typing)
+	{
+		g_ptr_array_add(out, hint_new("h j k l", "move", FALSE));
+		g_ptr_array_add(out, hint_new("g g / G", "first / last", FALSE));
+		g_ptr_array_add(out, hint_new("/", "search", FALSE));
+		g_ptr_array_add(out, hint_new("RET", "send", FALSE));
+		g_ptr_array_add(out, hint_new("q", "close", FALSE));
+	}
+	else if (lattice_keymap_is_modal(self))
+	{
+		g_ptr_array_add(out, hint_new("C-j / C-k", "move", FALSE));
+		g_ptr_array_add(out, hint_new("RET", "send", FALSE));
+		g_ptr_array_add(out, hint_new("ESC", "back to the stickers", FALSE));
+	}
+	else if (self->profile == LATTICE_KEYMAP_PROFILE_EMACS)
+	{
+		g_ptr_array_add(out, hint_new("C-n C-p C-f C-b", "move", FALSE));
+		g_ptr_array_add(out, hint_new("RET", "send", FALSE));
+		g_ptr_array_add(out, hint_new("C-g", "close", FALSE));
+	}
+	else
+	{
+		g_ptr_array_add(out, hint_new("Arrows", "move", FALSE));
+		g_ptr_array_add(out, hint_new("Enter", "send", FALSE));
+		g_ptr_array_add(out, hint_new("Esc", "close", FALSE));
+	}
+	return out;
 }
 
 static void

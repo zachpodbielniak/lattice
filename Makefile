@@ -666,6 +666,10 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_GIF_PICKER=1 \
 		LATTICE_SCREENSHOT_WAIT_MS=3500 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-gif-picker.png $(BIN_TARGET) --demo
+	# /sticker: the picker, inside the window
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=900x640 LATTICE_SCREENSHOT_STICKERS=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=3000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-stickers.png $(BIN_TARGET) --demo
 	# ui.gif_autoplay click: the demo GIF in Alice's room with its play badge
 	sed -i 's/^  gif_autoplay: always/  gif_autoplay: click/' $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1000x600 \
@@ -914,6 +918,16 @@ tui-smoke: $(BIN_TARGET)
 		--keys 'Tab' --expect 'Paper lanterns' --keys 'Tab' --expect 'Lattice drift' --keys 'Enter' --expect 'Sent.' \
 		$(SMOKE_TMP)/capture-picker.txt -- \
 		env LATTICE_SCREENSHOT_GIF_PICKER=1 HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# stickers: M-x sticker-picker in the minibuffer (C-c i s); /sticker's
+	# list with doom's keys: j moves, / filters, Escape back to the list, q
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-c' --keys 'i s' --expect 'Sticker:' \
+		--expect 'The lattice logo' --keys 'C-g' --keys 'Escape i' --text '/sticker' --keys 'Enter Enter' \
+		--expect 'h j k l move' --keys 'j /' --text 'shi' --expect 'Filter: shi_' --expect ':ship:' \
+		--expect 'back to the stickers' --keys 'Escape q' \
+		$(SMOKE_TMP)/capture-stickers.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \

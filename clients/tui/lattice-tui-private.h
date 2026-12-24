@@ -271,7 +271,7 @@ struct _LatticeTuiBackend
 	gint                    ov_top;        /* first row shown */
 	GString                *ov_edit;       /* inline editor / search text */
 	gboolean                ov_editing;    /* the editor has the keys */
-	gboolean                ov_finding;    /* settings: "/" is finding an option by its key */
+	gboolean                ov_finding;    /* settings: "/" is finding an option by its key; stickers: the filter has the keys */
 	gchar                  *ov_status;     /* a line of feedback in the overlay */
 	gchar                  *reader_title;  /* TUI_OVERLAY_TEXT (lattice-tui-reader.c) */
 	GString                *ai_text;       /* TUI_OVERLAY_AI: the answer so far (lattice-tui-ai.c) */
@@ -730,7 +730,8 @@ gboolean
 lattice_tui_stickers_key(
 	LatticeTuiBackend *self,
 	wint_t             ch,
-	gboolean           function_key
+	gboolean           function_key,
+	gboolean           alt
 );
 
 /* lattice-tui-moderation.c: server ACL, restricted joins, upgrade */
@@ -1112,6 +1113,13 @@ lattice_tui_keys_handle(
 	wint_t             ch,
 	gboolean           function_key,
 	gboolean           alt
+);
+
+gchar *
+lattice_tui_key_name(
+	wint_t   ch,
+	gboolean function_key,
+	gboolean alt
 );
 
 gboolean

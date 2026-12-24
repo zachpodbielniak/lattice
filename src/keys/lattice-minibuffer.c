@@ -56,6 +56,7 @@ struct _LatticeCandidate
 	gchar                *label;
 	gchar                *detail;
 	gchar                *value;
+	gchar                *image;   /* mxc:// or an absolute path, or NULL */
 };
 
 G_DEFINE_BOXED_TYPE(LatticeCandidate, lattice_candidate, lattice_candidate_copy, lattice_candidate_free)
@@ -131,6 +132,7 @@ lattice_candidate_kind_get_type(void)
 		{ LATTICE_CANDIDATE_COMMAND, "LATTICE_CANDIDATE_COMMAND", "command" },
 		{ LATTICE_CANDIDATE_MESSAGE, "LATTICE_CANDIDATE_MESSAGE", "message" },
 		{ LATTICE_CANDIDATE_ACTION, "LATTICE_CANDIDATE_ACTION", "action" },
+		{ LATTICE_CANDIDATE_STICKER, "LATTICE_CANDIDATE_STICKER", "sticker" },
 		{ 0, NULL, NULL }
 	};
 
@@ -193,8 +195,12 @@ LatticeCandidate *
 lattice_candidate_copy(
 	const LatticeCandidate *self
 ){
+	LatticeCandidate *copy;
+
 	g_return_val_if_fail(self != NULL, NULL);
-	return lattice_candidate_new(self->kind, self->label, self->detail, self->value);
+	copy = lattice_candidate_new(self->kind, self->label, self->detail, self->value);
+	copy->image = g_strdup(self->image);
+	return copy;
 }
 
 /**
@@ -210,6 +216,7 @@ lattice_candidate_free(
 	g_free(self->label);
 	g_free(self->detail);
 	g_free(self->value);
+	g_free(self->image);
 	g_free(self);
 }
 
@@ -267,6 +274,42 @@ lattice_candidate_get_value(
 ){
 	g_return_val_if_fail(self != NULL, NULL);
 	return self->value;
+}
+
+/**
+ * lattice_candidate_set_image:
+ * @self: a #LatticeCandidate
+ * @image: (nullable): a picture to draw beside the label: an `mxc://`
+ *   URI or the absolute path of a local file; anything else (a remote
+ *   `http(s)://` address above all) is ignored and leaves none
+ *
+ * A frontend that can draw pictures shows it small; the others show the
+ * label alone.  Since 0.51.6.
+ */
+void
+lattice_candidate_set_image(
+	LatticeCandidate *self,
+	const gchar      *image
+){
+	g_return_if_fail(self != NULL);
+	g_free(self->image);
+	self->image = (image != NULL && (g_str_has_prefix(image, "mxc://") || g_path_is_absolute(image)))
+	              ? g_strdup(image) : NULL;
+}
+
+/**
+ * lattice_candidate_get_image:
+ * @self: a #LatticeCandidate
+ *
+ * Returns: (nullable): its picture (`mxc://` or an absolute path), or
+ *   %NULL.  Since 0.51.6
+ */
+const gchar *
+lattice_candidate_get_image(
+	const LatticeCandidate *self
+){
+	g_return_val_if_fail(self != NULL, NULL);
+	return self->image;
 }
 
 /* ── the object ──────────────────────────────────────────────────────── */

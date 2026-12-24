@@ -34,7 +34,7 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 | =lattice-tui-overlay.c= | the room's details and members, the public room directory, the settings overlay (every schema option), y/n confirmations |
 | =lattice-tui-dashboard.c= | the dashboard (cards on a grid), the room info column, the widget overlay (a widget's rows, settings, adding one); which widgets are drawn, so only those refresh |
 | =lattice-tui-qr-login.c= | sign in with QR (both sides; the code as Unicode half blocks) and the account settings overlay |
-| =lattice-tui-stickers.c= | =/sticker NAME= (send the best match of the room's packs) and =/sticker= (list them in the status line) |
+| =lattice-tui-stickers.c= | =/sticker NAME= (send the best match of the room's packs) and =/sticker= (the picker: a list with a filter) |
 | =lattice-tui-spaces.c= | the spaces overlay (=P=, Alt+P): the space switcher, the space browser (join, open), room previews (=/preview=, join or knock) and =/space= |
 | =lattice-tui-poll.c= | the lines under poll and location rows, and the live-location line above the composer |
 | =lattice-tui-notifications.c= | the notification rules overlay (=N=, Alt+N in the emacs keymap): switches, the open room's level, keywords |
@@ -51,7 +51,7 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 - =/plugins=: every plugin with its requested capabilities and =[x]= grants; Enter grants (after a y/n consent question with what it allows) or takes back; =r= reloads.
 - =/pushers=: the push gateways; =a= adds one (URL, then key), =d= removes.
 - =/acl= (also =/restricted=, =/upgrade=): the server ACL editor (=a= allow, =d= deny, =i= IP literals, =s= saves), restricted joins (=r= rooms, =k= knock, =J= applies) and the room upgrade (=u=, the version, =y=), on the same library calls as GTK's room settings.
-- =/sticker= alone opens the picker: every sticker with its shortcode, description and pack; typing filters, the arrows move, Enter sends. =/delpack [key]= deletes a room pack.
+- =/sticker= alone opens the picker: every sticker with its shortcode, description and pack; its keys are the profile's (=lattice_keymap_feed_picker()=, [[file:../keys/index.org::*Stickers][keys]]): in none and emacs typing filters, in doom and vim =j= / =k= move and =/= filters; Enter sends. =M-x sticker-picker= (=C-c i s=, doom =SPC i s=) asks in the minibuffer. =/delpack [key]= deletes a room pack.
 - =/createspace name= (=/createspace + name= adds the open room).
 - Security overlay: =f= verifies the selected session by its fingerprint (typed, shown as typed), =B= blocks or unblocks it; =o= turning offline keys off asks =y= (keep the key) or =f= (forget it).
 - The voice capture is [[file:../screenshots/tui-voice.png]] (text: =docs/screenshots/tui-voice.txt=).
