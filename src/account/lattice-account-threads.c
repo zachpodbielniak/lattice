@@ -14,6 +14,7 @@
 #include "lattice.h"
 #include "account/lattice-account-private.h"
 #include "bridge/lattice-bridge-threads-private.h"
+#include "ipc/lattice-remote-private.h"
 
 /* The bridge's threads of @room_id, or NULL (signed out, unknown room). */
 static LatticeBridgeThreads *
@@ -50,6 +51,8 @@ lattice_account_get_threads(
 	LatticeBridgeThreads *threads;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (lattice_account_get_remote_internal(self) != NULL)
+		return lattice_remote_account_get_threads(lattice_account_get_remote_internal(self), room_id);
 	threads = threads_of(self, room_id);
 	return (threads != NULL) ? lattice_bridge_threads_get_list(threads) : NULL;
 }
@@ -72,6 +75,8 @@ lattice_account_get_thread(
 	LatticeBridgeThreads *threads;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (lattice_account_get_remote_internal(self) != NULL)
+		return lattice_remote_account_get_thread(lattice_account_get_remote_internal(self), room_id, root_id);
 	threads = threads_of(self, room_id);
 	return (threads != NULL) ? lattice_bridge_threads_lookup(threads, root_id) : NULL;
 }
@@ -98,6 +103,8 @@ lattice_account_get_thread_timeline(
 	LatticeBridgeThreads *threads;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (lattice_account_get_remote_internal(self) != NULL)
+		return root_id != NULL && matrix_id_is_valid_event_id(root_id) ? lattice_remote_account_get_timeline(lattice_account_get_remote_internal(self), room_id, root_id) : NULL;
 	threads = threads_of(self, room_id);
 	return (threads != NULL) ? lattice_bridge_threads_get_timeline(threads, root_id) : NULL;
 }
@@ -118,6 +125,14 @@ lattice_account_refresh_threads(
 	LatticeBridgeThreads *threads;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_account_get_remote_internal(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_remote_account_tell(lattice_account_get_remote_internal(self), "threads.refresh", params);
+		return;
+	}
 	threads = threads_of(self, room_id);
 	if (threads != NULL)
 		lattice_bridge_threads_refresh(threads);
@@ -140,6 +155,8 @@ lattice_account_can_load_older_thread(
 	LatticeBridgeThreads *threads;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (lattice_account_get_remote_internal(self) != NULL)
+		return root_id != NULL && lattice_remote_account_can_load_older(lattice_account_get_remote_internal(self), room_id, root_id);
 	threads = threads_of(self, room_id);
 	return threads != NULL && lattice_bridge_threads_can_paginate(threads, root_id);
 }
@@ -161,6 +178,12 @@ lattice_account_load_older_thread(
 	LatticeBridgeThreads *threads;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_account_get_remote_internal(self) != NULL)
+	{
+		if (root_id != NULL)
+			lattice_remote_account_load_older(lattice_account_get_remote_internal(self), room_id, root_id, 0, NULL);
+		return;
+	}
 	threads = threads_of(self, room_id);
 	if (threads != NULL)
 		lattice_bridge_threads_paginate(threads, root_id);
@@ -185,6 +208,15 @@ lattice_account_mark_thread_read(
 	LatticeMatrixBridge *bridge;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_account_get_remote_internal(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_ipc_set_string(params, "thread", root_id);
+		lattice_remote_account_tell(lattice_account_get_remote_internal(self), "room.mark_read", params);
+		return;
+	}
 	threads = threads_of(self, room_id);
 	bridge = lattice_account_get_bridge_internal(self);
 	if (threads != NULL)

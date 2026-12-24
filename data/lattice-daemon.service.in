@@ -1,0 +1,21 @@
+# The lattice daemon as a systemd user service.
+#
+# Nothing has to enable it: a client starts it when it is needed (it asks
+# systemd first and starts the program itself where there is no unit).
+# `systemctl --user enable lattice-daemon` starts it at login, for
+# notifications without a window.
+[Unit]
+Description=lattice daemon (Matrix accounts for every lattice client)
+Documentation=https://gitlab.com/zachpodbielniak/lattice
+After=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart="@BIN@" daemon run
+# a restart from the icon's menu keeps the process; this is for crashes
+Restart=on-failure
+RestartSec=2
+UMask=0077
+
+[Install]
+WantedBy=default.target

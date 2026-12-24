@@ -664,6 +664,59 @@ members_page(
 	return page;
 }
 
+typedef struct
+{
+	LatticeGtkBackend *self;
+	void             (*show)(LatticeGtkBackend *self, const gchar *room_id);
+} RoomWait;
+
+static void
+on_room_ready(
+	LatticeRoom *room,
+	gpointer     user_data
+){
+	RoomWait *wait = user_data;
+	LatticeGtkBackend *self = wait->self;
+	void (*show)(LatticeGtkBackend *, const gchar *) = wait->show;
+
+	if (!lattice_room_get_ready(room))
+		return;
+	/* frees @wait */
+	g_signal_handlers_disconnect_by_func(room, on_room_ready, user_data);
+	/* the window may be closing by now */
+	if (self->window != NULL)
+		show(self, lattice_room_get_room_id(room));
+}
+
+static void
+room_wait_free(
+	gpointer  data,
+	GClosure *closure
+){
+	(void)closure;
+	g_free(data);
+}
+
+gboolean
+lattice_gtk_room_wait(
+	LatticeGtkBackend *self,
+	LatticeRoom       *room,
+	void             (*show)(LatticeGtkBackend *self, const gchar *room_id)
+){
+	RoomWait *wait;
+	GClosure *closure;
+
+	if (lattice_room_get_ready(room))
+		return FALSE;
+	wait = g_new0(RoomWait, 1);
+	wait->self = self;
+	wait->show = show;
+	closure = g_cclosure_new(G_CALLBACK(on_room_ready), wait, room_wait_free);
+	g_object_watch_closure(G_OBJECT(self), closure);
+	g_signal_connect_closure(room, "changed", closure, FALSE);
+	return TRUE;
+}
+
 /*
  * lattice_gtk_room_settings_show:
  *
@@ -685,6 +738,8 @@ lattice_gtk_room_settings_show(
 		lattice_gtk_toast(self, "No details for this room");
 		return;
 	}
+	if (lattice_gtk_room_wait(self, room, lattice_gtk_room_settings_show))
+		return;
 	s = g_new0(Settings, 1);
 	s->self = self;
 	s->room = g_object_ref(room);

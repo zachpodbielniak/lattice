@@ -177,6 +177,9 @@ static const LatticeGameEngine chess_engine = {
 	chess_turn,
 	chess_status_text,
 	NULL,
+	NULL,
+	NULL,
+	NULL,
 	NULL
 };
 

@@ -633,6 +633,53 @@ lattice_gtk_login_autopilot(
 	on_continue(NULL, login);
 }
 
+static gboolean
+somebody_signed_in(
+	LatticeApp *app
+){
+	LatticeAccount *active = lattice_app_get_active_account(app);
+
+	return active != NULL && lattice_account_get_signed_in(active);
+}
+
+/*
+ * on_somebody:
+ *
+ * The dialog is open because there was no account, and another client of
+ * the daemon signed in: it goes, unless the user has begun to answer.  The
+ * account may come first and be signed in a moment later.
+ */
+static void
+on_somebody(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	AdwDialog *dialog = ADW_DIALOG(user_data);
+	Login *login = g_object_get_data(G_OBJECT(dialog), "lattice-login");
+	LatticeAccount *active;
+	AdwNavigationPage *page;
+
+	(void)pspec;
+	if (login == NULL)
+		return;
+	active = lattice_app_get_active_account(login->self->app);
+	if (active == NULL)
+		return;
+	if (!lattice_account_get_signed_in(active))
+	{
+		if (object != G_OBJECT(active))
+			g_signal_connect_object(active, "notify::signed-in", G_CALLBACK(on_somebody), dialog, 0);
+		return;
+	}
+	page = adw_navigation_view_get_visible_page(login->nav);
+	if (page != NULL && g_strcmp0(adw_navigation_page_get_tag(page), "server") == 0 &&
+	    g_strcmp0(gtk_editable_get_text(GTK_EDITABLE(login->server_entry)),
+	              g_object_get_data(G_OBJECT(dialog), "lattice-server-text")) == 0 &&
+	    gtk_widget_get_sensitive(login->server_entry))
+		adw_dialog_force_close(dialog);
+}
+
 /*
  * lattice_gtk_login_show:
  *
@@ -666,6 +713,13 @@ lattice_gtk_login_show(
 	g_object_add_weak_pointer(G_OBJECT(login->dialog), (gpointer *)&login->dialog);
 	self->login = login->dialog;
 	g_object_add_weak_pointer(G_OBJECT(login->dialog), (gpointer *)&self->login);
+	if (lattice_app_get_daemon_client(self->app) != NULL && !somebody_signed_in(self->app))
+	{
+		g_object_set_data_full(G_OBJECT(login->dialog), "lattice-server-text",
+		                       g_strdup(gtk_editable_get_text(GTK_EDITABLE(login->server_entry))), g_free);
+		g_signal_connect_object(lattice_app_get_accounts(self->app), "notify::active",
+		                        G_CALLBACK(on_somebody), login->dialog, 0);
+	}
 	adw_dialog_present(login->dialog, self->window);
 	gtk_widget_grab_focus(login->server_entry);
 }

@@ -17,7 +17,7 @@
  * another device replaces ours unless an edit of ours still waits (the
  * last writer wins), exactly as the dashboards do.  When each folder was
  * last looked at ("seen") belongs to this device: it is kept in the
- * account's encrypted store (matrix_store_set_value(), key
+ * account's encrypted store (lattice_account_data_write_async(), key
  * "lattice.smart_folders.seen"), read and written on lattice's I/O thread
  * through a store thread handle, never on the main loop.  The demo keeps
  * everything in memory.
@@ -50,6 +50,7 @@
  */
 
 #include "lattice.h"
+#include "account/lattice-account-data-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "account/lattice-account-private.h"
 #include "bridge/lattice-matrix-bridge-private.h"
@@ -251,10 +252,10 @@ struct _LatticeSmartFolders
 	GObject              parent_instance;
 	LatticeApp          *app;             /* weak, nullable */
 	GListStore          *folders;         /* LatticeSmartFolder */
-	MatrixClient        *client;          /* ref, the account's; NULL: memory only */
+	LatticeAccountData  *data;            /* ref, the account's; NULL: memory only */
 	gulong               account_data_id;
-	GObject             *bridge;          /* ref: whose ::batch-indexed runs watches */
-	gulong               batch_id;
+	gulong               indexed_id;      /* its ::indexed runs watches */
+	gulong               store_id;        /* its ::store-changed: another client opened a folder */
 	gulong               active_account_id;
 	gulong               rooms_changed_id;
 	gchar               *last_written;    /* our last write, to ignore its echo */
@@ -521,12 +522,13 @@ lattice_smart_folders_dispose(
 	g_clear_handle_id(&self->save_id, g_source_remove);
 	g_clear_handle_id(&self->tick_id, g_source_remove);
 	g_cancellable_cancel(self->cancellable);
-	if (self->client != NULL)
-		g_clear_signal_handler(&self->account_data_id, self->client);
-	g_clear_object(&self->client);
-	if (self->bridge != NULL)
-		g_clear_signal_handler(&self->batch_id, self->bridge);
-	g_clear_object(&self->bridge);
+	if (self->data != NULL)
+	{
+		g_clear_signal_handler(&self->account_data_id, self->data);
+		g_clear_signal_handler(&self->indexed_id, self->data);
+		g_clear_signal_handler(&self->store_id, self->data);
+	}
+	g_clear_object(&self->data);
 	if (self->app != NULL)
 	{
 		g_clear_signal_handler(&self->active_account_id, self->app);
@@ -1327,7 +1329,7 @@ on_saved(
 	g_autoptr(LatticeSmartFolders) self = user_data;
 	g_autoptr(GError) error = NULL;
 
-	if (!matrix_client_set_account_data_finish(MATRIX_CLIENT(source), result, &error))
+	if (!lattice_account_data_finish(LATTICE_ACCOUNT_DATA(source), result, &error))
 	{
 		g_warning("could not store the smart folders: %s", error->message);
 		g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0, error->message);
@@ -1344,7 +1346,7 @@ on_save_timeout(
 	JsonNode *root;
 
 	self->save_id = 0;
-	if (self->client == NULL || self->newer)
+	if (self->data == NULL || self->newer)
 	{
 		self->dirty = FALSE;
 		return G_SOURCE_REMOVE;
@@ -1363,7 +1365,7 @@ on_save_timeout(
 	self->dirty = FALSE;
 	g_free(self->last_written);
 	self->last_written = g_steal_pointer(&json);
-	matrix_client_set_account_data_async(self->client, LATTICE_SMART_FOLDERS_EVENT, json_node_get_object(root),
+	lattice_account_data_set_async(self->data, LATTICE_SMART_FOLDERS_EVENT, json_node_get_object(root),
 	                                     NULL, on_saved, g_object_ref(self));
 	return G_SOURCE_REMOVE;
 }
@@ -1376,64 +1378,13 @@ schedule_save(
 	if (self->quiet > 0)
 		return;
 	self->dirty = TRUE;
-	if (self->client == NULL)
+	if (self->data == NULL)
 		return;
 	g_clear_handle_id(&self->save_id, g_source_remove);
 	self->save_id = g_timeout_add(SAVE_DELAY_MS, on_save_timeout, self);
 }
 
-/* ── this device's seen times (the encrypted store, the I/O thread) ──── */
-
-typedef struct
-{
-	MatrixStore *store;
-	gchar       *json;      /* to write; NULL to read */
-	guint        generation;
-} SeenJob;
-
-static void
-seen_job_free(
-	gpointer data
-){
-	SeenJob *job = data;
-
-	g_clear_object(&job->store);
-	g_free(job->json);
-	g_free(job);
-}
-
-/* On lattice's I/O thread: a handle of our own on the account's store. */
-static void
-seen_in_thread(
-	GTask        *task,
-	gpointer      source,
-	gpointer      task_data,
-	GCancellable *cancellable
-){
-	SeenJob *job = task_data;
-	g_autoptr(MatrixStore) handle = NULL;
-	g_autoptr(GError) error = NULL;
-	gchar *value;
-
-	(void)source;
-	(void)cancellable;
-	handle = matrix_store_open_thread_handle(job->store, &error);
-	if (handle == NULL)
-	{
-		/* a memory store (tests): nothing kept across starts */
-		g_task_return_pointer(task, NULL, NULL);
-		return;
-	}
-	if (job->json != NULL)
-	{
-		if (!matrix_store_set_value(handle, SEEN_KEY, job->json, &error))
-			g_warning("could not keep when smart folders were seen: %s", error->message);
-		g_task_return_pointer(task, NULL, NULL);
-		return;
-	}
-	value = matrix_store_get_value(handle, SEEN_KEY, &error);
-	g_task_return_pointer(task, value, g_free);
-}
+/* ── this device's seen times (the account's store on this computer) ── */
 
 /*
  * fill_missing_seen:
@@ -1479,13 +1430,12 @@ on_seen_read(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	LatticeSmartFolders *self = LATTICE_SMART_FOLDERS(source);
-	SeenJob *job = g_task_get_task_data(G_TASK(result));
-	g_autofree gchar *json = g_task_propagate_pointer(G_TASK(result), NULL);
+	g_autoptr(LatticeSmartFolders) self = user_data;
+	g_autofree gchar *json = lattice_account_data_read_finish(LATTICE_ACCOUNT_DATA(source), result, NULL);
 	g_autoptr(JsonNode) root = NULL;
 
-	(void)user_data;
-	if (job->generation != self->generation)
+	/* another account since */
+	if ((gpointer)source != (gpointer)self->data)
 		return;
 	self->seen_loaded = TRUE;
 	/* untrusted only as far as a damaged store goes: ids and times checked */
@@ -1516,23 +1466,25 @@ static void
 load_seen(
 	LatticeSmartFolders *self
 ){
-	MatrixStore *store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
-	g_autoptr(GTask) task = NULL;
-	SeenJob *job;
-
-	if (store == NULL)
+	if (self->data == NULL)
 	{
 		self->seen_loaded = TRUE;
 		fill_missing_seen(self, self->attached_at);
 		return;
 	}
-	job = g_new0(SeenJob, 1);
-	job->store = g_object_ref(store);
-	job->generation = self->generation;
-	task = g_task_new(self, NULL, on_seen_read, NULL);
-	g_task_set_source_tag(task, load_seen);
-	g_task_set_task_data(task, job, seen_job_free);
-	lattice_io_run_in_thread(task, seen_in_thread);
+	lattice_account_data_read_async(self->data, SEEN_KEY, NULL, on_seen_read, g_object_ref(self));
+}
+
+/* Another client opened a folder: its new matches are seen here too. */
+static void
+on_store_changed(
+	LatticeAccountData *data,
+	const gchar        *key,
+	gpointer            user_data
+){
+	(void)data;
+	if (g_strcmp0(key, SEEN_KEY) == 0)
+		load_seen(user_data);
 }
 
 static void
@@ -1541,9 +1493,11 @@ on_seen_written(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	(void)source;
+	g_autoptr(GError) error = NULL;
+
 	(void)user_data;
-	g_free(g_task_propagate_pointer(G_TASK(result), NULL));
+	if (!lattice_account_data_finish(LATTICE_ACCOUNT_DATA(source), result, &error))
+		g_message("could not keep when smart folders were seen: %s", error->message);
 }
 
 /* this device's seen times to the store (only those of folders that exist) */
@@ -1551,15 +1505,13 @@ static void
 save_seen(
 	LatticeSmartFolders *self
 ){
-	MatrixStore *store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
 	g_autoptr(JsonBuilder) builder = NULL;
 	g_autoptr(JsonNode) root = NULL;
-	g_autoptr(GTask) task = NULL;
-	SeenJob *job;
+	g_autofree gchar *json = NULL;
 	guint n;
 	guint i;
 
-	if (store == NULL || !self->seen_loaded)
+	if (self->data == NULL || !self->seen_loaded)
 		return;
 	builder = json_builder_new();
 	json_builder_begin_object(builder);
@@ -1575,14 +1527,8 @@ save_seen(
 	}
 	json_builder_end_object(builder);
 	root = json_builder_get_root(builder);
-	job = g_new0(SeenJob, 1);
-	job->store = g_object_ref(store);
-	job->json = json_to_string(root, FALSE);
-	job->generation = self->generation;
-	task = g_task_new(self, NULL, on_seen_written, NULL);
-	g_task_set_source_tag(task, save_seen);
-	g_task_set_task_data(task, job, seen_job_free);
-	lattice_io_run_in_thread(task, seen_in_thread);
+	json = json_to_string(root, FALSE);
+	lattice_account_data_write_async(self->data, SEEN_KEY, json, NULL, on_seen_written, NULL);
 }
 
 /* ── the room list's rows ────────────────────────────────────────────── */
@@ -1935,13 +1881,13 @@ on_tick(
  */
 static void
 on_batch_indexed(
-	GObject  *bridge,
-	gpointer  user_data
+	LatticeAccountData *data,
+	gpointer            user_data
 ){
 	LatticeSmartFolders *self = user_data;
 	gint64 wait;
 
-	(void)bridge;
+	(void)data;
 	if (self->tick_id != 0 || g_list_model_get_n_items(G_LIST_MODEL(self->folders)) == 0)
 		return;
 	wait = self->last_pass + (gint64)self->interval * G_USEC_PER_SEC - g_get_monotonic_time();
@@ -2129,8 +2075,8 @@ static gchar *
 stored_folders(
 	LatticeSmartFolders *self
 ){
-	JsonObject *content = self->client != NULL
-	                      ? matrix_client_get_account_data(self->client, LATTICE_SMART_FOLDERS_EVENT) : NULL;
+	JsonObject *content = self->data != NULL
+	                      ? lattice_account_data_get(self->data, LATTICE_SMART_FOLDERS_EVENT) : NULL;
 	g_autoptr(JsonNode) node = NULL;
 
 	if (content == NULL)
@@ -2170,7 +2116,7 @@ reload_from_account(
 
 static void
 on_account_data_changed(
-	MatrixClient *client,
+	LatticeAccountData *client,
 	const gchar  *event_type,
 	gpointer      user_data
 ){
@@ -2191,33 +2137,18 @@ attach_account(
 	LatticeSmartFolders *self
 ){
 	LatticeAccount *account = NULL;
-	MatrixClient *client = NULL;
-	GObject *bridge = NULL;
+	LatticeAccountData *client = NULL;
 
 	if (self->app != NULL && lattice_app_get_demo_source_internal(self->app) == NULL)
 		account = lattice_app_get_active_account(self->app);
 	if (account != NULL)
-	{
-		client = lattice_account_get_client_internal(account);
-		bridge = (GObject *)lattice_account_get_bridge_internal(account);
-	}
-	if (bridge != self->bridge)
-	{
-		if (self->bridge != NULL)
-			g_clear_signal_handler(&self->batch_id, self->bridge);
-		g_clear_object(&self->bridge);
-		if (bridge != NULL)
-		{
-			self->bridge = g_object_ref(bridge);
-			self->batch_id = g_signal_connect(bridge, "batch-indexed", G_CALLBACK(on_batch_indexed), self);
-		}
-	}
-	if (client == self->client)
+		client = lattice_account_get_data_internal(account);
+	if (client == self->data)
 	{
 		push_rows(self);
 		return;
 	}
-	if (self->client != NULL)
+	if (self->data != NULL)
 	{
 		/* an edit still waiting goes to the account it was made on */
 		if (self->save_id != 0)
@@ -2225,8 +2156,10 @@ attach_account(
 			g_source_remove(self->save_id);
 			on_save_timeout(self);
 		}
-		g_clear_signal_handler(&self->account_data_id, self->client);
-		g_clear_object(&self->client);
+		g_clear_signal_handler(&self->account_data_id, self->data);
+		g_clear_signal_handler(&self->indexed_id, self->data);
+		g_clear_signal_handler(&self->store_id, self->data);
+		g_clear_object(&self->data);
 	}
 	/* a new account: nothing of the old one's carries over */
 	g_cancellable_cancel(self->cancellable);
@@ -2247,9 +2180,10 @@ attach_account(
 	self->quiet--;
 	if (client != NULL)
 	{
-		self->client = g_object_ref(client);
-		self->account_data_id = g_signal_connect(client, "account-data-changed",
-		                                         G_CALLBACK(on_account_data_changed), self);
+		self->data = g_object_ref(client);
+		self->account_data_id = g_signal_connect(client, "changed", G_CALLBACK(on_account_data_changed), self);
+		self->indexed_id = g_signal_connect(client, "indexed", G_CALLBACK(on_batch_indexed), self);
+		self->store_id = g_signal_connect(client, "store-changed", G_CALLBACK(on_store_changed), self);
 	}
 	reload_from_account(self);
 	self->dirty = FALSE;

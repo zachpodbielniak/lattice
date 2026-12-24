@@ -29,6 +29,19 @@ LatticeBackend *
 lattice_web_backend_new(void);
 #endif
 
+/* `lattice daemon ...` (lattice-daemon-main.c) */
+int
+lattice_daemon_main(
+	int    argc,
+	char **argv
+);
+
+/* The command line that runs a daemon with this configuration. */
+gchar **
+lattice_daemon_command(
+	const gchar *config
+);
+
 #ifdef LATTICE_HAVE_LRG
 LatticeBackend *
 lattice_lrg_backend_new(void);

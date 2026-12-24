@@ -37,6 +37,7 @@
 #include "lattice.h"
 #include "account/lattice-account-private.h"
 #include "bridge/lattice-event-convert-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "security/lattice-security-private.h"
 
 #include <string.h>
@@ -67,6 +68,11 @@ struct _LatticeQrLogin
 	gchar                 *verification_uri;
 	GTask                 *task;         /* the running attempt */
 	gulong                 crypto_id;
+
+	/* a client of the lattice daemon, which does all of it */
+	gchar                 *id;           /* what both sides call the attempt, or NULL */
+	LatticeDaemonClient   *daemon;       /* ref, with @id */
+	gulong                 event_id;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeQrLogin, lattice_qr_login, G_TYPE_OBJECT)
@@ -221,6 +227,12 @@ lattice_qr_login_dispose(
 	LatticeQrLogin *self;
 
 	self = LATTICE_QR_LOGIN(object);
+	if (self->daemon != NULL)
+	{
+		g_clear_signal_handler(&self->event_id, self->daemon);
+		g_clear_object(&self->daemon);
+	}
+	g_clear_pointer(&self->id, g_free);
 	release_crypto_watch(self);
 	if (self->login != NULL)
 	{
@@ -350,6 +362,162 @@ manager_config(
 	return (manager != NULL) ? lattice_account_manager_get_config(manager) : NULL;
 }
 
+/* ── a client of the daemon ──────────────────────────────────────────── */
+
+static void
+on_told(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(JsonObject) reply = NULL;
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	(void)user_data;
+	reply = lattice_daemon_client_finish_internal(result, &error);
+	if (reply == NULL)
+		g_debug("sign in with QR: %s", error->message);
+}
+
+/* @method about this attempt; takes @params. */
+static void
+remote_tell(
+	LatticeQrLogin *self,
+	const gchar    *method,
+	JsonObject     *params
+){
+	lattice_ipc_set_string(params, "id", self->id);
+	lattice_daemon_client_request_internal(self->daemon, NULL, method, params, NULL, on_told, NULL);
+}
+
+/* How the attempt goes, as the daemon says (qr.state). */
+static void
+on_remote_state(
+	LatticeDaemonClient *daemon,
+	JsonObject          *params,
+	gpointer             user_data
+){
+	LatticeQrLogin *self = user_data;
+	const gchar *uri = lattice_ipc_get_string(params, "uri");
+	const gchar *modules = lattice_ipc_get_string(params, "modules");
+	guint code = (guint)CLAMP(lattice_ipc_get_int(params, "check_code", 0), 0, 9999);
+
+	(void)daemon;
+	if (g_strcmp0(lattice_ipc_get_string(params, "id"), self->id) != 0 || self->task == NULL)
+		return;
+	g_clear_pointer(&self->modules, g_bytes_unref);
+	if (modules != NULL)
+	{
+		gsize length = 0;
+		guchar *data = g_base64_decode(modules, &length);
+
+		self->width = (guint)CLAMP(lattice_ipc_get_int(params, "width", 0), 0, 512);
+		if (length >= (gsize)self->width * self->width)
+			self->modules = matrix_secure_bytes_new(data, length);
+		matrix_secure_wipe(data, length);
+		g_free(data);
+	}
+	if (code != self->check_code)
+	{
+		self->check_code = code;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CHECK_CODE]);
+	}
+	if (g_strcmp0(self->user_code, lattice_ipc_get_string(params, "user_code")) != 0)
+	{
+		g_free(self->user_code);
+		self->user_code = g_strdup(lattice_ipc_get_string(params, "user_code"));
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_USER_CODE]);
+	}
+	if (uri != NULL && g_strcmp0(self->verification_uri, uri) != 0)
+	{
+		g_free(self->verification_uri);
+		self->verification_uri = g_strdup(uri);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_VERIFICATION_URI]);
+		if (self->account != NULL && !self->new_device)
+			g_signal_emit_by_name(self->account, "open-uri", uri);
+	}
+	/* how it ended comes with the answer (on_remote_finished()) */
+	{
+		LatticeQrLoginState state = (LatticeQrLoginState)lattice_ipc_get_enum(params, "state", LATTICE_TYPE_QR_LOGIN_STATE,
+		                                                                      LATTICE_QR_LOGIN_STATE_FAILED);
+
+		if (state != LATTICE_QR_LOGIN_STATE_DONE && state != LATTICE_QR_LOGIN_STATE_FAILED)
+			set_state(self, state, lattice_ipc_get_string(params, "status"));
+		else
+		{
+			g_free(self->status);
+			self->status = g_strdup(lattice_ipc_get_string(params, "status"));
+		}
+	}
+}
+
+static void
+on_remote_finished(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeQrLogin) self = user_data;
+	g_autoptr(JsonObject) reply = NULL;
+	g_autofree gchar *status = g_strdup(self->status);
+	GError *error = NULL;
+
+	(void)source;
+	reply = lattice_daemon_client_finish_internal(result, &error);
+	/* cancelled here meanwhile */
+	if (self->task == NULL)
+	{
+		g_clear_error(&error);
+		return;
+	}
+	if (reply == NULL)
+	{
+		fail(self, error);
+		return;
+	}
+	/* the new account is one of the daemon's, and so of this client */
+	if (self->new_device && lattice_ipc_get_string(reply, "user_id") != NULL)
+		g_set_object(&self->account, lattice_account_manager_lookup(self->manager,
+		                                                           lattice_ipc_get_string(reply, "user_id")));
+	succeed(self, status != NULL ? status : "Signed in");
+}
+
+static void
+remote_start(
+	LatticeQrLogin *self,
+	GBytes         *scanned
+){
+	JsonObject *params = json_object_new();
+
+	lattice_ipc_set_string(params, "id", self->id);
+	json_object_set_boolean_member(params, "new_device", self->new_device);
+	lattice_ipc_set_string(params, "homeserver", self->base_url);
+	if (scanned != NULL)
+	{
+		gsize length;
+		const guchar *data = g_bytes_get_data(scanned, &length);
+		gchar *text = g_base64_encode(data != NULL ? data : (const guchar *)"", length);
+
+		lattice_ipc_set_string(params, "scanned", text);
+		matrix_secure_free_string(text);
+	}
+	set_state(self, scanned != NULL ? LATTICE_QR_LOGIN_STATE_CONNECTING : LATTICE_QR_LOGIN_STATE_STARTING,
+	          scanned != NULL ? "Connecting to the other device" : "Preparing a code");
+	lattice_daemon_client_request_internal(self->daemon, self->new_device ? NULL : self->account, "qr.start", params, NULL,
+	                                       on_remote_finished, g_object_ref(self));
+}
+
+static void
+go_remote(
+	LatticeQrLogin        *self,
+	LatticeAccountManager *manager
+){
+	self->id = g_uuid_string_random();
+	self->daemon = g_object_ref(lattice_account_manager_get_daemon_client_internal(manager));
+	self->event_id = g_signal_connect(self->daemon, "qr-state", G_CALLBACK(on_remote_state), self);
+}
+
 /**
  * lattice_qr_login_new_link:
  * @account: a signed-in account
@@ -371,6 +539,24 @@ lattice_qr_login_new_link(
 	MatrixCryptoMachine *machine;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(account), NULL);
+	if (lattice_account_get_remote_internal(account) != NULL)
+	{
+		LatticeSecurityCenter *security = lattice_account_get_security(account);
+
+		if (lattice_security_center_get_crypto_state(security) != LATTICE_CRYPTO_STATE_READY ||
+		    !lattice_security_center_get_has_cross_signing_keys(security))
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+			                    lattice_security_center_get_crypto_state(security) == LATTICE_CRYPTO_STATE_READY
+			                    ? "verify this session or set up recovery first, so the new device can be verified"
+			                    : "end-to-end encryption is not running for this account");
+			return NULL;
+		}
+		self = g_object_new(LATTICE_TYPE_QR_LOGIN, NULL);
+		self->account = g_object_ref(account);
+		go_remote(self, lattice_account_get_manager_internal(account));
+		return self;
+	}
 	machine = lattice_account_get_crypto_internal(account);
 	if (lattice_account_get_client_internal(account) == NULL || machine == NULL ||
 	    !matrix_crypto_machine_is_ready(machine))
@@ -413,6 +599,15 @@ lattice_qr_login_new_sign_in(
 	LatticeQrLogin *self;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(manager), NULL);
+	if (lattice_account_manager_get_daemon_client_internal(manager) != NULL)
+	{
+		self = g_object_new(LATTICE_TYPE_QR_LOGIN, NULL);
+		self->new_device = TRUE;
+		self->manager = g_object_ref(manager);
+		self->base_url = g_strdup(base_url);
+		go_remote(self, manager);
+		return self;
+	}
 	if (lattice_account_manager_open_secret_store_internal(manager) == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "the secret store is locked; unlock it first");
@@ -836,6 +1031,11 @@ lattice_qr_login_start_async(
 		return;
 	}
 	self->task = task;
+	if (self->id != NULL)
+	{
+		remote_start(self, scanned);
+		return;
+	}
 	error = NULL;
 	if (!prepare(self, scanned, &error))
 	{
@@ -891,6 +1091,29 @@ lattice_qr_login_confirm_check_code(
 	GError *local;
 
 	g_return_val_if_fail(LATTICE_IS_QR_LOGIN(self), FALSE);
+	if (self->id != NULL)
+	{
+		JsonObject *params;
+
+		if (self->state != LATTICE_QR_LOGIN_STATE_CONFIRM_CODE)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "no code is waiting to be confirmed");
+			return FALSE;
+		}
+		params = json_object_new();
+		json_object_set_int_member(params, "code", code);
+		/* the daemon compares; a wrong one ends the attempt there and here */
+		remote_tell(self, "qr.confirm", params);
+		if (code != self->check_code)
+		{
+			local = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+			                            "the codes do not match: start again");
+			g_propagate_error(error, g_error_copy(local));
+			fail(self, local);
+			return FALSE;
+		}
+		return TRUE;
+	}
 	if (self->state != LATTICE_QR_LOGIN_STATE_CONFIRM_CODE || self->login == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "no code is waiting to be confirmed");
@@ -922,6 +1145,8 @@ lattice_qr_login_cancel(
 		return;
 	if (self->login != NULL)
 		matrix_qr_login_cancel(self->login);
+	if (self->id != NULL && self->task != NULL)
+		remote_tell(self, "qr.cancel", json_object_new());
 	g_clear_pointer(&self->payload, g_bytes_unref);
 	g_clear_pointer(&self->modules, g_bytes_unref);
 	fail(self, g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled"));
@@ -1201,6 +1426,17 @@ lattice_qr_login_free_text(
 
 /* ── is it supported here? ───────────────────────────────────────────── */
 
+static gpointer
+read_supported(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	(void)error;
+	g_object_set_data(G_OBJECT(task), "lattice-supported", GINT_TO_POINTER(lattice_ipc_get_bool(reply, "supported")));
+	return NULL;
+}
+
 static void
 on_check_discovered(
 	GObject      *source,
@@ -1240,6 +1476,9 @@ lattice_account_check_qr_login_async(
 	g_autoptr(MatrixLoginOidc) oidc = NULL;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_check_qr_login_async, read_supported, NULL, cancellable,
+	                                callback, user_data, "account.check_qr", NULL))
+		return;
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_check_qr_login_async);
 	client = lattice_account_get_client_internal(self);
@@ -1268,5 +1507,8 @@ lattice_account_check_qr_login_finish(
 	GError         **error
 ){
 	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	if (lattice_account_get_remote_internal(self) != NULL)
+		return g_task_propagate_boolean(G_TASK(result), error) &&
+		       g_object_get_data(G_OBJECT(result), "lattice-supported") != NULL;
 	return g_task_propagate_boolean(G_TASK(result), error);
 }

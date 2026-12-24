@@ -162,6 +162,7 @@ party_login(
 	p->prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
 	p->prompt->answer = g_strdup(password);
 	lattice_account_manager_set_secret_prompt(p->manager, LATTICE_SECRET_PROMPT(p->prompt));
+	th_use_daemon(server->th, p->manager);
 	p->account = lattice_account_manager_new_account(p->manager, th_url(server->th), &error);
 	g_assert_no_error(error);
 	result = NULL;
@@ -299,6 +300,7 @@ test_toggle(void)
 
 	/* on, but no cross-signing yet */
 	g_assert_true(lattice_config_set_boolean(config, "security.dehydrated_device", TRUE, &error));
+	th_catch_up();
 	g_assert_cmpint(lattice_security_center_get_dehydrated_state(alice->security), ==,
 	                LATTICE_DEHYDRATED_NEEDS_SETUP);
 	summary = lattice_security_center_dup_dehydrated_summary(alice->security);

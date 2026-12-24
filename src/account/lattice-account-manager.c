@@ -25,6 +25,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "plugin/lattice-plugin-private.h"
 
 #include <string.h>
@@ -57,6 +58,7 @@ struct _LatticeAccountManager
 	gboolean              oidc_read;     /* oidc-clients.yaml was read (off the main loop) */
 	gboolean              content_locked;       /* the app lock is closed */
 	gchar                *passphrase_verifier;  /* PBKDF2 verifier, memory only */
+	LatticeDaemonClient  *daemon;               /* the daemon has the accounts; NULL without one */
 	gchar                *pending_passphrase;   /* wiped once verified or refused */
 };
 
@@ -71,6 +73,8 @@ enum
 };
 
 static GParamSpec *props[N_PROPS];
+
+static guint gate_signal;
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
 
@@ -109,6 +113,7 @@ lattice_account_manager_dispose(
 		lattice_account_manager_stop_all(self);
 	g_clear_object(&self->active);
 	g_clear_object(&self->accounts);
+	g_clear_object(&self->daemon);
 	g_clear_object(&self->secrets);
 	g_clear_object(&self->prompt);
 	g_clear_object(&self->notifier);
@@ -215,6 +220,13 @@ lattice_account_manager_class_init(
 	props[PROP_ACTIVE] = g_param_spec_object("active", NULL, NULL, LATTICE_TYPE_ACCOUNT,
 	                                         G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
 	g_object_class_install_properties(object_class, N_PROPS, props);
+
+	/* liblattice's own, for the app lock of a client of the daemon with a
+	 * passphrase store: "close" when it becomes one (nobody asked this
+	 * user for the passphrase yet), "open" when they just gave it, "known"
+	 * when there is something to check it against now */
+	gate_signal = g_signal_new("passphrase-gate", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	                           G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 static void
@@ -530,7 +542,13 @@ lattice_account_manager_open_secret_store_internal(
 	if (self->secrets != NULL)
 		return self->secrets;
 	if (lattice_secret_backend_is_passphrase_internal(self->config))
-		return NULL;
+	{
+		/* the daemon has it open; it answers for plugins' and AI's keys */
+		if (self->daemon == NULL)
+			return NULL;
+		self->secrets = MATRIX_SECRET_STORE(lattice_remote_secrets_new_internal(self->daemon));
+		return self->secrets;
+	}
 	self->secrets = MATRIX_SECRET_STORE(matrix_secret_store_libsecret_new());
 	return self->secrets;
 }
@@ -542,6 +560,8 @@ lattice_account_manager_set_content_locked_internal(
 	gboolean               locked
 ){
 	self->content_locked = locked;
+	if (self->daemon != NULL)
+		lattice_daemon_client_set_locked_internal(self->daemon, locked);
 }
 
 gboolean
@@ -640,7 +660,25 @@ on_verifier(
 	{
 		g_free(self->passphrase_verifier);
 		self->passphrase_verifier = verifier;
+		g_signal_emit(self, gate_signal, 0, "known");
 	}
+}
+
+/* In a client of the daemon: what the daemon checks the passphrase with.
+ * @given: this client's user just entered it. */
+void
+lattice_account_manager_take_verifier_internal(
+	LatticeAccountManager *self,
+	const gchar           *verifier,
+	gboolean               given
+){
+	if (verifier == NULL)
+		return;
+	g_free(self->passphrase_verifier);
+	self->passphrase_verifier = g_strdup(verifier);
+	g_signal_emit(self, gate_signal, 0, "known");
+	if (given)
+		g_signal_emit(self, gate_signal, 0, "open");
 }
 
 /*
@@ -805,6 +843,13 @@ lattice_account_manager_unlock_async(
 	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_manager_unlock_async);
+	/* the daemon has the secrets, and asks when it needs them opened */
+	if (self->daemon != NULL)
+	{
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
 	if (self->secrets != NULL)
 	{
 		g_task_return_boolean(task, TRUE);
@@ -1191,6 +1236,8 @@ lattice_account_manager_save(
 	g_autofree gchar *path = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
+	if (self->daemon != NULL)
+		return TRUE;
 	out = serialize_list(self);
 	path = accounts_path(self);
 	if (g_mkdir_with_parents(self->data_dir, 0700) != 0)
@@ -1226,6 +1273,9 @@ save_quietly(
 	g_autoptr(GBytes) bytes = NULL;
 	g_autofree gchar *path = NULL;
 
+	/* the list is the daemon's */
+	if (self->daemon != NULL)
+		return;
 	if (self->loading)
 		return;
 	out = serialize_list(self);
@@ -1548,6 +1598,11 @@ lattice_account_manager_load_async(
 	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_manager_load_async);
+	if (self->daemon != NULL)
+	{
+		lattice_daemon_client_load_async_internal(self->daemon, task);
+		return;
+	}
 	load = g_new0(LoadData, 1);
 	g_task_set_task_data(task, load, load_data_free);
 	(void)error;
@@ -1995,7 +2050,10 @@ lattice_account_manager_set_active(
 	{
 		g_set_object(&self->active, account);
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE]);
-		save_quietly(self);
+		if (lattice_account_get_remote_internal(account) != NULL)
+			lattice_remote_account_tell(lattice_account_get_remote_internal(account), "account.activate", NULL);
+		else
+			save_quietly(self);
 	}
 	return TRUE;
 }
@@ -2054,5 +2112,77 @@ lattice_account_manager_stop_all(
 		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
 
 		lattice_account_stop_sync(account);
+	}
+}
+
+/* ── the daemon's accounts (src/ipc/) ────────────────────────────────── */
+
+void
+lattice_account_manager_set_daemon_client_internal(
+	LatticeAccountManager *self,
+	LatticeDaemonClient   *client
+){
+	g_set_object(&self->daemon, client);
+	if (client != NULL)
+		g_signal_emit(self, gate_signal, 0, "close");
+	/* the app lock may be closed from the start */
+	if (client != NULL)
+		lattice_daemon_client_set_locked_internal(client, self->content_locked);
+}
+
+LatticeDaemonClient *
+lattice_account_manager_get_daemon_client_internal(
+	LatticeAccountManager *self
+){
+	return self->daemon;
+}
+
+void
+lattice_account_manager_apply_accounts_internal(
+	LatticeAccountManager *self,
+	JsonArray             *accounts,
+	const gchar           *active
+){
+	g_autoptr(GPtrArray) wanted = g_ptr_array_new_with_free_func(g_object_unref);
+	LatticeAccount *show;
+	gboolean same;
+	guint i;
+
+	for (i = 0; i < MIN(json_array_get_length(accounts), LATTICE_ACCOUNTS_MAX); i++)
+	{
+		JsonNode *node = json_array_get_element(accounts, i);
+		JsonObject *state = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+		const gchar *user_id = lattice_ipc_get_string(state, "user_id");
+		LatticeAccount *account;
+
+		if (user_id == NULL)
+			continue;
+		account = lattice_account_manager_lookup(self, user_id);
+		account = account != NULL ? g_object_ref(account)
+			: lattice_account_new_internal(self, lattice_ipc_get_string(state, "homeserver"), user_id);
+		lattice_account_set_remote_internal(account, self->daemon);
+		lattice_account_apply_state_internal(account, state);
+		g_ptr_array_add(wanted, account);
+	}
+	same = wanted->len == g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	for (i = 0; same && i < wanted->len; i++)
+	{
+		g_autoptr(GObject) at = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		same = at == wanted->pdata[i];
+	}
+	if (!same)
+		g_list_store_splice(self->accounts, 0, g_list_model_get_n_items(G_LIST_MODEL(self->accounts)), wanted->pdata,
+		                    wanted->len);
+	/* the one on screen stays; another only when there is none, or it went */
+	show = self->active != NULL ? lattice_account_manager_lookup(self, lattice_account_get_user_id(self->active)) : NULL;
+	if (show == NULL)
+		show = lattice_account_manager_lookup(self, active);
+	if (show == NULL && wanted->len > 0)
+		show = wanted->pdata[0];
+	if (show != self->active)
+	{
+		g_set_object(&self->active, show);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE]);
 	}
 }

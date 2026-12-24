@@ -431,6 +431,7 @@ fixture_init(
 	th_push_sync(f->th, TH_ALICE_TOKEN, body);
 	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN));
 	th_spin(30);
+	th_settle(f->account);
 }
 
 static void
@@ -474,7 +475,7 @@ test_account_sources(void)
 	fixture_init(&f, FALSE, 0);
 	packs = lattice_account_get_emote_packs(f.account, EMO_ROOM);
 	/* the user's pack, the room's two, the enabled room's: four */
-	g_assert_cmpuint(g_list_model_get_n_items(packs), ==, 4);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(packs) == 4);
 	pack = pack_at(packs, 0);
 	g_assert_cmpint(lattice_sticker_pack_get_source(pack), ==, LATTICE_STICKER_PACK_SOURCE_USER);
 	g_assert_cmpstr(lattice_sticker_pack_get_display_name(pack), ==, "Mine");

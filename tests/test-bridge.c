@@ -151,6 +151,7 @@ fixture_init_versions(
 	f->account = th_login(f->th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
 	g_assert_true(lattice_app_get_active_account(f->app) == f->account);
 	push_fixture(f, "bridge-sync-initial.json");
+	th_settle(f->account);
 }
 
 static void
@@ -391,6 +392,7 @@ test_timeline_kinds(void)
 
 	/* ui.show_hidden_events brings the rest in */
 	g_assert_true(lattice_config_set_boolean(f.config, "ui.show_hidden_events", TRUE, &error));
+	th_catch_up();
 	g_assert_cmpstr(lattice_timeline_item_get_body(event_item(timeline, "$t18")), ==,
 	                "Alice Liddell changed the power levels");
 	g_assert_cmpstr(lattice_timeline_item_get_body(event_item(timeline, "$t19")), ==, "[org.example.custom]");
@@ -2037,7 +2039,7 @@ test_send_later_server(void)
 	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(strstr(text, "later"));
-	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
 	TH_WAIT_UNTIL(f.th->delayed->len == 0);
 
 	/* send now: the server is asked to */
@@ -2046,14 +2048,14 @@ test_send_later_server(void)
 	g_assert_true(lattice_app_send_scheduled_now(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)),
 	                                             &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
 	TH_WAIT_UNTIL(f.th->delayed->len == 0);
 
 	/* composer.send_later.server never: kept here even so */
 	g_assert_true(lattice_config_set_string(f.config, "composer.send_later.server", "never", &error));
 	g_assert_true(lattice_chat_controller_schedule_text(controller, "kept here", in_two_hours, &error));
 	th_spin(20);
-	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1);
 	g_assert_false(lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
 	g_assert_cmpuint(f.th->delayed->len, ==, 0);
 	fixture_clear(&f);
@@ -2123,7 +2125,7 @@ test_scheduled_messages_command(void)
 	g_assert_true(lattice_chat_controller_schedule_text(controller, "second one", later + 60000, &error));
 	g_assert_true(lattice_chat_controller_schedule_text(controller, "third one", later + 120000, &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(n_scheduled(&f), ==, 3);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 3);
 
 	/* Edit: cancelled, the text back in the composer */
 	g_assert_true(lattice_commands_run(cmds, "scheduled-messages"));
@@ -2133,7 +2135,7 @@ test_scheduled_messages_command(void)
 	answer_with(mb, "Edit");
 	g_assert_cmpstr(composer, ==, "first one");
 	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Cancelled; the text is back in the composer");
-	g_assert_cmpuint(n_scheduled(&f), ==, 2);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 2);
 
 	/* Cancel: gone, nothing sent */
 	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/");
@@ -2141,14 +2143,14 @@ test_scheduled_messages_command(void)
 	answer_with(mb, "second");
 	answer_with(mb, "Cancel");
 	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Cancelled");
-	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1);
 
 	/* Send now: sent, and off the list */
 	g_assert_true(lattice_commands_run(cmds, "scheduled-messages"));
 	answer_with(mb, "third");
 	answer_with(mb, "Send now");
 	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Sent");
-	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/") > puts);
 	fixture_clear(&f);
 }
@@ -2177,7 +2179,7 @@ test_send_later_local(void)
 		g_assert_no_error(error);
 		g_assert_true(g_str_has_prefix(feedback, "Scheduled for "));
 	}
-	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1);
 	g_assert_false(lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
 	g_assert_cmpint(lattice_scheduled_message_get_kind(scheduled_at(&f, 0)), ==, LATTICE_TIMELINE_ITEM_KIND_EMOTE);
 	{
@@ -2188,7 +2190,7 @@ test_send_later_local(void)
 
 	/* a second one, earliest first */
 	g_assert_true(lattice_chat_controller_schedule_text(controller, "sooner", in_an_hour - 600 * 1000, &error));
-	g_assert_cmpuint(n_scheduled(&f), ==, 2);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 2);
 	g_assert_cmpstr(lattice_scheduled_message_get_body(scheduled_at(&f, 0)), ==, "sooner");
 
 	/* send now: through the controller, into the room */
@@ -2196,7 +2198,7 @@ test_send_later_local(void)
 	g_assert_true(lattice_app_send_scheduled_now(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)),
 	                                             &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1);
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/") == puts + 1);
 	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
 	seen = FALSE;
@@ -2218,7 +2220,7 @@ test_send_later_local(void)
 
 		g_assert_cmpstr(text, ==, "waves later");
 	}
-	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
 	g_assert_false(lattice_app_send_scheduled_now(f.app, "no-such-id", &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
 	fixture_clear(&f);
@@ -2277,6 +2279,7 @@ test_presence(void)
 		gboolean seen = FALSE;
 		guint i;
 
+		th_catch_up();
 		TH_WAIT_UNTIL(members != NULL && g_list_model_get_n_items(members) >= 2);
 		for (i = 0; i < g_list_model_get_n_items(members); i++)
 		{
@@ -2307,8 +2310,10 @@ test_presence(void)
 
 	/* 3. show_presence off hides it; on shows it again */
 	g_assert_true(lattice_config_set_boolean(f.config, "security.show_presence", FALSE, &error));
+	th_catch_up();
 	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)), ==, LATTICE_PRESENCE_UNKNOWN);
 	g_assert_true(lattice_config_set_boolean(f.config, "security.show_presence", TRUE, &error));
+	th_catch_up();
 	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)), ==, LATTICE_PRESENCE_UNAVAILABLE);
 
 	/* 4. /status, the status API and /presence need presence on */

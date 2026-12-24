@@ -1107,3 +1107,23 @@ lattice_lrg_open_page(
 		break;
 	}
 }
+
+/*
+ * lattice_lrg_leave_login:
+ *
+ * Another client of the daemon signed in while this one still asks who to
+ * be.  The page goes, unless a server is typed in or being asked.
+ */
+void
+lattice_lrg_leave_login(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+	g_autofree gchar *typed = NULL;
+
+	if (page == NULL || page->page != LRG_PAGE_LOGIN || page->step != LOGIN_SERVER || page->n_fields == 0)
+		return;
+	typed = field_text(page->fields[0]);
+	if (page->address == NULL && (*typed == '\0' || strcmp(typed, "matrix.org") == 0))
+		lattice_lrg_close_page(self);
+}

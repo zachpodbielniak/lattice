@@ -32,6 +32,18 @@ Options are parsed with GLib's =GOptionContext= in =clients/main.c=. Unknown opt
 
 The early-exit options are handled in the order =--license=, =--version=, =--generate-yaml-config= (before the config is loaded), then =--list-themes=, =--list-plugins=, =--list-backends= (after it is loaded, so the active theme and user theme directory are known).
 
+* The daemon
+
+=lattice= starts as a client of the lattice daemon and starts the daemon when none runs ([[file:../architecture/daemon.org][architecture/daemon.org]]). =--standalone= opens the accounts in the program itself instead.
+
+| Command | Does |
+|---------+------|
+| =lattice daemon status [--json]= | whether it runs, its accounts and its clients; exit status 1 when it does not run |
+| =lattice daemon start= | starts it in the background |
+| =lattice daemon stop= | stops it; clients go offline, the tray icon goes |
+| =lattice daemon restart= | starts it anew, for instance after an update; clients connect again |
+| =lattice daemon run= | runs it in this terminal |
+
 * Environment
 
 | Variable | Effect |

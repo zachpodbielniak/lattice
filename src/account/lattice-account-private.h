@@ -420,6 +420,56 @@ lattice_account_sync_status_label_internal(
 /* AI triage (lattice-ai-triage.c): the message's text, never shown, and the verdict */
 void        lattice_notification_set_mark_internal(LatticeNotification *self, const gchar *mark);
 
+G_GNUC_INTERNAL void
+lattice_account_manager_take_verifier_internal(
+	LatticeAccountManager *self,
+	const gchar           *verifier,
+	gboolean               given
+);
+
+/* ── a client of the daemon ──────────────────────────────────────────── */
+
+G_GNUC_INTERNAL gboolean
+lattice_account_get_remote_email_pending_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL void
+lattice_account_set_remote_email_pending_internal(
+	LatticeAccount *self,
+	gboolean        pending
+);
+
+G_GNUC_INTERNAL gchar **
+lattice_account_dup_remote_ignored_internal(
+	LatticeAccount *self
+);
+
+/* The packs of @room_id ("": the account's own) as emotes.open answers. */
+G_GNUC_INTERNAL JsonObject *
+lattice_account_emotes_describe_internal(
+	LatticeAccount *account,
+	const gchar    *room_id
+);
+
+G_GNUC_INTERNAL void
+lattice_account_emotes_remote_changed_internal(
+	LatticeAccount *account,
+	JsonObject     *params
+);
+
+G_GNUC_INTERNAL void
+lattice_account_emotes_reopen_remote_internal(
+	LatticeAccount *account
+);
+
+/* A pack a client wants published (emotes.publish). */
+G_GNUC_INTERNAL LatticeStickerPack *
+lattice_account_emotes_read_pack_internal(
+	const gchar  *text,
+	GError      **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ACCOUNT_PRIVATE_H */

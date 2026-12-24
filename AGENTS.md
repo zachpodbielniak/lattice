@@ -64,6 +64,18 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - Pages carry a strict CSP (`default-src 'none'; script-src 'self'; style-src 'self'; ...`): no inline script, no `style` attribute, nothing from another origin; htmx is served from the binary (`data/web/htmx.min.js`), never a CDN, configured with `allowEval: false` and no history cache. Message HTML is `lattice_rich_text_get_html()` only; every other string goes through htmx-glib's escaping. `Cache-Control: no-store` on every answer.
 - The web backend is explicit-only (`lattice_backend_get_explicit_only()`): never the fallback for a missing display.
 
+### The daemon
+
+- The daemon (`src/ipc/`, `docs/architecture/daemon.org`) hands decrypted messages to its clients over a unix socket. The socket is `0600` in a `0700` directory in `$XDG_RUNTIME_DIR`, made with that mode, and `lattice_ipc_link_check_peer()` compares user ids on every connection, both ways. Never listen on TCP, never loosen a mode, never skip the check.
+- No access token, room key or store key ever crosses the socket, and no method may ask for one. What the user has to see or type crosses once, to or from the one client it concerns: a password, the passphrase, the new recovery key, a QR sign-in's code. `secrets.*` serves only the owners `lattice-plugins` and `lattice-ai`. `/daemon/socket` in `tests/test-daemon.c` searches what a client receives; extend it with every new method that returns account data.
+- A question one client's request causes (a password for recovery) is asked in that client only, and its Cancel cancels the request.
+- The daemon decides, a client asks. The unverified-session gate runs again in the daemon (`trusted()` in `lattice-daemon-methods.c`) on every method that sends content: a new one that skips it is a hole. "Send anyway" names the sessions the user was shown.
+- Only the process that holds `lattice_instance_lock()` opens the store: the daemon, or a `--standalone` frontend. A client never does, and never writes `accounts.yaml`.
+- A new feature that uses the Matrix client works through the daemon in the same change: the public function asks (`lattice_remote_ask_internal()`), the daemon runs the same function, and its test runs both ways (`make test`, `make test-through-daemon`). What a client cannot do says so; it never reads as "signed out", "off" or "no results".
+- What a client shows of a room may still be on its way: a dialog that writes settings back waits for `lattice_room_get_ready()`, or it saves blanks over them.
+- With `security.app_lock` and a passphrase store a client starts locked, because the daemon may have been given the passphrase long ago; it opens with that passphrase.
+- A call runs in the daemon and ends when no client shows it: a microphone is never open without a window or terminal that says so.
+
 ### The libregnum frontend
 
 - `lattice --lrg` (`clients/lrg/`, `docs/frontends/lrg/`, `docs/security/lrg-frontend.org`) draws with a game engine that has a markup of its own. Nothing from a room ever reaches libregnum's BBCode, Markdown or animated-text parsers: messages, names and topics are drawn from `LatticeRichText` spans or as plain text through `LrgTextLayout`. `/lrgui/hostile-text` pins it.
@@ -195,6 +207,8 @@ src/compat/                  lattice-darwin.h: libc calls macOS lacks, force-inc
 src/config/                  lattice-config-schema.c (every option: the single source of truth), LatticeConfig
 src/theme/                   LatticeTheme: palettes shared by the frontends; LatticeScene: scene files of the libregnum frontend
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
+src/ipc/                     the daemon: LatticeDaemon (server, watches, methods, notifications), LatticeDaemonClient, the JSON-RPC
+                             link and codec, lattice-remote (a client's LatticeAccount, fed by the daemon as the bridge feeds one)
 src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion, paths confined to a directory, private
                              scratch directories; lattice-editor: the external editor (composer.editor); lattice-net:
                              loopback and Host checks for local listeners (the web frontend)
@@ -237,6 +251,7 @@ src/game/                    games over room events: LatticeGame (lattice-game.c
 src/call/                    LatticeCall (per room), LatticeCallParticipant, LatticeCallDevice; lattice-call-rtc.c is the
                              only file that includes matrix-glib-rtc.h (CALLS=1); lattice-call-demo.c the demo's call
 clients/main.c               the `lattice` entry point: options (--demo), config load, logging, backend registration
+clients/lattice-daemon-main.c `lattice daemon run|start|stop|restart|status`: the daemon's main loop, its tray icon
 clients/lattice-voice-client.c  GStreamer recording and playback of voice messages, shared by both frontends (GST=1)
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
                              accounts,account-admin,login,room-settings,directory,prefs,security,media,animation,export,scan,
@@ -252,6 +267,7 @@ tools/lattice-genconfig.c    renders the schema into data/default-config.yaml an
 tools/lattice-headless.sh    runs a command on a private headless Wayland display (through xvfb-run)
 tools/xvfb-run               copy of the dotfiles' headless-mutter xvfb-run (PATH's one wins)
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
+tools/lattice-daemon-smoke.sh make daemon-smoke: the daemon, two terminals, a window and tools/lattice-daemon-ask.py at once, headless
 tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lattice-headless.sh, password sign-in
 tools/lattice-gui-drive.sh   make gui-drive: the GTK demo driven over AT-SPI (tests/gi/gui-drive.py) under lattice-headless.sh
 tools/lattice-web-smoke.sh   make web-smoke: lattice --demo --backend web driven with curl; lattice-web-shot.c (WebKitGTK) screenshot headless

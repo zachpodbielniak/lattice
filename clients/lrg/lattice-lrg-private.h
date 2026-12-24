@@ -170,6 +170,7 @@ struct _LatticeLrgBackend
 	/* surface */
 	LrgCanvas                 *canvas;
 	gboolean                   has_window;
+	gboolean                   login_nobody;   /* nobody was signed in: see leave_sign_in() */
 	gboolean                   quit;
 	gboolean                   dirty;
 	gboolean                   focused;
@@ -673,6 +674,18 @@ lattice_lrg_lock_changed(
 
 void
 lattice_lrg_accounts_start(
+	LatticeLrgBackend *self
+);
+
+/* The window in front, un-minimized; nothing without a window. */
+void
+lattice_lrg_raise(
+	LatticeLrgBackend *self
+);
+
+/* Closes the sign-in page unless its user has begun to answer. */
+void
+lattice_lrg_leave_login(
 	LatticeLrgBackend *self
 );
 

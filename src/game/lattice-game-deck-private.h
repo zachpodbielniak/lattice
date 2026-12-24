@@ -164,6 +164,22 @@ lattice_deck_audit_verdict(
 	guint        participant
 );
 
+/* the keys of this client's hands, as JSON and back (LatticeGameEngine) */
+G_GNUC_INTERNAL JsonObject *
+lattice_deck_secrets_dup(
+	gpointer secrets
+);
+
+G_GNUC_INTERNAL gpointer
+lattice_deck_secrets_read(
+	JsonObject *object
+);
+
+G_GNUC_INTERNAL void
+lattice_deck_secrets_free(
+	gpointer secrets
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_GAME_DECK_PRIVATE_H */

@@ -1291,7 +1291,9 @@ test_second_device(void)
 		it_spin(2000);
 		g_clear_object(&result);
 		slot = NULL;
-		lattice_security_center_restore_backup_async(it.alice2->security, it.recovery_key, NULL, it_store_result,
+		/* with the backup key the unlock brought, as the frontends do: the
+		 * recovery key opens the secret storage, not the backup itself */
+		lattice_security_center_restore_backup_async(it.alice2->security, NULL, NULL, it_store_result,
 		                                             &slot);
 		result = it_await(&slot, "the key backup restore");
 		if (!lattice_security_center_finish(it.alice2->security, result, &error))

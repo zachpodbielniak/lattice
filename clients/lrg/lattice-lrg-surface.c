@@ -322,6 +322,25 @@ wait_for_next(
 }
 
 /*
+ * lattice_lrg_raise:
+ *
+ * Brings the window up (the daemon's icon, a click on a notification).
+ * The window library takes no activation token, so on Wayland it is the
+ * compositor's choice whether it comes in front or only asks to.
+ */
+void
+lattice_lrg_raise(
+	LatticeLrgBackend *self
+){
+	if (!self->has_window)
+		return;
+	if (IsWindowMinimized())
+		RestoreWindow();
+	SetWindowFocused();
+	lattice_lrg_wake(self);
+}
+
+/*
  * lattice_lrg_surface_run:
  *
  * Opens the window, builds the interface and runs until it closes.

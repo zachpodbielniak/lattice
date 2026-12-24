@@ -763,6 +763,42 @@ bs_busy(
 	return s->pending >= 0;
 }
 
+static JsonObject *
+bs_secrets_dup(
+	gpointer secrets
+){
+	BsSecrets *s = secrets;
+	JsonObject *object = json_object_new();
+
+	json_object_set_string_member(object, "layout", s->layout);
+	json_object_set_string_member(object, "nonce", s->nonce);
+	json_object_set_string_member(object, "commitment", s->commitment);
+	return object;
+}
+
+static gpointer
+bs_secrets_read(
+	JsonObject *object
+){
+	const gchar *layout = lattice_game_json_string(object, "layout", LATTICE_GAME_MAX_STRING);
+	const gchar *nonce = lattice_game_json_string(object, "nonce", LATTICE_GAME_MAX_STRING);
+	const gchar *commitment = lattice_game_json_string(object, "commitment", LATTICE_GAME_MAX_STRING);
+	BsSecrets *s;
+
+	if (layout == NULL || nonce == NULL || commitment == NULL)
+		return NULL;
+	s = g_new0(BsSecrets, 1);
+	if (!parse_layout(layout, s->ship_of))
+	{
+		g_free(s);
+		return NULL;
+	}
+	s->layout = g_strdup(layout);
+	s->nonce = g_strdup(nonce);
+	s->commitment = g_strdup(commitment);
+	return s;
+}
+
 static const LatticeGameEngine battleship_engine = {
 	bs_state_new,
 	bs_state_free,
@@ -772,7 +808,10 @@ static const LatticeGameEngine battleship_engine = {
 	bs_turn,
 	bs_status_text,
 	bs_busy,
-	NULL
+	NULL,
+	bs_secrets_dup,
+	bs_secrets_read,
+	bs_secrets_free
 };
 
 const LatticeGameEngine *

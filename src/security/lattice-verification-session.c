@@ -17,6 +17,7 @@
  */
 
 #include "lattice.h"
+#include "ipc/lattice-remote-private.h"
 #include "security/lattice-security-private.h"
 #include "render/lattice-rich-text-private.h"
 
@@ -42,6 +43,16 @@ struct _LatticeVerificationSession
 	gboolean                   incoming;
 	gboolean                   local_only;  /* verifying someone else stays on this session */
 	gulong                     state_id;
+
+	/* a verification the daemon runs: @id is set, and the last it said */
+	gchar                     *id;
+	LatticeAccount            *account;     /* weak */
+	LatticeVerificationState   remote_state;
+	gboolean                   has_sas;
+	guint8                     emoji[7];
+	guint                      decimals[3];
+	GBytes                    *qr;          /* the code's payload, or NULL */
+	gboolean                   can_scan;
 
 	/* the demo session */
 	LatticeVerificationState   demo_state;
@@ -115,6 +126,9 @@ lattice_verification_session_finalize(
 	LatticeVerificationSession *self;
 
 	self = LATTICE_VERIFICATION_SESSION(object);
+	g_clear_weak_pointer(&self->account);
+	g_clear_pointer(&self->qr, g_bytes_unref);
+	g_free(self->id);
 	g_free(self->own_user_id);
 	g_free(self->other_user);
 	g_free(self->other_device);
@@ -376,6 +390,203 @@ lattice_verification_session_get_request_internal(
 	return self->request;
 }
 
+static gboolean emoji_indices(LatticeVerificationSession *self, guint8 *indices);
+
+/* ── a verification the daemon runs ──────────────────────────────────── */
+
+LatticeVerificationSession *
+lattice_verification_session_new_remote_internal(
+	LatticeAccount *account,
+	const gchar    *id,
+	const gchar    *own_user_id,
+	const gchar    *other_user,
+	const gchar    *other_device
+){
+	LatticeVerificationSession *self;
+
+	self = g_object_new(LATTICE_TYPE_VERIFICATION_SESSION, NULL);
+	g_set_weak_pointer(&self->account, account);
+	self->id = g_strdup(id);
+	self->own_user_id = g_strdup(own_user_id);
+	self->other_user = g_strdup(other_user);
+	self->other_device = g_strdup(other_device);
+	self->other_name = clean_name(NULL, other_user);
+	self->remote_state = LATTICE_VERIFICATION_STATE_REQUESTED;
+	set_title(self);
+	return self;
+}
+
+const gchar *
+lattice_verification_session_get_id_internal(
+	LatticeVerificationSession *self
+){
+	return self->id;
+}
+
+/* What the user did, to the daemon.  What came of it is the next state;
+ * a refusal is the account's ::action-failed. */
+static gboolean
+remote_act(
+	LatticeVerificationSession  *self,
+	const gchar                 *action,
+	GBytes                      *payload,
+	GError                     **error
+){
+	LatticeRemoteAccount *remote;
+	JsonObject *params;
+
+	remote = self->account != NULL ? lattice_account_get_remote_internal(self->account) : NULL;
+	if (remote == NULL || lattice_verification_session_is_finished(self))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "this verification is over");
+		return FALSE;
+	}
+	params = json_object_new();
+	lattice_ipc_set_string(params, "id", self->id);
+	lattice_ipc_set_string(params, "action", action);
+	if (payload != NULL)
+	{
+		gsize length;
+		const guchar *data = g_bytes_get_data(payload, &length);
+		g_autofree gchar *text = g_base64_encode(data != NULL ? data : (const guchar *)"", length);
+
+		lattice_ipc_set_string(params, "payload", text);
+	}
+	lattice_remote_account_tell(remote, "security.session", params);
+	return TRUE;
+}
+
+/* Everything a client's dialog shows; the texts are made there again. */
+JsonObject *
+lattice_verification_session_to_json_internal(
+	LatticeVerificationSession *self
+){
+	JsonObject *object = json_object_new();
+	guint8 indices[7];
+	guint decimals[3];
+	guint i;
+
+	lattice_ipc_set_enum(object, "state", LATTICE_TYPE_VERIFICATION_STATE,
+	                     (gint)lattice_verification_session_get_state(self));
+	lattice_ipc_set_string(object, "user_id", self->other_user);
+	lattice_ipc_set_string(object, "device_id", lattice_verification_session_get_other_device_id(self));
+	lattice_ipc_set_string(object, "name", self->other_name);
+	lattice_ipc_set_string(object, "room", self->room_id);
+	lattice_ipc_set_string(object, "cancel_reason", self->cancel_reason);
+	json_object_set_boolean_member(object, "incoming", self->incoming);
+	json_object_set_boolean_member(object, "local_only", self->local_only);
+	json_object_set_boolean_member(object, "can_scan", lattice_verification_session_can_scan_qr(self));
+	if (emoji_indices(self, indices) &&
+	    lattice_verification_session_get_decimals(self, &decimals[0], &decimals[1], &decimals[2]))
+	{
+		JsonArray *emoji = json_array_new();
+		JsonArray *numbers = json_array_new();
+
+		for (i = 0; i < G_N_ELEMENTS(indices); i++)
+			json_array_add_int_element(emoji, indices[i]);
+		for (i = 0; i < G_N_ELEMENTS(decimals); i++)
+			json_array_add_int_element(numbers, decimals[i]);
+		json_object_set_array_member(object, "emoji", emoji);
+		json_object_set_array_member(object, "decimals", numbers);
+	}
+	if (self->request != NULL && lattice_verification_session_can_show_qr(self))
+	{
+		g_autoptr(MatrixQrCode) code = matrix_verification_request_get_qr_code(self->request, NULL);
+		g_autoptr(GBytes) payload = code != NULL ? matrix_qr_code_encode(code) : NULL;
+
+		if (payload != NULL)
+		{
+			gsize length;
+			const guchar *data = g_bytes_get_data(payload, &length);
+			g_autofree gchar *text = g_base64_encode(data, length);
+
+			lattice_ipc_set_string(object, "qr", text);
+		}
+	}
+	return object;
+}
+
+/* The integers of @name into @out; FALSE unless there are exactly @n, all
+ * from 0 to @max. */
+static gboolean
+read_numbers(
+	JsonObject  *object,
+	const gchar *name,
+	guint       *out,
+	guint        n,
+	gint64       max
+){
+	JsonArray *array = lattice_ipc_get_array(object, name);
+	guint i;
+
+	if (array == NULL || json_array_get_length(array) != n)
+		return FALSE;
+	for (i = 0; i < n; i++)
+	{
+		JsonNode *node = json_array_get_element(array, i);
+		gint64 value = JSON_NODE_HOLDS_VALUE(node) ? json_node_get_int(node) : -1;
+
+		if (value < 0 || value > max)
+			return FALSE;
+		out[i] = (guint)value;
+	}
+	return TRUE;
+}
+
+void
+lattice_verification_session_apply_json_internal(
+	LatticeVerificationSession *self,
+	JsonObject                 *object
+){
+	const gchar *text;
+	guint indices[7];
+	guint i;
+
+	self->remote_state = (LatticeVerificationState)lattice_ipc_get_enum(object, "state", LATTICE_TYPE_VERIFICATION_STATE,
+	                                                                    LATTICE_VERIFICATION_STATE_CANCELLED);
+	self->incoming = lattice_ipc_get_bool(object, "incoming");
+	self->local_only = lattice_ipc_get_bool(object, "local_only");
+	self->can_scan = lattice_ipc_get_bool(object, "can_scan");
+	g_free(self->other_device);
+	self->other_device = g_strdup(lattice_ipc_get_string(object, "device_id"));
+	g_free(self->other_name);
+	self->other_name = clean_name(lattice_ipc_get_string(object, "name"), self->other_user);
+	g_free(self->room_id);
+	self->room_id = g_strdup(lattice_ipc_get_string(object, "room"));
+	g_free(self->cancel_reason);
+	self->cancel_reason = g_strdup(lattice_ipc_get_string(object, "cancel_reason"));
+	self->has_sas = read_numbers(object, "emoji", indices, G_N_ELEMENTS(indices), 63) &&
+	                read_numbers(object, "decimals", self->decimals, G_N_ELEMENTS(self->decimals), 9999);
+	for (i = 0; self->has_sas && i < G_N_ELEMENTS(indices); i++)
+		self->emoji[i] = (guint8)indices[i];
+	g_clear_pointer(&self->qr, g_bytes_unref);
+	text = lattice_ipc_get_string(object, "qr");
+	if (text != NULL && lattice_qr_is_supported())
+	{
+		gsize length = 0;
+		guchar *data = g_base64_decode(text, &length);
+
+		self->qr = g_bytes_new_take(data, length);
+	}
+	set_title(self);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_TITLE]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_OTHER_DEVICE_ID]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATE]);
+}
+
+void
+lattice_verification_session_fail_internal(
+	LatticeVerificationSession *self,
+	const gchar                *reason
+){
+	if (lattice_verification_session_is_finished(self))
+		return;
+	g_free(self->cancel_reason);
+	self->cancel_reason = g_strdup(reason);
+	self->remote_state = LATTICE_VERIFICATION_STATE_CANCELLED;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATE]);
+}
+
 /* ── public API ──────────────────────────────────────────────────────── */
 
 /**
@@ -389,6 +600,8 @@ lattice_verification_session_get_state(
 	LatticeVerificationSession *self
 ){
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), LATTICE_VERIFICATION_STATE_CANCELLED);
+	if (self->id != NULL)
+		return self->remote_state;
 	if (self->request == NULL)
 		return self->demo_state;
 	/* the two enums are value-for-value the same, by construction */
@@ -621,6 +834,8 @@ lattice_verification_session_accept(
 	GError                     **error
 ){
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
+	if (self->id != NULL)
+		return remote_act(self, "accept", NULL, error);
 	if (self->request == NULL)
 	{
 		demo_move(self, LATTICE_VERIFICATION_STATE_READY);
@@ -644,6 +859,8 @@ lattice_verification_session_start_sas(
 	GError                     **error
 ){
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
+	if (self->id != NULL)
+		return remote_act(self, "start_sas", NULL, error);
 	if (self->request == NULL)
 	{
 		demo_move(self, LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED);
@@ -658,6 +875,11 @@ emoji_indices(
 	LatticeVerificationSession *self,
 	guint8                     *indices
 ){
+	if (self->id != NULL)
+	{
+		memcpy(indices, self->emoji, sizeof self->emoji);
+		return self->has_sas;
+	}
 	if (self->request == NULL)
 	{
 		if (self->demo_state != LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED &&
@@ -745,6 +967,13 @@ lattice_verification_session_get_decimals(
 
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
 	*first = *second = *third = 0;
+	if (self->id != NULL)
+	{
+		*first = self->decimals[0];
+		*second = self->decimals[1];
+		*third = self->decimals[2];
+		return self->has_sas;
+	}
 	if (self->request == NULL)
 	{
 		if (self->demo_state != LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED)
@@ -777,6 +1006,8 @@ lattice_verification_session_confirm(
 	GError                     **error
 ){
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
+	if (self->id != NULL)
+		return remote_act(self, "confirm", NULL, error);
 	if (self->request == NULL)
 	{
 		demo_move(self, LATTICE_VERIFICATION_STATE_DONE);
@@ -797,6 +1028,11 @@ lattice_verification_session_mismatch(
 	LatticeVerificationSession *self
 ){
 	g_return_if_fail(LATTICE_IS_VERIFICATION_SESSION(self));
+	if (self->id != NULL)
+	{
+		(void)remote_act(self, "mismatch", NULL, NULL);
+		return;
+	}
 	if (self->request == NULL)
 	{
 		g_free(self->cancel_reason);
@@ -822,6 +1058,11 @@ lattice_verification_session_cancel(
 	g_return_if_fail(LATTICE_IS_VERIFICATION_SESSION(self));
 	if (lattice_verification_session_is_finished(self))
 		return;
+	if (self->id != NULL)
+	{
+		(void)remote_act(self, "cancel", NULL, NULL);
+		return;
+	}
 	if (self->cancel_reason == NULL)
 		self->cancel_reason = g_strdup("You cancelled it");
 	if (self->request == NULL)
@@ -846,6 +1087,8 @@ lattice_verification_session_can_show_qr(
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
 	if (!lattice_qr_is_supported())
 		return FALSE;
+	if (self->id != NULL)
+		return self->qr != NULL;
 	if (self->request == NULL)
 		return self->demo_state == LATTICE_VERIFICATION_STATE_READY;
 	return matrix_verification_request_can_show_qr_code(self->request);
@@ -863,6 +1106,8 @@ lattice_verification_session_can_scan_qr(
 	LatticeVerificationSession *self
 ){
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
+	if (self->id != NULL)
+		return self->can_scan;
 	if (self->request == NULL)
 		return FALSE;
 	return matrix_verification_request_can_scan_qr_code(self->request);
@@ -892,6 +1137,13 @@ lattice_verification_session_get_qr_modules(
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), NULL);
 	g_return_val_if_fail(width != NULL, NULL);
 	*width = 0;
+	if (self->id != NULL)
+	{
+		if (self->qr != NULL)
+			return lattice_qr_encode(self->qr, width, error);
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "there is no code to show now");
+		return NULL;
+	}
 	if (self->request == NULL)
 	{
 		/* a stand-in payload for the offline demo: no secret in it */
@@ -924,6 +1176,8 @@ lattice_verification_session_scan_qr(
 ){
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
 	g_return_val_if_fail(payload != NULL, FALSE);
+	if (self->id != NULL)
+		return remote_act(self, "scan_qr", payload, error);
 	if (self->request == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "the demo cannot scan codes");
@@ -948,6 +1202,8 @@ lattice_verification_session_confirm_reciprocation(
 	GError                     **error
 ){
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), FALSE);
+	if (self->id != NULL)
+		return remote_act(self, "confirm_reciprocation", NULL, error);
 	if (self->request == NULL)
 	{
 		demo_move(self, LATTICE_VERIFICATION_STATE_DONE);

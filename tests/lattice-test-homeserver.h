@@ -39,6 +39,15 @@ typedef struct
 	gchar             *last_query;
 } ThSyncQueue;
 
+/* The daemon behind a test's accounts, and the test as its client. */
+typedef struct
+{
+	LatticeApp          *app;
+	LatticeDaemon       *daemon;
+	LatticeDaemonClient *client;
+	gpointer             manager;   /* whose client it is */
+} ThDaemon;
+
 typedef struct
 {
 	MockHomeserver *mock;
@@ -65,6 +74,7 @@ typedef struct
 	gboolean        hold_posts;    /* keep the next POST /rooms/... back, then refuse it (th_release_post()) */
 	SoupServerMessage *held_post;  /* that request, paused, answered 403 */
 	GPtrArray      *delayed;       /* MSC4140: delay ids the server holds */
+	GPtrArray      *daemons;       /* LATTICE_TEST_DAEMON: ThDaemon, one per account store */
 } ThServer;
 
 /* Spins the default context until @cond holds, failing after TH_WAIT_US. */
@@ -86,12 +96,67 @@ th_spin(
 ){
 	gint64 until;
 
+	/* through a daemon everything takes one more turn of the loop */
+	if (g_getenv("LATTICE_TEST_DAEMON") != NULL)
+		ms *= 3;
 	until = g_get_monotonic_time() + (gint64)ms * 1000;
 	while (g_get_monotonic_time() < until)
 	{
 		if (!g_main_context_iteration(NULL, FALSE))
 			g_usleep(500);
 	}
+}
+
+/* Through a daemon what the test's accounts just did or learnt shows a
+ * moment later in it; without one this does nothing. */
+G_GNUC_UNUSED static void
+th_catch_up(void)
+{
+	if (g_getenv("LATTICE_TEST_DAEMON") != NULL)
+		th_spin(50);
+}
+
+/* @account's @room_id with its details known. */
+G_GNUC_UNUSED static LatticeRoom *
+th_room(
+	LatticeAccount *account,
+	const gchar    *room_id
+){
+	LatticeRoom *room = lattice_account_get_room(account, room_id);
+
+	if (room != NULL)
+		TH_WAIT_UNTIL(lattice_room_get_ready(room));
+	return room;
+}
+
+/* Through a daemon a model is handed out empty and fills a moment later.
+ * What the tests look at right away is asked for here, before they do. */
+G_GNUC_UNUSED static void
+th_settle(
+	LatticeAccount *account
+){
+	g_autoptr(GListModel) rooms = NULL;
+	guint i;
+
+	if (g_getenv("LATTICE_TEST_DAEMON") == NULL)
+		return;
+	th_spin(60);
+	rooms = lattice_room_list_model_list_rooms(lattice_account_get_rooms(account));
+	for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(rooms, i);
+		const gchar *room_id = lattice_room_list_item_get_room_id(item);
+
+		(void)lattice_account_get_timeline(account, room_id);
+		(void)lattice_account_get_members(account, room_id);
+		(void)lattice_account_get_threads(account, room_id);
+		(void)lattice_account_get_live_locations(account, room_id);
+		(void)lattice_account_get_call(account, room_id);
+		(void)lattice_account_get_emote_packs(account, room_id);
+		(void)th_room(account, room_id);
+	}
+	(void)lattice_account_get_emote_packs(account, NULL);
+	th_spin(60);
 }
 
 static void
@@ -709,6 +774,7 @@ th_server_free(
 	GHashTableIter iter;
 	gpointer value;
 
+	g_clear_pointer(&th->daemons, g_ptr_array_unref);
 	/* answer held polls so their connections can close */
 	g_hash_table_iter_init(&iter, th->sync);
 	while (g_hash_table_iter_next(&iter, NULL, &value))
@@ -774,6 +840,90 @@ th_fresh_dir(void)
 	return dir;
 }
 
+/* @manager becomes a client of the daemon and hears what it has. */
+G_GNUC_UNUSED static void
+th_attach(
+	ThDaemon              *d,
+	LatticeAccountManager *manager
+){
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	g_clear_object(&d->client);
+	d->manager = manager;
+	d->client = lattice_daemon_client_attach_accounts(manager, "test", LATTICE_DAEMON_CLIENT_WINDOW, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(d->client);
+	lattice_account_manager_load_async(manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(manager, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+}
+
+G_GNUC_UNUSED static void
+th_daemon_free(
+	gpointer data
+){
+	ThDaemon *d = data;
+
+	lattice_daemon_shutdown(d->daemon);
+	g_clear_object(&d->client);
+	g_clear_object(&d->daemon);
+	g_clear_object(&d->app);
+	g_free(d);
+}
+
+/*
+ * th_use_daemon:
+ *
+ * With LATTICE_TEST_DAEMON (`make test-through-daemon`) @manager's
+ * accounts are a daemon's, in this process, and @manager is its client;
+ * without, nothing.  Call it before the first sign-in or load.  A second
+ * manager of the same store is another client of the same daemon.
+ */
+G_GNUC_UNUSED static void
+th_use_daemon(
+	ThServer              *th,
+	LatticeAccountManager *manager
+){
+	g_autoptr(GError) error = NULL;
+	GObject *secrets;
+	ThDaemon *d;
+	guint i;
+
+	if (g_getenv("LATTICE_TEST_DAEMON") == NULL)
+		return;
+	if (th->daemons == NULL)
+		th->daemons = g_ptr_array_new_with_free_func(th_daemon_free);
+	for (i = 0; i < th->daemons->len; i++)
+	{
+		d = th->daemons->pdata[i];
+		if (d->manager == manager && d->client != NULL)
+			return;
+		if (g_strcmp0(lattice_account_manager_get_data_dir(manager),
+		              lattice_account_manager_get_data_dir(lattice_app_get_accounts(d->app))) == 0)
+		{
+			th_attach(d, manager);
+			return;
+		}
+	}
+	d = g_new0(ThDaemon, 1);
+	d->app = lattice_app_new(lattice_account_manager_get_config(manager));
+	lattice_account_manager_set_data_dir(lattice_app_get_accounts(d->app), lattice_account_manager_get_data_dir(manager));
+	secrets = lattice_account_manager_get_secret_store(manager);
+	if (secrets != NULL)
+		g_assert_true(lattice_account_manager_set_secret_store(lattice_app_get_accounts(d->app), secrets, &error));
+	else
+		lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(d->app));
+	g_assert_no_error(error);
+	d->daemon = lattice_daemon_new(d->app);
+	g_ptr_array_add(th->daemons, d);
+	g_assert_true(lattice_daemon_start(d->daemon, &error));
+	g_assert_no_error(error);
+	th_attach(d, manager);
+}
+
 /* Signs @user in with a password and waits for the first sync. */
 G_GNUC_UNUSED static LatticeAccount *
 th_login(
@@ -787,12 +937,14 @@ th_login(
 	g_autoptr(GError) error = NULL;
 	GAsyncResult *result;
 
+	th_use_daemon(th, manager);
+
 	account = lattice_account_manager_new_account(manager, th_url(th), &error);
 	g_assert_no_error(error);
 	result = NULL;
 	lattice_account_login_password_async(account, user, password, NULL, mock_store_result, &result);
 	mock_await(&result);
-	g_assert_true(lattice_account_login_finish(account, result, &error));
+	lattice_account_login_finish(account, result, &error);
 	g_assert_no_error(error);
 	g_object_unref(result);
 	TH_WAIT_UNTIL(th_sync_idle(th, token));

@@ -16,6 +16,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:getting-started/first-run.org][first-run.org]] — the first start, backend choice, the generated config, themes.
   - [[file:getting-started/cli.org][cli.org]] — every command-line option and environment variable.
 - [[file:architecture/index.org][Architecture]] — library first, layering, =LatticeApp=, backends, data flow, the dependency graph.
+- [[file:architecture/daemon.org][The daemon and its clients]] — one process has the accounts, any number of windows, terminals and programs use them: starting, the socket, the protocol, what a client cannot do yet.
   - [[file:architecture/api.org][api.org]] — every public header and function of liblattice.
 - [[file:configuration/index.org][Configuration]] — how the config is found, loaded, validated and written back; the schema workflow.
   - [[file:configuration/options.org][options.org]] — every option (generated from the schema; never edited by hand).

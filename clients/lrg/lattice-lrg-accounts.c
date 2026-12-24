@@ -259,6 +259,48 @@ on_room_joined(
 	self->pending_room = g_strdup(room_id);
 }
 
+/* The account may come first and be signed in a moment later, so this is
+ * asked at both. */
+static void
+leave_sign_in(
+	LatticeLrgBackend *self
+){
+	if (!self->login_nobody || self->account == NULL || !lattice_account_get_signed_in(self->account))
+		return;
+	self->login_nobody = FALSE;
+	if (lattice_app_get_daemon_client(self->app) != NULL)
+		lattice_lrg_leave_login(self);
+}
+
+/* The daemon wants the window: its icon, or a notification of a room. */
+static void
+on_daemon_show(
+	LatticeDaemonClient *client,
+	const gchar         *account_id,
+	const gchar         *room_id,
+	const gchar         *token,
+	gpointer             user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)client;
+	(void)token;
+	lattice_lrg_raise(self);
+	/* locked: the lock page is all there is to show */
+	if (room_id == NULL || lattice_lrg_is_locked(self))
+		return;
+	if (account_id != NULL)
+		lattice_account_manager_set_active(lattice_app_get_accounts(self->app), account_id, NULL);
+	if (self->rooms != NULL && lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
+		lattice_lrg_open_room(self, room_id);
+	else
+	{
+		/* a window just started: as soon as the room is listed */
+		g_free(self->pending_room);
+		self->pending_room = g_strdup(room_id);
+	}
+}
+
 static void
 watch_account(
 	LatticeLrgBackend *self
@@ -269,6 +311,8 @@ watch_account(
 		return;
 	if (self->account != NULL)
 		g_signal_handlers_disconnect_by_data(self->account, self);
+	else
+		self->login_nobody = TRUE;
 	g_set_object(&self->account, active);
 	if (active == NULL)
 		return;
@@ -276,6 +320,8 @@ watch_account(
 	g_signal_connect(active, "room-joined", G_CALLBACK(on_room_joined), self);
 	g_signal_connect_swapped(active, "typing-changed", G_CALLBACK(lattice_lrg_wake), self);
 	g_signal_connect_swapped(active, "notify::error", G_CALLBACK(lattice_lrg_wake), self);
+	g_signal_connect_swapped(active, "notify::signed-in", G_CALLBACK(leave_sign_in), self);
+	leave_sign_in(self);
 }
 
 static void
@@ -360,6 +406,8 @@ lattice_lrg_accounts_start(
 	g_signal_connect(self->app, "notify::active-account", G_CALLBACK(on_active_account), self);
 	g_signal_connect_swapped(self->app, "notify::sync-state", G_CALLBACK(lattice_lrg_wake), self);
 	g_signal_connect_swapped(self->app, "notify::sync-status", G_CALLBACK(lattice_lrg_wake), self);
+	if (lattice_app_get_daemon_client(self->app) != NULL)
+		g_signal_connect(lattice_app_get_daemon_client(self->app), "show-window", G_CALLBACK(on_daemon_show), self);
 	if (lattice_app_get_demo(self->app))
 		return;
 	prompt = g_object_new(LATTICE_TYPE_LRG_PROMPT, NULL);
@@ -382,6 +430,8 @@ lattice_lrg_accounts_stop(
 	LatticeLrgBackend *self
 ){
 	g_signal_handlers_disconnect_by_data(self->app, self);
+	if (lattice_app_get_daemon_client(self->app) != NULL)
+		g_signal_handlers_disconnect_by_data(lattice_app_get_daemon_client(self->app), self);
 	if (self->account != NULL)
 		g_signal_handlers_disconnect_by_data(self->account, self);
 	g_clear_object(&self->account);

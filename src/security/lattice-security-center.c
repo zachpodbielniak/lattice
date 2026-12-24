@@ -52,6 +52,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "security/lattice-security-private.h"
 #include "render/lattice-rich-text-private.h"
 
@@ -119,6 +120,7 @@ struct _LatticeSecurityCenter
 	gboolean                  dehydrate_forget;  /* ... and forget the key (explicit request) */
 	LatticeConfig            *config;          /* ref while bound */
 	gulong                    config_id;
+	GHashTable               *remote_trust;    /* a client's: user id -> LatticeTrustLevel */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeSecurityCenter, lattice_security_center, G_TYPE_OBJECT)
@@ -419,6 +421,7 @@ lattice_security_center_finalize(
 	g_free(self->backup_version);
 	g_free(self->status);
 	g_hash_table_unref(self->devices);
+	g_hash_table_unref(self->remote_trust);
 	g_clear_pointer(&self->server_devices, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_security_center_parent_class)->finalize(object);
 }
@@ -661,6 +664,7 @@ lattice_security_center_init(
 	LatticeSecurityCenter *self
 ){
 	self->devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->remote_trust = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->sessions = g_list_store_new(LATTICE_TYPE_VERIFICATION_SESSION);
 	self->crypto_state = LATTICE_CRYPTO_STATE_UNAVAILABLE;
 	self->restore_fraction = -1.0;
@@ -1552,6 +1556,427 @@ rebuild_devices(
 	g_list_store_splice(store, 0, g_list_model_get_n_items(G_LIST_MODEL(store)), fresh->pdata, fresh->len);
 }
 
+static gchar *squeeze_key(const gchar *typed);
+static void restore_publish(LatticeSecurityCenter *self, gboolean restoring, guint total, guint imported, guint failed,
+                            gdouble fraction);
+
+/* ── a client of the daemon ──────────────────────────────────────────── */
+
+/* The daemon's side of the account, or NULL when it is this process's. */
+static LatticeRemoteAccount *
+remote_of(
+	LatticeSecurityCenter *self
+){
+	return self->account != NULL ? lattice_account_get_remote_internal(self->account) : NULL;
+}
+
+/* An operation the daemon does: lattice_security_center_finish(). */
+static void
+remote_run(
+	LatticeSecurityCenter *self,
+	const gchar           *method,
+	JsonObject            *params,
+	gpointer               tag,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task = g_task_new(self, cancellable, callback, user_data);
+
+	g_task_set_source_tag(task, tag);
+	lattice_remote_account_run(remote_of(self), method, params, task);
+}
+
+/* The device is gone from the server: the option is off here too, as the
+ * daemon turned it off for itself.  Not before: the daemon would hear of
+ * the option and delete the device on its own meanwhile. */
+static gpointer
+read_dehydrated_gone(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	LatticeConfig *config = center_config(g_task_get_source_object(task));
+	g_autoptr(GError) option = NULL;
+
+	(void)reply;
+	(void)error;
+	if (config != NULL && !lattice_config_set_boolean(config, "security.dehydrated_device", FALSE, &option))
+		g_message("turning security.dehydrated_device off: %s", option->message);
+	return NULL;
+}
+
+static void
+take_devices(
+	LatticeSecurityCenter *self,
+	JsonObject            *params
+){
+	const gchar *user_id = lattice_ipc_get_string(params, "user_id");
+	JsonArray *list = lattice_ipc_get_array(params, "devices");
+	g_autoptr(GPtrArray) fresh = NULL;
+	GListStore *store;
+	guint i;
+
+	if (user_id == NULL || list == NULL)
+		return;
+	fresh = g_ptr_array_new_with_free_func(g_object_unref);
+	for (i = 0; i < json_array_get_length(list); i++)
+	{
+		JsonNode *node = json_array_get_element(list, i);
+		JsonObject *o = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+		g_autofree gchar *key = NULL;
+
+		if (o == NULL || lattice_ipc_get_string(o, "device_id") == NULL)
+			continue;
+		if (lattice_ipc_get_string(o, "fingerprint") != NULL)
+			key = squeeze_key(lattice_ipc_get_string(o, "fingerprint"));
+		g_ptr_array_add(fresh, lattice_device_new_internal(
+			user_id, lattice_ipc_get_string(o, "device_id"), lattice_ipc_get_string(o, "name"), key,
+			lattice_ipc_get_int(o, "last_seen", 0), lattice_ipc_get_bool(o, "verified"),
+			lattice_ipc_get_bool(o, "locally_verified"), lattice_ipc_get_bool(o, "blocked"),
+			lattice_ipc_get_bool(o, "current")));
+	}
+	g_hash_table_replace(self->remote_trust, g_strdup(user_id),
+	                     GINT_TO_POINTER(lattice_ipc_get_enum(params, "trust", LATTICE_TYPE_TRUST_LEVEL,
+	                                                          LATTICE_TRUST_LEVEL_NONE)));
+	store = devices_store(self, user_id);
+	g_list_store_splice(store, 0, g_list_model_get_n_items(G_LIST_MODEL(store)), fresh->pdata, fresh->len);
+	g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, user_id);
+}
+
+static void
+on_remote_devices(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(JsonObject) reply = NULL;
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	reply = g_task_propagate_pointer(G_TASK(result), &error);
+	if (reply != NULL)
+		take_devices(LATTICE_SECURITY_CENTER(source), reply);
+	else
+		g_debug("sessions from the daemon: %s", error->message);
+}
+
+/* Once asked, the daemon goes on telling (security.devices). */
+static void
+remote_ask_devices(
+	LatticeSecurityCenter *self,
+	const gchar           *user_id
+){
+	JsonObject *params;
+
+	if (*user_id == '\0')
+		return;
+	params = json_object_new();
+	lattice_ipc_set_string(params, "user_id", user_id);
+	lattice_remote_account_run_object(remote_of(self), "security.devices", params,
+	                                  g_task_new(self, NULL, on_remote_devices, NULL));
+}
+
+/* It is over: it leaves the list, as it does without a daemon. */
+static void
+on_remote_session_state(
+	GObject    *session,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeSecurityCenter *self = user_data;
+	guint position;
+
+	(void)pspec;
+	if (!lattice_verification_session_is_finished(LATTICE_VERIFICATION_SESSION(session)))
+		return;
+	g_signal_handlers_disconnect_by_func(session, on_remote_session_state, self);
+	if (g_list_store_find(self->sessions, session, &position))
+		g_list_store_remove(self->sessions, position);
+}
+
+static LatticeVerificationSession *
+remote_track(
+	LatticeSecurityCenter *self,
+	const gchar           *id,
+	const gchar           *user_id,
+	const gchar           *device_id
+){
+	LatticeVerificationSession *session;
+
+	session = lattice_verification_session_new_remote_internal(self->account, id, self->user_id, user_id, device_id);
+	g_list_store_append(self->sessions, session);
+	g_signal_connect_object(session, "notify::state", G_CALLBACK(on_remote_session_state), self, 0);
+	return session;
+}
+
+static LatticeVerificationSession *
+remote_find_session(
+	LatticeSecurityCenter *self,
+	const gchar           *id
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->sessions)); i++)
+	{
+		LatticeVerificationSession *session = g_list_model_get_item(G_LIST_MODEL(self->sessions), i);
+
+		if (g_strcmp0(lattice_verification_session_get_id_internal(session), id) == 0)
+			return session;
+		g_object_unref(session);
+	}
+	return NULL;
+}
+
+static void
+take_session(
+	LatticeSecurityCenter *self,
+	JsonObject            *object
+){
+	const gchar *id = object != NULL ? lattice_ipc_get_string(object, "id") : NULL;
+	const gchar *user_id = object != NULL ? lattice_ipc_get_string(object, "user_id") : NULL;
+	g_autoptr(LatticeVerificationSession) session = NULL;
+	gboolean fresh;
+
+	if (id == NULL || user_id == NULL)
+		return;
+	session = remote_find_session(self, id);
+	fresh = session == NULL;
+	if (fresh)
+		session = remote_track(self, id, user_id, lattice_ipc_get_string(object, "device_id"));
+	lattice_verification_session_apply_json_internal(session, object);
+	/* news to this user only while nobody answered it, in any client */
+	if (fresh && lattice_verification_session_get_incoming(session) &&
+	    lattice_verification_session_get_state(session) == LATTICE_VERIFICATION_STATE_REQUESTED)
+		g_signal_emit(self, signals[SIGNAL_VERIFICATION_REQUESTED], 0, session);
+}
+
+static void
+on_remote_verify(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeVerificationSession) session = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+		lattice_verification_session_fail_internal(session, error->message);
+}
+
+/* Asks the daemon to start one.  The session is there at once; a refusal
+ * is how it ends. */
+static LatticeVerificationSession *
+remote_verify(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	const gchar            *room_id,
+	GError                **error
+){
+	LatticeVerificationSession *session;
+	JsonObject *params;
+	g_autofree gchar *id = NULL;
+
+	if (self->crypto_state != LATTICE_CRYPTO_STATE_READY)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "end-to-end encryption is not running for this account");
+		return NULL;
+	}
+	if (g_strcmp0(user_id, self->user_id) == 0 && g_strcmp0(device_id, self->device_id) == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "this is the current session");
+		return NULL;
+	}
+	id = g_uuid_string_random();
+	session = remote_track(self, id, user_id, device_id);
+	params = json_object_new();
+	lattice_ipc_set_string(params, "id", id);
+	lattice_ipc_set_string(params, "user_id", user_id);
+	lattice_ipc_set_string(params, "device_id", device_id);
+	lattice_ipc_set_string(params, "room", room_id);
+	lattice_remote_account_run(remote_of(self), "security.verify", params,
+	                           g_task_new(self, NULL, on_remote_verify, g_object_ref(session)));
+	return session;
+}
+
+static gboolean
+remote_has_device(
+	LatticeSecurityCenter *self,
+	const gchar           *user_id,
+	const gchar           *device_id
+){
+	GListModel *devices = lattice_security_center_get_devices(self, user_id);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(devices); i++)
+	{
+		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, i);
+
+		if (g_strcmp0(lattice_device_get_device_id(device), device_id) == 0)
+			return lattice_device_get_has_keys(device);
+	}
+	return FALSE;
+}
+
+/* A typo is said at once; the daemon compares again. */
+static gboolean
+remote_verify_manually(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	const gchar            *fingerprint,
+	GError                **error
+){
+	GListModel *devices = lattice_security_center_get_devices(self, user_id);
+	g_autofree gchar *typed = squeeze_key(fingerprint);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(devices); i++)
+	{
+		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, i);
+		g_autofree gchar *key = NULL;
+		JsonObject *params;
+
+		if (g_strcmp0(lattice_device_get_device_id(device), device_id) != 0 ||
+		    lattice_device_get_fingerprint(device) == NULL)
+			continue;
+		key = squeeze_key(lattice_device_get_fingerprint(device));
+		if (strcmp(typed, key) != 0)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+			                    "the fingerprint does not match that session's: it was not verified");
+			return FALSE;
+		}
+		params = json_object_new();
+		lattice_ipc_set_string(params, "user_id", user_id);
+		lattice_ipc_set_string(params, "device_id", device_id);
+		lattice_ipc_set_string(params, "fingerprint", typed);
+		lattice_remote_account_tell(remote_of(self), "security.verify_manually", params);
+		return TRUE;
+	}
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that session has published no keys");
+	return FALSE;
+}
+
+/* Sets @field and notifies when it is another value. */
+#define TAKE(field, value, prop) \
+	G_STMT_START { \
+		if (self->field != (value)) \
+		{ \
+			self->field = (value); \
+			g_object_notify_by_pspec(G_OBJECT(self), props[prop]); \
+		} \
+	} G_STMT_END
+
+void
+lattice_security_center_apply_remote_internal(
+	LatticeSecurityCenter *self,
+	JsonObject            *state
+){
+	const gchar *error;
+	gdouble fraction;
+
+	if (state == NULL)
+		return;
+	g_object_freeze_notify(G_OBJECT(self));
+	g_free(self->user_id);
+	self->user_id = g_strdup(lattice_ipc_get_string(state, "user_id"));
+	g_free(self->device_id);
+	self->device_id = g_strdup(lattice_ipc_get_string(state, "device_id"));
+	g_free(self->fingerprint);
+	self->fingerprint = g_strdup(lattice_ipc_get_string(state, "fingerprint"));
+	g_free(self->backup_version);
+	self->backup_version = g_strdup(lattice_ipc_get_string(state, "key_backup_version"));
+	error = lattice_ipc_get_string(state, "crypto_error");
+	if (g_strcmp0(self->crypto_error, error) != 0)
+	{
+		g_free(self->crypto_error);
+		self->crypto_error = g_strdup(error);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CRYPTO_ERROR]);
+	}
+	self->rehydrated = (guint)CLAMP(lattice_ipc_get_int(state, "rehydrated", 0), 0, G_MAXINT);
+	TAKE(crypto_state, (LatticeCryptoState)lattice_ipc_get_enum(state, "crypto", LATTICE_TYPE_CRYPTO_STATE,
+	                                                            LATTICE_CRYPTO_STATE_UNAVAILABLE), PROP_CRYPTO_STATE);
+	TAKE(cross_signing, (LatticeCrossSigningState)lattice_ipc_get_enum(state, "cross_signing",
+	                                                                   LATTICE_TYPE_CROSS_SIGNING_STATE,
+	                                                                   LATTICE_CROSS_SIGNING_UNKNOWN),
+	     PROP_CROSS_SIGNING);
+	TAKE(has_keys, lattice_ipc_get_bool(state, "has_keys"), PROP_HAS_CROSS_SIGNING_KEYS);
+	TAKE(secret_storage, lattice_ipc_get_bool(state, "secret_storage"), PROP_HAS_SECRET_STORAGE);
+	TAKE(backup, (LatticeKeyBackupState)lattice_ipc_get_enum(state, "key_backup", LATTICE_TYPE_KEY_BACKUP_STATE,
+	                                                         LATTICE_KEY_BACKUP_UNKNOWN), PROP_KEY_BACKUP);
+	TAKE(dehydrated, (LatticeDehydratedState)lattice_ipc_get_enum(state, "dehydrated", LATTICE_TYPE_DEHYDRATED_STATE,
+	                                                              LATTICE_DEHYDRATED_UNAVAILABLE), PROP_DEHYDRATED_STATE);
+	TAKE(busy, lattice_ipc_get_bool(state, "busy"), PROP_BUSY);
+	TAKE(restored, (guint)CLAMP(lattice_ipc_get_int(state, "restored", 0), 0, G_MAXINT), PROP_RESTORED_KEYS);
+	fraction = CLAMP(lattice_ipc_get_double(state, "restore_progress"), -1.0, 1.0);
+	restore_publish(self, lattice_ipc_get_bool(state, "restoring"),
+	                (guint)CLAMP(lattice_ipc_get_int(state, "restore_total", 0), 0, G_MAXINT),
+	                (guint)CLAMP(lattice_ipc_get_int(state, "restore_imported", 0), 0, G_MAXINT),
+	                (guint)CLAMP(lattice_ipc_get_int(state, "restore_failed", 0), 0, G_MAXINT), fraction);
+	set_status(self, lattice_ipc_get_string(state, "status"));
+	g_object_thaw_notify(G_OBJECT(self));
+}
+
+#undef TAKE
+
+void
+lattice_security_center_add_remote_sessions_internal(
+	LatticeSecurityCenter *self,
+	JsonArray             *sessions
+){
+	guint i;
+
+	for (i = 0; sessions != NULL && i < json_array_get_length(sessions); i++)
+	{
+		JsonNode *node = json_array_get_element(sessions, i);
+
+		if (JSON_NODE_HOLDS_OBJECT(node))
+			take_session(self, json_node_get_object(node));
+	}
+}
+
+void
+lattice_security_center_remote_event_internal(
+	LatticeSecurityCenter *self,
+	const gchar           *event,
+	JsonObject            *params
+){
+	const gchar *user_id = lattice_ipc_get_string(params, "user_id");
+
+	if (strcmp(event, "devices") == 0)
+		take_devices(self, params);
+	else if (strcmp(event, "session") == 0)
+		take_session(self, lattice_ipc_get_object(params, "session"));
+	else if (strcmp(event, "identity_changed") == 0 && user_id != NULL)
+		g_signal_emit(self, signals[SIGNAL_IDENTITY_CHANGED], 0, user_id,
+		              lattice_ipc_get_bool(params, "was_verified"));
+	else if (strcmp(event, "lookup_changed") == 0)
+		g_signal_emit(self, signals[SIGNAL_BACKUP_LOOKUP_CHANGED], 0, lattice_ipc_get_string(params, "room"),
+		              lattice_ipc_get_string(params, "session_id"));
+}
+
+void
+lattice_security_center_reopen_remote_internal(
+	LatticeSecurityCenter *self
+){
+	g_autoptr(GPtrArray) lost = g_ptr_array_new_with_free_func(g_object_unref);
+	GHashTableIter it;
+	gpointer key;
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->sessions)); i++)
+		g_ptr_array_add(lost, g_list_model_get_item(G_LIST_MODEL(self->sessions), i));
+	for (i = 0; i < lost->len; i++)
+		lattice_verification_session_fail_internal(lost->pdata[i], "The lattice daemon was restarted");
+	g_hash_table_iter_init(&it, self->devices);
+	while (g_hash_table_iter_next(&it, &key, NULL))
+		remote_ask_devices(self, key);
+}
+
 /* ── user-interactive auth and operations ────────────────────────────── */
 
 typedef void (*OpStep)(GTask *task);
@@ -1886,6 +2311,13 @@ lattice_security_center_refresh_async(
 	const gchar *users[2];
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		remote_run(self, "security.refresh", params, lattice_security_center_refresh_async, cancellable, callback, user_data);
+		return;
+	}
 	task = op_begin(self, lattice_security_center_refresh_async, NULL, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -1955,6 +2387,15 @@ lattice_security_center_rename_device_async(
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
 	g_return_if_fail(device_id != NULL && name != NULL);
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "device_id", device_id);
+		lattice_ipc_set_string(params, "name", name);
+		remote_run(self, "security.rename_device", params, lattice_security_center_rename_device_async, cancellable, callback, user_data);
+		return;
+	}
 	task = op_begin(self, lattice_security_center_rename_device_async, "Renaming the session", cancellable,
 	                callback, user_data);
 	if (task == NULL)
@@ -2045,6 +2486,14 @@ lattice_security_center_delete_device_async(
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
 	g_return_if_fail(device_id != NULL);
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "device_id", device_id);
+		remote_run(self, "security.delete_device", params, lattice_security_center_delete_device_async, cancellable, callback, user_data);
+		return;
+	}
 	task = op_begin(self, lattice_security_center_delete_device_async, "Signing the session out", cancellable,
 	                callback, user_data);
 	if (task == NULL)
@@ -2248,6 +2697,18 @@ lattice_security_center_setup_recovery_async(
 	MatrixUserIdentity *identity;
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_security_center_setup_recovery_async);
+		if (passphrase != NULL && *passphrase != '\0')
+			lattice_ipc_set_string(params, "secret", passphrase);
+		json_object_set_boolean_member(params, "reset", reset_identity);
+		lattice_remote_account_run_string(remote_of(self), "security.setup_recovery", params, "recovery_key", task);
+		return;
+	}
 	task = op_begin(self, lattice_security_center_setup_recovery_async, "Setting up recovery", cancellable,
 	                callback, user_data);
 	if (task == NULL)
@@ -2635,6 +3096,15 @@ lattice_security_center_unlock_async(
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
 	g_return_if_fail(secret != NULL);
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "secret", secret);
+		json_object_set_boolean_member(params, "passphrase", is_passphrase);
+		remote_run(self, "security.unlock", params, lattice_security_center_unlock_async, cancellable, callback, user_data);
+		return;
+	}
 	task = op_begin(self, lattice_security_center_unlock_async, "Unlocking", cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -2686,6 +3156,13 @@ lattice_security_center_enable_backup_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		remote_run(self, "security.enable_backup", params, lattice_security_center_enable_backup_async, cancellable, callback, user_data);
+		return;
+	}
 	task = op_begin(self, lattice_security_center_enable_backup_async, "Turning on key backup", cancellable,
 	                callback, user_data);
 	if (task == NULL)
@@ -2745,6 +3222,13 @@ lattice_security_center_delete_dehydrated_async(
 	g_autoptr(GError) error = NULL;
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (remote_of(self) != NULL)
+	{
+		if (lattice_remote_ask_internal(self->account, self, lattice_security_center_delete_dehydrated_async,
+		                                read_dehydrated_gone, NULL, cancellable, callback, user_data,
+		                                "security.delete_dehydrated", "forget_key", 'b', forget_key, NULL))
+			return;
+	}
 	if (self->dehydrating)
 	{
 		g_task_report_new_error(self, callback, user_data, lattice_security_center_delete_dehydrated_async,
@@ -2911,6 +3395,14 @@ lattice_security_center_restore_backup_async(
 	OpData *op;
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "secret", recovery_key);
+		remote_run(self, "security.restore_backup", params, lattice_security_center_restore_backup_async, cancellable, callback, user_data);
+		return;
+	}
 	if (self->demo)
 	{
 		demo_restore_begin(self, cancellable, callback, user_data);
@@ -2941,6 +3433,13 @@ lattice_security_center_cancel_restore(
 	LatticeSecurityCenter *self
 ){
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	if (remote_of(self) != NULL)
+	{
+		if (!self->restoring)
+			return FALSE;
+		lattice_remote_account_tell(remote_of(self), "security.cancel_restore", NULL);
+		return TRUE;
+	}
 	if (self->restore_cancellable == NULL || g_cancellable_is_cancelled(self->restore_cancellable))
 		return FALSE;
 	set_status(self, "Cancelling the restore\xe2\x80\xa6");
@@ -3034,6 +3533,8 @@ lattice_security_center_verify_device(
 
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
 	g_return_val_if_fail(user_id != NULL && device_id != NULL, NULL);
+	if (remote_of(self) != NULL)
+		return remote_verify(self, user_id, device_id, NULL, error);
 	if (self->demo)
 	{
 		LatticeVerificationSession *session;
@@ -3142,6 +3643,8 @@ lattice_security_center_verify_device_manually(
 	gsize len;
 
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	if (remote_of(self) != NULL)
+		return remote_verify_manually(self, user_id, device_id, fingerprint, error);
 	device = trust_target(self, user_id, device_id, error);
 	if (device == NULL)
 		return FALSE;
@@ -3185,6 +3688,28 @@ lattice_security_center_block_device(
 	GError                **error
 ){
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params;
+
+		if (user_id == NULL || device_id == NULL ||
+		    (g_strcmp0(user_id, self->user_id) == 0 && g_strcmp0(device_id, self->device_id) == 0))
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not another session");
+			return FALSE;
+		}
+		if (g_hash_table_contains(self->remote_trust, user_id) && !remote_has_device(self, user_id, device_id))
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that session has published no keys");
+			return FALSE;
+		}
+		params = json_object_new();
+		lattice_ipc_set_string(params, "user_id", user_id);
+		lattice_ipc_set_string(params, "device_id", device_id);
+		json_object_set_boolean_member(params, "blocked", blocked);
+		lattice_remote_account_tell(remote_of(self), "security.block_device", params);
+		return TRUE;
+	}
 	if (trust_target(self, user_id, device_id, error) == NULL)
 		return FALSE;
 	if (!matrix_crypto_machine_set_device_local_trust(self->machine, user_id, device_id,
@@ -3221,6 +3746,8 @@ lattice_security_center_verify_user(
 
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
 	g_return_val_if_fail(room_id != NULL && user_id != NULL, NULL);
+	if (remote_of(self) != NULL)
+		return remote_verify(self, user_id, NULL, room_id, error);
 	if (self->demo)
 		return lattice_security_center_verify_device(self, user_id, "DEMOPHONE", error);
 	if (self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine) || self->client == NULL)
@@ -3483,6 +4010,9 @@ lattice_security_center_dup_summary(
 	switch (self->crypto_state)
 	{
 	case LATTICE_CRYPTO_STATE_UNAVAILABLE:
+		/* it runs, in another process: nothing here may read as "off" */
+		if (self->account != NULL && lattice_account_get_remote_internal(self->account) != NULL)
+			return g_strdup("Encryption runs in the lattice daemon, which has not said how it is yet");
 		return g_strdup("Sign in to use end-to-end encryption");
 	case LATTICE_CRYPTO_STATE_STARTING:
 		return g_strdup("Starting end-to-end encryption\xe2\x80\xa6");
@@ -3534,6 +4064,14 @@ lattice_security_center_get_devices(
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
 	who = (user_id != NULL) ? user_id : (self->user_id != NULL ? self->user_id : "");
 	fresh = !g_hash_table_contains(self->devices, who);
+	if (fresh && remote_of(self) != NULL)
+	{
+		GListStore *store = devices_store(self, who);
+
+		/* it fills when the daemon answers */
+		remote_ask_devices(self, who);
+		return G_LIST_MODEL(store);
+	}
 	if (fresh)
 		rebuild_devices(self, who);
 	return G_LIST_MODEL(devices_store(self, who));
@@ -3563,6 +4101,17 @@ lattice_security_center_get_user_trust(
 	guint i;
 
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), LATTICE_TRUST_LEVEL_NONE);
+	if (remote_of(self) != NULL)
+	{
+		const gchar *who = user_id != NULL ? user_id : self->user_id;
+
+		if (who == NULL)
+			return LATTICE_TRUST_LEVEL_NONE;
+		/* asking for the sessions brings the trust with them */
+		if (!g_hash_table_contains(self->devices, who))
+			(void)lattice_security_center_get_devices(self, who);
+		return (LatticeTrustLevel)GPOINTER_TO_INT(g_hash_table_lookup(self->remote_trust, who));
+	}
 	if (user_id == NULL || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
 		return LATTICE_TRUST_LEVEL_NONE;
 	identity = matrix_crypto_machine_get_user_identity(self->machine, user_id);
@@ -3607,6 +4156,14 @@ lattice_security_center_acknowledge_identity(
 ){
 	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
 	g_return_val_if_fail(user_id != NULL, FALSE);
+	if (remote_of(self) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "user_id", user_id);
+		lattice_remote_account_tell(remote_of(self), "security.acknowledge_identity", params);
+		return TRUE;
+	}
 	if (self->machine == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,

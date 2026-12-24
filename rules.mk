@@ -56,6 +56,13 @@ $(OUTDIR)/tests/test-web-signin: $(if $(filter 1,$(WEB)),$(BIN_TARGET) $(MOCK_HS
 
 # test-voice records through GStreamer (audiotestsrc, never a microphone) when GST=1
 $(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
+# a call's pictures: the library's objects, for what only GStreamer calls
+# (matrix-glib first: its SQLCipher has to be loaded before anything that
+# brings plain SQLite)
+$(OUTDIR)/tests/test-daemon-calls: $(LIB_STATIC)
+$(OUTDIR)/tests/test-daemon-calls: TEST_EXTRA_CFLAGS = -DLATTICE_COMPILATION -Isrc
+$(OUTDIR)/tests/test-daemon-calls: LINK_LATTICE = $(LIB_STATIC) $(LIB_PRIVATE_ARCHIVES) $(LINK_MATRIX) $(call link_libs,$(LIB_LDFLAGS))
+
 # the terminal client's text helper, built into the test from its source
 $(OUTDIR)/tests/test-tui-text: clients/tui/lattice-tui-text.c clients/tui/lattice-tui-private.h
 $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_CFLAGS = -Iclients/tui

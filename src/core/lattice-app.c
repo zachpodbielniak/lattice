@@ -24,6 +24,7 @@
 #include "widget/lattice-widget-private.h"
 #include "model/lattice-timeline-item-private.h"
 #include "theme/lattice-theme-private.h"
+#include "ipc/lattice-remote-private.h"
 
 #include <string.h>
 
@@ -3487,4 +3488,23 @@ lattice_app_fetch_event_finish(
 ){
 	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
 	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/**
+ * lattice_app_get_daemon_client:
+ * @self: a #LatticeApp
+ *
+ * Whether this is a client of the lattice daemon
+ * (lattice_daemon_client_attach()): the accounts are the daemon's, and so
+ * are the notifications and the tray icon.
+ *
+ * Returns: (transfer none) (nullable) (type LatticeDaemonClient): the
+ *   connection, or %NULL when the accounts are this process's own
+ */
+struct _LatticeDaemonClient *
+lattice_app_get_daemon_client(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	return lattice_account_manager_get_daemon_client_internal(self->accounts);
 }

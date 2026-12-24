@@ -50,6 +50,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-matrix-bridge-private.h"
 #include "util/lattice-io.h"
 
@@ -149,6 +150,12 @@ struct _LatticeSearchReach
 	guint                    settle_id;
 	guint                    settle_ms;
 	gchar                   *error;
+
+	/* a client of the daemon, which does all of the above */
+	gchar                   *id;           /* what both sides call it, or NULL */
+	gboolean                 remote_can_fetch;
+	gboolean                 remote_holed;
+	gboolean                 remote_indexing;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeSearchReach, lattice_search_reach, G_TYPE_OBJECT)
@@ -163,6 +170,7 @@ enum
 static guint signals[N_SIGNALS];
 
 static void schedule_page(LatticeSearchReach *self, guint delay_ms);
+static void remote_tell(LatticeSearchReach *self, const gchar *method);
 
 GType
 lattice_search_reach_state_get_type(void)
@@ -311,6 +319,8 @@ is_holed(
 ){
 	LatticeMatrixBridge *bridge;
 
+	if (self->id != NULL)
+		return self->remote_holed;
 	bridge = self->account != NULL ? lattice_account_get_bridge_internal(self->account) : NULL;
 	return bridge != NULL && lattice_matrix_bridge_get_timeline_holed(bridge, self->room_id);
 }
@@ -1291,6 +1301,79 @@ on_timeline_changed(
 	probe_start(self);
 }
 
+/* ── a client of the daemon ──────────────────────────────────────────── */
+
+static void
+remote_tell(
+	LatticeSearchReach *self,
+	const gchar        *method
+){
+	JsonObject *params;
+
+	if (self->account == NULL || lattice_account_get_remote_internal(self->account) == NULL)
+		return;
+	params = json_object_new();
+	lattice_ipc_set_string(params, "id", self->id);
+	lattice_remote_account_tell(lattice_account_get_remote_internal(self->account), method, params);
+}
+
+const gchar *
+lattice_search_reach_get_id_internal(
+	LatticeSearchReach *self
+){
+	return self->id;
+}
+
+JsonObject *
+lattice_search_reach_to_json_internal(
+	LatticeSearchReach *self
+){
+	JsonObject *object = json_object_new();
+
+	lattice_ipc_set_enum(object, "state", LATTICE_TYPE_SEARCH_REACH_STATE, (gint)self->state);
+	json_object_set_int_member(object, "oldest", self->oldest);
+	json_object_set_int_member(object, "unreadable", self->unreadable);
+	json_object_set_boolean_member(object, "unreadable_exact", self->unreadable_exact);
+	json_object_set_boolean_member(object, "fetching", self->fetching);
+	json_object_set_int_member(object, "fetched", self->fetched);
+	json_object_set_int_member(object, "loaded", self->loaded);
+	json_object_set_boolean_member(object, "paused", self->paused);
+	json_object_set_boolean_member(object, "holed", self->timeline != NULL && is_holed(self));
+	json_object_set_boolean_member(object, "can_fetch", lattice_search_reach_can_fetch(self));
+	json_object_set_boolean_member(object, "indexing", self->account != NULL &&
+	                               lattice_account_get_search_indexing_internal(self->account));
+	lattice_ipc_set_string(object, "error", self->error);
+	return object;
+}
+
+void
+lattice_search_reach_remote_event_internal(
+	LatticeSearchReach *self,
+	const gchar        *event,
+	JsonObject         *params
+){
+	JsonObject *o = lattice_ipc_get_object(params, "reach");
+
+	if (o != NULL)
+	{
+		self->state = (LatticeSearchReachState)lattice_ipc_get_enum(o, "state", LATTICE_TYPE_SEARCH_REACH_STATE,
+		                                                            LATTICE_SEARCH_REACH_UNKNOWN);
+		self->oldest = lattice_ipc_get_int(o, "oldest", 0);
+		self->unreadable = (guint)CLAMP(lattice_ipc_get_int(o, "unreadable", 0), 0, G_MAXINT);
+		self->unreadable_exact = lattice_ipc_get_bool(o, "unreadable_exact");
+		self->fetching = lattice_ipc_get_bool(o, "fetching");
+		self->fetched = (guint)CLAMP(lattice_ipc_get_int(o, "fetched", 0), 0, G_MAXINT);
+		self->loaded = (guint)CLAMP(lattice_ipc_get_int(o, "loaded", 0), 0, G_MAXINT);
+		self->paused = lattice_ipc_get_bool(o, "paused");
+		self->remote_holed = lattice_ipc_get_bool(o, "holed");
+		self->remote_can_fetch = lattice_ipc_get_bool(o, "can_fetch");
+		self->remote_indexing = lattice_ipc_get_bool(o, "indexing");
+		g_free(self->error);
+		self->error = g_strdup(lattice_ipc_get_string(o, "error"));
+	}
+	g_signal_emit(self, signals[strcmp(event, "fetched") == 0 ? SIGNAL_FETCHED : SIGNAL_CHANGED], 0);
+}
+
 /* ── the object ──────────────────────────────────────────────────────── */
 
 static void
@@ -1298,6 +1381,10 @@ lattice_search_reach_dispose(
 	GObject *object
 ){
 	LatticeSearchReach *self = LATTICE_SEARCH_REACH(object);
+
+	if (self->id != NULL && self->account != NULL && lattice_account_get_remote_internal(self->account) != NULL)
+		lattice_remote_account_close_reach(lattice_account_get_remote_internal(self->account), self);
+	g_clear_pointer(&self->id, g_free);
 
 	if (self->cancel != NULL)
 		g_cancellable_cancel(self->cancel);
@@ -1418,6 +1505,12 @@ lattice_search_reach_new(
 	self->account = manager != NULL ? lattice_account_manager_find_room_account(manager, room_id) : NULL;
 	if (self->account != NULL)
 		g_object_ref(self->account);
+	if (self->account != NULL && lattice_account_get_remote_internal(self->account) != NULL)
+	{
+		self->id = g_uuid_string_random();
+		lattice_remote_account_open_reach(lattice_account_get_remote_internal(self->account), self);
+		return self;
+	}
 	client = get_client(self);
 	room = client != NULL ? matrix_client_get_room(client, room_id) : NULL;
 	if (room == NULL)
@@ -1550,6 +1643,8 @@ lattice_search_reach_can_fetch(
 	LatticeSearchReach *self
 ){
 	g_return_val_if_fail(LATTICE_IS_SEARCH_REACH(self), FALSE);
+	if (self->id != NULL)
+		return self->remote_can_fetch;
 	return self->state == LATTICE_SEARCH_REACH_PARTIAL && !self->fetching && self->timeline != NULL &&
 	       matrix_timeline_can_paginate_backwards(self->timeline) && !is_holed(self);
 }
@@ -1573,6 +1668,19 @@ lattice_search_reach_fetch(
 	g_return_if_fail(LATTICE_IS_SEARCH_REACH(self));
 	if (!lattice_search_reach_can_fetch(self))
 		return;
+	if (self->id != NULL)
+	{
+		/* shown at once; the daemon's answer says the rest */
+		self->fetching = TRUE;
+		self->remote_can_fetch = FALSE;
+		self->paused = FALSE;
+		self->fetched = 0;
+		self->loaded = 0;
+		g_clear_pointer(&self->error, g_free);
+		remote_tell(self, "reach.fetch");
+		emit_changed(self);
+		return;
+	}
 	self->fetching = TRUE;
 	self->paused = FALSE;
 	self->fetched = 0;
@@ -1599,6 +1707,14 @@ lattice_search_reach_stop(
 	g_return_if_fail(LATTICE_IS_SEARCH_REACH(self));
 	if (!self->fetching)
 		return;
+	if (self->id != NULL)
+	{
+		self->fetching = FALSE;
+		self->remote_can_fetch = self->state == LATTICE_SEARCH_REACH_PARTIAL && !self->remote_holed;
+		remote_tell(self, "reach.stop");
+		emit_changed(self);
+		return;
+	}
 	if (self->cancel != NULL)
 		g_cancellable_cancel(self->cancel);
 	fetch_ended(self, NULL);
@@ -1727,7 +1843,7 @@ lattice_search_reach_dup_status(
 		g_string_append_printf(out, " %s%u message%s could not be read on this computer, so %s not searched.",
 		                       self->unreadable_exact ? "" : "At least ", self->unreadable,
 		                       self->unreadable == 1 ? "" : "s", self->unreadable == 1 ? "it was" : "they were");
-	if (self->account != NULL && lattice_account_get_search_indexing_internal(self->account))
+	if (self->account != NULL && (self->id != NULL ? self->remote_indexing : lattice_account_get_search_indexing_internal(self->account)))
 		g_string_append(out, " Messages already here are still being added to the search, so some may be missing.");
 	return g_string_free(out, FALSE);
 }

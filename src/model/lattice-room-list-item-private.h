@@ -53,6 +53,31 @@ lattice_room_list_item_set_presence_internal(
 	const gchar         *status
 );
 
+/* The room as plain data again (what the daemon sends its clients). */
+G_GNUC_INTERNAL LatticeRoomData *
+lattice_room_list_item_dup_data_internal(
+	LatticeRoomListItem *self
+);
+
+/* What changed in a room list: a room (new or updated, its presence
+ * too), a room that went, or the groups' order and folds. */
+typedef enum
+{
+	LATTICE_ROOM_LIST_OP_UPDATE,
+	LATTICE_ROOM_LIST_OP_REMOVE,
+	LATTICE_ROOM_LIST_OP_GROUPS
+} LatticeRoomListOp;
+
+typedef void (*LatticeRoomListObserver)(LatticeRoomListOp op, const gchar *room_id, gpointer user_data);
+
+/* One observer per model (the daemon); NULL takes it off. */
+G_GNUC_INTERNAL void
+lattice_room_list_model_set_observer_internal(
+	LatticeRoomListModel    *self,
+	LatticeRoomListObserver  observer,
+	gpointer                 user_data
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ROOM_LIST_ITEM_PRIVATE_H */

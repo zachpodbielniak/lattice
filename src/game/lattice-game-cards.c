@@ -1339,7 +1339,10 @@ static const LatticeGameEngine blackjack_engine = {
 	cards_turn,
 	cards_status_text,
 	cards_busy,
-	cards_settle
+	cards_settle,
+	lattice_deck_secrets_dup,
+	lattice_deck_secrets_read,
+	lattice_deck_secrets_free
 };
 
 static const LatticeGameEngine poker_engine = {
@@ -1351,7 +1354,10 @@ static const LatticeGameEngine poker_engine = {
 	cards_turn,
 	cards_status_text,
 	cards_busy,
-	cards_settle
+	cards_settle,
+	lattice_deck_secrets_dup,
+	lattice_deck_secrets_read,
+	lattice_deck_secrets_free
 };
 
 const LatticeGameEngine *

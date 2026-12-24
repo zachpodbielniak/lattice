@@ -31,6 +31,7 @@ static gboolean  opt_demo = FALSE;
 static gchar    *opt_query = NULL;
 static gchar    *opt_format = NULL;
 static gboolean  opt_describe = FALSE;
+static gboolean  opt_standalone = FALSE;
 static gboolean  opt_lrg = FALSE;
 static gchar    *opt_lrg_mode = NULL;
 
@@ -59,6 +60,8 @@ static GOptionEntry entries[] = {
 	  "Load plugins and list them with their state, grants and commands", NULL },
 	{ "demo", 0, 0, G_OPTION_ARG_NONE, &opt_demo,
 	  "Start the offline demo account (sample rooms; nothing leaves this computer)", NULL },
+	{ "standalone", 0, 0, G_OPTION_ARG_NONE, &opt_standalone,
+	  "Open the accounts here instead of being a client of the daemon (see lattice daemon --help)", NULL },
 	{ "query", 'q', 0, G_OPTION_ARG_STRING, &opt_query,
 	  "Search history with LQL (or quick-search words), print the result and exit; reads the local search "
 	  "index without signing in or syncing", "QUERY" },
@@ -81,6 +84,8 @@ static const gchar description[] =
 	"  lattice --list-plugins                Show which plugins load and what they may do\n"
 	"  lattice --demo --backend tui          Try the terminal client on the offline demo account\n"
 	"  lattice --backend web                 Serve the browser frontend on 127.0.0.1 (prints a link)\n"
+	"  lattice daemon status                 The background daemon: run, start, stop, restart, status\n"
+	"  lattice --standalone                  Without the daemon, one program at a time\n"
 	"  lattice --lrg                         The libregnum frontend (a build with LRG_BACKEND=1)\n"
 	"  lattice --lrg 2d --demo               The same, naming the mode, on the demo account\n"
 	"  LATTICE_DEMO=1 lattice                The same demo, chosen from the environment\n"
@@ -409,10 +414,42 @@ may_run(
 ){
 	g_autoptr(GError) error = NULL;
 
-	if (lattice_app_get_demo(app) || g_strcmp0(lattice_backend_get_name(backend), "gtk4") == 0)
+	if (lattice_app_get_demo(app) || lattice_app_get_daemon_client(app) != NULL ||
+	    g_strcmp0(lattice_backend_get_name(backend), "gtk4") == 0)
 		return TRUE;
 	*instance = lattice_instance_new(lattice_account_manager_get_data_dir(lattice_app_get_accounts(app)));
 	if (lattice_instance_lock(*instance, 0, &error))
+		return TRUE;
+	g_printerr("lattice: %s\n", error->message);
+	return FALSE;
+}
+
+/*
+ * attach:
+ *
+ * Makes @app a client of the daemon, starting one when none runs
+ * (daemon.enabled, unless --standalone).  FALSE: do not go on.
+ */
+static gboolean
+attach(
+	LatticeApp           *app,
+	LatticeBackend       *backend,
+	LatticeDaemonClient **client
+){
+	const gchar *name = lattice_backend_get_name(backend);
+	g_auto(GStrv) command = NULL;
+	g_autoptr(GError) error = NULL;
+
+	/* the smoke test signs in by itself, with secrets in memory only */
+	if (opt_standalone || lattice_app_get_demo(app) || g_getenv("LATTICE_GUI_SMOKE") != NULL ||
+	    !lattice_config_get_boolean(lattice_app_get_config(app), "daemon.enabled"))
+		return TRUE;
+	command = lattice_daemon_command(opt_config);
+	*client = lattice_daemon_client_attach(app, name, LATTICE_DAEMON_CLIENT_START |
+	                                       (strcmp(name, "gtk4") == 0 || strcmp(name, "libregnum") == 0
+	                                        ? LATTICE_DAEMON_CLIENT_WINDOW : LATTICE_DAEMON_CLIENT_NONE),
+	                                       (const gchar * const *)command, &error);
+	if (*client != NULL)
 		return TRUE;
 	g_printerr("lattice: %s\n", error->message);
 	return FALSE;
@@ -561,6 +598,7 @@ main(
 	g_autoptr(LatticeInstance) instance = NULL;
 	g_autoptr(LatticeConfig) config = NULL;
 	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(LatticeDaemonClient) client = NULL;
 	g_autofree gchar *notice = NULL;
 	LatticeBackend *backend;
 	gint status;
@@ -568,6 +606,8 @@ main(
 	guint i;
 
 	setlocale(LC_ALL, "");
+	if (argc > 1 && strcmp(argv[1], "daemon") == 0)
+		return lattice_daemon_main(argc - 1, argv + 1);
 
 	ctx = g_option_context_new("- a Matrix client");
 	g_option_context_add_main_entries(ctx, entries, NULL);
@@ -679,7 +719,7 @@ main(
 	}
 	if (notice != NULL)
 		g_printerr("lattice: %s\n", notice);
-	if (!may_run(app, backend, &instance))
+	if (!attach(app, backend, &client) || !may_run(app, backend, &instance))
 		return EXIT_FAILURE;
 	status = lattice_backend_run(backend, app, argc, argv);
 	/* the frontend is gone: wait for the plugin storage writes still

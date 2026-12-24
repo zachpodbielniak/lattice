@@ -125,6 +125,8 @@
 #include "call/lattice-screen-cast.h"
 #include "core/lattice-instance.h"
 #include "tray/lattice-tray.h"
+#include "ipc/lattice-daemon.h"
+#include "ipc/lattice-daemon-client.h"
 
 #undef LATTICE_INSIDE
 

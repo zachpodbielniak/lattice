@@ -29,6 +29,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
 #include <string.h>
@@ -690,6 +691,50 @@ mark_joined(
 	}
 }
 
+static gpointer
+read_hierarchy(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	JsonArray *list = lattice_ipc_get_array(reply, "children");
+	GListStore *store = g_list_store_new(LATTICE_TYPE_SPACE_CHILD);
+	HierarchyData *hd = g_new0(HierarchyData, 1);
+	guint i;
+
+	(void)error;
+	hd->next_batch = g_strdup(lattice_ipc_get_string(reply, "next"));
+	g_task_set_task_data(task, hd, hierarchy_data_free);
+	for (i = 0; list != NULL && i < json_array_get_length(list); i++)
+	{
+		JsonNode *node = json_array_get_element(list, i);
+		JsonObject *o = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+		g_autoptr(LatticeSpaceChild) child = NULL;
+
+		if (o == NULL || lattice_ipc_get_string(o, "room_id") == NULL)
+			continue;
+		child = g_object_new(LATTICE_TYPE_SPACE_CHILD, NULL);
+		child->room_id = g_strdup(lattice_ipc_get_string(o, "room_id"));
+		child->parent_id = g_strdup(lattice_ipc_get_string(o, "parent_id"));
+		child->name = g_strdup(lattice_ipc_get_string(o, "name"));
+		child->topic = g_strdup(lattice_ipc_get_string(o, "topic"));
+		child->alias = g_strdup(lattice_ipc_get_string(o, "canonical_alias"));
+		child->avatar_mxc = g_strdup(lattice_ipc_get_string(o, "avatar_mxc"));
+		child->members = (guint)CLAMP(lattice_ipc_get_int(o, "members", 0), 0, G_MAXINT);
+		child->join_rule = (LatticeJoinRule)lattice_ipc_get_enum(o, "join_rule", LATTICE_TYPE_JOIN_RULE,
+		                                                         LATTICE_JOIN_RULE_UNKNOWN);
+		child->is_space = lattice_ipc_get_bool(o, "space");
+		child->suggested = lattice_ipc_get_bool(o, "suggested");
+		child->world_readable = lattice_ipc_get_bool(o, "world_readable");
+		child->joined = lattice_ipc_get_bool(o, "joined");
+		child->via = lattice_ipc_get_strv(o, "via");
+		if (child->via == NULL)
+			child->via = g_new0(gchar *, 1);
+		g_list_store_append(store, child);
+	}
+	return store;
+}
+
 static void
 on_hierarchy(
 	GObject      *source,
@@ -748,6 +793,12 @@ lattice_account_get_space_hierarchy_async(
 	MatrixClient *client;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_get_space_hierarchy_async, read_hierarchy, g_object_unref, cancellable, callback, user_data,
+	                                "space.children",
+	                                "room", 's', space_id,
+	                                "from", 's', from,
+	                                "limit", 'i', (gint64)limit, NULL))
+		return;
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_get_space_hierarchy_async);
 	hd = g_new0(HierarchyData, 1);
@@ -756,7 +807,7 @@ lattice_account_get_space_hierarchy_async(
 	client = lattice_account_get_client_internal(self);
 	if (client == NULL || !lattice_account_get_signed_in(self))
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", lattice_account_describe_no_client_internal(self));
 		g_object_unref(task);
 		return;
 	}
@@ -793,7 +844,7 @@ lattice_account_get_space_hierarchy_finish(
 	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
 	hd = g_task_get_task_data(G_TASK(result));
 	if (next_batch != NULL)
-		*next_batch = g_task_had_error(G_TASK(result)) ? NULL : g_strdup(hd->next_batch);
+		*next_batch = g_task_had_error(G_TASK(result)) || hd == NULL ? NULL : g_strdup(hd->next_batch);
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
@@ -855,12 +906,17 @@ lattice_account_join_room_via_async(
 	MatrixClient *client;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_join_room_via_async, lattice_remote_read_room, g_free, cancellable, callback, user_data,
+	                                "room.join",
+	                                "room", 's', room_id_or_alias,
+	                                "via", 'v', via, NULL))
+		return;
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_join_room_via_async);
 	client = lattice_account_get_client_internal(self);
 	if (client == NULL || !lattice_account_get_signed_in(self))
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", lattice_account_describe_no_client_internal(self));
 		g_object_unref(task);
 		return;
 	}
@@ -957,12 +1013,19 @@ lattice_account_create_space_async(
 	guint i;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_create_space_async, lattice_remote_read_room, g_free, cancellable, callback, user_data,
+	                                "space.create",
+	                                "name", 's', name,
+	                                "topic", 's', topic,
+	                                "public", 'b', public_space,
+	                                "children", 'v', children, NULL))
+		return;
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_create_space_async);
 	client = lattice_account_get_client_internal(self);
 	if (client == NULL || !lattice_account_get_signed_in(self))
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", lattice_account_describe_no_client_internal(self));
 		g_object_unref(task);
 		return;
 	}
@@ -1175,6 +1238,11 @@ lattice_room_get_space_children(
 	gchar **children;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (lattice_room_get_details_internal(self) != NULL)
+	{
+		children = lattice_ipc_get_strv(lattice_room_get_details_internal(self), "children");
+		return children != NULL ? children : g_new0(gchar *, 1);
+	}
 	room = lattice_room_get_matrix_room_internal(self);
 	children = (room != NULL) ? matrix_room_get_space_children(room) : NULL;
 	return (children != NULL) ? children : g_new0(gchar *, 1);
@@ -1267,6 +1335,14 @@ lattice_room_add_space_child_async(
 	guint i;
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
+	if (lattice_remote_ask_internal(lattice_room_get_account_internal(self), self, lattice_room_action_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "room.action",
+	                                "room", 's', lattice_room_get_room_id(self),
+	                                "action", 's', "add_child",
+	                                "text", 's', child_id,
+	                                "via", 'v', via,
+	                                "on", 'b', suggested, NULL))
+		return;
 	task = child_task(self, child_id, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -1319,6 +1395,12 @@ lattice_room_remove_space_child_async(
 	g_autoptr(JsonObject) content = NULL;
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
+	if (lattice_remote_ask_internal(lattice_room_get_account_internal(self), self, lattice_room_action_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "room.action",
+	                                "room", 's', lattice_room_get_room_id(self),
+	                                "action", 's', "remove_child",
+	                                "text", 's', child_id, NULL))
+		return;
 	task = child_task(self, child_id, cancellable, callback, user_data);
 	if (task == NULL)
 		return;

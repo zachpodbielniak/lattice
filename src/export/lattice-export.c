@@ -45,6 +45,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1902,7 +1903,8 @@ lattice_room_export_needs_confirmation(
 	LatticeRoom *room
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(room), TRUE);
-	return lattice_room_get_encrypted(room);
+	/* a room whose details are still coming may be */
+	return !lattice_room_get_ready(room) || lattice_room_get_encrypted(room);
 }
 
 /**
@@ -2038,6 +2040,35 @@ on_export_prepared(
 	export_next_media(task);
 }
 
+/* How many messages the daemon wrote. */
+static gpointer
+read_exported(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	(void)error;
+	g_object_set_data(G_OBJECT(task), "lattice-events",
+	                  GUINT_TO_POINTER((guint)CLAMP(lattice_ipc_get_int(reply, "events", 0), 0, G_MAXINT)));
+	return NULL;
+}
+
+static void
+on_exported(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+
+	(void)source;
+	if (g_task_propagate_boolean(G_TASK(result), &error))
+		g_task_return_int(task, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(result), "lattice-events")));
+	else
+		g_task_return_error(task, error);
+}
+
 /**
  * lattice_room_export_async:
  * @room: a #LatticeRoom (of a signed-in account, or the demo)
@@ -2110,6 +2141,13 @@ lattice_room_export_async(
 
 	/* where the history lives: the account's timeline, or the demo's */
 	account = lattice_room_get_account_internal(room);
+	/* the daemon has more of it than a client: the events as they came */
+	if (lattice_remote_ask_internal(account, room, lattice_room_export_async, read_exported, NULL, cancellable, on_exported,
+	                                task, "room.export", "room", 's', lattice_room_get_room_id(room), "format", 's',
+	                                lattice_export_format_get_extension(format), "path", 's', expanded, "since", 'i',
+	                                options->since_ms, "until", 'i', options->until_ms, "media", 'b', options->include_media,
+	                                "state", 'b', options->include_state, "confirmed", 'b', options->confirmed, NULL))
+		return;
 	if (account != NULL)
 		timeline = lattice_account_get_timeline(account, lattice_room_get_room_id(room));
 	else

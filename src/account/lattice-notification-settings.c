@@ -26,6 +26,7 @@
  */
 
 #include "lattice.h"
+#include "ipc/lattice-remote-private.h"
 #include "account/lattice-notification-settings-private.h"
 
 #include <string.h>
@@ -369,6 +370,10 @@ struct _LatticeNotificationSettings
 	gboolean         local_enabled[LATTICE_NOTIFICATION_N_TOGGLES];
 	GPtrArray       *local_keywords;
 	GHashTable      *local_levels; /* room id -> level */
+
+	/* a client of the daemon: read as the local state, edited there */
+	LatticeAccount  *account;      /* weak, or NULL */
+	gboolean         server_default;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeNotificationSettings, lattice_notification_settings, G_TYPE_OBJECT)
@@ -396,6 +401,7 @@ lattice_notification_settings_finalize(
 	LatticeNotificationSettings *self;
 
 	self = LATTICE_NOTIFICATION_SETTINGS(object);
+	g_clear_weak_pointer(&self->account);
 	g_ptr_array_unref(self->local_keywords);
 	g_hash_table_unref(self->local_levels);
 	G_OBJECT_CLASS(lattice_notification_settings_parent_class)->finalize(object);
@@ -502,6 +508,91 @@ lattice_notification_settings_new_local(void)
 	self = g_object_new(LATTICE_TYPE_NOTIFICATION_SETTINGS, NULL);
 	self->local = TRUE;
 	return self;
+}
+
+/* ── a client of the daemon ──────────────────────────────────────────── */
+
+LatticeNotificationSettings *
+lattice_notification_settings_new_remote_internal(
+	LatticeAccount *account
+){
+	LatticeNotificationSettings *self = lattice_notification_settings_new_local();
+
+	g_set_weak_pointer(&self->account, account);
+	/* until the daemon said what there is */
+	self->server_default = TRUE;
+	return self;
+}
+
+JsonObject *
+lattice_notification_settings_to_json_internal(
+	LatticeNotificationSettings *self,
+	LatticeRoomListModel        *rooms
+){
+	JsonObject *object = json_object_new();
+	JsonObject *levels = json_object_new();
+	JsonArray *enabled = json_array_new();
+	g_auto(GStrv) keywords = lattice_notification_settings_get_keywords(self);
+	g_autoptr(GListModel) list = lattice_room_list_model_list_rooms(rooms);
+	GEnumClass *toggles = g_type_class_ref(LATTICE_TYPE_NOTIFICATION_TOGGLE);
+	guint i;
+
+	for (i = 0; i < toggles->n_values; i++)
+		if (lattice_notification_settings_get_enabled(self, (LatticeNotificationToggle)toggles->values[i].value))
+			json_array_add_string_element(enabled, toggles->values[i].value_nick);
+	g_type_class_unref(toggles);
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(list, i);
+		const gchar *room_id = lattice_room_list_item_get_room_id(item);
+		LatticeRoomNotificationLevel level = lattice_notification_settings_get_room_level(self, room_id);
+
+		if (level != LATTICE_ROOM_NOTIFICATION_DEFAULT)
+			json_object_set_string_member(levels, room_id, lattice_room_notification_level_to_string(level));
+	}
+	json_object_set_array_member(object, "enabled", enabled);
+	json_object_set_object_member(object, "rooms", levels);
+	lattice_ipc_set_strv(object, "keywords", (const gchar * const *)keywords);
+	json_object_set_boolean_member(object, "server_default", lattice_notification_settings_get_server_default(self));
+	return object;
+}
+
+void
+lattice_notification_settings_apply_json_internal(
+	LatticeNotificationSettings *self,
+	JsonObject                  *object
+){
+	g_auto(GStrv) enabled = lattice_ipc_get_strv(object, "enabled");
+	g_auto(GStrv) keywords = lattice_ipc_get_strv(object, "keywords");
+	JsonObject *levels = lattice_ipc_get_object(object, "rooms");
+	GEnumClass *toggles = g_type_class_ref(LATTICE_TYPE_NOTIFICATION_TOGGLE);
+	guint i;
+
+	for (i = 0; i < toggles->n_values; i++)
+		if (toggles->values[i].value < LATTICE_NOTIFICATION_N_TOGGLES)
+			self->local_enabled[toggles->values[i].value] =
+				enabled != NULL && g_strv_contains((const gchar * const *)enabled, toggles->values[i].value_nick);
+	g_type_class_unref(toggles);
+	g_ptr_array_set_size(self->local_keywords, 0);
+	for (i = 0; keywords != NULL && keywords[i] != NULL; i++)
+		g_ptr_array_add(self->local_keywords, g_strdup(keywords[i]));
+	g_hash_table_remove_all(self->local_levels);
+	if (levels != NULL)
+	{
+		GList *members = json_object_get_members(levels);
+		GList *l;
+
+		for (l = members; l != NULL; l = l->next)
+		{
+			LatticeRoomNotificationLevel level;
+
+			if (lattice_room_notification_level_from_string(lattice_ipc_get_string(levels, l->data), &level, NULL))
+				g_hash_table_replace(self->local_levels, g_strdup(l->data), GUINT_TO_POINTER(level));
+		}
+		g_list_free(members);
+	}
+	self->server_default = lattice_ipc_get_bool(object, "server_default");
+	g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
 }
 
 /* ── reading ─────────────────────────────────────────────────────────── */
@@ -648,7 +739,22 @@ lattice_notification_settings_get_server_default(
 	LatticeNotificationSettings *self
 ){
 	g_return_val_if_fail(LATTICE_IS_NOTIFICATION_SETTINGS(self), FALSE);
+	if (self->account != NULL)
+		return self->server_default;
 	return self->rules != NULL && matrix_push_rules_is_server_default(self->rules);
+}
+
+static const gchar *
+nick_of_toggle(
+	LatticeNotificationToggle toggle
+){
+	GEnumClass *klass = g_type_class_ref(LATTICE_TYPE_NOTIFICATION_TOGGLE);
+	GEnumValue *value = g_enum_get_value(klass, (gint)toggle);
+	const gchar *nick = value != NULL ? value->value_nick : NULL;
+
+	/* the class of a static type stays: so does the nick */
+	g_type_class_unref(klass);
+	return nick;
 }
 
 /* ── editing ─────────────────────────────────────────────────────────── */
@@ -843,6 +949,11 @@ lattice_notification_settings_set_enabled_async(
 	guint i;
 
 	g_return_if_fail(LATTICE_IS_NOTIFICATION_SETTINGS(self));
+	if (lattice_remote_ask_internal(self->account, self, lattice_notification_settings_set_enabled_async, NULL, NULL, cancellable, callback, user_data,
+	                                "notifications.set_enabled",
+	                                "toggle", 's', nick_of_toggle(toggle),
+	                                "enabled", 'b', enabled, NULL))
+		return;
 	task = edit_task(self, cancellable, callback, user_data, lattice_notification_settings_set_enabled_async);
 	if ((guint)toggle >= LATTICE_NOTIFICATION_N_TOGGLES)
 	{
@@ -994,6 +1105,10 @@ lattice_notification_settings_add_keyword_async(
 	GError *error;
 
 	g_return_if_fail(LATTICE_IS_NOTIFICATION_SETTINGS(self));
+	if (lattice_remote_ask_internal(self->account, self, lattice_notification_settings_add_keyword_async, NULL, NULL, cancellable, callback, user_data,
+	                                "notifications.add_keyword",
+	                                "keyword", 's', keyword, NULL))
+		return;
 	task = edit_task(self, cancellable, callback, user_data, lattice_notification_settings_add_keyword_async);
 	error = NULL;
 	if (!lattice_notification_settings_check_keyword(keyword, &clean, &error))
@@ -1046,6 +1161,10 @@ lattice_notification_settings_remove_keyword_async(
 	guint index;
 
 	g_return_if_fail(LATTICE_IS_NOTIFICATION_SETTINGS(self));
+	if (lattice_remote_ask_internal(self->account, self, lattice_notification_settings_remove_keyword_async, NULL, NULL, cancellable, callback, user_data,
+	                                "notifications.remove_keyword",
+	                                "keyword", 's', keyword, NULL))
+		return;
 	task = edit_task(self, cancellable, callback, user_data, lattice_notification_settings_remove_keyword_async);
 	if (keyword == NULL || !has_keyword(self, keyword))
 	{
@@ -1110,6 +1229,11 @@ lattice_notification_settings_set_room_level_async(
 	gboolean has_room_rule;
 
 	g_return_if_fail(LATTICE_IS_NOTIFICATION_SETTINGS(self));
+	if (lattice_remote_ask_internal(self->account, self, lattice_notification_settings_set_room_level_async, NULL, NULL, cancellable, callback, user_data,
+	                                "notifications.set_room_level",
+	                                "room", 's', room_id,
+	                                "level", 's', lattice_room_notification_level_to_string(level), NULL))
+		return;
 	task = edit_task(self, cancellable, callback, user_data, lattice_notification_settings_set_room_level_async);
 	if (!valid_room_id(room_id) || (guint)level > LATTICE_ROOM_NOTIFICATION_MUTE)
 	{

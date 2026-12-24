@@ -30,6 +30,17 @@ lattice_query_result_new_internal(
 	gint64       elapsed_ms
 );
 
+/* A result on its way from the daemon to a client. */
+G_GNUC_INTERNAL struct _JsonObject *
+lattice_query_result_to_ipc_internal(
+	LatticeQueryResult *self
+);
+
+G_GNUC_INTERNAL LatticeQueryResult *
+lattice_query_result_new_from_ipc_internal(
+	struct _JsonObject *object
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_query_format_value_internal(
 	const LqlValue *value

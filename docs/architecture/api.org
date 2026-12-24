@@ -21,6 +21,8 @@
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
 | =lattice-instance.h= | =src/core/= | =LatticeInstance=: one running window per account store; a second start shows it |
+| =lattice-daemon.h= | =src/ipc/= | =LatticeDaemon=: the accounts served to any number of clients over a unix socket; see [[file:daemon.org][daemon.org]] |
+| =lattice-daemon-client.h= | =src/ipc/= | =LatticeDaemonClient=: being such a client (=lattice_daemon_client_attach()=, starting a daemon), stopping one, its status |
 | =lattice-tray.h= | =src/tray/= | =LatticeTray=: the icon in the desktop's tray, its unread count and menu (StatusNotifierItem) |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
 | =lattice-io.h= | =src/util/= | the ordered I/O thread: =lattice_io_run_in_thread()=, =lattice_io_flush()=, =lattice_file_write_async()=, =lattice_file_wipe_dir_async()= |

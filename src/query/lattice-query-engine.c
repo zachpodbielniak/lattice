@@ -20,6 +20,7 @@
 
 #include "lattice.h"
 #include "query/lattice-query-private.h"
+#include "ipc/lattice-remote-private.h"
 
 #include <string.h>
 
@@ -546,6 +547,24 @@ lattice_query_engine_run_in_room_async(
 	start_run(self, query, room_id, FALSE, cancellable, callback, user_data);
 }
 
+static void
+on_remote_result(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(JsonObject) reply = NULL;
+	GError *error = NULL;
+
+	(void)source;
+	reply = lattice_daemon_client_finish_internal(result, &error);
+	if (reply == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, lattice_query_result_new_from_ipc_internal(reply), g_object_unref);
+}
+
 /*
  * start_run:
  *
@@ -568,6 +587,19 @@ start_run(
 
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_query_engine_run_async);
+	/* the index is in the account store: the daemon has it */
+	if (self->app != NULL && lattice_app_get_daemon_client(self->app) != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "query", query);
+		lattice_ipc_set_string(params, "room", room_id);
+		json_object_set_boolean_member(params, "server", allow_server);
+		lattice_daemon_client_request_internal((LatticeDaemonClient *)lattice_app_get_daemon_client(self->app), NULL,
+		                                       "query.run", params, cancellable, on_remote_result,
+		                                       g_steal_pointer(&task));
+		return;
+	}
 	data = prepare_run(self, query, room_id, TRUE, allow_server, cancellable, &error);
 	if (data == NULL)
 	{

@@ -133,7 +133,7 @@ run_start(
 	                                  "matrix:\n  allow_insecure_loopback: true\n"
 	                                  "security:\n  secret_backend: passphrase\n"
 	                                  "web:\n  port: 0\n", -1, NULL));
-	run->web = g_subprocess_launcher_spawn(launcher, &error, LATTICE_TEST_BIN, "--backend", "web", "-c", config,
+	run->web = g_subprocess_launcher_spawn(launcher, &error, LATTICE_TEST_BIN, "--standalone", "--backend", "web", "-c", config,
 	                                       NULL);
 	g_assert_no_error(error);
 	line = read_line_with(run->web, "lattice: open ");

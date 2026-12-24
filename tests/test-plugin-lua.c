@@ -549,6 +549,78 @@ test_commands(void)
 	expect_state(manager, "b-dupe", LATTICE_PLUGIN_STATE_LOADED);
 }
 
+/* The daemon and its clients each run the plugins: what one stores the
+ * others have, and none undoes another's. */
+static void
+test_storage_shared(void)
+{
+	g_autofree gchar *root = test_plugin_root("storage-shared");
+	g_autofree gchar *a = write_plugin(root, "shared", "lua", "[\"commands\", \"storage\"]", "[\"command\"]",
+		"lattice.register_command('set', 'x')\n"
+		"lattice.register_command('get', 'x')\n"
+		"lattice.register_command('del', 'x')\n"
+		"function on_command(ev)\n"
+		"  local k, v = string.match(ev.args, '^(%S+)%s*(.*)$')\n"
+		"  if ev.command == 'set' then lattice.storage_set(k, v) return 'ok' end\n"
+		"  if ev.command == 'del' then lattice.storage_set(k, nil) return 'ok' end\n"
+		"  return lattice.storage_get(k) or '<nil>'\n"
+		"end\n");
+	const gchar *grants[] = { "shared:commands", "shared:storage", NULL };
+	g_autoptr(LatticePluginManager) one = test_manager(root, grants, 0, 0);
+	g_autoptr(LatticePluginManager) two = test_manager(root, grants, 0, 0);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	(void)a;
+	for (i = 0; i < 20; i++)
+	{
+		g_autofree gchar *first = g_strdup_printf("/set one%u %u", i, i);
+		g_autofree gchar *second = g_strdup_printf("/set two%u %u", i, i);
+
+		g_free(run_command(one, first, &error));
+		g_free(run_command(two, second, &error));
+		g_assert_no_error(error);
+	}
+	g_free(run_command(two, "/set gone soon", &error));
+	lattice_plugin_manager_flush_storage(one);
+	lattice_plugin_manager_flush_storage(two);
+	g_free(run_command(two, "/del gone", &error));
+	lattice_plugin_manager_flush_storage(two);
+	lattice_plugin_manager_flush_storage(one);
+
+	/* the file has both, and each hears of the other's */
+	{
+		g_autofree gchar *path = g_build_filename(g_get_user_data_dir(), "lattice", "plugin-data", "shared.json", NULL);
+		g_autofree gchar *text = NULL;
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		g_assert_null(strstr(text, "gone"));
+		for (i = 0; i < 20; i++)
+		{
+			g_autofree gchar *first = g_strdup_printf("\"one%u\":\"%u\"", i, i);
+			g_autofree gchar *second = g_strdup_printf("\"two%u\":\"%u\"", i, i);
+
+			g_assert_nonnull(strstr(text, first));
+			g_assert_nonnull(strstr(text, second));
+		}
+	}
+	{
+		gint64 deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+		gboolean both = FALSE;
+
+		while (!both)
+		{
+			g_autofree gchar *here = run_command(one, "/get two19", &error);
+			g_autofree gchar *there = run_command(two, "/get one19", &error);
+
+			both = g_strcmp0(here, "19") == 0 && g_strcmp0(there, "19") == 0;
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+			g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+		}
+	}
+}
+
 /* storage: per-plugin JSON, 0600, size-capped, denied without a grant */
 static void
 test_storage(void)
@@ -1273,6 +1345,7 @@ main(
 	g_test_add_func("/plugin/lua/before-send-chain", test_before_send_chain);
 	g_test_add_func("/plugin/lua/commands", test_commands);
 	g_test_add_func("/plugin/lua/storage", test_storage);
+	g_test_add_func("/plugin/lua/storage-shared", test_storage_shared);
 	g_test_add_func("/plugin/lua/storage-async", test_storage_async);
 	g_test_add_func("/plugin/lua/config-get", test_config_get);
 	g_test_add_func("/plugin/lua/hook-gating", test_hook_gating);

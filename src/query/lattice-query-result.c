@@ -13,6 +13,7 @@
 
 #include "lattice.h"
 #include "query/lattice-query-private.h"
+#include "ipc/lattice-ipc-private.h"
 
 #include <string.h>
 #include <math.h>
@@ -793,4 +794,134 @@ lattice_query_result_render_chart_text(
 		g_string_append_printf(out, " %s\n", lattice_query_result_get_cell(self, r, (guint)y));
 	}
 	return g_string_free(out, FALSE);
+}
+
+/* ── a result from the daemon (src/ipc/) ─────────────────────────────── */
+
+static const gchar *
+string_at(
+	GPtrArray *array,
+	guint      index
+){
+	return index < array->len ? array->pdata[index] : NULL;
+}
+
+/*
+ * lattice_query_result_to_ipc_internal:
+ *
+ * The whole result, for a client: unlike lattice_query_result_to_json(),
+ * which is for people and programs, this keeps the display text, the
+ * numbers and where each row leads.
+ */
+JsonObject *
+lattice_query_result_to_ipc_internal(
+	LatticeQueryResult *self
+){
+	JsonObject *object = json_object_new();
+	JsonArray *columns = json_array_new();
+	JsonArray *rows = json_array_new();
+	guint n = self->names->len;
+	guint n_rows = lattice_query_result_get_n_rows(self);
+	guint r;
+	guint c;
+
+	for (c = 0; c < n; c++)
+	{
+		JsonObject *column = json_object_new();
+
+		lattice_ipc_set_string(column, "name", self->names->pdata[c]);
+		lattice_ipc_set_string(column, "type", self->types->pdata[c]);
+		json_array_add_object_element(columns, column);
+	}
+	for (r = 0; r < n_rows; r++)
+	{
+		JsonObject *row = json_object_new();
+		JsonArray *cells = json_array_new();
+		JsonArray *numbers = json_array_new();
+
+		for (c = 0; c < n; c++)
+		{
+			guint at = r * n + c;
+			const gchar *text = string_at(self->cells, at);
+			gdouble number = g_array_index(self->numbers, gdouble, at);
+
+			/* null: the value was NULL, not an empty text */
+			if (g_array_index(self->nulls, gboolean, at) || text == NULL || !g_utf8_validate(text, -1, NULL))
+				json_array_add_null_element(cells);
+			else
+				json_array_add_string_element(cells, text);
+			if (isfinite(number))
+				json_array_add_double_element(numbers, number);
+			else
+				json_array_add_null_element(numbers);
+		}
+		json_object_set_array_member(row, "cells", cells);
+		json_object_set_array_member(row, "numbers", numbers);
+		lattice_ipc_set_string(row, "room", string_at(self->room_ids, r));
+		lattice_ipc_set_string(row, "event_id", string_at(self->event_ids, r));
+		json_array_add_object_element(rows, row);
+	}
+	json_object_set_array_member(object, "columns", columns);
+	json_object_set_array_member(object, "rows", rows);
+	lattice_ipc_set_string(object, "warning", self->warning);
+	json_object_set_int_member(object, "elapsed_ms", self->elapsed_ms);
+	lattice_ipc_set_string(object, "chart_kind", self->chart_kind);
+	lattice_ipc_set_string(object, "chart_x", self->chart_x);
+	lattice_ipc_set_strv(object, "chart_y", (const gchar * const *)self->chart_y);
+	return object;
+}
+
+LatticeQueryResult *
+lattice_query_result_new_from_ipc_internal(
+	JsonObject *object
+){
+	LatticeQueryResult *self = g_object_new(LATTICE_TYPE_QUERY_RESULT, NULL);
+	JsonArray *columns = lattice_ipc_get_array(object, "columns");
+	JsonArray *rows = lattice_ipc_get_array(object, "rows");
+	guint n = columns != NULL ? json_array_get_length(columns) : 0;
+	guint r;
+	guint c;
+
+	for (c = 0; c < n; c++)
+	{
+		JsonNode *node = json_array_get_element(columns, c);
+		JsonObject *column = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+		const gchar *name = lattice_ipc_get_string(column, "name");
+		const gchar *type = lattice_ipc_get_string(column, "type");
+
+		g_ptr_array_add(self->names, g_strdup(name != NULL ? name : ""));
+		g_ptr_array_add(self->types, g_strdup(type != NULL ? type : "string"));
+	}
+	for (r = 0; rows != NULL && r < json_array_get_length(rows); r++)
+	{
+		JsonNode *node = json_array_get_element(rows, r);
+		JsonObject *row = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+		JsonArray *cells = lattice_ipc_get_array(row, "cells");
+		JsonArray *numbers = lattice_ipc_get_array(row, "numbers");
+
+		/* every row has every column, whatever came */
+		for (c = 0; c < n; c++)
+		{
+			JsonNode *cell = cells != NULL && c < json_array_get_length(cells) ? json_array_get_element(cells, c)
+			                                                                   : NULL;
+			JsonNode *value = numbers != NULL && c < json_array_get_length(numbers)
+				? json_array_get_element(numbers, c) : NULL;
+			gboolean text = cell != NULL && JSON_NODE_HOLDS_VALUE(cell) &&
+			                json_node_get_value_type(cell) == G_TYPE_STRING;
+			gboolean null = !text;
+			gdouble number = value != NULL && JSON_NODE_HOLDS_VALUE(value) ? json_node_get_double(value) : NAN;
+
+			g_ptr_array_add(self->cells, g_strdup(text ? json_node_get_string(cell) : ""));
+			g_array_append_val(self->numbers, number);
+			g_array_append_val(self->nulls, null);
+		}
+		g_ptr_array_add(self->room_ids, g_strdup(lattice_ipc_get_string(row, "room")));
+		g_ptr_array_add(self->event_ids, g_strdup(lattice_ipc_get_string(row, "event_id")));
+	}
+	self->warning = g_strdup(lattice_ipc_get_string(object, "warning"));
+	self->elapsed_ms = lattice_ipc_get_int(object, "elapsed_ms", 0);
+	self->chart_kind = g_strdup(lattice_ipc_get_string(object, "chart_kind"));
+	self->chart_x = g_strdup(lattice_ipc_get_string(object, "chart_x"));
+	self->chart_y = lattice_ipc_get_strv(object, "chart_y");
+	return self;
 }
