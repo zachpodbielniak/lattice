@@ -1,0 +1,51 @@
+#+title: Effects
+#+description: How much the libregnum frontend moves and glows: the four levels, every lrg.* option, frame rates, battery and reduced motion
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+One option decides most of it: =lrg.effects=, also =M-x effects-level=.
+
+| Level | Background | Panels | Glow | Particles | Settling |
+|-------+------------+--------+------+-----------+----------|
+| =off= | still | plain | no | none | at once |
+| =subtle= | still | glass | no | none | short |
+| =balanced= (default) | moves, at =lrg.background_fps= | glass | yes | 60 % of the scene's | the scene's |
+| =full= | moves, at the display's rate | glass | yes | all of them | the scene's |
+
+What it looks like at any level is the [[file:scenes.org][scene's]].
+
+* The options
+
+| Option | Default | Meaning |
+|--------+---------+---------|
+| =lrg.scene= | ="deep-space"= | the scene, one of the four or your own |
+| =lrg.effects= | =balanced= | the level above |
+| =lrg.particles= | =true= | =false=: no particles at any level |
+| =lrg.glass= | =true= | =false=: plain, tinted panels; the first thing to try on a slow graphics card |
+| =lrg.bloom= | =true= | =false=: the background's bright parts do not glow |
+| =lrg.background_fps= | =30= | frames a second while only the background moves, 1 to 240; =full= ignores it |
+
+From the rest of the configuration: =ui.animations: false= stops all motion whatever =lrg.*= says; =ui.zoom= scales everything; =ui.font= and =ui.monospace_font= choose the fonts (without them Inter, Adwaita Sans, Cantarell or Noto Sans, whichever is there first).
+
+* Frame rates
+
+The window draws when there is something to draw:
+
+- *at the display's rate* while you type, point or scroll, and while anything settles or flies;
+- *at =lrg.background_fps=* while only the background moves;
+- *at a third of that* when another window has the focus;
+- *not at all* when nothing moves (=off=, =subtle=, or =ui.animations: false=), except when something changes.
+
+Measured on a Radeon 890M in a 1280x763 window: a frame of the =deep-space= scene takes 1.8 to 2.6 ms. With nothing happening the program used no processor time at =off= and =subtle= and 7 to 8 % of one core at =balanced= and =full=. These are the author's machine, not a promise.
+
+* Reduced motion, and battery
+
+- To have no motion at all: =ui.animations: false=. Backgrounds stand still, panels and rows appear in place, no particles.
+- To save a battery but keep the look: =lrg.effects: subtle=.
+- In between: =lrg.background_fps: 10= still drifts, at a third of the work.
+
+* What never happens
+
+- Text is never blurred, never glows and never moves on its own.
+- Text always has a contrast of at least 4.5 to 1 against what lies behind it, whatever theme and scene are combined; =test-lrg-models= checks the palettes and =test-lrgui= every theme in every scene.
+- Nothing flashes: a burst fades within its =life=, and none is shown while lattice is locked.

@@ -40,3 +40,7 @@ Syncing continues underneath, so nothing is missed.
 * Tests
 
 =tests/test-app-lock.c=: =/app-lock/verifier= (round trip, salting, weakened and malformed records, refused secrets), =/app-lock/idle= (never engages without a method, the timeout boundary, activity, the option off), =/app-lock/unlock= (wrong PIN, the wait after three tries, the PIN on no file), =/app-lock/passphrase= (the start-up passphrase unlocks), =/app-lock/start-locked= (closed at start, open again with no PIN stored, the kept wait and count survive a restart). =tests/test-notifications.c= checks that a locked client's notification carries nothing.
+
+* The libregnum frontend
+
+=lattice --lrg= has the lock page, =/lock=, =/lockpin= and the lock in the header. While locked only the scene and the page are drawn: the panels are not laid out, so nothing of a room can show through the glass, and pictures are dropped from the graphics card. =/lrgui/lock= in =tests/test-lrgui.c= checks it; more in [[file:lrg-frontend.org][lrg-frontend.org]].

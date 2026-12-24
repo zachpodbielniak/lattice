@@ -1,0 +1,374 @@
+/* lattice-lrg-script.c - headless runs driven by a script
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * make lrg-smoke, lrg-drive and lrg-screenshots run the real window on a
+ * private display and act on it through LATTICE_GUI_SMOKE_KEYS: words with
+ * a space between them, done one after the other once the window settled.
+ *
+ *   C-x, RET, M-x ...  a key, by its key map name
+ *   type:some_text     typed into what has the focus ('_' is a space)
+ *   SERVER USER PASSWORD   the same, from LATTICE_GUI_SMOKE_SERVER, _USER
+ *                      and _PASSWORD; never printed
+ *   press:Return       a key given to the focused widget (Return, Tab,
+ *                      Escape, All for Ctrl+A)
+ *   click:X,Y          the left button, in window pixels
+ *   wheel:X,Y,N        the wheel over a place, N notches (up is positive)
+ *   text:WORD          put into the composer; SEND sends it
+ *   wait:MS            time passes
+ *   await:COND         waits until COND holds; 30 seconds, then it fails
+ *   expect:COND        fails unless COND holds now
+ *
+ * COND is one of page=NAME, fields=N (entries on that page),
+ * choices=N (ways to sign in, at least), room=ID (empty for none), rooms=N and rows=N (at least N), message=WORD, sent=WORD (it is on
+ * the server), draft=TEXT, scene=NAME, background=EFFECT, scale=N,
+ * prompt=TEXT and matches=N (at least),
+ * locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
+ *
+ * What is typed and clicked goes in as the frame's input, so it takes the
+ * way a person's takes.  Nothing here runs without LATTICE_SCREENSHOT.
+ */
+
+#include "lattice-lrg-private.h"
+
+#include <raylib.h>
+#include <stdio.h>
+#include <string.h>
+
+/* How long await: waits, and the pause after a word */
+#define AWAIT_US (30 * G_USEC_PER_SEC)
+#define WORD_US  (60000)
+
+/* Reads the script; the picture's path is what turns it on. */
+void
+lattice_lrg_script_start(
+	LatticeLrgBackend *self
+){
+	const gchar *keys = g_getenv("LATTICE_GUI_SMOKE_KEYS");
+
+	self->shot_path = g_strdup(g_getenv("LATTICE_SCREENSHOT"));
+	self->script_failed = FALSE;
+	if (self->shot_path != NULL && keys != NULL)
+		self->smoke_keys = g_strsplit(keys, " ", -1);
+}
+
+void
+lattice_lrg_script_stop(
+	LatticeLrgBackend *self
+){
+	g_clear_pointer(&self->shot_path, g_free);
+	g_clear_pointer(&self->smoke_keys, g_strfreev);
+	lattice_secret_free(g_steal_pointer(&self->script_text));
+	self->smoke_next = 0;
+}
+
+/* ── what holds ───────────────────────────────────────────────────────── */
+
+/* A row whose text contains @word; with @sent, one the server has. */
+static gboolean
+has_message(
+	LatticeLrgBackend *self,
+	const gchar       *word,
+	gboolean           sent
+){
+	guint n = self->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->timeline)) : 0;
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->timeline), i);
+		const gchar *body = lattice_timeline_item_get_body(item);
+
+		if (body != NULL && strstr(body, word) != NULL &&
+		    (!sent || lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean
+at_least(
+	guint        n,
+	const gchar *wanted
+){
+	return n >= (guint)g_ascii_strtoull(wanted, NULL, 10);
+}
+
+/* Whether @condition ("name=value") holds in the window as it is. */
+static gboolean
+holds(
+	LatticeLrgBackend *self,
+	const gchar       *condition
+){
+	static const gchar *pages[] = { "none", "lock", "login", "passphrase", "confirm", "text", "pin" };
+	const gchar *value = strchr(condition, '=');
+	g_autofree gchar *name = NULL;
+
+	if (value == NULL)
+		return FALSE;
+	name = g_strndup(condition, (gsize)(value - condition));
+	value++;
+	if (strcmp(name, "page") == 0)
+		return (guint)self->page < G_N_ELEMENTS(pages) && strcmp(pages[self->page], value) == 0;
+	if (strcmp(name, "fields") == 0)
+		return lattice_lrg_dialog_n_fields(self) == (guint)g_ascii_strtoull(value, NULL, 10);
+	if (strcmp(name, "choices") == 0)
+		return at_least(lattice_lrg_dialog_n_choices(self), value);
+	if (strcmp(name, "room") == 0)
+		return strcmp(self->room_id != NULL ? self->room_id : "", value) == 0;
+	if (strcmp(name, "thread") == 0)
+		return (self->thread_root != NULL) == (strcmp(value, "yes") == 0);
+	if (strcmp(name, "locked") == 0)
+		return lattice_lrg_is_locked(self) == (strcmp(value, "yes") == 0);
+	if (strcmp(name, "rooms") == 0)
+		return at_least(self->rooms != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) : 0, value);
+	if (strcmp(name, "rows") == 0)
+		return at_least(self->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->timeline)) : 0, value);
+	if (strcmp(name, "message") == 0)
+		return has_message(self, value, FALSE);
+	if (strcmp(name, "sent") == 0)
+		return has_message(self, value, TRUE);
+	if (strcmp(name, "draft") == 0)
+	{
+		g_autofree gchar *draft = g_strdup(lrg_text_area_get_text(self->entry));
+
+		return g_strcmp0(draft != NULL ? g_strdelimit(draft, " ", '_') : "", value) == 0;
+	}
+	if (strcmp(name, "scene") == 0)
+		return g_strcmp0(lattice_scene_get_nick(self->scene), value) == 0;
+	if (strcmp(name, "background") == 0)
+	{
+		const gchar *effect = lrg_paint_effect_get_name(self->background);
+
+		return g_strcmp0(effect, value) == 0;
+	}
+	if (strcmp(name, "scale") == 0)
+		return strcmp(lattice_scene_get_text(self->scene, "background.scale"), value) == 0;
+	if (strcmp(name, "prompt") == 0)
+	{
+		g_autofree gchar *prompt = g_strdup(lattice_minibuffer_get_prompt(self->minibuffer));
+
+		return lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT &&
+		       g_strcmp0(prompt != NULL ? g_strdelimit(prompt, " ", '_') : NULL, value) == 0;
+	}
+	if (strcmp(name, "matches") == 0)
+		return at_least(lattice_minibuffer_get_n_matches(self->minibuffer), value);
+	return FALSE;
+}
+
+/* ── the frame's input ────────────────────────────────────────────────── */
+
+/* Queues @text to be typed, some of it each frame. */
+static void
+type_text(
+	LatticeLrgBackend *self,
+	const gchar       *text
+){
+	lattice_secret_free(self->script_text);
+	self->script_text = g_strdup(text != NULL ? text : "");
+	self->script_offset = 0;
+}
+
+/*
+ * lattice_lrg_script_input:
+ *
+ * Adds what the script types and clicks to the frame's input.
+ */
+void
+lattice_lrg_script_input(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
+){
+	if (self->shot_path == NULL || self->smoke_keys == NULL)
+		return;
+	/* the pointer stays where the script left it: a headless one has none */
+	input->pointer_x = self->script_x;
+	input->pointer_y = self->script_y;
+	if (self->script_button == 1)
+	{
+		input->buttons_pressed = input->buttons_down = LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT);
+		self->script_button = 2;
+	}
+	else if (self->script_button == 2)
+	{
+		input->buttons_released = LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT);
+		self->script_button = 0;
+	}
+	input->wheel_y += self->script_wheel;
+	self->script_wheel = 0.0f;
+	if (self->script_key != 0)
+	{
+		if (self->script_key == GRL_KEY_A)
+			input->modifiers |= LRG_INPUT_MODIFIER_CTRL;
+		input->keys[0] = (GrlKey)self->script_key;
+		input->n_keys = 1;
+		self->script_key = 0;
+	}
+	while (self->script_text != NULL && self->script_text[self->script_offset] != '\0' &&
+	       input->n_chars < LRG_CANVAS_INPUT_MAX_KEYS)
+	{
+		const gchar *at = self->script_text + self->script_offset;
+
+		input->chars[input->n_chars++] = g_utf8_get_char(at);
+		self->script_offset += (gsize)(g_utf8_next_char(at) - at);
+	}
+}
+
+/* Whether everything asked for has gone in. */
+static gboolean
+input_done(
+	LatticeLrgBackend *self
+){
+	return self->script_button == 0 && self->script_key == 0 &&
+	       (self->script_text == NULL || self->script_text[self->script_offset] == '\0');
+}
+
+/* ── the words ────────────────────────────────────────────────────────── */
+
+static void
+fail(
+	LatticeLrgBackend *self,
+	const gchar       *word
+){
+	g_printerr("lrg-smoke: failed: %s (page %d, room %s)\n", word, (int)self->page,
+	           self->room_id != NULL ? self->room_id : "none");
+	self->script_failed = TRUE;
+	/* the picture shows what there was instead */
+	while (self->smoke_keys[self->smoke_next] != NULL)
+		self->smoke_next++;
+}
+
+/* press:NAME, for what the key maps do not see. */
+static gint
+key_by_name(
+	const gchar *name
+){
+	static const struct
+	{
+		const gchar *name;
+		GrlKey       key;
+	} keys[] = {
+		{ "Return", GRL_KEY_ENTER }, { "Tab", GRL_KEY_TAB }, { "Escape", GRL_KEY_ESCAPE }, { "All", GRL_KEY_A }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(keys); i++)
+		if (strcmp(name, keys[i].name) == 0)
+			return (gint)keys[i].key;
+	return 0;
+}
+
+/* Does one word.  Returns the pause after it, or -1 to do it again. */
+static gint64
+run_word(
+	LatticeLrgBackend *self,
+	const gchar       *word,
+	gint64             now
+){
+	gint x = 0;
+	gint y = 0;
+	gint n = 0;
+
+	if (*word == '\0')
+		return 0;
+	if (g_str_has_prefix(word, "wait:"))
+		return CLAMP(g_ascii_strtoll(word + 5, NULL, 10), 1, 60000) * 1000;
+	if (g_str_has_prefix(word, "await:"))
+	{
+		if (holds(self, word + 6))
+		{
+			self->script_deadline = 0;
+			g_print("lrg-smoke: %s\n", word + 6);
+			return WORD_US;
+		}
+		if (self->script_deadline == 0)
+			self->script_deadline = now + AWAIT_US;
+		if (now < self->script_deadline)
+			return -1;
+		fail(self, word);
+		return 0;
+	}
+	if (g_str_has_prefix(word, "expect:"))
+	{
+		if (holds(self, word + 7))
+			g_print("lrg-smoke: %s\n", word + 7);
+		else
+			fail(self, word);
+		return 0;
+	}
+	if (g_str_has_prefix(word, "type:"))
+	{
+		g_autofree gchar *text = g_strdelimit(g_strdup(word + 5), "_", ' ');
+
+		type_text(self, text);
+	}
+	else if (strcmp(word, "SERVER") == 0)
+		type_text(self, g_getenv("LATTICE_GUI_SMOKE_SERVER"));
+	else if (strcmp(word, "USER") == 0)
+		type_text(self, g_getenv("LATTICE_GUI_SMOKE_USER"));
+	else if (strcmp(word, "PASSWORD") == 0)
+		type_text(self, g_getenv("LATTICE_GUI_SMOKE_PASSWORD"));
+	else if (g_str_has_prefix(word, "press:") && key_by_name(word + 6) != 0)
+		self->script_key = key_by_name(word + 6);
+	else if (sscanf(word, "click:%d,%d", &x, &y) == 2)
+	{
+		self->script_x = (gfloat)x;
+		self->script_y = (gfloat)y;
+		self->script_button = 1;
+	}
+	else if (sscanf(word, "wheel:%d,%d,%d", &x, &y, &n) == 3)
+	{
+		self->script_x = (gfloat)x;
+		self->script_y = (gfloat)y;
+		self->script_wheel = (gfloat)n;
+	}
+	else if (g_str_has_prefix(word, "text:"))
+		lrg_text_area_insert(self->entry, word + 5);
+	else if (strcmp(word, "SEND") == 0)
+		lattice_lrg_composer_send(self);
+	else if (!lattice_lrg_keys_feed(self, word))
+		fail(self, word);
+	return WORD_US;
+}
+
+/*
+ * lattice_lrg_script_step:
+ *
+ * After each frame: the next word when the one before is done, and the
+ * picture LATTICE_SCREENSHOT_WAIT_MS after the last; then the end.
+ */
+void
+lattice_lrg_script_step(
+	LatticeLrgBackend *self
+){
+	const gchar *wait = g_getenv("LATTICE_SCREENSHOT_WAIT_MS");
+	gint64 settle = CLAMP(wait != NULL ? g_ascii_strtoll(wait, NULL, 10) : 1500, 100, 120000) * 1000;
+	gint64 now = g_get_monotonic_time();
+	Image shot;
+
+	if (self->shot_path == NULL)
+		return;
+	if (self->shot_at == 0)
+		self->shot_at = now + settle;
+	if (now < self->shot_at || !input_done(self))
+		return;
+	if (self->smoke_keys != NULL && self->smoke_keys[self->smoke_next] != NULL)
+	{
+		guint word = self->smoke_next++;
+		gint64 pause = run_word(self, self->smoke_keys[word], now);
+
+		if (pause < 0)
+			self->smoke_next = word;
+		self->shot_at = now + MAX(pause, 0) + (self->smoke_keys[self->smoke_next] == NULL ? settle : 0);
+		return;
+	}
+	shot = LoadImageFromScreen();
+	if (!ExportImage(shot, self->shot_path))
+	{
+		g_printerr("lattice: cannot write %s\n", self->shot_path);
+		self->script_failed = TRUE;
+	}
+	UnloadImage(shot);
+	self->quit = TRUE;
+}

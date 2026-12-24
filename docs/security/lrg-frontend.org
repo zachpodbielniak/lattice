@@ -1,0 +1,50 @@
+#+title: Security of the libregnum frontend
+#+description: What clients/lrg does with strangers text and pictures, the app lock, secrets, shaders and links, and what checks it
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+The rules of [[file:index.org][the security section]] apply unchanged; every decision is the library's. This page is about what is particular to drawing with a game engine ([[file:../frontends/lrg/index.org][the frontend]]).
+
+* Text from rooms
+
+libregnum has a markup of its own (BBCode, Markdown, animated text). Nothing from a room reaches it. Messages are =LatticeRichText=: plain text and spans the library made after the HTML sanitizer. The spans become byte ranges of an =LrgTextLayout=, which has no syntax: =[color=red]= in a message is those eleven characters. Names, topics and previews are drawn the same way. Control characters draw nothing. =/lrgui/hostile-text= sends such messages through the real client.
+
+A link carries only an address the sanitizer let through, is not followed while a spoiler still covers it (the click opens the spoiler; marking copies an ellipsis in its place), and a click opens =http=, =https= and =mailto= only, through the desktop. =file:=, =javascript:= and everything else is refused with a line saying so.
+
+* Pictures from rooms
+
+Only the library fetches (=mxc://=, authenticated, through =matrix.proxy=) and only the library decodes, bounded in size and off the main thread. The frontend gets pixels, checks that their number fits the size they claim, and uploads them. An address in a message is never loaded. A picture larger than =media.auto_download_max_mb=, or any when that is 0, waits for a click on "Load".
+
+* The app lock
+
+While locked the panels are not laid out, not blurred behind the page, not there: only the scene and the lock page are drawn. Textures of avatars and pictures are dropped from the graphics card's memory, and none is loaded until it opens. No particle tells that something arrived. Keys reach the lock's entry and nothing else; no command, no minibuffer, no other page. Nothing is marked as read. =/lrgui/lock= checks each of these.
+
+* What is asked, and of whom
+
+"Send anyway" counts for the conversation the question was asked in. If another room opened meanwhile, the answer sends nothing.
+
+A message is marked as read only while its end is on the screen of a focused, unlocked window with no page over it.
+
+* Secrets
+
+Passwords, PINs and passphrases are typed into masked entries. Their memory is overwritten with every key (libregnum's entry does that from 0.35.2 on), when they are taken, when the page changes and when it closes. They are not written anywhere and not logged. =make lrg-smoke= signs in with two accounts and then searches every file and log of the run for the passwords and access tokens.
+
+The input goes to masked entries as ordinary key presses. No input method is asked for help with any text in this version.
+
+* Shaders and scenes
+
+A shader is a program for the graphics card. lattice reads one only from =~/.config/lattice/scenes/=, only when a scene there names it, and never through a link that leaves the folder; at most 64 KiB. Scenes and shaders are never taken from a room, a plugin or the network. A shader computes colours from its place, the time and three colours: it has no way to files, messages or the network. It can be slow enough to make the machine unpleasant to use, which is why a stranger's deserves a look first.
+
+Each is compiled by itself before it is used. libregnum builds all of them into one program, so a mistake would otherwise blank every background; a refused one is replaced by the nebula.
+
+* The clipboard
+
+Marking text in a message copies it, by your own action. Nothing reads the clipboard but =Ctrl+V= in an entry.
+
+* The process
+
+The binary holds libregnum's archive with its symbols hidden, so no library GTK loads can be answered by raylib's functions. Python, gjs and a database client are linked because libregnum offers them to games; lattice starts none of them. A build without =LRG_BACKEND=1= has none of it.
+
+* Headless runs
+
+The script that types and clicks in tests (=LATTICE_GUI_SMOKE_KEYS=) works only with =LATTICE_SCREENSHOT= set, on a display of its own ([[file:headless-testing.org][headless testing]]). Who can set another program's environment can already run programs as you.

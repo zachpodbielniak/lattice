@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# lattice-lrg-screenshots.sh - the libregnum frontend's pictures for the documentation
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: lattice-lrg-screenshots.sh <build dir> <output dir>
+#
+# The offline demo in every scene, light and dark, and the pages, each on
+# its own private headless display (tools/lattice-headless.sh), four at a
+# time.  Writes <output dir>/lrg-<name>.png.
+#
+# Example (what `make LRG_BACKEND=1 lrg-screenshots` runs):
+#   tools/lattice-lrg-screenshots.sh build/release docs/screenshots
+
+set -euo pipefail
+
+# name | scene | theme | keymap | size | script | more variables
+readonly -a SHOTS=(
+	'deep-space|deep-space|catppuccin-mocha|doom|1360x860||'
+	'holographic|holographic|tokyo-night|doom|1360x860||'
+	'aurora|aurora|dracula|doom|1360x860||'
+	'underwater|underwater|catppuccin-mocha|doom|1360x860||'
+	'deep-space-light|deep-space|catppuccin-latte|none|1360x860||'
+	'aurora-light|aurora|solarized-light|none|1360x860||'
+	'minibuffer|deep-space|catppuccin-mocha|doom|1360x860|M-x s c e n e await:matches=1|'
+	'burst|underwater|tokyo-night|none|1360x860|click:700,790 type:Look_at_the_bubbles press:Return|LATTICE_SCREENSHOT_WAIT_MS=450'
+	'pictures|aurora|catppuccin-mocha|none|1360x860||LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
+	'narrow|holographic|catppuccin-mocha|none|560x760||'
+	'login|deep-space|catppuccin-mocha|none|1100x760||LATTICE_SCREENSHOT_LOGIN=1'
+)
+
+cleanup () {
+	if [[ -n "${home:-}" && -d "${home}" ]]
+	then
+		rm -rf -- "${home}"
+	fi
+}
+
+# shoot <build dir> <output dir> <a line of SHOTS>
+shoot () {
+	if [[ $# -ne 3 ]]
+	then
+		echo 'shoot() requires 3 positional arguments'
+		echo 'shoot <build dir> <output dir> <description>'
+		exit 1
+	fi
+
+	local name scene theme keymap size keys more
+	local mine
+	local -a demo=(--demo)
+	local -a vars=()
+
+	IFS='|' read -r name scene theme keymap size keys more <<< "${3}"
+	mine="${home}/${name}"
+	mkdir -p "${mine}/.config/lattice"
+	"${1}/lattice" --generate-yaml-config \
+		| sed -e "s/^  theme: \"system\"/  theme: \"${theme}\"/" -e "s/^  scene: \"deep-space\"/  scene: \"${scene}\"/" \
+			-e "s/^  keymap: none\$/  keymap: ${keymap}/" > "${mine}/.config/lattice/config.yaml"
+	if [[ "${name}" == login ]]
+	then
+		demo=()
+	fi
+	if [[ -n "${more}" ]]
+	then
+		vars+=("${more}")
+	fi
+	if [[ -n "${keys}" ]]
+	then
+		vars+=("LATTICE_GUI_SMOKE_KEYS=${keys}")
+	fi
+	if ! tools/lattice-headless.sh --size "${size}" env HOME="${mine}" XDG_CONFIG_HOME="${mine}/.config" \
+		XDG_DATA_HOME="${mine}/.local/share" XDG_STATE_HOME="${mine}/.local/state" \
+		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE="${size}" LATTICE_SCREENSHOT_WAIT_MS=2500 \
+		"${vars[@]}" LATTICE_SCREENSHOT="$(realpath -m "${2}/lrg-${name}.png")" \
+		"${1}/lattice" --lrg "${demo[@]}" > "${mine}.log" 2>&1
+	then
+		cat "${mine}.log" >&2
+		echo "lrg-screenshots: ${name} failed" >&2
+		return 1
+	fi
+	echo "lrg-screenshots: ${2}/lrg-${name}.png"
+}
+
+main () {
+	if [[ $# -ne 2 ]]
+	then
+		echo 'lattice-lrg-screenshots.sh requires 2 positional arguments'
+		echo 'lattice-lrg-screenshots.sh <build dir> <output dir>'
+		exit 2
+	fi
+
+	local shot
+	local failed=0
+	local running=0
+
+	home="$(realpath -m "${1}/lrg-screenshot-home")"
+	trap cleanup EXIT
+	rm -rf -- "${home}"
+	mkdir -p "${home}" "${2}"
+	for shot in "${SHOTS[@]}"
+	do
+		if (( running >= 4 ))
+		then
+			wait -n || failed=1
+			running=$(( running - 1 ))
+		fi
+		shoot "${1}" "${2}" "${shot}" &
+		running=$(( running + 1 ))
+	done
+	while (( running > 0 ))
+	do
+		wait -n || failed=1
+		running=$(( running - 1 ))
+	done
+	(( failed == 0 ))
+}
+
+main "$@"

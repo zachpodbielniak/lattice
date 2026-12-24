@@ -29,6 +29,11 @@ LatticeBackend *
 lattice_web_backend_new(void);
 #endif
 
+#ifdef LATTICE_HAVE_LRG
+LatticeBackend *
+lattice_lrg_backend_new(void);
+#endif
+
 G_END_DECLS
 
 #endif /* LATTICE_CLIENTS_H */

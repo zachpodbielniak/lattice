@@ -95,3 +95,17 @@ Rules:
 - *Upstream first.* A change lattice needs in matrix-glib, tallow, yaml-glib or orm-glib lands in that project first, following its own =AGENTS.md=, is tagged there, and is then pinned here. Never commit a patch inside a submodule from lattice.
 - orm-glib is consumed by matrix-glib too (=ORM_GLIB_DIR= points at lattice's copy); keep its pin compatible with the version matrix-glib pins.
 - =make check-submodules= warns when a checkout is not at the recorded commit; run it before the gate.
+
+* When clients/lrg changed
+
+The gate runs twice: without the option, as always, and with it.
+
+#+begin_src sh
+make lrg-cli-check
+make LRG_BACKEND=1 clean all tests
+make LRG_BACKEND=1 DEBUG=1 ASAN=1 UBSAN=1 clean all tests
+make LRG_BACKEND=1 lrg-cli-check lrg-smoke lrg-drive gui-smoke tui-smoke
+make LRG_BACKEND=1 lrg-screenshots   # and look at them
+#+end_src
+
+A change needed in libregnum lands there first, with its own tests, docs and tag. Then the version guard in =clients/lrg/lattice-lrg-private.h=, =LRG_REQUIRED_SYMBOLS= in =config.mk=, =LRG_TAG= in =ci/lattice-ci.sh= and [[file:../frontends/lrg/building.org][building.org]] follow.

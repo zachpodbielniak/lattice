@@ -207,6 +207,31 @@ test_secure_defaults(void)
 	}
 }
 
+/* lrg.*: what the libregnum frontend starts with, and what it refuses */
+static void
+test_lrg_options(void)
+{
+	static const gchar *const levels[] = { "off", "subtle", "balanced", "full" };
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+	g_autofree gchar *scene = lattice_config_get_string(c, "lrg.scene");
+	g_autofree gchar *effects = lattice_config_get_string(c, "lrg.effects");
+	guint i;
+
+	g_assert_cmpstr(scene, ==, LATTICE_SCENE_DEFAULT);
+	g_assert_cmpstr(effects, ==, "balanced");
+	g_assert_true(lattice_config_get_boolean(c, "lrg.particles"));
+	g_assert_true(lattice_config_get_boolean(c, "lrg.glass"));
+	g_assert_true(lattice_config_get_boolean(c, "lrg.bloom"));
+	g_assert_cmpint(lattice_config_get_int(c, "lrg.background_fps"), ==, 30);
+	for (i = 0; i < G_N_ELEMENTS(levels); i++)
+		g_assert_true(lattice_config_set_string(c, "lrg.effects", levels[i], NULL));
+	g_assert_false(lattice_config_set_string(c, "lrg.effects", "ridiculous", NULL));
+	g_assert_false(lattice_config_set_int(c, "lrg.background_fps", 0, NULL));
+	g_assert_false(lattice_config_set_int(c, "lrg.background_fps", 241, NULL));
+	g_assert_true(lattice_config_set_string(c, "ui.backend", "libregnum", NULL));
+	g_assert_true(lattice_config_set_string(c, "ui.backend", "lrg", NULL));
+}
+
 /* Invalid values warn and fall back; unknown keys warn but are kept. */
 static void
 test_invalid_values_fall_back(void)
@@ -558,6 +583,7 @@ main(
 	g_test_add_func("/config/gif-autoplay-default", test_gif_autoplay_default);
 	g_test_add_func("/config/gif-autoplay-invalid", test_gif_autoplay_invalid);
 	g_test_add_func("/config/gif-autoplay-effective", test_gif_autoplay_effective);
+	g_test_add_func("/config/lrg-options", test_lrg_options);
 	g_test_add_func("/config/invalid-values-fall-back", test_invalid_values_fall_back);
 	g_test_add_func("/config/malformed-files", test_malformed_files);
 	g_test_add_func("/config/search-order", test_search_order);

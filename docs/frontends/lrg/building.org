@@ -1,0 +1,72 @@
+#+title: Building the libregnum frontend
+#+description: LRG_BACKEND and LRG_DIR, the packages, how libregnum ends up inside the one lattice binary, stale archives and build errors
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+#+begin_src sh
+git clone --recursive https://gitlab.com/copyleft-games/libregnum ../libregnum
+make LRG_BACKEND=1
+build/release/lattice --lrg --demo
+#+end_src
+
+* The two variables
+
+| Variable | Default | Meaning |
+|----------+---------+---------|
+| =LRG_BACKEND= | =0= | =1= builds the frontend into =lattice= |
+| =LRG_DIR= | =../libregnum=, beside lattice's checkout | the libregnum checkout to build and link |
+
+They are the names clawtilla uses. libregnum is not a submodule and never becomes one: it is large, and most builds do not want it. It is never detected by itself either; without =LRG_BACKEND=1= nothing looks at =LRG_DIR=, and =lattice= gains no dependency.
+
+lattice needs libregnum *0.35.2* or newer. An older one stops the compiler with a line that says so.
+
+From a worktree the default path points beside the worktree, so name it:
+
+#+begin_src sh
+make LRG_BACKEND=1 LRG_DIR=$HOME/source/projects/libregnum
+#+end_src
+
+A checkout that is not there is an error, not a build without the frontend: a =lattice= that silently lacks what was asked for would only be noticed later.
+
+* Packages
+
+#+begin_src sh
+make LRG_BACKEND=1 list-deps DISTRO=fedora
+#+end_src
+
+prints lattice's packages and these, which libregnum and its window library need: =zlib-ng-compat-devel libpq-devel sqlite-devel fribidi-devel readline-devel wayland-devel wayland-protocols-devel libxkbcommon-devel libX11-devel libXcursor-devel libXext-devel libXfixes-devel libXi-devel libXinerama-devel libXrandr-devel mesa-libGL-devel alsa-lib-devel python3-devel=. =debian= and =arch= work too. On an immutable host add them to the image.
+
+libregnum links Python, gjs and OpenXR when their development packages are installed, and lattice then links them as well.
+
+At run time the graphics driver must offer OpenGL 3.3. A software renderer does (Mesa's llvmpipe); it is slow, see [[file:effects.org][effects]].
+
+* What happens
+
+1. =lrg-yaml-check= compares the two yaml-glib checkouts. lattice and libregnum each bring one and a program may hold only one, so the binary uses libregnum's, which must contain every commit of lattice's.
+2. =lrg-lib= (=tools/lattice-lrg-lib.sh=) builds =LRG_DIR='s static library in place when it is missing, older than its sources, or lacks a function lattice needs. It uses libregnum's own defaults; none of lattice's options (=DEBUG=, =ASAN=) reach it, so what other projects link stays theirs.
+3. =clients/lrg/= is compiled with libregnum's headers, everything else without them. =liblattice= is the same with and without the frontend.
+4. The archive is linked into =lattice= with its symbols hidden. The binary stays one file; it additionally needs the system's libpq, readline, OpenGL, X11 and Wayland libraries.
+
+* Targets
+
+| Target | What it does |
+|--------+--------------|
+| =make LRG_BACKEND=1= | everything, with the frontend |
+| =make LRG_BACKEND=1 tests= | the test suite, =test-lrgui= included |
+| =make lrg-cli-check= | every way to ask for the frontend, on the build there is; run it on both kinds |
+| =make LRG_BACKEND=1 lrg-smoke= | sign-in, sending and receiving against a mock homeserver, headless |
+| =make LRG_BACKEND=1 lrg-drive= | the demo clicked and typed through, headless |
+| =make LRG_BACKEND=1 lrg-screenshots= | the pictures in =docs/screenshots/lrg-*.png= |
+| =make LRG_BACKEND=1 lrg-lib= | only libregnum's archive |
+| =make LRG_BACKEND=1 lrg-check F=clients/lrg/X.c= | compiles one file and keeps nothing |
+
+Switching =LRG_BACKEND= or =LRG_DIR= rebuilds what depends on it.
+
+* Errors
+
+| Message | What to do |
+|---------+------------|
+| =LRG_BACKEND=1 needs a libregnum checkout, and there is none at LRG_DIR=…= | clone it there, or pass =LRG_DIR= |
+| =lrg-yaml-check: libregnum's yaml-glib … does not descend from lattice's= | update libregnum and its submodules |
+| =clients/lrg needs libregnum 0.35.2 or newer= | update =LRG_DIR= |
+| =undefined reference to= a function of a library, at the end | a package from the list above is missing; =LRG_DIR= was built with something this machine no longer has: =make -C $LRG_DIR clean= and again |

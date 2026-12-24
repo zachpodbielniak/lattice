@@ -1,0 +1,208 @@
+#+title: Scenes
+#+description: The four scenes of the libregnum frontend, choosing one, and every key of a scene file with its type, limits and default
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+A theme says which colours; a *scene* says what they are painted on: the moving background, what panels are made of, how things settle, and which particles fly when something happens. The two are independent. Every scene takes its colours from the theme in use, so all of them work with all themes, light and dark ([[file:../../themes/index.org][themes]]).
+
+Scenes belong to the libregnum frontend ([[file:index.org][overview]]); the others ignore them. To make one, start with the tutorial, [[file:custom-scenes.org][custom-scenes.org]]; this page is the reference.
+
+* The four that ship
+
+| Name | Background | Panels | You send | Somebody reacts |
+|------+------------+--------+----------+-----------------|
+| =deep-space= (default) | a nebula and three depths of stars | glass that bends what is behind its rim | a comet | a starburst |
+| =holographic= | a grid to the horizon, a scan line, a slow dial | frosted, thin glowing outlines, corner brackets | shards | shards |
+| =aurora= | colours folding into each other | glass, very round, springy | rings, like drops on water | rings |
+| =underwater= | light through moving water, shafts from above | glass | bubbles that rise | a glow |
+
+[[file:../../screenshots/lrg-deep-space.png]]
+
+[[file:../../screenshots/lrg-holographic.png]]
+
+[[file:../../screenshots/lrg-aurora.png]]
+
+[[file:../../screenshots/lrg-underwater.png]]
+
+In a light theme light is mixed in instead of added, so the same scenes stay readable:
+
+[[file:../../screenshots/lrg-deep-space-light.png]]
+
+[[file:../../screenshots/lrg-aurora-light.png]]
+
+* Choosing one
+
+- =M-x switch-scene= lists them, your own marked "yours"; =M-x switch-scene= is saved as =lrg.scene=.
+- =M-x next-scene= goes through them one by one.
+- In the configuration: =lrg.scene: "aurora"=. A name that does not exist shows the default.
+
+How much of a scene is seen depends on =lrg.effects= ([[file:effects.org][effects.org]]).
+
+* Scene files
+
+A scene is a YAML file with one level of sections, at most 64 KiB of UTF-8. Yours are =$XDG_CONFIG_HOME/lattice/scenes/NAME.yaml= (normally =~/.config/lattice/scenes/=); =NAME= is what =lrg.scene= takes. The four above are files of the same kind, compiled into the program; =data/scenes/= has them with a comment on every section, to copy from.
+
+| Top level | Meaning |
+|-----------+---------|
+| =name= | what the list shows; without it, the file's name |
+| =extends= | the scene that gives every key this file leaves out; without it, =deep-space= |
+
+- *Only what you change.* A file with one key is a complete scene.
+- *Mistakes cost one key.* An unknown key, a wrong word or a number out of range is ignored with a warning, and the scene it extends decides. For the scene in use the first warning is shown at the bottom of the window; all are in the log.
+- *Chains* may be eight scenes long. A parent that is missing, broken or leads back to the scene itself is replaced by =deep-space=, with a warning.
+- *The shipped names are taken.* A file called =aurora.yaml= is skipped with a warning; call it something else and =extends: aurora=.
+- *Saving is enough.* The folder is watched, and a saved file is drawn at once. =M-x reload-scenes= reads it again by hand, for a folder made after the start.
+
+** Colours
+
+A colour is the name of a colour of the theme, as in =window_bg_color=, =accent_bg_color=, =accent_color=, =lattice_link=, =success_color=, =warning_color= or =error_color= (all of them: [[file:../../themes/index.org][Colour names]]), or ="#rrggbb"= in quotes. Prefer names: the scene then follows the theme.
+
+lattice keeps text readable whatever a scene asks for. It measures the contrast of every text colour with what can show through the panel and raises =panel.opacity=, or moves the text's colour, until it is at least 4.5 to 1 (WCAG AA).
+
+* The keys
+
+A key is written as =name:= inside its =section:=. The default is that of =deep-space=, which a scene without =extends= builds on. =/scene/documented= in =tests/test-scene.c= compares these tables with the ones the program checks files against.
+
+** =background=
+
+What fills the window, behind everything.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =background.effect= | effect | none, nebula, hologrid, flow, caustics, plasma, mesh-gradient, grain, or a =.glsl= file | =nebula= | What fills the window: an effect's name, or the name of a .glsl file beside the scene. |
+| =background.color1= | color | a colour | =window_bg_color= | First colour of the effect: usually the ground. |
+| =background.color2= | color | a colour | =accent_bg_color= | Second colour. |
+| =background.color3= | color | a colour | =lattice_link= | Third colour. |
+| =background.intensity= | number | 0 to 2 | =1.0= | Strength of the effect. |
+| =background.speed= | number | 0 to 5 | =1.0= | How fast it moves; 0 stands still. |
+| =background.scale= | number | 0.1 to 10 | =1.0= | Size of the pattern. |
+| =background.dim= | number | 0 to 1 | =0.0= | Darkens (or in a light theme lightens) the effect towards the ground. |
+
+** =panel=
+
+The material of the room list, the conversation, the minibuffer and the pages.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =panel.material= | choice | glass, frosted, tinted, solid | =glass= | What panels are made of: glass bends and blurs the background, frosted only blurs it, tinted and solid do neither. |
+| =panel.opacity= | number | 0 to 1 | =0.72= | How much the panel's own colour covers. Text needs a calm ground. |
+| =panel.blur= | number | 0 to 64 | =22= | Blur behind the panel. |
+| =panel.refraction= | number | 0 to 40 | =14= | How far the rim bends what is behind it (glass). |
+| =panel.rim= | number | 0 to 1 | =0.55= | Light along the rim (glass). |
+| =panel.dispersion= | number | 0 to 1 | =0.15= | Rainbow edge of the rim (glass). |
+| =panel.radius= | number | 0 to 40 | =18= | Corner radius of panels. |
+| =panel.gap= | number | 0 to 40 | =12= | Room between panels. |
+| =panel.border= | color | a colour | =accent_color= | Colour of the outline. |
+| =panel.border-width= | number | 0 to 6 | =1= | Width of the outline. |
+| =panel.border-opacity= | number | 0 to 1 | =0.16= | Opacity of the outline. |
+| =panel.glow= | number | 0 to 40 | =0= | Glow around panels. |
+| =panel.brackets= | number | 0 to 40 | =0= | Length of bright corner brackets, 0 for none. |
+
+** =accent=
+
+Selection, focus, buttons and message bubbles.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =accent.color= | color | a colour | =accent_bg_color= | Colour of selection, focus and buttons. |
+| =accent.glow= | number | 0 to 40 | =14= | Glow around what is selected or focused. |
+| =accent.radius= | number | 0 to 40 | =12= | Corner radius of rows, bubbles and buttons. |
+
+** =motion=
+
+How things settle. With =lrg.effects: off= or =ui.animations: false= nothing moves, whatever is written here.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =motion.response= | number | 0 to 2 | =0.28= | Seconds a panel or row takes to settle; 0 jumps. |
+| =motion.damping= | number | 0.2 to 2 | =0.86= | Below 1 it overshoots, 1 just settles. |
+| =motion.parallax= | number | 0 to 40 | =6= | How far the background follows the pointer. |
+
+** =bloom=
+
+The glow around the bright parts of the background. Needs =lrg.bloom= and an effects level of =balanced= or =full=.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =bloom.threshold= | number | 0 to 1 | =0.6= | Brightness above which the background glows. Text never blooms. |
+| =bloom.intensity= | number | 0 to 2 | =0.7= | Strength of that glow; 0 turns it off. |
+
+** =ambient=
+
+Particles that are always there.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =ambient.glyph= | choice | none, dot, glow, ring, streak, spark, shard | =glow= | Shape of the particles always drifting in the background, or none. |
+| =ambient.color= | color | a colour | =window_fg_color= | Their colour. |
+| =ambient.count= | number | 0 to 200 | =14= | How many, at the effects level `full`; lower levels use fewer. |
+| =ambient.size= | number | 0.2 to 40 | =1.4= | Largest radius; the smallest is a third of it. |
+| =ambient.speed= | number | 0 to 1200 | =9= | Fastest start, in units a second. |
+| =ambient.life= | number | 0.1 to 60 | =16= | Longest life in seconds. |
+| =ambient.direction= | number | -360 to 360 | =-20= | Where they head in degrees: 0 right, 90 down, -90 up. |
+| =ambient.spread= | number | 0 to 360 | =70= | How far around that direction, in degrees. |
+| =ambient.gravity= | number | -1200 to 1200 | =0= | Pull downwards (negative: they rise), units a second squared. |
+
+** =send=
+
+Particles when you send a message, from the composer.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =send.glyph= | choice | none, dot, glow, ring, streak, spark, shard | =streak= | Shape of the particles when you send a message, or none. |
+| =send.color= | color | a colour | =accent_color= | Their colour. |
+| =send.count= | number | 0 to 200 | =46= | How many, at the effects level `full`; lower levels use fewer. |
+| =send.size= | number | 0.2 to 40 | =3= | Largest radius; the smallest is a third of it. |
+| =send.speed= | number | 0 to 1200 | =620= | Fastest start, in units a second. |
+| =send.life= | number | 0.1 to 60 | =0.9= | Longest life in seconds. |
+| =send.direction= | number | -360 to 360 | =-90= | Where they head in degrees: 0 right, 90 down, -90 up. |
+| =send.spread= | number | 0 to 360 | =46= | How far around that direction, in degrees. |
+| =send.gravity= | number | -1200 to 1200 | =120= | Pull downwards (negative: they rise), units a second squared. |
+
+** =receive=
+
+Particles when a message arrives in the open room.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =receive.glyph= | choice | none, dot, glow, ring, streak, spark, shard | =glow= | Shape of the particles when a message arrives in the open room, or none. |
+| =receive.color= | color | a colour | =lattice_link= | Their colour. |
+| =receive.count= | number | 0 to 200 | =14= | How many, at the effects level `full`; lower levels use fewer. |
+| =receive.size= | number | 0.2 to 40 | =2.2= | Largest radius; the smallest is a third of it. |
+| =receive.speed= | number | 0 to 1200 | =90= | Fastest start, in units a second. |
+| =receive.life= | number | 0.1 to 60 | =1.1= | Longest life in seconds. |
+| =receive.direction= | number | -360 to 360 | =-90= | Where they head in degrees: 0 right, 90 down, -90 up. |
+| =receive.spread= | number | 0 to 360 | =120= | How far around that direction, in degrees. |
+| =receive.gravity= | number | -1200 to 1200 | =0= | Pull downwards (negative: they rise), units a second squared. |
+
+** =react=
+
+Particles where a reaction appears.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =react.glyph= | choice | none, dot, glow, ring, streak, spark, shard | =spark= | Shape of the particles when a reaction appears, or none. |
+| =react.color= | color | a colour | =warning_color= | Their colour. |
+| =react.count= | number | 0 to 200 | =26= | How many, at the effects level `full`; lower levels use fewer. |
+| =react.size= | number | 0.2 to 40 | =3.2= | Largest radius; the smallest is a third of it. |
+| =react.speed= | number | 0 to 1200 | =240= | Fastest start, in units a second. |
+| =react.life= | number | 0.1 to 60 | =0.9= | Longest life in seconds. |
+| =react.direction= | number | -360 to 360 | =-90= | Where they head in degrees: 0 right, 90 down, -90 up. |
+| =react.spread= | number | 0 to 360 | =360= | How far around that direction, in degrees. |
+| =react.gravity= | number | -1200 to 1200 | =160= | Pull downwards (negative: they rise), units a second squared. |
+
+** =mention=
+
+Particles when somebody mentions you.
+
+| Key | Type | Allowed | Default | What it does |
+|-----+------+---------+---------+--------------|
+| =mention.glyph= | choice | none, dot, glow, ring, streak, spark, shard | =spark= | Shape of the particles when somebody mentions you, or none. |
+| =mention.color= | color | a colour | =error_color= | Their colour. |
+| =mention.count= | number | 0 to 200 | =44= | How many, at the effects level `full`; lower levels use fewer. |
+| =mention.size= | number | 0.2 to 40 | =3.6= | Largest radius; the smallest is a third of it. |
+| =mention.speed= | number | 0 to 1200 | =320= | Fastest start, in units a second. |
+| =mention.life= | number | 0.1 to 60 | =1.4= | Longest life in seconds. |
+| =mention.direction= | number | -360 to 360 | =-90= | Where they head in degrees: 0 right, 90 down, -90 up. |
+| =mention.spread= | number | 0 to 360 | =360= | How far around that direction, in degrees. |
+| =mention.gravity= | number | -1200 to 1200 | =60= | Pull downwards (negative: they rise), units a second squared. |

@@ -1,0 +1,48 @@
+#+title: Troubleshooting the libregnum frontend
+#+description: No window, black or slow frames, fonts, Wayland and X11, HiDPI, and what a bug report needs
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+* It does not start
+
+| Message | Meaning |
+|---------+---------|
+| =this build has no libregnum frontend= | build with =make LRG_BACKEND=1= ([[file:building.org][building]]); =lattice --version= says which build this is |
+| =cannot run here: no display= | neither =WAYLAND_DISPLAY= nor =DISPLAY= is set, as in an ssh session; use =--backend tui= |
+| =cannot open a window with OpenGL 3.3= | the graphics driver is missing or too old; =glxinfo -B= shows what it offers |
+| =--lrg 3d is reserved for a later version= | only =2d= exists |
+
+* It is slow
+
+In this order, each more than the next:
+
+1. =lrg.glass: false= — blurring behind panels costs the most.
+2. =lrg.bloom: false=
+3. =lrg.effects: subtle=, then =off=
+4. a smaller window: the background is computed for every pixel
+
+If even =off= is slow, OpenGL is probably computed by the processor: =glxinfo -B | grep renderer= then says =llvmpipe=. A custom shader may be the reason too; try =lrg.scene: "deep-space"=.
+
+* It looks wrong
+
+- *Only one flat colour behind the panels.* =lrg.effects= is =off= or =subtle=, or the scene's effect is =none=. If a line at the bottom says the shader has a mistake, see [[file:custom-scenes.org::*When it does not work][custom scenes]].
+- *Bold text looks smeared.* The font has no bold file and is thickened instead. Install one that has, or name one in =ui.font=, such as ="Inter"= from =rsms-inter-fonts=.
+- *Empty boxes instead of letters.* No installed font has them; =google-noto-sans-cjk-fonts= and =google-noto-color-emoji-fonts= cover most.
+- *Arabic or Devanagari letters are not joined.* A [[file:index.org::*Known gaps][known gap]].
+- *Everything too small or too large.* =ui.zoom=, or =M-x zoom-in= and =zoom-out=. The desktop's own scale is followed.
+
+* The title bar is plain
+
+On GNOME programs draw their own title bars, and the library that would do it well here uses GTK 3, which cannot be in one program with GTK 4. lattice turns it off and gets a simple one. Other desktops draw the bar themselves.
+
+* Wayland and X11
+
+It runs on either, on Wayland when =WAYLAND_DISPLAY= is set. To try the other: =WAYLAND_DISPLAY= lattice --lrg= uses X11 (or Xwayland).
+
+* What a report needs
+
+- the first lines of =lattice --version= and =glxinfo -B=
+- desktop, Wayland or X11, scale of the display
+- =lrg.*=, =ui.theme= and =ui.zoom= from the configuration, and the scene file if it is yours
+- the log with =logging.level: debug=: it holds no message text and no tokens
+- whether =lattice --lrg --demo= shows it too; a picture of the demo gives nothing away

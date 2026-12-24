@@ -1,0 +1,740 @@
+/* lattice-lrg-private.h - the libregnum frontend's shared state
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * clients/lrg/ is laid out like clients/gtk/:
+ *
+ *   lattice-lrg-backend.c     LatticeBackend: start, stop, rooms, signals
+ *   lattice-lrg-script.c      headless runs driven by a script
+ *   lattice-lrg-surface.c     the window, input and the frame loop; the only
+ *                             file that knows there is a window, so 3D and VR
+ *                             can present the same canvas elsewhere
+ *   lattice-lrg-scene.c       the look: background, particles, glow, panels,
+ *                             fonts, the theme handed to libregnum's widgets
+ *   lattice-lrg-shaders.c     the backgrounds, as GLSL
+ *   lattice-lrg-view.c        a widget made of functions, and text helpers
+ *   lattice-lrg-shell.c       where the panels go; header and space rail
+ *   lattice-lrg-sidebar.c     the room list
+ *   lattice-lrg-timeline.c    messages
+ *   lattice-lrg-composer.c    writing, replies, completion
+ *   lattice-lrg-media.c       pictures as textures
+ *   lattice-lrg-keys.c        key sequences, commands, the minibuffer
+ *   lattice-lrg-dialog.c      questions, sign-in, the lock page
+ *   lattice-lrg-accounts.c    accounts, notifications, the secret prompt
+ *   *-model.c                 decisions without libregnum, tested everywhere
+ *
+ * Everything runs on the main thread; what blocks is liblattice's to do.
+ */
+
+#ifndef LATTICE_LRG_PRIVATE_H
+#define LATTICE_LRG_PRIVATE_H
+
+#include <lattice.h>
+#include <libregnum.h>
+
+#include "lattice-lrg-models.h"
+
+/* 0.35.1: the text layout, the text area, the flow list, checked effects;
+ * 0.35.2: a password entry that wipes the texts it held */
+#if LRG_CHECK_VERSION(0, 35, 2)
+#else
+#error "clients/lrg needs libregnum 0.35.2 or newer (LRG_DIR)"
+#endif
+
+G_BEGIN_DECLS
+
+#define LATTICE_TYPE_LRG_BACKEND (lattice_lrg_backend_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeLrgBackend, lattice_lrg_backend, LATTICE, LRG_BACKEND, LatticeBackend)
+
+#define LRG_MIN_WIDTH  (640)
+#define LRG_MIN_HEIGHT (420)
+
+typedef enum
+{
+	LRG_FACE_REGULAR,
+	LRG_FACE_BOLD,
+	LRG_FACE_MONO,
+	LRG_N_FACES
+} LrgFace;
+
+/* The events particles answer; also the scene's section names. */
+typedef enum
+{
+	LRG_BURST_AMBIENT,
+	LRG_BURST_SEND,
+	LRG_BURST_RECEIVE,
+	LRG_BURST_REACT,
+	LRG_BURST_MENTION,
+	LRG_N_BURSTS
+} LrgBurst;
+
+typedef enum
+{
+	LRG_PAGE_NONE,
+	LRG_PAGE_LOCK,
+	LRG_PAGE_LOGIN,
+	LRG_PAGE_PASSPHRASE,
+	LRG_PAGE_CONFIRM,
+	LRG_PAGE_TEXT,
+	LRG_PAGE_PIN
+} LrgPage;
+
+/* ── a widget made of functions (lattice-lrg-view.c) ─────────────────── */
+
+#define LATTICE_TYPE_LRG_VIEW (lattice_lrg_view_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeLrgView, lattice_lrg_view, LATTICE, LRG_VIEW, LrgContainer)
+
+typedef struct
+{
+	/* the height wanted at @width; without it the view takes what it gets */
+	gfloat   (*measure)(LatticeLrgView *view, gfloat width);
+	/* places the children, in the view's own coordinates */
+	void     (*layout)(LatticeLrgView *view, gfloat width, gfloat height);
+	/* draws under the children; coordinates are the window's */
+	void     (*paint)(LatticeLrgView *view, LrgPaintList *list, gfloat x, gfloat y, gfloat width, gfloat height);
+	/* draws over the children */
+	void     (*paint_over)(LatticeLrgView *view, LrgPaintList *list, gfloat x, gfloat y, gfloat width, gfloat height);
+	gboolean (*step)(LatticeLrgView *view, gfloat delta);
+	/* what the children left; TRUE when used */
+	gboolean (*event)(LatticeLrgView *view, const LrgUIEvent *event);
+} LatticeLrgViewFuncs;
+
+/* A place a view drew that can be clicked. */
+typedef struct
+{
+	gfloat x;
+	gfloat y;
+	gfloat width;
+	gfloat height;
+	gint   id;
+	gchar *data;
+} LatticeLrgHit;
+
+struct _LatticeLrgView
+{
+	LrgContainer               parent_instance;
+
+	LatticeLrgBackend         *lattice;    /* not owned */
+	const LatticeLrgViewFuncs *funcs;
+	gpointer                   data;
+	GDestroyNotify             destroy;
+	GArray                    *hits;       /* LatticeLrgHit, made anew by each paint */
+	gfloat                     pointer_x;
+	gfloat                     pointer_y;
+	gboolean                   inside;
+	gint                       pressed;    /* id of the hit pressed, -1 none */
+};
+
+LatticeLrgView *
+lattice_lrg_view_new(
+	LatticeLrgBackend         *self,
+	const LatticeLrgViewFuncs *funcs,
+	gpointer                   data,
+	GDestroyNotify             destroy
+);
+
+gboolean
+lattice_lrg_view_hit(
+	LatticeLrgView *view,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height,
+	gint            id,
+	const gchar    *data
+);
+
+const LatticeLrgHit *
+lattice_lrg_view_hit_at(
+	LatticeLrgView *view,
+	gfloat          x,
+	gfloat          y
+);
+
+const LatticeLrgHit *
+lattice_lrg_view_clicked(
+	LatticeLrgView   *view,
+	const LrgUIEvent *event
+);
+
+/* ── the backend ─────────────────────────────────────────────────────── */
+
+struct _LatticeLrgBackend
+{
+	LatticeBackend             parent_instance;
+
+	LatticeApp                *app;
+	LatticeConfig             *config;
+
+	/* surface */
+	LrgCanvas                 *canvas;
+	gboolean                   has_window;
+	gboolean                   quit;
+	gboolean                   dirty;
+	gboolean                   focused;
+	gfloat                     scale;          /* ui.zoom */
+	gint                       width;          /* canvas units */
+	gint                       height;
+	gdouble                    clock;
+	gfloat                     pointer_x;
+	gfloat                     pointer_y;
+
+	/* look */
+	GListModel                *scenes;
+	GFileMonitor              *scenes_watch;
+	guint                      scenes_due;
+	LatticeScene              *scene;
+	LatticeLrgPalette          palette;
+	LatticeLrgEffects          effects;
+	LrgTheme                  *theme;
+	LrgPaintFont              *faces[LRG_N_FACES];
+	GHashTable                *labels;         /* text drawn often, laid out once */
+	gint                       background;     /* effect id, 0 none */
+	LrgPaintList              *scene_list;
+	LrgPaintRenderer          *scene_renderer;
+	LrgPostProcessor          *post;
+	LrgBloom                  *bloom;
+	LrgParticleSystem         *particles[LRG_N_BURSTS];
+	LrgParticleEmitter        *emitters[LRG_N_BURSTS];
+	LrgParticleForce          *gravity[LRG_N_BURSTS];
+	gfloat                     look_radius;
+	gfloat                     look_gap;
+
+	/* widgets */
+	LatticeLrgView            *shell;
+	LatticeLrgView            *rail;
+	LatticeLrgView            *side;           /* the sidebar panel */
+	LrgFlowList               *room_list;
+	LrgTextInput              *room_filter;
+	LatticeLrgView            *header;
+	LatticeLrgView            *chat;           /* the conversation panel */
+	LrgFlowList               *timeline_list;
+	LatticeLrgView            *bar;            /* the composer with its bar */
+	LrgTextArea               *entry;
+	LatticeLrgView            *popup;          /* completion */
+	LatticeLrgView            *minibuffer_view;
+	LatticeLrgView            *veil;           /* behind a page */
+	LatticeLrgView            *page_view;
+	LrgPage                    page;
+
+	/* rooms */
+	LatticeRoomListModel      *rooms;
+	LatticeLrgSidebarModel    *sidebar;
+	gchar                     *pending_room;
+	gboolean                   started;
+
+	/* the open room */
+	gchar                     *room_id;
+	gchar                     *thread_root;
+	LatticeTimelineModel      *timeline;
+	gulong                     timeline_changed_id;
+	LatticeChatController     *controller;
+	gboolean                   loading_older;
+	guint                      unseen;
+	gint64                     opened_at;      /* rows older than this do not fly in */
+	gchar                     *reveal_id;
+	GHashTable                *seen_reactions; /* event id -> count drawn */
+
+	/* composer */
+	LatticeComposerCompletion *completion;
+	GListModel                *matches;
+	gint                       match;
+	gboolean                   loading_draft;
+	LatticeChatController     *unverified_for; /* whose send is being asked about */
+
+	/* keys */
+	LatticeKeymap             *keymap;
+	LatticeMinibuffer         *minibuffer;
+	LatticeCommands           *commands;
+	guint                      key_count;
+
+	/* accounts */
+	LatticeAccount            *account;
+	GObject                   *prompt;
+	GObject                   *notifier;
+	GObject                   *login;          /* the page's state */
+	gboolean                   accounts_loaded;
+	gboolean                   accounts_again; /* loading was cut short by the lock */
+	gchar                     *login_address;  /* while the store is being unlocked */
+	gchar                     *status;
+	gint64                     status_until;
+
+	/* media */
+	GHashTable                *textures;       /* "mxc size" -> LatticeLrgTexture */
+	GCancellable              *media_cancel;
+	guint64                    texture_clock;
+
+	/* screenshots and scripted keys, headless only */
+	gchar                     *shot_path;
+	gint64                     shot_at;
+	gchar                    **smoke_keys;
+	guint                      smoke_next;
+	gint64                     script_deadline;
+	gchar                     *script_text;    /* being typed; may be a password */
+	gsize                      script_offset;
+	gint                       script_key;
+	gint                       script_button;
+	gfloat                     script_x;
+	gfloat                     script_y;
+	gfloat                     script_wheel;
+	gboolean                   script_failed;
+};
+
+/* ── colours and drawing (lattice-lrg-scene.c, lattice-lrg-view.c) ───── */
+
+GrlColor
+lattice_lrg_color(
+	LatticeLrgRgb c,
+	gdouble       alpha
+);
+
+void
+lattice_lrg_look_init(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_look_refresh(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_look_load_scenes(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_look_watch_scenes(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_look_clear(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_scene_step(
+	LatticeLrgBackend *self,
+	gfloat             delta
+);
+
+void
+lattice_lrg_scene_render(
+	LatticeLrgBackend *self,
+	gfloat             delta
+);
+
+void
+lattice_lrg_burst(
+	LatticeLrgBackend *self,
+	LrgBurst           burst,
+	gfloat             x,
+	gfloat             y
+);
+
+void
+lattice_lrg_paint_bursts(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list
+);
+
+const gchar *
+lattice_lrg_shader(
+	const gchar *effect
+);
+
+void
+lattice_lrg_paint_panel(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             height
+);
+
+void
+lattice_lrg_paint_sheet(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             height
+);
+
+void
+lattice_lrg_paint_selection(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             height,
+	gdouble            strength
+);
+
+gfloat
+lattice_lrg_paint_label(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	const gchar       *text,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             size,
+	LrgFace            face,
+	const GrlColor    *color
+);
+
+gfloat
+lattice_lrg_label_width(
+	LatticeLrgBackend *self,
+	const gchar       *text,
+	gfloat             size,
+	LrgFace            face
+);
+
+void
+lattice_lrg_paint_avatar(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	const gchar       *id,
+	const gchar       *name,
+	const gchar       *mxc,
+	gfloat             x,
+	gfloat             y,
+	gfloat             size
+);
+
+gfloat
+lattice_lrg_paint_badge(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	guint              count,
+	gboolean           highlight,
+	gfloat             right,
+	gfloat             middle
+);
+
+gboolean
+lattice_lrg_paint_button(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	LrgIcon         icon,
+	const gchar    *label,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height,
+	gboolean        primary,
+	gint            id
+);
+
+/* ── pictures (lattice-lrg-media.c) ──────────────────────────────────── */
+
+GrlTexture *
+lattice_lrg_media_get(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	guint              size
+);
+
+gboolean
+lattice_lrg_media_has(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	guint              size
+);
+
+GrlTexture *
+lattice_lrg_media_blurhash(
+	LatticeLrgBackend *self,
+	const gchar       *hash
+);
+
+void
+lattice_lrg_media_clear(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_media_trim(
+	LatticeLrgBackend *self
+);
+
+/* ── headless scripts (lattice-lrg-script.c) ─────────────────────────── */
+
+void
+lattice_lrg_script_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_script_stop(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_script_input(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
+);
+
+void
+lattice_lrg_script_step(
+	LatticeLrgBackend *self
+);
+
+/* ── the parts ───────────────────────────────────────────────────────── */
+
+gint
+lattice_lrg_surface_run(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_wake(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_shell_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_shell_add_veil(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_shell_relayout(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_sidebar_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_sidebar_rebind(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_sidebar_reveal(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_timeline_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_timeline_rebind(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_timeline_seen(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_timeline_redraw(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_room_changed(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_save_draft(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_mode_changed(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_send(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_composer_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+void
+lattice_lrg_keys_init(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_keys_clear(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_keys_feed(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+gboolean
+lattice_lrg_keys_typing(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_page(
+	LatticeLrgBackend *self,
+	LrgPage            page
+);
+
+guint
+lattice_lrg_dialog_n_fields(
+	LatticeLrgBackend *self
+);
+
+guint
+lattice_lrg_dialog_n_choices(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_dialog_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+void
+lattice_lrg_close_page(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_show_text(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text
+);
+
+typedef void (*LatticeLrgAnswer)(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+);
+
+void
+lattice_lrg_ask(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data
+);
+
+void
+lattice_lrg_ask_passphrase(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *detail,
+	gboolean           create,
+	GTask             *task
+);
+
+gboolean
+lattice_lrg_is_locked(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_lock_changed(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_accounts_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_accounts_check(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_accounts_stop(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_set_status(
+	LatticeLrgBackend *self,
+	const gchar       *text
+);
+
+void
+lattice_lrg_open_room(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_thread(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+);
+
+void
+lattice_lrg_reveal_event(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id
+);
+
+void
+lattice_lrg_not_yet(
+	LatticeLrgBackend *self,
+	const gchar       *what
+);
+
+void
+lattice_lrg_open_uri(
+	LatticeLrgBackend *self,
+	const gchar       *uri
+);
+
+void
+lattice_lrg_setup(
+	LatticeLrgBackend *self,
+	LatticeApp        *app
+);
+
+void
+lattice_lrg_teardown(
+	LatticeLrgBackend *self
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_LRG_PRIVATE_H */

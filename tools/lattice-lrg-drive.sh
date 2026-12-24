@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# lattice-lrg-drive.sh - click and type through the libregnum frontend's demo, headless
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: lattice-lrg-drive.sh <build dir>
+#
+# Runs `lattice --lrg --demo` in scratch HOMEs under
+# tools/lattice-headless.sh (never the real display), one run a subject and
+# all of them side by side, and acts as a person would: the script's clicks,
+# typing and wheel are the frames' input (clients/lrg/lattice-lrg-script.c
+# lists the words).  Each run checks what the window then shows, and saves
+# <build dir>/lrg-drive-<subject>.png.
+#
+#   mouse    rooms and spaces by click, the room filter, scrolling back
+#   compose  a message written and sent, a draft kept in the room it was for
+#   scenes   scenes of one's own: a shader file, saved again while it shows,
+#            with a mistake in it, and mended
+#   keys     doom keys: M-x, choosing a scene, the next one, the room prompt
+#
+# Fails when any check fails or GLib logs a warning.
+#
+# Example (what `make LRG_BACKEND=1 lrg-drive` runs):
+#   tools/lattice-lrg-drive.sh build/release
+
+set -euo pipefail
+
+# Where things are in the demo's 1280x800 window (maximized by the
+# headless display, which keeps a margin: 1272x772)
+readonly ALICE='click:230,375'
+readonly DEV='click:230,225'
+readonly HOME_SPACE='click:43,44'
+readonly FIRST_SPACE='click:43,98'
+readonly FILTER='click:230,43'
+readonly ENTRY='click:700,725'
+readonly SEND_BUTTON='click:1226,725'
+
+cleanup () {
+	if [[ -n "${home:-}" && -d "${home}" ]]
+	then
+		rm -rf -- "${home}"
+	fi
+}
+
+# write_scene <home> <scale> <colour expression>:
+# A scene with a shader file of its own, written as an editor does.
+write_scene () {
+	local dir="${1}/.config/lattice/scenes"
+
+	mkdir -p "${dir}"
+	printf 'vec4 own_mix(LrgEffect fx,float t){return mix(fx.color1,fx.color2,t);}\nvec4 lrg_effect(LrgEffect fx){return own_mix(fx,%s);}\n' \
+		"${3}" > "${dir}/own.glsl.new"
+	printf 'name: My own\nextends: holographic\nbackground:\n  effect: own.glsl\n  scale: %s\n' "${2}" > "${dir}/own.yaml.new"
+	mv -- "${dir}/own.glsl.new" "${dir}/own.glsl"
+	mv -- "${dir}/own.yaml.new" "${dir}/own.yaml"
+}
+
+# edit_scene <home> <log>:
+# Saves the scene again as the run asks for it, one version after another.
+edit_scene () {
+	local step
+	local i
+	local -a seen=('background=lattice-own' 'scale=2' 'background=lattice-nebula')
+	local -a colour=('0.5+0.5*sin(fx.uv.x*20.0)' 'no_such_thing' 'fx.uv.y')
+
+	for (( step = 0; step < 3; step++ ))
+	do
+		for (( i = 0; i < 300; i++ ))
+		do
+			grep -q "^lrg-smoke: ${seen[step]}$" "${2}" 2> /dev/null && break
+			sleep 0.1
+		done
+		write_scene "${1}" "$(( step + 2 ))" "${colour[step]}"
+	done
+}
+
+# drive <build dir> <subject> <keymap> <words>:
+# One run; its log is <build dir>/lrg-drive-<subject>.log.
+drive () {
+	if [[ $# -ne 4 ]]
+	then
+		echo 'drive() requires 4 positional arguments'
+		echo 'drive <build dir> <subject> <keymap> <words>'
+		exit 1
+	fi
+
+	local build="${1}"
+	local subject="${2}"
+	local mine="${home}/${subject}"
+	local log="${build}/lrg-drive-${subject}.log"
+	local out="${build}/lrg-drive-${subject}.png"
+	local rc=0
+
+	rm -f -- "${out}"
+	mkdir -p "${mine}/.config/lattice"
+	"${build}/lattice" --generate-yaml-config | sed "s/^  keymap: none\$/  keymap: ${3}/" \
+		> "${mine}/.config/lattice/config.yaml"
+	tools/lattice-headless.sh env HOME="${mine}" XDG_CONFIG_HOME="${mine}/.config" \
+		XDG_DATA_HOME="${mine}/.local/share" XDG_STATE_HOME="${mine}/.local/state" \
+		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_GUI_SMOKE_KEYS="${4}" LATTICE_SCREENSHOT="$(realpath -m "${out}")" \
+		"${build}/lattice" --lrg --demo > "${log}" 2>&1 || rc=$?
+	# the scenes run makes a mistake on purpose, and must be told about it
+	if [[ "${subject}" == scenes ]]
+	then
+		grep -q 'scene own: the effect does not compile' "${log}" && grep -q 'SHADER: .*no_such_thing' "${log}" || rc=1
+		sed -i '/scene own: the effect does not compile\|SHADER: /d' "${log}"
+	fi
+	if (( rc != 0 )) || [[ ! -s "${out}" ]] || grep -qE 'CRITICAL|WARNING' "${log}"
+	then
+		sed "s/^/lrg-drive: ${subject}: /" "${log}" >&2
+		echo "lrg-drive: ${subject} failed; see ${out}" >&2
+		return 1
+	fi
+	echo "lrg-drive: ${subject}: $(grep -c '^lrg-smoke:' "${log}") checks"
+}
+
+main () {
+	if [[ $# -ne 1 ]]
+	then
+		echo 'lattice-lrg-drive.sh requires a build directory'
+		echo 'lattice-lrg-drive.sh <build dir>'
+		exit 2
+	fi
+
+	local build="${1}"
+	local -a pids=()
+	local pid
+	local failed=0
+	local room='expect:room=!dm-alice:lattice.demo'
+
+	home="$(realpath -m "${build}/lrg-drive-home")"
+	trap cleanup EXIT
+	rm -rf -- "${home}"
+	mkdir -p "${home}"
+
+	drive "${build}" mouse none \
+		"${ALICE} wait:300 ${room} expect:thread=no wheel:800,400,5 wait:300 ${DEV} wait:300 expect:room=!lattice-dev:lattice.demo expect:rows=10 ${FIRST_SPACE} wait:400 ${HOME_SPACE} wait:400 ${FILTER} wait:100 type:alice wait:300 press:Return wait:300 ${room}" &
+	pids+=($!)
+	drive "${build}" compose none \
+		"${ALICE} wait:300 ${room} ${ENTRY} type:Sent_with_the_keyboard press:Return await:message=keyboard expect:draft= type:Sent_with_the_mouse wait:100 ${SEND_BUTTON} await:message=mouse expect:draft= type:kept_for_later wait:100 ${DEV} wait:400 expect:draft= ${ALICE} wait:400 ${room} expect:draft=kept_for_later" &
+	pids+=($!)
+	drive "${build}" keys doom \
+		"${DEV} wait:200 ESC M-x await:prompt=M-x n e x t - s c e n e RET await:scene=holographic M-x s w i t c h - s c e n e RET await:matches=4 a u r o r a RET await:scene=aurora C-x b await:prompt=Switch_to_room: a l i c e await:matches=1 RET wait:300 ${room}" &
+	pids+=($!)
+	write_scene "${home}/scenes" 1 'fx.uv.x'
+	rm -f -- "${build}/lrg-drive-scenes.log"
+	drive "${build}" scenes doom \
+		"ESC M-x s w i t c h - s c e n e RET await:matches=5 m y SPC o w n RET await:scene=own await:background=lattice-own await:scale=2 expect:background=lattice-own await:scale=3 await:background=lattice-nebula await:scale=4 await:background=lattice-own" &
+	pids+=($!)
+	edit_scene "${home}/scenes" "${build}/lrg-drive-scenes.log" &
+	pids+=($!)
+	for pid in "${pids[@]}"
+	do
+		wait "${pid}" || failed=1
+	done
+	if (( failed ))
+	then
+		exit 1
+	fi
+	echo 'lrg-drive: passed'
+}
+
+main "$@"

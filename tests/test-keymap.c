@@ -284,6 +284,40 @@ test_profiles_and_overrides(void)
 	g_assert_cmpint(lattice_keymap_profile_from_string("DOOM"), ==, LATTICE_KEYMAP_PROFILE_NONE);
 }
 
+/* The normal mode's message keys: in modal profiles, outside of text */
+static void
+test_message_keys(void)
+{
+	static const struct
+	{
+		LatticeKeymapProfile profile;
+		gboolean             modal;
+	} profiles[] = {
+		{ LATTICE_KEYMAP_PROFILE_NONE, FALSE }, { LATTICE_KEYMAP_PROFILE_EMACS, FALSE },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, TRUE },  { LATTICE_KEYMAP_PROFILE_VIM, TRUE }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(profiles); i++)
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(profiles[i].profile);
+		g_autofree gchar *command = NULL;
+
+		lattice_keymap_bind_messages(map);
+		g_assert_cmpint(feed_one(map, "j", FALSE, &command), ==,
+		                profiles[i].modal ? LATTICE_KEY_RESULT_COMMAND : LATTICE_KEY_RESULT_PASS);
+		g_assert_cmpstr(command, ==, profiles[i].modal ? "select-next" : NULL);
+		g_clear_pointer(&command, g_free);
+		/* it is a letter while writing */
+		g_assert_cmpint(feed_one(map, "j", TRUE, &command), ==, LATTICE_KEY_RESULT_PASS);
+		g_clear_pointer(&command, g_free);
+		/* the user's binding goes over it */
+		g_assert_true(lattice_keymap_bind_from_string(map, "normal: j = scroll-down", NULL));
+		(void)feed_one(map, "j", FALSE, &command);
+		g_assert_cmpstr(command, ==, "scroll-down");
+	}
+}
+
 /*
  * test_none:
  *
@@ -604,6 +638,7 @@ main(
 	g_test_add_func("/keys/doom", test_doom);
 	g_test_add_func("/keys/profiles-and-overrides", test_profiles_and_overrides);
 	g_test_add_func("/keys/none", test_none);
+	g_test_add_func("/keys/messages", test_message_keys);
 	g_test_add_func("/keys/dashboard", test_dashboard_keys);
 	g_test_add_func("/keys/sticker-picker", test_sticker_picker_keys);
 	g_test_add_func("/keys/picker", test_picker);

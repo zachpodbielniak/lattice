@@ -1,0 +1,1019 @@
+/* lattice-lrg-keys.c - key sequences, commands and the minibuffer
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The library does the work (lattice-keymap.c, lattice-minibuffer.c,
+ * lattice-commands.c); this gives it key names and draws it.  An open
+ * prompt takes every key; otherwise the key map does, and what it leaves
+ * goes to the widget with the focus.
+ *
+ * The minibuffer is a panel over the bottom of the window: the matches,
+ * the selected one lit, the matched letters in the accent colour, and the
+ * input line under them.
+ */
+
+#include "lattice-lrg-private.h"
+
+#include <math.h>
+#include <raylib.h>
+#include <string.h>
+
+#define MB_ROWS     (10)
+#define MB_ROW      (30.0f)
+#define MB_LINE     (40.0f)
+#define HINT_WIDTH  (240.0f)
+
+/* ── feeding keys ─────────────────────────────────────────────────────── */
+
+static void
+run(
+	LatticeLrgBackend *self,
+	const gchar       *command
+){
+	lattice_commands_set_room_id(self->commands, self->room_id);
+	(void)lattice_commands_run(self->commands, command);
+}
+
+/* Whether what is typed is text: a field or the composer has the focus. */
+gboolean
+lattice_lrg_keys_typing(
+	LatticeLrgBackend *self
+){
+	LrgWidget *focus = lrg_canvas_get_focused_widget(self->canvas);
+
+	return focus != NULL && (LRG_IS_TEXT_AREA(focus) || LRG_IS_TEXT_INPUT(focus));
+}
+
+/*
+ * lattice_lrg_keys_feed:
+ *
+ * One key by its canonical name.  Returns whether it was used; a page (the
+ * lock above all) keeps the key maps out entirely.
+ */
+gboolean
+lattice_lrg_keys_feed(
+	LatticeLrgBackend *self,
+	const gchar       *key
+){
+	g_autofree gchar *command = NULL;
+	gboolean typing;
+
+	if (key == NULL || self->page != LRG_PAGE_NONE || lattice_lrg_is_locked(self))
+	{
+		/* Escape closes what may be closed */
+		if (key != NULL && strcmp(key, "ESC") == 0 && !lattice_lrg_is_locked(self) &&
+		    (self->page == LRG_PAGE_CONFIRM || self->page == LRG_PAGE_TEXT || self->page == LRG_PAGE_PIN))
+		{
+			lattice_lrg_close_page(self);
+			return TRUE;
+		}
+		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
+	}
+	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		return lattice_minibuffer_handle_key(self->minibuffer, key);
+	if (lattice_keymap_get_pending(self->keymap) == NULL && lattice_lrg_composer_key(self, key))
+		return TRUE;
+
+	typing = !lattice_keymap_is_modal(self->keymap) || lattice_lrg_keys_typing(self);
+	if (!typing && lattice_keymap_get_pending(self->keymap) == NULL && lattice_lrg_count_feed(&self->key_count, key))
+	{
+		g_autofree gchar *shown = g_strdup_printf("%u", self->key_count);
+
+		lattice_minibuffer_echo(self->minibuffer, shown, NULL);
+		return TRUE;
+	}
+	switch (lattice_keymap_feed(self->keymap, key, typing, &command))
+	{
+	case LATTICE_KEY_RESULT_PENDING:
+	{
+		g_autoptr(GPtrArray) hints = lattice_keymap_get_continuations(self->keymap, typing);
+
+		lattice_minibuffer_echo(self->minibuffer, lattice_keymap_get_pending(self->keymap), hints);
+		return TRUE;
+	}
+	case LATTICE_KEY_RESULT_COMMAND:
+	{
+		guint count = self->key_count;
+
+		self->key_count = 0;
+		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
+		if (count > 1 && (g_str_has_prefix(command, "select-") || g_str_has_prefix(command, "scroll-")))
+		{
+			g_autofree gchar *counted = g_strdup_printf("%s %u", command, count);
+
+			run(self, counted);
+		}
+		else
+			run(self, command);
+		return TRUE;
+	}
+	case LATTICE_KEY_RESULT_QUIT:
+		self->key_count = 0;
+		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
+		lattice_minibuffer_message(self->minibuffer, "Quit");
+		return TRUE;
+	case LATTICE_KEY_RESULT_UNDEFINED:
+	{
+		g_autofree gchar *text = g_strdup_printf("%s is undefined", command);
+
+		self->key_count = 0;
+		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
+		lattice_minibuffer_message(self->minibuffer, text);
+		return TRUE;
+	}
+	case LATTICE_KEY_RESULT_PASS:
+	default:
+		self->key_count = 0;
+		break;
+	}
+	/* modal profiles: Escape leaves the composer for normal mode */
+	if (strcmp(key, "ESC") == 0 && typing && lattice_keymap_is_modal(self->keymap))
+	{
+		lrg_canvas_set_focused_widget(self->canvas, NULL);
+		return TRUE;
+	}
+	/* nothing has the focus and the profile has no modes: just type */
+	if (!lattice_keymap_is_modal(self->keymap) && lrg_canvas_get_focused_widget(self->canvas) == NULL &&
+	    self->controller != NULL && g_utf8_strlen(key, -1) == 1)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	return FALSE;
+}
+
+/* ── the commands a frontend has to bring ─────────────────────────────── */
+
+/* The backend, for commands registered with a piece of data. */
+static LatticeLrgBackend *
+owner(
+	LatticeCommands *commands
+){
+	return g_object_get_data(G_OBJECT(commands), "lattice-lrg-backend");
+}
+
+static guint
+count_of(
+	const gchar *argument
+){
+	return argument != NULL && *argument != '\0' ? (guint)CLAMP(g_ascii_strtoll(argument, NULL, 10), 1, 9999) : 1;
+}
+
+static void
+scroll(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *how = user_data;
+	gfloat page = lrg_widget_get_height(LRG_WIDGET(self->timeline_list));
+	gfloat n = (gfloat)count_of(argument);
+	gfloat distance = 0.0f;
+
+	if (self->controller == NULL)
+		return;
+	if (strcmp(how, "top") == 0)
+	{
+		lrg_flow_list_scroll_to(self->timeline_list, 0, 0.0f, TRUE);
+		return;
+	}
+	if (strcmp(how, "bottom") == 0)
+	{
+		lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
+		return;
+	}
+	if (g_str_has_prefix(how, "half"))
+		distance = page * 0.5f;
+	else if (g_str_has_prefix(how, "line"))
+		distance = 48.0f;
+	else
+		distance = page * 0.9f;
+	lrg_flow_list_scroll_by(self->timeline_list, g_str_has_suffix(how, "up") ? -distance * n : distance * n, TRUE);
+}
+
+static void
+cmd_room(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	gint n = (gint)count_of(argument);
+	g_autofree gchar *room = g_strdup(lattice_lrg_sidebar_model_step(self->sidebar, self->room_id,
+	                                                                 GPOINTER_TO_INT(user_data) * n));
+
+	if (room != NULL)
+		lattice_lrg_open_room(self, room);
+}
+
+static void
+cmd_search_rooms(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+
+	(void)argument;
+	(void)user_data;
+	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->room_filter));
+	lrg_text_input_select_all(self->room_filter);
+}
+
+static void
+cmd_send(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_composer_send(owner(commands));
+}
+
+static void
+cmd_focus_composer(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self->controller != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+}
+
+/* Out of every field: normal mode, and nothing marked. */
+static void
+cmd_select_none(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lrg_canvas_set_focused_widget(owner(commands)->canvas, NULL);
+}
+
+/* The marked text of the field with the focus. */
+static void
+cmd_copy_selection(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	LrgWidget *focus = lrg_canvas_get_focused_widget(self->canvas);
+
+	(void)argument;
+	(void)user_data;
+	if (focus != NULL && LRG_IS_TEXT_AREA(focus) && lrg_text_area_copy(LRG_TEXT_AREA(focus)))
+		lattice_minibuffer_message(self->minibuffer, "Copied");
+	else if (focus != NULL && LRG_IS_TEXT_INPUT(focus) && !lrg_text_input_get_password_mode(LRG_TEXT_INPUT(focus)))
+		lrg_text_input_copy_clipboard(LRG_TEXT_INPUT(focus));
+	else
+		lattice_minibuffer_message(self->minibuffer, "Nothing is selected");
+}
+
+/* There is one pane so far: closing it closes the room. */
+static void
+cmd_close_pane(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_room(owner(commands), NULL);
+}
+
+static void
+cmd_clear(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self->controller != NULL)
+		lattice_chat_controller_cancel(self->controller);
+	lrg_text_area_replace_range(self->entry, 0, G_MAXSIZE, "");
+	lattice_lrg_composer_mode_changed(self);
+}
+
+static void
+cmd_quit(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	owner(commands)->quit = TRUE;
+}
+
+static void
+on_config_saved(
+	LatticeLrgBackend *self,
+	GError            *error
+){
+	if (error != NULL)
+		lattice_lrg_set_status(self, error->message);
+	lattice_config_save_in_background(self->config);
+}
+
+static void
+cmd_zoom(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	gint step = GPOINTER_TO_INT(user_data);
+	gint64 zoom = step == 0 ? 100 : CLAMP(lattice_config_get_int(self->config, "ui.zoom") + step * 10, 50, 300);
+	g_autoptr(GError) error = NULL;
+
+	(void)argument;
+	(void)lattice_config_set_int(self->config, "ui.zoom", zoom, &error);
+	on_config_saved(self, error);
+	lattice_lrg_wake(self);
+}
+
+/* Shows another scene and keeps it in the configuration. */
+static void
+use_scene(
+	LatticeLrgBackend *self,
+	LatticeScene      *scene
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = g_strdup_printf("Scene: %s", lattice_scene_get_label(scene));
+
+	(void)lattice_config_set_string(self->config, "lrg.scene", lattice_scene_get_nick(scene), &error);
+	on_config_saved(self, error);
+	lattice_lrg_look_refresh(self);
+	lattice_minibuffer_message(self->minibuffer, text);
+}
+
+static void
+cmd_next_scene(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	guint n = g_list_model_get_n_items(self->scenes);
+	guint i;
+
+	(void)argument;
+	(void)user_data;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeScene) scene = g_list_model_get_item(self->scenes, i);
+
+		if (scene == self->scene)
+		{
+			g_autoptr(LatticeScene) next = g_list_model_get_item(self->scenes, (i + 1) % n);
+
+			use_scene(self, next);
+			return;
+		}
+	}
+}
+
+static void
+on_scene_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(LatticeScene) scene = lattice_scene_find(self->scenes, value);
+
+	(void)candidate;
+	if (value != NULL && scene != NULL)
+		use_scene(self, scene);
+}
+
+/* A list of words with explanations, chosen from in the minibuffer. */
+static void
+cmd_switch_scene(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	guint i;
+
+	(void)user_data;
+	if (argument != NULL && *argument != '\0')
+	{
+		on_scene_chosen(argument, NULL, self);
+		return;
+	}
+	for (i = 0; i < g_list_model_get_n_items(self->scenes); i++)
+	{
+		g_autoptr(LatticeScene) scene = g_list_model_get_item(self->scenes, i);
+
+		g_ptr_array_add(all, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, lattice_scene_get_label(scene),
+		                                           lattice_scene_is_user_scene(scene) ? "yours" : "",
+		                                           lattice_scene_get_nick(scene)));
+	}
+	lattice_minibuffer_read(self->minibuffer, "Scene: ", "", all, NULL, NULL, NULL, TRUE, on_scene_chosen, self, NULL);
+}
+
+static void
+on_effects_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0')
+		return;
+	(void)lattice_config_set_string(self->config, "lrg.effects", value, &error);
+	on_config_saved(self, error);
+	lattice_lrg_look_refresh(self);
+}
+
+static void
+cmd_effects(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	static const struct { const gchar *value; const gchar *what; } levels[] = {
+		{ "off", "still and plain" }, { "subtle", "glass, short transitions" },
+		{ "balanced", "moving background, particles for events" }, { "full", "everything, at the full frame rate" }
+	};
+	LatticeLrgBackend *self = owner(commands);
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	guint i;
+
+	(void)user_data;
+	if (argument != NULL && *argument != '\0')
+	{
+		on_effects_chosen(argument, NULL, self);
+		return;
+	}
+	for (i = 0; i < G_N_ELEMENTS(levels); i++)
+		g_ptr_array_add(all, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, levels[i].value, levels[i].what, levels[i].value));
+	lattice_minibuffer_read(self->minibuffer, "Effects: ", "", all, NULL, NULL, NULL, TRUE, on_effects_chosen, self, NULL);
+}
+
+static void
+cmd_reload_scenes(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_look_load_scenes(owner(commands));
+	lattice_minibuffer_message(owner(commands)->minibuffer, "Scenes read again");
+}
+
+static void
+cmd_not_yet(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	lattice_lrg_not_yet(owner(commands), user_data);
+}
+
+static void
+register_commands(
+	LatticeLrgBackend *self
+){
+	/* said openly instead of being missing: another frontend has them */
+	static const struct { const gchar *name; const gchar *what; } later[] = {
+		{ "select-next", "Selecting messages" }, { "select-previous", "Selecting messages" },
+		{ "select-first", "Selecting messages" }, { "select-last", "Selecting messages" },
+		{ "thread-enter", "Selecting messages" }, { "thread-leave", "Selecting messages" },
+		{ "message-menu", "Selecting messages" }, { "message-reply", "Selecting messages" },
+		{ "message-thread", "Selecting messages" }, { "message-edit", "Selecting messages" },
+		{ "message-react", "Selecting messages" }, { "message-pin", "Pinning" }, { "message-forward", "Forwarding" },
+		{ "message-share", "Sharing messages" }, { "message-copy", "Selecting messages" },
+		{ "message-copy-link", "Selecting messages" }, { "message-source", "Selecting messages" },
+		{ "message-remove", "Selecting messages" }, { "preferences", "The preferences dialog" },
+		{ "room-info", "Room info" }, { "room-settings", "Room settings" }, { "threads", "The list of threads" },
+		{ "dashboard", "The dashboard" }, { "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
+		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
+		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
+		{ "edit-in-editor", "Writing in your editor" }, { "room-people", "Room info" }, { "room-files", "Room info" },
+		{ "room-polls", "Room info" }, { "room-extensions", "Room info" }, { "copy-room-link", "Room info" },
+		{ "message-copy-plain", "Selecting messages" }, { "message-copy-org", "Selecting messages" }, { "split-right", "Split panes" }, { "split-below", "Split panes" }
+	};
+	LatticeCommands *c = self->commands;
+	guint i;
+
+	g_object_set_data(G_OBJECT(c), "lattice-lrg-backend", self);
+	lattice_commands_register(c, "send-message", "Send what is written", cmd_send, NULL, NULL);
+	lattice_commands_register(c, "focus-composer", "Write a message", cmd_focus_composer, NULL, NULL);
+	lattice_commands_register(c, "select-none", "Leave the field that has the focus", cmd_select_none, NULL, NULL);
+	lattice_commands_register(c, "copy-selection", "Copy the marked text", cmd_copy_selection, NULL, NULL);
+	lattice_commands_register(c, "close-pane", "Close the open room", cmd_close_pane, NULL, NULL);
+	lattice_commands_register(c, "clear-message", "Clear the composer", cmd_clear, NULL, NULL);
+	lattice_commands_register(c, "scroll-down", "Scroll down a page", scroll, "page-down", NULL);
+	lattice_commands_register(c, "scroll-up", "Scroll up a page", scroll, "page-up", NULL);
+	lattice_commands_register(c, "scroll-half-down", "Scroll down half a page", scroll, "half-down", NULL);
+	lattice_commands_register(c, "scroll-half-up", "Scroll up half a page", scroll, "half-up", NULL);
+	lattice_commands_register(c, "scroll-line-down", "Scroll down a little", scroll, "line-down", NULL);
+	lattice_commands_register(c, "scroll-line-up", "Scroll up a little", scroll, "line-up", NULL);
+	lattice_commands_register(c, "scroll-top", "Go to the oldest message loaded", scroll, "top", NULL);
+	lattice_commands_register(c, "scroll-bottom", "Go to the newest message", scroll, "bottom", NULL);
+	lattice_commands_register(c, "next-room", "Open the next room", cmd_room, GINT_TO_POINTER(1), NULL);
+	lattice_commands_register(c, "previous-room", "Open the previous room", cmd_room, GINT_TO_POINTER(-1), NULL);
+	lattice_commands_register(c, "search-rooms", "Filter the room list", cmd_search_rooms, NULL, NULL);
+	lattice_commands_register(c, "zoom-in", "Make everything larger", cmd_zoom, GINT_TO_POINTER(1), NULL);
+	lattice_commands_register(c, "zoom-out", "Make everything smaller", cmd_zoom, GINT_TO_POINTER(-1), NULL);
+	lattice_commands_register(c, "zoom-reset", "Back to the usual size", cmd_zoom, GINT_TO_POINTER(0), NULL);
+	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);
+	lattice_commands_register(c, "next-scene", "Show the next look", cmd_next_scene, NULL, NULL);
+	lattice_commands_register(c, "reload-scenes", "Read your scene files again", cmd_reload_scenes, NULL, NULL);
+	lattice_commands_register(c, "effects-level", "How much moves and glows", cmd_effects, NULL, NULL);
+	lattice_commands_register(c, "quit", "Quit lattice", cmd_quit, NULL, NULL);
+	for (i = 0; i < G_N_ELEMENTS(later); i++)
+	{
+		g_autofree gchar *description = g_strdup_printf("%s (not in this frontend yet)", later[i].what);
+
+		lattice_commands_register(c, later[i].name, description, cmd_not_yet, (gpointer)later[i].what, NULL);
+	}
+}
+
+/* ── what the commands ask for ────────────────────────────────────────── */
+
+static void
+on_open_room(
+	LatticeCommands *commands,
+	const gchar     *room_id,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_lrg_open_room(user_data, room_id);
+}
+
+static void
+on_open_event(
+	LatticeCommands *commands,
+	const gchar     *room_id,
+	const gchar     *event_id,
+	gint64           timestamp,
+	gpointer         user_data
+){
+	(void)commands;
+	(void)timestamp;
+	lattice_lrg_reveal_event(user_data, room_id, event_id);
+}
+
+static void
+on_open_thread(
+	LatticeCommands *commands,
+	const gchar     *room_id,
+	const gchar     *root_id,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_lrg_open_thread(user_data, room_id, root_id);
+}
+
+static void
+on_focus_composer(
+	LatticeCommands *commands,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)commands;
+	if (self->controller != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	lattice_lrg_composer_mode_changed(self);
+}
+
+static void
+on_composer_text(
+	LatticeCommands *commands,
+	const gchar     *text,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)commands;
+	lrg_text_area_replace_range(self->entry, 0, G_MAXSIZE, text);
+	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	lattice_lrg_composer_mode_changed(self);
+}
+
+static void
+on_copy_text(
+	LatticeCommands *commands,
+	const gchar     *text,
+	gpointer         user_data
+){
+	(void)commands;
+	if (LATTICE_LRG_BACKEND(user_data)->has_window)
+		SetClipboardText(text);
+}
+
+static void
+on_show_text(
+	LatticeCommands *commands,
+	const gchar     *title,
+	const gchar     *text,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_lrg_show_text(user_data, title, text);
+}
+
+static void
+on_attach_file(
+	LatticeCommands *commands,
+	const gchar     *path,
+	gpointer         user_data
+){
+	(void)commands;
+	(void)path;
+	lattice_lrg_not_yet(user_data, "Sending files");
+}
+
+static void
+on_open_query(
+	LatticeCommands *commands,
+	const gchar     *query,
+	gpointer         user_data
+){
+	(void)commands;
+	(void)query;
+	lattice_lrg_not_yet(user_data, "The query pane");
+}
+
+/* ── drawing the minibuffer ───────────────────────────────────────────── */
+
+static LrgIcon
+candidate_icon(
+	LatticeCandidateKind kind
+){
+	switch (kind)
+	{
+	case LATTICE_CANDIDATE_ROOM:
+		return LRG_ICON_USER;
+	case LATTICE_CANDIDATE_FILE:
+		return LRG_ICON_FILE;
+	case LATTICE_CANDIDATE_DIRECTORY:
+		return LRG_ICON_FOLDER;
+	case LATTICE_CANDIDATE_COMMAND:
+		return LRG_ICON_CHEVRON_RIGHT;
+	case LATTICE_CANDIDATE_MESSAGE:
+		return LRG_ICON_SEARCH;
+	case LATTICE_CANDIDATE_ACTION:
+		return LRG_ICON_STAR;
+	case LATTICE_CANDIDATE_STICKER:
+		return LRG_ICON_HEART;
+	default:
+		return LRG_ICON_NONE;
+	}
+}
+
+/*
+ * paint_matched:
+ *
+ * A candidate's text with the characters the input matched in the accent
+ * colour.
+ */
+static gfloat
+paint_matched(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	const gchar       *text,
+	GArray            *positions,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             size,
+	const GrlColor    *color
+){
+	g_autoptr(LrgTextLayout) layout = lrg_text_layout_new(text);
+	const gchar *clean = lrg_text_layout_get_text(layout);
+	glong length = g_utf8_strlen(clean, -1);
+	GrlColor hit = lattice_lrg_color(self->palette.highlight, 1.0);
+	gfloat w = 0.0f;
+	guint i;
+
+	lrg_text_layout_set_fonts(layout, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL,
+	                          self->faces[LRG_FACE_MONO]);
+	lrg_text_layout_set_font_size(layout, size);
+	lrg_text_layout_set_width(layout, MAX(20.0f, width));
+	lrg_text_layout_set_max_lines(layout, 1);
+	for (i = 0; positions != NULL && i < positions->len; i++)
+	{
+		glong at = (glong)g_array_index(positions, guint, i);
+		const gchar *p;
+
+		if (at >= length)
+			continue;
+		p = g_utf8_offset_to_pointer(clean, at);
+		lrg_text_layout_add_span(layout, (gsize)(p - clean), (gsize)(g_utf8_next_char(p) - clean),
+		                         LRG_TEXT_LAYOUT_STYLE_BOLD, &hit, NULL, 1.0f, NULL);
+	}
+	lrg_text_layout_paint(layout, list, x, y, color);
+	lrg_text_layout_get_size(layout, &w, NULL);
+	return w;
+}
+
+/* The keys that may follow what was typed so far, in columns. */
+static guint
+hint_columns(
+	gfloat width
+){
+	return MAX(1, (guint)((width - 40.0f) / HINT_WIDTH));
+}
+
+/* Whether, and how tall, the panel is. */
+static gfloat
+minibuffer_height(
+	LatticeLrgBackend *self,
+	gfloat             width
+){
+	switch (lattice_minibuffer_get_state(self->minibuffer))
+	{
+	case LATTICE_MINIBUFFER_PROMPT:
+	{
+		const gchar *note = lattice_minibuffer_get_note(self->minibuffer);
+		guint n = MIN(lattice_minibuffer_get_n_matches(self->minibuffer), MB_ROWS);
+
+		return MB_LINE + (gfloat)n * MB_ROW + (n > 0 ? 10.0f : 0.0f) + (note != NULL && *note != '\0' ? 22.0f : 0.0f);
+	}
+	case LATTICE_MINIBUFFER_ECHO:
+	{
+		GPtrArray *hints = lattice_minibuffer_get_hints(self->minibuffer);
+		guint n = hints != NULL ? hints->len : 0;
+		guint columns = hint_columns(width);
+
+		return MB_LINE + (gfloat)((n + columns - 1) / columns) * 24.0f + (n > 0 ? 10.0f : 0.0f);
+	}
+	case LATTICE_MINIBUFFER_MESSAGE:
+		return MB_LINE;
+	default:
+		return 0.0f;
+	}
+}
+
+static void
+paint_prompt(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height
+){
+	LatticeLrgBackend *self = view->lattice;
+	const LatticeLrgPalette *p = &self->palette;
+	LatticeMinibuffer *mb = self->minibuffer;
+	GrlColor fg = lattice_lrg_color(p->text, 1.0);
+	GrlColor dim = lattice_lrg_color(p->dim, 1.0);
+	GrlColor hot = lattice_lrg_color(p->highlight, 1.0);
+	guint total = lattice_minibuffer_get_n_matches(mb);
+	guint first = lattice_minibuffer_get_first_visible(mb, MB_ROWS);
+	gint selected = lattice_minibuffer_get_selected(mb);
+	const gchar *note = lattice_minibuffer_get_note(mb);
+	const gchar *input = lattice_minibuffer_get_input(mb);
+	gfloat at = y + 8.0f;
+	gfloat line = y + height - MB_LINE;
+	gfloat left;
+	guint i;
+
+	for (i = first; i < total && i < first + MB_ROWS; i++)
+	{
+		const LatticeCandidate *c = lattice_minibuffer_get_match(mb, i);
+		GArray *in_label = lattice_minibuffer_get_match_positions(mb, i, FALSE);
+		GArray *in_detail = lattice_minibuffer_get_match_positions(mb, i, TRUE);
+		LrgIcon icon = candidate_icon(lattice_candidate_get_kind(c));
+		gboolean over = lattice_lrg_view_hit(view, x + 8.0f, at, width - 16.0f, MB_ROW, (gint)i, NULL);
+		gfloat w;
+
+		lattice_lrg_paint_selection(self, list, x + 8.0f, at, width - 16.0f, MB_ROW,
+		                            (gint)i == selected ? 1.0 : over ? 0.45 : 0.0);
+		if (icon != LRG_ICON_NONE)
+			lrg_paint_list_icon(list, icon, x + 22.0f, at + 8.0f, 14.0f, 1.7f, (gint)i == selected ? &hot : &dim);
+		w = paint_matched(self, list, lattice_candidate_get_label(c), in_label, x + 46.0f, at + 6.0f, width * 0.5f, 14.0f, &fg);
+		if (lattice_candidate_get_detail(c) != NULL)
+			(void)paint_matched(self, list, lattice_candidate_get_detail(c), in_detail, x + 62.0f + w, at + 7.5f,
+			                    width - w - 86.0f, 12.0f, &dim);
+		at += MB_ROW;
+	}
+	if (note != NULL && *note != '\0')
+		lattice_lrg_paint_label(self, list, note, x + 20.0f, line - 20.0f, width - 40.0f, 12.0f, LRG_FACE_REGULAR, &dim);
+
+	/* the input line: prompt, text, a glowing caret, how many there are */
+	left = x + 20.0f;
+	left += lattice_lrg_paint_label(self, list, lattice_minibuffer_get_prompt(mb), left, line + 11.0f, 0.0f, 14.5f, LRG_FACE_BOLD, &hot);
+	left += 4.0f;
+	lattice_lrg_paint_label(self, list, input, left, line + 11.0f, MAX(20.0f, x + width - left - 90.0f), 14.5f, LRG_FACE_REGULAR, &fg);
+	{
+		const gchar *end = g_utf8_offset_to_pointer(input, MIN((glong)lattice_minibuffer_get_cursor(mb), g_utf8_strlen(input, -1)));
+		g_autofree gchar *before = g_strndup(input, (gsize)(end - input));
+		gfloat cx = left + lattice_lrg_label_width(self, before, 14.5f, LRG_FACE_REGULAR);
+		GrlColor glow = lattice_lrg_color(p->highlight, 0.6);
+
+		if (self->effects.bloom)
+			lrg_paint_list_shadow(list, cx, line + 11.0f, 2.0f, 19.0f, 1.0f, 8.0f, 0.0f, 0.0f, 0.0f, &glow);
+		lrg_paint_list_rect(list, cx, line + 11.0f, 2.0f, 19.0f, 1.0f, &hot);
+	}
+	if (total > 0)
+	{
+		g_autofree gchar *n = g_strdup_printf("%d/%u", selected + 1, total);
+		gfloat w = lattice_lrg_label_width(self, n, 12.0f, LRG_FACE_REGULAR);
+
+		lattice_lrg_paint_label(self, list, n, x + width - 20.0f - w, line + 13.0f, 0.0f, 12.0f, LRG_FACE_REGULAR, &dim);
+	}
+}
+
+static void
+paint_echo(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             height
+){
+	GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
+	GrlColor hot = lattice_lrg_color(self->palette.highlight, 1.0);
+	GPtrArray *hints = lattice_minibuffer_get_hints(self->minibuffer);
+	guint n = hints != NULL ? hints->len : 0;
+	guint columns = hint_columns(width);
+	guint rows = (n + columns - 1) / columns;
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		const LatticeKeyHint *h = g_ptr_array_index(hints, i);
+		gfloat left = x + 20.0f + (gfloat)(i / MAX(rows, 1)) * HINT_WIDTH;
+		gfloat top = y + 10.0f + (gfloat)(i % MAX(rows, 1)) * 24.0f;
+		gfloat w = lattice_lrg_paint_label(self, list, lattice_key_hint_get_key(h), left, top, 0.0f, 13.0f, LRG_FACE_MONO, &hot);
+
+		lattice_lrg_paint_label(self, list, lattice_key_hint_get_description(h), left + MAX(w, 34.0f) + 10.0f, top,
+		                        HINT_WIDTH - w - 24.0f, 13.0f, LRG_FACE_REGULAR, &fg);
+	}
+	lattice_lrg_paint_label(self, list, lattice_minibuffer_get_sequence(self->minibuffer), x + 20.0f, y + height - 29.0f, 0.0f,
+	                        14.0f, LRG_FACE_MONO, &hot);
+}
+
+/* The minibuffer, or a passing message, at the bottom of the window. */
+static void
+minibuffer_paint(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height
+){
+	LatticeLrgBackend *self = view->lattice;
+	GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
+	const gchar *message = NULL;
+	gfloat w = MIN(width - 32.0f, 980.0f);
+	gfloat left = x + (width - w) * 0.5f;
+	gfloat h = minibuffer_height(self, w);
+
+	if (h > 0.0f && lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_MESSAGE)
+	{
+		gfloat top = y + height - h - 16.0f;
+
+		lattice_lrg_paint_sheet(self, list, left, top, w, h);
+		if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+			paint_prompt(view, list, left, top, w, h);
+		else
+			paint_echo(self, list, left, top, w, h);
+		return;
+	}
+	message = h > 0.0f ? lattice_minibuffer_get_message(self->minibuffer)
+	          : self->status != NULL && g_get_monotonic_time() < self->status_until ? self->status : NULL;
+	if (message != NULL && *message != '\0')
+	{
+		gfloat text = MIN(lattice_lrg_label_width(self, message, 13.5f, LRG_FACE_REGULAR), w - 40.0f);
+		gfloat mx = x + (width - text) * 0.5f;
+
+		lattice_lrg_paint_sheet(self, list, mx - 20.0f, y + height - 60.0f, text + 40.0f, 40.0f);
+		lattice_lrg_paint_label(self, list, message, mx, y + height - 48.0f, w - 40.0f, 13.5f, LRG_FACE_REGULAR, &fg);
+	}
+}
+
+static gboolean
+minibuffer_event(
+	LatticeLrgView   *view,
+	const LrgUIEvent *event
+){
+	LatticeLrgBackend *self = view->lattice;
+	const LatticeLrgHit *hit;
+
+	/* only a prompt takes the pointer; else it goes to what is under */
+	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT)
+		return FALSE;
+	hit = lattice_lrg_view_clicked(view, event);
+	if (hit != NULL)
+		lattice_minibuffer_choose(self->minibuffer, (guint)hit->id);
+	else if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_UP &&
+	         lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event)) == NULL)
+		lattice_minibuffer_cancel(self->minibuffer);
+	return TRUE;
+}
+
+static const LatticeLrgViewFuncs minibuffer_funcs = { NULL, NULL, minibuffer_paint, NULL, NULL, minibuffer_event };
+
+static void
+on_minibuffer_changed(
+	LatticeMinibuffer *minibuffer,
+	gpointer           user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	/* without a prompt it must not stand between the pointer and the rest */
+	lrg_widget_set_pointer_transparent(LRG_WIDGET(self->minibuffer_view),
+	                                   lattice_minibuffer_get_state(minibuffer) != LATTICE_MINIBUFFER_PROMPT);
+	lattice_lrg_wake(self);
+}
+
+/* ── set up ───────────────────────────────────────────────────────────── */
+
+static void
+apply_profile(
+	LatticeLrgBackend *self
+){
+	g_autofree gchar *profile = lattice_config_get_string(self->config, "ui.keymap");
+	g_auto(GStrv) lines = lattice_config_get_string_list(self->config, "keys.bindings");
+	guint i;
+
+	self->keymap = lattice_keymap_new(lattice_keymap_profile_from_string(profile));
+	lattice_keymap_bind_messages(self->keymap);
+	/* what a desktop application has, in every profile that leaves it free */
+	if (lattice_keymap_lookup(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-k") == NULL)
+		(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-k", "switch-room", NULL);
+	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-=", "zoom-in", NULL);
+	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-+", "zoom-in", NULL);
+	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C--", "zoom-out", NULL);
+	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-0", "zoom-reset", NULL);
+	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "Page_Up", "scroll-up", NULL);
+	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "Page_Down", "scroll-down", NULL);
+	if (lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_NONE)
+		(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-q", "quit", NULL);
+	for (i = 0; lines != NULL && lines[i] != NULL; i++)
+	{
+		g_autoptr(GError) error = NULL;
+
+		if (!lattice_keymap_bind_from_string(self->keymap, lines[i], &error))
+		{
+			g_autofree gchar *text = g_strdup_printf("keys.bindings: %s", error->message);
+
+			lattice_lrg_set_status(self, text);
+		}
+	}
+}
+
+void
+lattice_lrg_keys_init(
+	LatticeLrgBackend *self
+){
+	apply_profile(self);
+	self->minibuffer = lattice_minibuffer_new();
+	self->commands = lattice_commands_new(self->app, self->minibuffer, self->keymap);
+	register_commands(self);
+	g_signal_connect(self->commands, "open-room", G_CALLBACK(on_open_room), self);
+	g_signal_connect(self->commands, "open-event", G_CALLBACK(on_open_event), self);
+	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);
+	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
+	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);
+	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
+	g_signal_connect(self->commands, "copy-text", G_CALLBACK(on_copy_text), self);
+	g_signal_connect(self->commands, "show-text", G_CALLBACK(on_show_text), self);
+	g_signal_connect(self->commands, "attach-file", G_CALLBACK(on_attach_file), self);
+
+	self->minibuffer_view = lattice_lrg_view_new(self, &minibuffer_funcs, NULL, NULL);
+	lrg_widget_set_pointer_transparent(LRG_WIDGET(self->minibuffer_view), TRUE);
+	lrg_container_add_child(LRG_CONTAINER(self->shell), LRG_WIDGET(self->minibuffer_view));
+	g_object_unref(self->minibuffer_view);
+	g_signal_connect(self->minibuffer, "changed", G_CALLBACK(on_minibuffer_changed), self);
+}
+
+void
+lattice_lrg_keys_clear(
+	LatticeLrgBackend *self
+){
+	if (self->minibuffer != NULL)
+		g_signal_handlers_disconnect_by_data(self->minibuffer, self);
+	if (self->commands != NULL)
+		g_signal_handlers_disconnect_by_data(self->commands, self);
+	g_clear_object(&self->commands);
+	g_clear_object(&self->minibuffer);
+	g_clear_object(&self->keymap);
+}

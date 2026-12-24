@@ -158,6 +158,18 @@ Library side done; the frontend presentations remain.
 - [X] Receiver bandwidth estimation for LiveKit: =goog-remb= answered and a loss-based REMB sent with every RTCP (matrix-glib v0.10.5); LiveKit then reports the allocation for us as optimal.
 - [X] Element Call → lattice with a camera and a screen share at once (matrix-glib v0.10.6): PLIs that LiveKit acts on (GStreamer sent FIR or nothing), NACK answered on the receive side, and the media key exchange listening from the membership on (a key that came before the SFU token was dropped); six joins in a row played both, with the key each time.
 
+* TODO The libregnum frontend
+
+=lattice --lrg=, built with =make LRG_BACKEND=1= against a libregnum checkout ([[file:docs/frontends/lrg/index.org][documentation, with a table of what GTK has and it lacks]]).
+
+- [X] The first usable client (0.52.0): build, =--lrg=, scenes and effects, sign-in, the app lock, spaces and rooms, messages, the composer, the minibuffer and key profiles, notifications.
+- [ ] Conversation: the picture viewer, GIFs that play, stickers, emoji pictures, the message cursor and its menu, voting, pins, sound and voice, sending files, input methods.
+- [ ] Management: preferences with a live scene editor, verification and recovery, devices, accounts, room info and settings, the directory, moderation, plugins, push, export, room groups, the tray.
+- [ ] Workspace: several panes, the search pane, the dashboard, widgets, charts, the media picker, the AI pane.
+- [ ] Live: calls, screen sharing, video, scanning QR codes, games.
+- [ ] Every GTK file checked against its counterpart; letters joined for Arabic and Indic scripts (HarfBuzz in libregnum).
+- [ ] =--lrg 3d=, =3dvr= and =vr=.
+
 * DONE The web frontend
 
 - [X] =lattice --backend web= (alias =htmx=, =clients/web/=): a server-rendered HTMX interface on htmx-glib (=deps/htmx-glib=, linked statically into the binary only; =WEB=0|1=, auto). Sign-in (password), the passphrase prompt, the app lock, the room list with unread and highlight badges, the timeline with run grouping and the sanitizer's HTML only, the composer (send, reply, react, edit, cancel), live updates over server-sent events, the theme as CSS custom properties from the same palette (=lattice_theme_get_web_css()=), =--demo=. [[file:docs/frontends/web.org][web.org]].
