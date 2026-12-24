@@ -6,8 +6,11 @@
  * `/sticker NAME` sends the best match of the room's packs (local ones
  * and the account's from the server, searched by the library); `/sticker`
  * alone opens the picker: every sticker as a text preview (its
- * :shortcode:, its description and its pack), typing filters through the
- * library's search, j/k or the arrows move, Enter sends.  Custom emoji need nothing here: the
+ * :shortcode:, its description and its pack), filtered through the
+ * library's search.  Its keys are the profile's
+ * (lattice_keymap_feed_picker()): in none and emacs typing filters at
+ * once; doom and vim start on the list (j / k move, / filters).  M-x
+ * sticker-picker is the library's, in the minibuffer.  Custom emoji need nothing here: the
  * library completes `:shortcode:` and sends the image, and inbound emoji
  * are drawn as their shortcode (lattice-tui-timeline.c).
  */
@@ -74,6 +77,13 @@ picker_found(
 }
 
 static gboolean
+picker_is_modal(
+	LatticeTuiBackend *self
+){
+	return self->keymap != NULL && lattice_keymap_is_modal(self->keymap);
+}
+
+static gboolean
 open_picker_later(
 	gpointer data
 ){
@@ -81,6 +91,10 @@ open_picker_later(
 
 	g_string_truncate(self->ov_edit, 0);
 	lattice_tui_overlay_open(self, TUI_OVERLAY_STICKERS);
+	if (self->keymap != NULL)
+		lattice_keymap_reset(self->keymap);
+	/* doom and vim start on the list, the others in the filter */
+	self->ov_finding = !picker_is_modal(self);
 	self->ov_sel = 0;
 	lattice_tui_queue_redraw(self);
 	return G_SOURCE_REMOVE;
@@ -91,7 +105,9 @@ lattice_tui_stickers_draw(
 	LatticeTuiBackend *self
 ){
 	g_autoptr(GListModel) found = picker_found(self);
-	g_autofree gchar *filter = g_strdup_printf("Filter: %s_", self->ov_edit->str);
+	g_autofree gchar *filter = g_strdup_printf("Filter: %s%s", self->ov_edit->str, self->ov_finding ? "_" : "");
+	g_autoptr(GPtrArray) hints = NULL;
+	g_autoptr(GString) footer = g_string_new(NULL);
 	guint n = g_list_model_get_n_items(found);
 	gint y;
 	gint x;
@@ -128,49 +144,93 @@ lattice_tui_stickers_draw(
 		lattice_tui_draw_text(row, x + w - 22, 20, pack != NULL ? pack : "", A_NORMAL,
 		                      sel ? PAIR_POPUP_SEL : PAIR_POPUP_DIM);
 	}
-	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "type to filter \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter send \xc2\xb7 Esc close",
-	                      A_NORMAL, PAIR_POPUP_DIM);
+	/* the keys that work now */
+	if (self->keymap != NULL)
+		hints = lattice_keymap_get_picker_hints(self->keymap, self->ov_finding);
+	for (i = 0; hints != NULL && i < hints->len; i++)
+	{
+		LatticeKeyHint *hint = g_ptr_array_index(hints, i);
+
+		g_string_append_printf(footer, "%s%s %s", i > 0 ? " \xc2\xb7 " : "", lattice_key_hint_get_key(hint),
+		                       lattice_key_hint_get_description(hint));
+	}
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, footer->str, A_NORMAL, PAIR_POPUP_DIM);
 }
 
 gboolean
 lattice_tui_stickers_key(
 	LatticeTuiBackend *self,
 	wint_t             ch,
-	gboolean           function_key
+	gboolean           function_key,
+	gboolean           alt
 ){
 	g_autoptr(GListModel) found = NULL;
 	g_autoptr(GError) error = NULL;
-	guint n;
+	g_autofree gchar *key = lattice_tui_key_name(ch, function_key, alt);
+	gint page = MAX(self->rows - 9, 1);
+	gint last;
 
-	if (!function_key && ch == 27)
+	found = picker_found(self);
+	last = MAX((gint)g_list_model_get_n_items(found) - 1, 0);
+	/* one column: left and right are the sticker before and after */
+	switch (self->keymap != NULL ? lattice_keymap_feed_picker(self->keymap, key, self->ov_finding) : LATTICE_PICKER_PASS)
 	{
+	case LATTICE_PICKER_PENDING:
+		return TRUE;
+	case LATTICE_PICKER_LEFT:
+	case LATTICE_PICKER_UP:
+		self->ov_sel--;
+		break;
+	case LATTICE_PICKER_RIGHT:
+	case LATTICE_PICKER_DOWN:
+		self->ov_sel++;
+		break;
+	case LATTICE_PICKER_HALF_PAGE_UP:
+		self->ov_sel -= MAX(page / 2, 1);
+		break;
+	case LATTICE_PICKER_HALF_PAGE_DOWN:
+		self->ov_sel += MAX(page / 2, 1);
+		break;
+	case LATTICE_PICKER_PAGE_UP:
+		self->ov_sel -= page;
+		break;
+	case LATTICE_PICKER_PAGE_DOWN:
+		self->ov_sel += page;
+		break;
+	case LATTICE_PICKER_FIRST:
+		self->ov_sel = 0;
+		break;
+	case LATTICE_PICKER_LAST:
+		self->ov_sel = last;
+		break;
+	case LATTICE_PICKER_SEARCH:
+		self->ov_finding = TRUE;
+		break;
+	case LATTICE_PICKER_BROWSE:
+		self->ov_finding = FALSE;
+		break;
+	case LATTICE_PICKER_CLOSE:
 		lattice_tui_overlay_close(self);
 		return TRUE;
-	}
-	found = picker_found(self);
-	n = g_list_model_get_n_items(found);
-	if (function_key && ch == KEY_DOWN)
-		self->ov_sel = MIN(self->ov_sel + 1, MAX((gint)n - 1, 0));
-	else if (function_key && ch == KEY_UP)
-		self->ov_sel = MAX(self->ov_sel - 1, 0);
-	else if ((function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n')))
-	{
-		if (n > 0 && self->controller != NULL)
+	case LATTICE_PICKER_CHOOSE:
+		if (g_list_model_get_n_items(found) > 0 && self->controller != NULL)
 		{
-			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(found, (guint)self->ov_sel);
+			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(found, (guint)CLAMP(self->ov_sel, 0, last));
 
 			if (!lattice_chat_controller_send_sticker(self->controller, sticker, &error))
 				lattice_tui_set_status(self, error->message);
 			lattice_tui_overlay_close(self);
 			return TRUE;
 		}
-	}
-	else
-	{
+		break;
+	case LATTICE_PICKER_PASS:
+	default:
 		/* typing filters; the selection starts over */
-		lattice_tui_field_key(self->ov_edit, ch, function_key, 64);
-		self->ov_sel = 0;
+		if (self->ov_finding && !alt && lattice_tui_field_key(self->ov_edit, ch, function_key, 64))
+			self->ov_sel = 0;
+		break;
 	}
+	self->ov_sel = CLAMP(self->ov_sel, 0, last);
 	lattice_tui_queue_redraw(self);
 	return TRUE;
 }

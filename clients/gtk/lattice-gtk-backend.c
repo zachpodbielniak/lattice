@@ -22,6 +22,7 @@
  * (LATTICE_SCREENSHOT_PREFS_PAGE=<section> picks the page;
  * LATTICE_SCREENSHOT_NOTIFICATIONS=1 scrolls to the push-rule groups),
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog,
+ * LATTICE_SCREENSHOT_STICKERS=1 the sticker picker,
  * LATTICE_SCREENSHOT_GIF_PICKER=1 the demo's media picker (generated GIFs) and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy (=restore: with the
@@ -653,6 +654,8 @@ smoke_feed(
 	const gchar       *key,
 	gboolean           typing
 ){
+	if (lattice_gtk_stickers_feed_name(self->chat, key))
+		return;
 	if (strlen(key) == 3 && key[0] == 'C' && key[1] == '-' && g_ascii_isalpha(key[2]) &&
 	    on_window_key(NULL, gdk_unicode_to_keyval((guint)key[2]), 0, GDK_CONTROL_MASK, self))
 		return;
@@ -955,6 +958,11 @@ smoke_keys_report(
 	        lattice_minibuffer_get_input(mb), lattice_minibuffer_get_n_matches(mb), first->str,
 	        hints != NULL ? hints->len : 0u,
 	        lattice_minibuffer_get_sequence(mb) != NULL ? lattice_minibuffer_get_sequence(mb) : "-");
+	{
+		g_autofree gchar *stickers = lattice_gtk_stickers_describe(self->chat);
+
+		g_print("gui-smoke: sticker picker: %s\n", stickers != NULL ? stickers : "closed");
+	}
 	g_print("gui-smoke: minibuffer selected %d\n", (gint)lattice_minibuffer_get_selected(mb));
 	if (lattice_minibuffer_get_note(mb) != NULL)
 		g_print("gui-smoke: minibuffer note \"%s\"\n", lattice_minibuffer_get_note(mb));
@@ -2956,6 +2964,10 @@ on_window_key(
 	/* a minibuffer prompt has every key (C-k moves up its list, Escape cancels it) */
 	if (self->minibuffer != NULL && lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 		return FALSE;
+	/* so has a dialog (C-k moves up the sticker picker, not to the room
+	 * search behind it) */
+	if (adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window)) != NULL)
+		return FALSE;
 	mods = state & gtk_accelerator_get_default_mod_mask();
 	if (mods == GDK_CONTROL_MASK && (keyval == GDK_KEY_k || keyval == GDK_KEY_K))
 	{
@@ -3358,6 +3370,9 @@ on_activate(
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
 		lattice_app_open_demo_media_picker(self->app, self->chat->room_id != NULL ? self->chat->room_id
 		                                                                         : LATTICE_DEMO_ROOM_ID);
+	/* the sticker picker, open (screenshots, make gui-smoke) */
+	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_STICKERS"), "1") == 0)
+		lattice_gtk_emote_sticker_command(self->chat, NULL);
 	if (self->smoke)
 	{
 		lattice_gtk_login_autopilot(self);
@@ -3569,6 +3584,12 @@ gtk_backend_run(
 	g_clear_object(&self->video_players);
 	lattice_gtk_media_clear(self);
 	self->banner = NULL;
+	/* an open sticker picker gives the keyboard back as it closes: while
+	 * the panes it goes to are still there */
+	if (self->chat != NULL)
+		lattice_gtk_tiles_foreach(self, lattice_gtk_stickers_close);
+	if (lattice_gtk_threads_get_chat(self) != NULL)
+		lattice_gtk_stickers_close(lattice_gtk_threads_get_chat(self));
 	lattice_gtk_threads_free(self);
 	lattice_gtk_dashboard_free(self);
 	/* keys and the minibuffer go before the panes they act on */
@@ -3580,6 +3601,7 @@ gtk_backend_run(
 		g_clear_object(&self->minibuffer);
 	}
 	self->mb_root = NULL;
+	g_clear_pointer(&self->mb_pictures, g_hash_table_unref);
 	/* the other panes first, then the focused one */
 	lattice_gtk_tiles_free(self);
 	g_clear_pointer(&self->chat, lattice_gtk_chat_free);

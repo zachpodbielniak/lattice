@@ -406,6 +406,193 @@ test_dashboard_keys(void)
 	}
 }
 
+/* M-x sticker-picker has the same place in both: C-c i s, and doom's
+ * leader i s; none and vim have no key for it */
+static void
+test_sticker_picker_keys(void)
+{
+	static const struct
+	{
+		LatticeKeymapProfile  profile;
+		const gchar          *keys;
+		gboolean              typing;
+	} cases[] = {
+		{ LATTICE_KEYMAP_PROFILE_EMACS, "C-c i s", TRUE },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "C-c i s", TRUE },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "C-c i s", FALSE },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "SPC i s", FALSE },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "M-SPC i s", TRUE },
+	};
+	static const LatticeKeymapProfile without[] = { LATTICE_KEYMAP_PROFILE_NONE, LATTICE_KEYMAP_PROFILE_VIM };
+	guint i;
+	guint j;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(cases[i].profile);
+		g_autofree gchar *command = NULL;
+
+		g_assert_cmpint(feed_all(map, cases[i].keys, cases[i].typing, &command), ==, LATTICE_KEY_RESULT_COMMAND);
+		g_assert_cmpstr(command, ==, "sticker-picker");
+	}
+	for (i = 0; i < G_N_ELEMENTS(without); i++)
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(without[i]);
+		g_autofree gchar *where = lattice_keymap_where_is(map, "sticker-picker");
+
+		g_assert_null(where);
+	}
+
+	/* which-key names the prefix */
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_EMACS);
+		g_autoptr(GPtrArray) next = NULL;
+		g_autofree gchar *command = NULL;
+		gboolean labelled = FALSE;
+
+		g_assert_cmpint(feed_one(map, "C-c", TRUE, &command), ==, LATTICE_KEY_RESULT_PENDING);
+		next = lattice_keymap_get_continuations(map, TRUE);
+		for (j = 0; j < next->len; j++)
+		{
+			LatticeKeyHint *hint = g_ptr_array_index(next, j);
+
+			if (strcmp(lattice_key_hint_get_key(hint), "i") == 0)
+				labelled = lattice_key_hint_get_is_prefix(hint) &&
+				           g_strcmp0(lattice_key_hint_get_description(hint), "+insert") == 0;
+		}
+		g_assert_true(labelled);
+	}
+}
+
+/*
+ * test_picker:
+ *
+ * What a key does in a picker, per profile, while its search has the
+ * keyboard and while its items do.
+ */
+static void
+test_picker(void)
+{
+#define P_NONE  LATTICE_KEYMAP_PROFILE_NONE
+#define P_EMACS LATTICE_KEYMAP_PROFILE_EMACS
+#define P_DOOM  LATTICE_KEYMAP_PROFILE_DOOM
+#define P_VIM   LATTICE_KEYMAP_PROFILE_VIM
+	static const struct
+	{
+		LatticeKeymapProfile  profile;
+		gboolean              typing;
+		const gchar          *key;
+		LatticePickerAction   action;
+	} cases[] = {
+		/* none: a desktop grid; letters and Ctrl chords are the entry's */
+		{ P_NONE, TRUE, "Left", LATTICE_PICKER_LEFT },
+		{ P_NONE, TRUE, "Right", LATTICE_PICKER_RIGHT },
+		{ P_NONE, TRUE, "Home", LATTICE_PICKER_FIRST },
+		{ P_NONE, TRUE, "ESC", LATTICE_PICKER_CLOSE },
+		{ P_NONE, TRUE, "j", LATTICE_PICKER_PASS },
+		{ P_NONE, TRUE, "q", LATTICE_PICKER_PASS },
+		{ P_NONE, TRUE, "/", LATTICE_PICKER_PASS },
+		{ P_NONE, TRUE, "SPC", LATTICE_PICKER_PASS },
+		{ P_NONE, TRUE, "C-n", LATTICE_PICKER_PASS },
+		{ P_NONE, TRUE, "C-v", LATTICE_PICKER_PASS },
+		{ P_NONE, TRUE, "C-g", LATTICE_PICKER_PASS },
+		/* emacs */
+		{ P_EMACS, TRUE, "C-n", LATTICE_PICKER_DOWN },
+		{ P_EMACS, TRUE, "C-p", LATTICE_PICKER_UP },
+		{ P_EMACS, TRUE, "C-f", LATTICE_PICKER_RIGHT },
+		{ P_EMACS, TRUE, "C-b", LATTICE_PICKER_LEFT },
+		{ P_EMACS, TRUE, "C-v", LATTICE_PICKER_PAGE_DOWN },
+		{ P_EMACS, TRUE, "M-v", LATTICE_PICKER_PAGE_UP },
+		{ P_EMACS, TRUE, "M-<", LATTICE_PICKER_FIRST },
+		{ P_EMACS, TRUE, "M->", LATTICE_PICKER_LAST },
+		{ P_EMACS, TRUE, "C-g", LATTICE_PICKER_CLOSE },
+		{ P_EMACS, TRUE, "ESC", LATTICE_PICKER_CLOSE },
+		{ P_EMACS, TRUE, "j", LATTICE_PICKER_PASS },
+		{ P_EMACS, TRUE, "g", LATTICE_PICKER_PASS },
+		/* doom on the items: vim's motions, C-f a page */
+		{ P_DOOM, FALSE, "h", LATTICE_PICKER_LEFT },
+		{ P_DOOM, FALSE, "j", LATTICE_PICKER_DOWN },
+		{ P_DOOM, FALSE, "k", LATTICE_PICKER_UP },
+		{ P_DOOM, FALSE, "l", LATTICE_PICKER_RIGHT },
+		{ P_DOOM, FALSE, "G", LATTICE_PICKER_LAST },
+		{ P_DOOM, FALSE, "C-d", LATTICE_PICKER_HALF_PAGE_DOWN },
+		{ P_DOOM, FALSE, "C-u", LATTICE_PICKER_HALF_PAGE_UP },
+		{ P_DOOM, FALSE, "C-f", LATTICE_PICKER_PAGE_DOWN },
+		{ P_DOOM, FALSE, "C-b", LATTICE_PICKER_PAGE_UP },
+		{ P_DOOM, FALSE, "/", LATTICE_PICKER_SEARCH },
+		{ P_DOOM, FALSE, "i", LATTICE_PICKER_SEARCH },
+		{ P_DOOM, FALSE, "SPC", LATTICE_PICKER_CHOOSE },
+		{ P_DOOM, FALSE, "q", LATTICE_PICKER_CLOSE },
+		{ P_DOOM, FALSE, "ESC", LATTICE_PICKER_CLOSE },
+		{ P_DOOM, FALSE, "C-g", LATTICE_PICKER_CLOSE },
+		/* and in its search: letters type, Escape goes back */
+		{ P_DOOM, TRUE, "j", LATTICE_PICKER_PASS },
+		{ P_DOOM, TRUE, "q", LATTICE_PICKER_PASS },
+		{ P_DOOM, TRUE, "g", LATTICE_PICKER_PASS },
+		{ P_DOOM, TRUE, "SPC", LATTICE_PICKER_PASS },
+		{ P_DOOM, TRUE, "Left", LATTICE_PICKER_PASS },
+		{ P_DOOM, TRUE, "C-u", LATTICE_PICKER_PASS },
+		{ P_DOOM, TRUE, "C-j", LATTICE_PICKER_DOWN },
+		{ P_DOOM, TRUE, "C-k", LATTICE_PICKER_UP },
+		{ P_DOOM, TRUE, "ESC", LATTICE_PICKER_BROWSE },
+		{ P_DOOM, TRUE, "C-g", LATTICE_PICKER_CLOSE },
+		/* vim: the same, without Emacs's chords */
+		{ P_VIM, FALSE, "j", LATTICE_PICKER_DOWN },
+		{ P_VIM, FALSE, "/", LATTICE_PICKER_SEARCH },
+		{ P_VIM, FALSE, "q", LATTICE_PICKER_CLOSE },
+		{ P_VIM, FALSE, "C-g", LATTICE_PICKER_PASS },
+		{ P_VIM, FALSE, "M-<", LATTICE_PICKER_PASS },
+		{ P_VIM, TRUE, "C-n", LATTICE_PICKER_DOWN },
+		{ P_VIM, TRUE, "ESC", LATTICE_PICKER_BROWSE },
+	};
+	static const LatticeKeymapProfile all[] = { P_NONE, P_EMACS, P_DOOM, P_VIM };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(cases[i].profile);
+
+		g_test_message("case %u: %s", i, cases[i].key);
+		g_assert_cmpint(lattice_keymap_feed_picker(map, cases[i].key, cases[i].typing), ==, cases[i].action);
+	}
+	for (i = 0; i < G_N_ELEMENTS(all); i++)
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(all[i]);
+		gboolean typing;
+
+		/* every profile, whoever has the keyboard */
+		for (typing = FALSE; typing <= TRUE; typing++)
+		{
+			g_autoptr(GPtrArray) hints = lattice_keymap_get_picker_hints(map, typing);
+
+			g_assert_cmpint(lattice_keymap_feed_picker(map, "Up", typing), ==, LATTICE_PICKER_UP);
+			g_assert_cmpint(lattice_keymap_feed_picker(map, "Down", typing), ==, LATTICE_PICKER_DOWN);
+			g_assert_cmpint(lattice_keymap_feed_picker(map, "Page_Down", typing), ==, LATTICE_PICKER_PAGE_DOWN);
+			g_assert_cmpint(lattice_keymap_feed_picker(map, "RET", typing), ==, LATTICE_PICKER_CHOOSE);
+			g_assert_cmpint(lattice_keymap_feed_picker(map, "F5", typing), ==, LATTICE_PICKER_PASS);
+			g_assert_cmpint(lattice_keymap_feed_picker(map, NULL, typing), ==, LATTICE_PICKER_PASS);
+			g_assert_cmpuint(hints->len, >, 0);
+		}
+	}
+
+	/* g g: the first; a g and another key is that key; a reset forgets it */
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(P_VIM);
+
+		g_assert_cmpint(lattice_keymap_feed_picker(map, "g", FALSE), ==, LATTICE_PICKER_PENDING);
+		g_assert_cmpint(lattice_keymap_feed_picker(map, "g", FALSE), ==, LATTICE_PICKER_FIRST);
+		g_assert_cmpint(lattice_keymap_feed_picker(map, "g", FALSE), ==, LATTICE_PICKER_PENDING);
+		g_assert_cmpint(lattice_keymap_feed_picker(map, "j", FALSE), ==, LATTICE_PICKER_DOWN);
+		g_assert_cmpint(lattice_keymap_feed_picker(map, "g", FALSE), ==, LATTICE_PICKER_PENDING);
+		lattice_keymap_reset(map);
+		g_assert_cmpint(lattice_keymap_feed_picker(map, "g", FALSE), ==, LATTICE_PICKER_PENDING);
+	}
+#undef P_NONE
+#undef P_EMACS
+#undef P_DOOM
+#undef P_VIM
+}
+
 int
 main(
 	int    argc,
@@ -418,5 +605,7 @@ main(
 	g_test_add_func("/keys/profiles-and-overrides", test_profiles_and_overrides);
 	g_test_add_func("/keys/none", test_none);
 	g_test_add_func("/keys/dashboard", test_dashboard_keys);
+	g_test_add_func("/keys/sticker-picker", test_sticker_picker_keys);
+	g_test_add_func("/keys/picker", test_picker);
 	return g_test_run();
 }

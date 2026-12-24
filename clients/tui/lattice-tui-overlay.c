@@ -1158,7 +1158,7 @@ lattice_tui_overlay_key(
 	case TUI_OVERLAY_MODERATION:
 		return lattice_tui_moderation_key(self, ch, function_key);
 	case TUI_OVERLAY_STICKERS:
-		return lattice_tui_stickers_key(self, ch, function_key);
+		return lattice_tui_stickers_key(self, ch, function_key, alt);
 	case TUI_OVERLAY_MEDIA_PICKER:
 		return lattice_tui_media_picker_key(self, ch, function_key);
 	case TUI_OVERLAY_QUERY:

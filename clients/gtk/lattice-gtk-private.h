@@ -144,6 +144,7 @@ struct _LatticeGtkBackend
 	GtkWidget           *mb_actions;
 	GtkWidget           *mb_status;
 	GtkWidget           *mb_hints;
+	GHashTable          *mb_pictures;   /* image -> its widget: a prompt's thumbnails, kept while it is open */
 	gulong               mb_changed_id;
 	GtkCssProvider      *structure_css;
 	GtkCssProvider      *palette_css;
@@ -316,7 +317,8 @@ struct _LatticeGtkChat
 	GtkWidget                 *voice_button;    /* the microphone, or NULL (no GStreamer) */
 	GObject                   *alive;           /* held only by the chat: async callbacks keep a GWeakRef to it */
 	GtkWidget                 *placeholder;
-	GtkWidget                 *sticker_box;
+	AdwDialog                 *sticker_dialog;  /* the open sticker picker, weak */
+	LatticeSticker            *sticker_pending; /* waiting for "Send anyway" */
 	gboolean                   suppress_completion;
 
 	GtkWidget                 *menu;            /* the open message menu, weak */
@@ -765,6 +767,12 @@ lattice_gtk_keys_init(
 void
 lattice_gtk_keys_free(
 	LatticeGtkBackend *self
+);
+
+gchar *
+lattice_gtk_key_name(
+	guint           keyval,
+	GdkModifierType state
 );
 
 gboolean
@@ -1846,6 +1854,41 @@ void
 lattice_gtk_emote_sticker_command(
 	LatticeGtkChat *chat,
 	const gchar    *argument
+);
+
+/* lattice-gtk-stickers.c: the sticker picker, inside the window */
+void
+lattice_gtk_stickers_open(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_stickers_close(
+	LatticeGtkChat *chat
+);
+
+GtkWidget *
+lattice_gtk_stickers_thumbnail(
+	LatticeGtkBackend *self,
+	const gchar       *image,
+	gint               size
+);
+
+void
+lattice_gtk_stickers_send(
+	LatticeGtkChat *chat,
+	LatticeSticker *sticker
+);
+
+gboolean
+lattice_gtk_stickers_feed_name(
+	LatticeGtkChat *chat,
+	const gchar    *key
+);
+
+gchar *
+lattice_gtk_stickers_describe(
+	LatticeGtkChat *chat
 );
 
 /* lattice-gtk-call.c */

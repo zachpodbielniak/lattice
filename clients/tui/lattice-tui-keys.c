@@ -31,8 +31,8 @@
 /* ── key names ───────────────────────────────────────────────────────── */
 
 /* The canonical name of a key from get_wch(), or NULL. */
-static gchar *
-tui_key_name(
+gchar *
+lattice_tui_key_name(
 	wint_t   ch,
 	gboolean function_key,
 	gboolean alt
@@ -194,7 +194,7 @@ lattice_tui_keys_handle(
 	gboolean           function_key,
 	gboolean           alt
 ){
-	g_autofree gchar *key = tui_key_name(ch, function_key, alt);
+	g_autofree gchar *key = lattice_tui_key_name(ch, function_key, alt);
 
 	if (key == NULL)
 		return FALSE;

@@ -651,13 +651,38 @@ EDITOR
 	# C-x C-f: file names, from the home directory
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x C-f' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-find.png")"
 	keys_expect 'gui-smoke: minibuffer prompt, prompt "Find file:", input "~/"'
-	# SPC out of the composer: the doom leader (14 prefixes and keys, +dashboard among them)
+	# SPC out of the composer: the doom leader (15 prefixes and keys, +dashboard among them)
 	keys_run LATTICE_GUI_SMOKE_KEYS='SPC' LATTICE_GUI_SMOKE_TYPING=0 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-leader.png")"
-	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 15 hints, sequence SPC'
+	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 16 hints, sequence SPC'
 	# C-x b week RET: the room switches
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x b w e e k RET' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-switch.png")"
 	keys_expect 'gui-smoke: room !weekend:lattice.demo'
+	# M-x sticker-picker, in the minibuffer: C-c i s, and the leader's i s
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-c i s p a r' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-sticker.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Sticker:", input "par", 1 matches (party)'
+	keys_run LATTICE_GUI_SMOKE_KEYS='SPC i s' LATTICE_GUI_SMOKE_TYPING=0 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-sticker-leader.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Sticker:", input "", 3 matches (lattice, party, ship)'
+	# /sticker: the picker, within a small window; doom starts on the
+	# stickers (l l h: the second), / searches, Escape comes back, q closes
+	sticker_run () {
+		keys_run LATTICE_SCREENSHOT_STICKERS=1 LATTICE_GUI_SMOKE_KEYS='' LATTICE_GUI_SMOKE_KEYS_AFTER="${1}" \
+			LATTICE_GUI_SMOKE_WAIT_MS=800 LATTICE_SCREENSHOT_WAIT_MS=4000 LATTICE_SCREENSHOT_SIZE=640x480 \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-sticker-${2}.png")"
+	}
+	sticker_run 'l l h' doom
+	keys_expect 'gui-smoke: sticker picker: 3 stickers, selected party, search "", keyboard in the stickers, inside the window'
+	sticker_run 'G g g' doom-ends
+	keys_expect 'gui-smoke: sticker picker: 3 stickers, selected lattice, search "", keyboard in the stickers, inside the window'
+	sticker_run '/ s h' doom-search
+	keys_expect 'gui-smoke: sticker picker: 1 stickers, selected ship, search "sh", keyboard in the search, inside the window'
+	sticker_run '/ s h ESC' doom-back
+	keys_expect 'gui-smoke: sticker picker: 1 stickers, selected ship, search "sh", keyboard in the stickers, inside the window'
+	sticker_run 'q' doom-close
+	keys_expect 'gui-smoke: sticker picker: closed'
+	sticker_run 'l RET' doom-send
+	keys_expect 'gui-smoke: sticker picker: closed'
 	# C-x C-z: undefined, said so
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x C-z' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-undefined.png")"
 	keys_expect 'gui-smoke: minibuffer message'
@@ -736,7 +761,21 @@ EDITOR
 		echo 'gui-smoke: keys: C-x started a chord under ui.keymap none' >&2
 		exit 1
 	fi
-	sed -i 's/^  keymap: none$/  keymap: doom/' "${home}/.config/lattice/config.yaml"
+	# the sticker picker: arrows move, letters search at once
+	sticker_run 'Right' none
+	keys_expect 'gui-smoke: sticker picker: 3 stickers, selected party, search "", keyboard in the search, inside the window'
+	sticker_run 'j' none-types
+	keys_expect 'gui-smoke: sticker picker: 0 stickers, selected none, search "j", keyboard in the search, inside the window'
+	sed -i 's/^  keymap: none$/  keymap: vim/' "${home}/.config/lattice/config.yaml"
+	sticker_run 'l' vim
+	keys_expect 'gui-smoke: sticker picker: 3 stickers, selected party, search "", keyboard in the stickers, inside the window'
+	sed -i 's/^  keymap: vim$/  keymap: emacs/' "${home}/.config/lattice/config.yaml"
+	sticker_run 'C-f C-f C-b' emacs
+	keys_expect 'gui-smoke: sticker picker: 3 stickers, selected party, search "", keyboard in the search, inside the window'
+	sticker_run 'C-g' emacs-close
+	keys_expect 'gui-smoke: sticker picker: closed'
+	echo 'gui-smoke: the sticker picker: inside the window, with the keys of doom, vim, emacs and none: as expected'
+	sed -i 's/^  keymap: emacs$/  keymap: doom/' "${home}/.config/lattice/config.yaml"
 	echo 'gui-smoke: ui.keymap none: C-F, C-P, C-f, and no C-x chord: as expected'
 	# real keys, through GTK's controllers (tests/gi/real-keys.py): in a
 	# window narrow enough that the thread pane covers the room, Escape

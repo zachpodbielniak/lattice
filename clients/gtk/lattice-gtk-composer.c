@@ -1324,135 +1324,14 @@ on_emoji_insert(
 	lattice_gtk_composer_focus(chat);
 }
 
+/* the sticker button: the picker, in the window (lattice-gtk-stickers.c) */
 static void
 on_sticker_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	LatticeGtkChat *chat;
-	LatticeSticker *sticker;
-	g_autoptr(GError) error = NULL;
-	GtkWidget *popover;
-
-	chat = user_data;
-	sticker = g_object_get_data(G_OBJECT(button), "lattice-sticker");
-	popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
-	if (popover != NULL)
-		gtk_popover_popdown(GTK_POPOVER(popover));
-	if (chat->controller != NULL && !lattice_chat_controller_send_sticker(chat->controller, sticker, &error))
-	{
-		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-			lattice_gtk_unverified_confirm(chat, error->message, NULL);
-		else
-			lattice_gtk_toast(chat->backend, error->message);
-	}
-}
-
-static void stickers_fill(LatticeGtkChat *chat);
-
-/* the local packs are in: the picker (still there) is filled again */
-static void
-on_stickers_loaded(
-	GtkWidget           *box,
-	LatticeStickerStore *store
-){
-	LatticeGtkChat *chat = g_object_get_data(G_OBJECT(box), "lattice-chat");
-
-	g_signal_handlers_disconnect_by_func(store, on_stickers_loaded, box);
-	if (chat != NULL && chat->sticker_box == box)
-		stickers_fill(chat);
-}
-
-/*
- * stickers_fill:
- *
- * The picker's content, built when it opens: the local packs of the
- * sticker store and the account's packs from the server (its own, the
- * room's, the rooms enabled everywhere: lattice_app_get_sticker_packs()),
- * a thumbnail button per sticker (local images decoded at thumbnail
- * size, remote ones fetched as mxc:// thumbnails), and per pack what may
- * be done with it (publish, offer everywhere).
- */
-static void
-stickers_fill(
-	LatticeGtkChat *chat
-){
-	g_autoptr(GListModel) packs = NULL;
-	LatticeStickerStore *store;
-	GtkWidget *child;
-	guint i;
-
-	while ((child = gtk_widget_get_first_child(chat->sticker_box)) != NULL)
-		gtk_box_remove(GTK_BOX(chat->sticker_box), child);
-	packs = lattice_app_get_sticker_packs(chat->backend->app, chat->room_id, LATTICE_STICKER_USAGE_STICKER);
-	store = lattice_app_get_stickers(chat->backend->app);
-	if (!lattice_sticker_store_is_loaded(store))
-	{
-		/* read off the UI thread: filled again once the packs are in */
-		g_object_set_data(G_OBJECT(chat->sticker_box), "lattice-chat", chat);
-		g_signal_connect_object(store, "loaded", G_CALLBACK(on_stickers_loaded), chat->sticker_box,
-		                        G_CONNECT_SWAPPED);
-	}
-	if (g_list_model_get_n_items(packs) == 0)
-	{
-		GtkWidget *empty = gtk_label_new(lattice_sticker_store_is_loaded(store)
-		                                 ? "No sticker packs yet.\nImport one into ~/.local/share/lattice/stickers."
-		                                 : "Loading sticker packs\xe2\x80\xa6");
-
-		gtk_label_set_justify(GTK_LABEL(empty), GTK_JUSTIFY_CENTER);
-		gtk_widget_add_css_class(empty, "dim-label");
-		gtk_widget_set_margin_top(empty, 12);
-		gtk_widget_set_margin_bottom(empty, 12);
-		gtk_box_append(GTK_BOX(chat->sticker_box), empty);
-		return;
-	}
-	for (i = 0; i < g_list_model_get_n_items(packs); i++)
-	{
-		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
-		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
-		GtkWidget *grid;
-		guint j;
-
-		gtk_box_append(GTK_BOX(chat->sticker_box), lattice_gtk_emote_pack_header(chat, pack));
-		grid = gtk_flow_box_new();
-		gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(grid), GTK_SELECTION_NONE);
-		gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(grid), 5);
-		for (j = 0; j < g_list_model_get_n_items(stickers); j++)
-		{
-			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, j);
-			GtkWidget *button;
-			GtkWidget *picture;
-
-			if ((lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_STICKER) == 0)
-				continue;
-			picture = gtk_picture_new();
-			gtk_widget_set_size_request(picture, 56, 56);
-			/* both read and decoded off the UI thread */
-			if (lattice_sticker_get_path(sticker) != NULL)
-				lattice_gtk_media_load_file_picture(picture, lattice_sticker_get_path(sticker), 128);
-			else if (lattice_sticker_get_url(sticker) != NULL)
-				lattice_gtk_media_load_picture(chat->backend, picture, lattice_sticker_get_url(sticker), 56, 56);
-			button = gtk_button_new();
-			gtk_button_set_child(GTK_BUTTON(button), picture);
-			gtk_widget_add_css_class(button, "flat");
-			gtk_widget_set_tooltip_text(button, lattice_sticker_get_shortcode(sticker));
-			g_object_set_data_full(G_OBJECT(button), "lattice-sticker", g_object_ref(sticker), g_object_unref);
-			g_signal_connect(button, "clicked", G_CALLBACK(on_sticker_clicked), chat);
-			gtk_flow_box_append(GTK_FLOW_BOX(grid), button);
-		}
-		gtk_box_append(GTK_BOX(chat->sticker_box), grid);
-	}
-}
-
-static void
-on_sticker_menu(
-	GObject    *object,
-	GParamSpec *pspec,
-	gpointer    user_data
-){
-	(void)pspec;
-	if (gtk_menu_button_get_active(GTK_MENU_BUTTON(object)))
-		stickers_fill(user_data);
+	(void)button;
+	lattice_gtk_stickers_open(user_data);
 }
 
 /* ── the external editor (composer.editor, Ctrl+G) ───────────────────── */
@@ -1940,8 +1819,6 @@ lattice_gtk_composer_new(
 	GtkWidget *emoji;
 	GtkWidget *chooser;
 	GtkWidget *sticker;
-	GtkWidget *sticker_popover;
-	GtkWidget *sticker_scroller;
 	GtkWidget *send;
 	GtkEventController *keys;
 
@@ -2077,27 +1954,12 @@ lattice_gtk_composer_new(
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(emoji), chooser);
 	gtk_box_append(GTK_BOX(frame), emoji);
 
-	sticker = gtk_menu_button_new();
-	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(sticker), "insert-image-symbolic");
+	sticker = gtk_button_new_from_icon_name("insert-image-symbolic");
 	gtk_widget_set_tooltip_text(sticker, "Stickers");
 	gtk_widget_add_css_class(sticker, "flat");
 	gtk_widget_set_valign(sticker, GTK_ALIGN_END);
 	gtk_widget_set_margin_bottom(sticker, 3);
-	chat->sticker_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-	sticker_scroller = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sticker_scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sticker_scroller), 360);
-	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sticker_scroller), TRUE);
-	gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(sticker_scroller), TRUE);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sticker_scroller), chat->sticker_box);
-	sticker_popover = gtk_popover_new();
-	gtk_popover_set_child(GTK_POPOVER(sticker_popover), sticker_scroller);
-	gtk_menu_button_set_popover(GTK_MENU_BUTTON(sticker), sticker_popover);
-	/* the composer sits at the bottom of the window: the picker opens
-	 * upwards, over the messages, never off the screen's bottom edge */
-	gtk_menu_button_set_direction(GTK_MENU_BUTTON(sticker), GTK_ARROW_UP);
-	gtk_popover_set_position(GTK_POPOVER(sticker_popover), GTK_POS_TOP);
-	g_signal_connect(sticker, "notify::active", G_CALLBACK(on_sticker_menu), chat);
+	g_signal_connect(sticker, "clicked", G_CALLBACK(on_sticker_clicked), chat);
 	gtk_box_append(GTK_BOX(frame), sticker);
 	gtk_box_append(GTK_BOX(row), frame);
 

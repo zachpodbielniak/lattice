@@ -318,15 +318,15 @@ on_publish_clicked(
 	LatticeAccount *account;
 	LatticeStickerPack *pack;
 	const gchar *room;
-	GtkWidget *popover;
+	GtkWidget *picker;
 
 	chat = user_data;
 	account = lattice_app_get_active_account(chat->backend->app);
 	pack = g_object_get_data(G_OBJECT(button), "lattice-pack");
 	room = g_object_get_data(G_OBJECT(button), "lattice-room");
-	popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
-	if (popover != NULL)
-		gtk_popover_popdown(GTK_POPOVER(popover));
+	picker = gtk_widget_get_ancestor(GTK_WIDGET(button), ADW_TYPE_DIALOG);
+	if (picker != NULL)
+		adw_dialog_close(ADW_DIALOG(picker));
 	if (account == NULL || pack == NULL)
 		return;
 	lattice_account_publish_sticker_pack_async(account, pack, room, lattice_sticker_pack_get_id(pack), NULL,
@@ -363,13 +363,13 @@ on_delete_pack_clicked(
 ){
 	LatticeGtkChat *chat = user_data;
 	LatticeStickerPack *pack = g_object_get_data(G_OBJECT(button), "lattice-pack");
-	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	GtkWidget *picker = gtk_widget_get_ancestor(GTK_WIDGET(button), ADW_TYPE_DIALOG);
 	AdwDialog *dialog;
 
 	if (pack == NULL)
 		return;
-	if (popover != NULL)
-		gtk_popover_popdown(GTK_POPOVER(popover));
+	if (picker != NULL)
+		adw_dialog_close(ADW_DIALOG(picker));
 	dialog = adw_alert_dialog_new("Delete this pack?", "Its stickers and emoji disappear for everyone in the room.");
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "delete", "Delete", NULL);
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "delete", ADW_RESPONSE_DESTRUCTIVE);
@@ -506,19 +506,12 @@ lattice_gtk_emote_sticker_command(
 	g_autoptr(GListModel) packs = NULL;
 	g_autoptr(GListModel) found = NULL;
 	g_autoptr(LatticeSticker) sticker = NULL;
-	g_autoptr(GError) error = NULL;
 	g_autofree gchar *name = NULL;
-	GtkWidget *popover;
-	GtkWidget *button;
 
 	name = g_strstrip(g_strdup(argument != NULL ? argument : ""));
 	if (*name == '\0')
 	{
-		/* the picker's popover belongs to the composer's sticker button */
-		popover = (chat->sticker_box != NULL) ? gtk_widget_get_ancestor(chat->sticker_box, GTK_TYPE_POPOVER) : NULL;
-		button = (popover != NULL) ? gtk_widget_get_parent(popover) : NULL;
-		if (button != NULL && GTK_IS_MENU_BUTTON(button))
-			gtk_menu_button_popup(GTK_MENU_BUTTON(button));
+		lattice_gtk_stickers_open(chat);
 		return;
 	}
 	packs = lattice_app_get_sticker_packs(chat->backend->app, chat->room_id, LATTICE_STICKER_USAGE_STICKER);
@@ -533,6 +526,5 @@ lattice_gtk_emote_sticker_command(
 		return;
 	}
 	sticker = g_list_model_get_item(found, 0);
-	if (chat->controller != NULL && !lattice_chat_controller_send_sticker(chat->controller, sticker, &error))
-		lattice_gtk_toast(chat->backend, error->message);
+	lattice_gtk_stickers_send(chat, sticker);
 }

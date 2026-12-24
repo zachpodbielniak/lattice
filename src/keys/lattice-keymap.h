@@ -83,6 +83,53 @@ lattice_key_result_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_KEY_RESULT (lattice_key_result_get_type())
 
 /**
+ * LatticePickerAction:
+ * @LATTICE_PICKER_PASS: not the picker's: the frontend handles the key
+ *   (it types, while the search has the keyboard)
+ * @LATTICE_PICKER_PENDING: taken; the next key completes it (g of g g)
+ * @LATTICE_PICKER_LEFT: the item before
+ * @LATTICE_PICKER_RIGHT: the item after
+ * @LATTICE_PICKER_UP: a row up
+ * @LATTICE_PICKER_DOWN: a row down
+ * @LATTICE_PICKER_HALF_PAGE_UP: half a page up
+ * @LATTICE_PICKER_HALF_PAGE_DOWN: half a page down
+ * @LATTICE_PICKER_PAGE_UP: a page up
+ * @LATTICE_PICKER_PAGE_DOWN: a page down
+ * @LATTICE_PICKER_FIRST: the first item
+ * @LATTICE_PICKER_LAST: the last item
+ * @LATTICE_PICKER_CHOOSE: take the selected item
+ * @LATTICE_PICKER_SEARCH: the search gets the keyboard
+ * @LATTICE_PICKER_BROWSE: the search gives it back, its text kept
+ * @LATTICE_PICKER_CLOSE: close the picker, nothing chosen
+ *
+ * What a key does in a picker (the sticker grid):
+ * lattice_keymap_feed_picker().  Append-only.  Since 0.51.6.
+ */
+typedef enum
+{
+	LATTICE_PICKER_PASS,
+	LATTICE_PICKER_PENDING,
+	LATTICE_PICKER_LEFT,
+	LATTICE_PICKER_RIGHT,
+	LATTICE_PICKER_UP,
+	LATTICE_PICKER_DOWN,
+	LATTICE_PICKER_HALF_PAGE_UP,
+	LATTICE_PICKER_HALF_PAGE_DOWN,
+	LATTICE_PICKER_PAGE_UP,
+	LATTICE_PICKER_PAGE_DOWN,
+	LATTICE_PICKER_FIRST,
+	LATTICE_PICKER_LAST,
+	LATTICE_PICKER_CHOOSE,
+	LATTICE_PICKER_SEARCH,
+	LATTICE_PICKER_BROWSE,
+	LATTICE_PICKER_CLOSE
+} LatticePickerAction;
+
+GType
+lattice_picker_action_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_PICKER_ACTION (lattice_picker_action_get_type())
+
+/**
  * LatticeKeyHint:
  *
  * One key that may follow a half-typed sequence (the which-key list),
@@ -212,6 +259,19 @@ lattice_keymap_reset(
 
 GPtrArray *
 lattice_keymap_get_continuations(
+	LatticeKeymap *self,
+	gboolean       typing
+);
+
+LatticePickerAction
+lattice_keymap_feed_picker(
+	LatticeKeymap *self,
+	const gchar   *key,
+	gboolean       typing
+);
+
+GPtrArray *
+lattice_keymap_get_picker_hints(
 	LatticeKeymap *self,
 	gboolean       typing
 );
