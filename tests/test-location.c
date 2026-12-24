@@ -326,6 +326,7 @@ fixture_init(
 	th_push_sync(f->th, TH_ALICE_TOKEN, sync);
 	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN));
 	th_spin(20);
+	th_settle(f->account);
 }
 
 static void

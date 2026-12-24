@@ -33,6 +33,7 @@
 
 #include "lattice.h"
 #include "game/lattice-game-private.h"
+#include "matrix-glib.h"
 
 #include <string.h>
 
@@ -88,9 +89,19 @@ struct _LatticeGame
 
 	guint                    duties_idle;
 	guint                    n_running;
+
+	/* the daemon and its clients */
+	gchar                   *start;          /* the start event's content */
+	GPtrArray               *fed;            /* LogEntry (the log's), as they came */
+	gboolean                 passive;        /* the daemon does the duties */
+	LatticeGameObserver      observer;
+	gpointer                 observer_data;
+	gchar                   *secrets_told;   /* what the observer knows of them */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeGame, lattice_game, G_TYPE_OBJECT)
+
+static void tell_observer(LatticeGame *self, guint from);
 
 G_DEFINE_ENUM_TYPE(LatticeGameKind, lattice_game_kind,
 	G_DEFINE_ENUM_VALUE(LATTICE_GAME_KIND_CHESS, "chess"),
@@ -516,6 +527,10 @@ lattice_game_finalize(
 	LatticeGame *self;
 
 	self = LATTICE_GAME(object);
+	g_free(self->start);
+	g_ptr_array_unref(self->fed);
+	if (self->secrets_told != NULL)
+		matrix_secure_free_string(self->secrets_told);
 	if (self->state != NULL && self->engine != NULL)
 		self->engine->state_free(self->state);
 	if (self->secrets != NULL && self->secrets_free != NULL)
@@ -576,6 +591,7 @@ static void
 lattice_game_init(
 	LatticeGame *self
 ){
+	self->fed = g_ptr_array_new();
 	self->log = g_ptr_array_new_with_free_func(log_entry_free);
 	self->log_ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, cache_entry_free);
@@ -690,6 +706,7 @@ lattice_game_new_from_start(
 	self->kind = kind;
 	self->engine = engine_for(kind);
 	self->event_id = g_strdup(event_id);
+	self->start = g_strdup(content_json);
 	self->n_players = n;
 	self->players = (gchar **)g_ptr_array_free(g_steal_pointer(&players), FALSE);
 	self->own_user_id = g_strdup(own_user_id);
@@ -810,7 +827,7 @@ run_duties(
 
 	self = LATTICE_GAME(user_data);
 	self->duties_idle = 0;
-	if (self->own_seat >= 0 && self->engine->duties != NULL
+	if (self->own_seat >= 0 && !self->passive && self->engine->duties != NULL
 	    && (self->status == LATTICE_GAME_STATUS_PLAYING || self->status == LATTICE_GAME_STATUS_FINISHED))
 		self->engine->duties(self, self->state);
 	return G_SOURCE_REMOVE;
@@ -854,6 +871,7 @@ replay(
 	    && self->status == LATTICE_GAME_STATUS_PLAYING)
 		self->engine->settle(self, self->state);
 	g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+	tell_observer(self, self->fed->len);
 	if (self->duties_idle == 0 && self->own_seat >= 0)
 		self->duties_idle = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, run_duties, self, NULL);
 }
@@ -933,12 +951,14 @@ lattice_game_feed(
 	while (at > 0 && log_compare(g_ptr_array_index(self->log, at - 1), entry->ts, entry->event_id) > 0)
 		at--;
 	g_ptr_array_insert(self->log, (gint)at, entry);
+	g_ptr_array_add(self->fed, entry);
 
 	/* before what was already applied: history changed, replay it all */
 	if (at < self->applied)
 		replay(self, TRUE);
 	else if (!self->waiting)
 		replay(self, FALSE);
+	tell_observer(self, self->fed->len - 1);
 	return TRUE;
 }
 
@@ -1149,6 +1169,7 @@ job_finished(
 		if (result != NULL && job->result_free != NULL)
 			job->result_free(result);
 		g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+		tell_observer(self, self->fed->len);
 		return;
 	}
 
@@ -1602,4 +1623,203 @@ lattice_game_resign(
 		return FALSE;
 	}
 	return lattice_game_emit_action_internal(self, "resign", json_object_new(), "Resigned.", error);
+}
+
+/* ── The daemon and its clients ──────────────────────────────────────── */
+
+JsonObject *
+lattice_game_dup_secrets_internal(
+	LatticeGame *self
+){
+	if (self->secrets == NULL || self->engine->secrets_dup == NULL)
+		return NULL;
+	return self->engine->secrets_dup(self->secrets);
+}
+
+/* Tells the observer of what was fed from @from on and of other secrets. */
+static void
+tell_observer(
+	LatticeGame *self,
+	guint        from
+){
+	g_autoptr(JsonObject) secrets = NULL;
+	gboolean other = FALSE;
+
+	if (self->observer == NULL)
+		return;
+	secrets = lattice_game_dup_secrets_internal(self);
+	if (secrets != NULL)
+	{
+		gchar *text = lattice_game_json_print(secrets);
+
+		other = g_strcmp0(text, self->secrets_told) != 0;
+		if (self->secrets_told != NULL)
+			matrix_secure_free_string(self->secrets_told);
+		self->secrets_told = text;
+	}
+	if (other || from < self->fed->len)
+		self->observer(self, from, other, self->observer_data);
+}
+
+void
+lattice_game_set_observer_internal(
+	LatticeGame         *self,
+	LatticeGameObserver  observer,
+	gpointer             user_data
+){
+	self->observer = observer;
+	self->observer_data = user_data;
+}
+
+void
+lattice_game_set_passive_internal(
+	LatticeGame *self
+){
+	self->passive = TRUE;
+}
+
+JsonObject *
+lattice_game_to_json_internal(
+	LatticeGame *self,
+	guint        from,
+	gboolean     secrets
+){
+	JsonObject *object = json_object_new();
+	JsonArray *names = json_array_new();
+	JsonArray *log = json_array_new();
+	JsonObject *own = secrets ? lattice_game_dup_secrets_internal(self) : NULL;
+	guint i;
+
+	json_object_set_string_member(object, "event_id", self->event_id);
+	json_object_set_string_member(object, "sender", self->players[0]);
+	json_object_set_string_member(object, "start", self->start);
+	for (i = 0; i < self->n_players; i++)
+		json_array_add_string_element(names, self->names[i] != NULL ? self->names[i] : "");
+	json_object_set_array_member(object, "names", names);
+	for (i = from; i < self->fed->len; i++)
+	{
+		LogEntry *entry = self->fed->pdata[i];
+		JsonObject *o = json_object_new();
+
+		json_object_set_string_member(o, "event_id", entry->event_id);
+		json_object_set_string_member(o, "sender", entry->sender);
+		json_object_set_int_member(o, "ts", entry->ts);
+		json_object_set_object_member(o, "content", json_object_ref(entry->content));
+		json_array_add_object_element(log, o);
+	}
+	json_object_set_array_member(object, "log", log);
+	if (own != NULL)
+		json_object_set_object_member(object, "secrets", own);
+	return object;
+}
+
+static void
+take_secrets(
+	LatticeGame *self,
+	JsonObject  *object
+){
+	gpointer secrets;
+
+	if (object == NULL || self->engine->secrets_read == NULL)
+		return;
+	secrets = self->engine->secrets_read(object);
+	if (secrets != NULL)
+		lattice_game_set_secrets_internal(self, secrets, self->engine->secrets_free);
+}
+
+static JsonObject *
+object_member(
+	JsonObject  *object,
+	const gchar *name
+){
+	JsonNode *node = json_object_get_member(object, name);
+
+	return node != NULL && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+}
+
+void
+lattice_game_apply_json_internal(
+	LatticeGame *self,
+	JsonObject  *object
+){
+	JsonNode *node = json_object_get_member(object, "log");
+	JsonArray *log = node != NULL && JSON_NODE_HOLDS_ARRAY(node) ? json_node_get_array(node) : NULL;
+	JsonArray *names;
+	guint i;
+
+	node = json_object_get_member(object, "names");
+	names = node != NULL && JSON_NODE_HOLDS_ARRAY(node) ? json_node_get_array(node) : NULL;
+	for (i = 0; names != NULL && i < json_array_get_length(names); i++)
+	{
+		JsonNode *name = json_array_get_element(names, i);
+
+		if (JSON_NODE_HOLDS_VALUE(name) && json_node_get_value_type(name) == G_TYPE_STRING)
+			lattice_game_set_player_name(self, i, json_node_get_string(name));
+	}
+	/* before the actions: those may need them */
+	take_secrets(self, object_member(object, "secrets"));
+	for (i = 0; log != NULL && i < json_array_get_length(log); i++)
+	{
+		JsonNode *element = json_array_get_element(log, i);
+		JsonObject *o = JSON_NODE_HOLDS_OBJECT(element) ? json_node_get_object(element) : NULL;
+		JsonObject *content = o != NULL ? object_member(o, "content") : NULL;
+		g_autofree gchar *text = content != NULL ? lattice_game_json_print(content) : NULL;
+		JsonNode *ts = o != NULL ? json_object_get_member(o, "ts") : NULL;
+
+		if (text != NULL)
+			lattice_game_feed(self, lattice_game_json_string(o, "event_id", LATTICE_GAME_MAX_STRING),
+			                  lattice_game_json_string(o, "sender", LATTICE_GAME_MAX_STRING), text,
+			                  ts != NULL && JSON_NODE_HOLDS_VALUE(ts) ? json_node_get_int(ts) : 0, NULL);
+	}
+	if (log == NULL || json_array_get_length(log) == 0)
+		g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+}
+
+LatticeGame *
+lattice_game_new_from_json_internal(
+	JsonObject  *object,
+	const gchar *own_user_id
+){
+	JsonNode *start = json_object_get_member(object, "start");
+	LatticeGame *self;
+
+	if (start == NULL || !JSON_NODE_HOLDS_VALUE(start))
+		return NULL;
+	self = lattice_game_new_from_start(lattice_game_json_string(object, "event_id", LATTICE_GAME_MAX_STRING),
+	                                   lattice_game_json_string(object, "sender", LATTICE_GAME_MAX_STRING),
+	                                   json_node_get_string(start), own_user_id, NULL);
+	if (self == NULL)
+		return NULL;
+	self->passive = TRUE;
+	lattice_game_apply_json_internal(self, object);
+	return self;
+}
+
+gboolean
+lattice_game_send_for_internal(
+	LatticeGame  *self,
+	const gchar  *json,
+	JsonObject   *secrets,
+	GError      **error
+){
+	g_autoptr(JsonObject) content = lattice_game_json_parse(json);
+	JsonObject *relates = content != NULL ? object_member(content, "m.relates_to") : NULL;
+
+	if (self->own_seat < 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "You are not playing in this game");
+		return FALSE;
+	}
+	if (relates == NULL || g_strcmp0(lattice_game_json_string(relates, "event_id", LATTICE_GAME_MAX_STRING),
+	                                 self->event_id) != 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Not an action of this game");
+		return FALSE;
+	}
+	/* a fleet is placed by the user; the keys of a deal are made here */
+	if (self->kind == LATTICE_GAME_KIND_BATTLESHIP)
+		take_secrets(self, secrets);
+	g_signal_emit(self, signals[SIGNAL_SEND], 0, json);
+	tell_observer(self, self->fed->len);
+	return TRUE;
 }

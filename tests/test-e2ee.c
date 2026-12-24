@@ -100,6 +100,7 @@ test_prompt_iface_init(
 typedef struct
 {
 	LatticeAccountManager *manager;
+	ThServer              *th;
 	LatticeAccount        *account;
 	LatticeSecurityCenter *security;
 	TestPrompt            *prompt;
@@ -155,6 +156,8 @@ party_login(
 	p->prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
 	p->prompt->answer = g_strdup(password);
 	lattice_account_manager_set_secret_prompt(p->manager, LATTICE_SECRET_PROMPT(p->prompt));
+	p->th = server->th;
+	th_use_daemon(p->th, p->manager);
 	p->account = lattice_account_manager_new_account(p->manager, th_url(server->th), &error);
 	g_assert_no_error(error);
 	result = NULL;
@@ -190,6 +193,7 @@ party_controller(
 
 	controller = lattice_chat_controller_new(room_id, lattice_account_get_timeline(p->account, room_id), NULL, NULL);
 	lattice_account_attach_controller(p->account, controller);
+	th_catch_up();
 	return controller;
 }
 
@@ -371,6 +375,7 @@ party_restart(
 	lattice_account_manager_set_data_dir(p->manager, p->dir);
 	g_assert_true(lattice_account_manager_set_secret_store(p->manager, p->secrets, &error));
 	lattice_account_manager_set_secret_prompt(p->manager, LATTICE_SECRET_PROMPT(p->prompt));
+	th_use_daemon(p->th, p->manager);
 	lattice_account_manager_load_async(p->manager, NULL, mock_store_result, &result);
 	mock_await(&result);
 	g_assert_true(lattice_account_manager_load_finish(p->manager, result, &error));
@@ -816,6 +821,7 @@ test_sas(void)
 		guint i;
 		gboolean seen = FALSE;
 
+		th_catch_up();
 		for (i = 0; i < g_list_model_get_n_items(members); i++)
 		{
 			g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
@@ -944,6 +950,8 @@ test_identity_reset(void)
 	lattice_secret_free(g_steal_pointer(&key));
 	TH_WAIT_UNTIL(count_kind(alice, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING) == 1);
 	TH_WAIT_UNTIL(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_IDENTITY_CHANGED);
+	(void)lattice_security_center_get_user_trust(alice->security, TH_BOB);
+	th_catch_up();
 	g_assert_cmpint(lattice_room_flags_get_trust(room_flags(alice, E2_ROOM)), ==,
 	                LATTICE_TRUST_LEVEL_IDENTITY_CHANGED);
 	g_assert_cmpint(lattice_security_center_get_user_trust(alice->security, TH_BOB), ==,
@@ -1053,6 +1061,7 @@ test_recovery(void)
 		       &error);
 		g_assert_no_error(error);
 		devices = lattice_security_center_get_devices(alice->security, NULL);
+		th_catch_up();
 		for (i = 0; i < g_list_model_get_n_items(devices); i++)
 		{
 			g_autoptr(LatticeDevice) d = g_list_model_get_item(devices, i);
@@ -1467,6 +1476,7 @@ test_send_later_restart(void)
 	g_assert_true(lattice_chat_controller_schedule_text(controller, "in two days", now + 48 * 3600 * 1000, &error));
 	g_assert_no_error(error);
 	list = lattice_account_get_scheduled_messages(alice->account);
+	th_catch_up();
 	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 2);
 
 	/* closed, then started three hours later: once the list was written
@@ -1813,7 +1823,7 @@ test_devices(void)
 	g_assert_no_error(error);
 	g_assert_true(ok);
 	devices = lattice_security_center_get_devices(alice->security, NULL);
-	g_assert_cmpuint(g_list_model_get_n_items(devices), ==, 2);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(devices) == 2);
 	first = g_list_model_get_item(devices, 0);
 	g_assert_true(lattice_device_get_is_current(first));
 	g_assert_cmpstr(lattice_device_get_device_id(first), ==, "ALICE1");
@@ -2404,6 +2414,7 @@ test_manual_trust(void)
 	/* the right one, as shown (groups of four with spaces) */
 	g_assert_true(lattice_security_center_verify_device_manually(alice->security, TH_BOB, bob_device, right, &error));
 	g_assert_no_error(error);
+	th_catch_up();
 	{
 		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
 
@@ -2412,6 +2423,7 @@ test_manual_trust(void)
 
 	/* blocked, then unblocked */
 	g_assert_true(lattice_security_center_block_device(alice->security, TH_BOB, bob_device, TRUE, &error));
+	th_catch_up();
 	{
 		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
 
@@ -2419,6 +2431,7 @@ test_manual_trust(void)
 		g_assert_false(lattice_device_get_locally_verified(device));
 	}
 	g_assert_true(lattice_security_center_block_device(alice->security, TH_BOB, bob_device, FALSE, &error));
+	th_catch_up();
 	{
 		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
 

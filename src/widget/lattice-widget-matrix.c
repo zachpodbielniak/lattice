@@ -32,6 +32,7 @@
 #include "widget/lattice-widget-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 
 #include <string.h>
 
@@ -460,6 +461,18 @@ room_widget_row(
 	return row;
 }
 
+/* The room's details came: once more, with them. */
+static void
+on_room_details(
+	LatticeRoom *room,
+	gpointer     instance
+){
+	if (!lattice_room_get_ready(room))
+		return;
+	g_signal_handlers_disconnect_by_func(room, on_room_details, instance);
+	lattice_widget_instance_refresh(instance);
+}
+
 static LatticeWidgetData *
 render_room_widgets(
 	LatticeWidgetMatrixProvider *self,
@@ -468,6 +481,7 @@ render_room_widgets(
 	static const gchar * const event_types[] = { "m.widget", "im.vector.modular.widgets", NULL };
 	const gchar *room_id = lattice_widget_instance_get_room_id(instance);
 	g_autoptr(LatticeWidgetData) data = lattice_widget_data_new_list(LATTICE_WIDGET_DATA_LINKS);
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func(g_object_unref);
 	g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
 	LatticeAccount *account = NULL;
 	MatrixClient *client = NULL;
@@ -480,27 +494,47 @@ render_room_widgets(
 		client = lattice_account_get_client_internal(account);
 	if (client != NULL && room_id != NULL)
 		room = matrix_client_get_room(client, room_id);
+	if (account != NULL && room_id != NULL && lattice_account_get_remote_internal(account) != NULL)
+	{
+		/* a client of the daemon: the same events, in the room's details */
+		LatticeRoom *remote = lattice_account_get_room(account, room_id);
+		JsonArray *list = remote != NULL ? lattice_ipc_get_array(lattice_room_get_details_internal(remote), "widgets") : NULL;
+
+		if (remote != NULL && !lattice_room_get_ready(remote))
+			g_signal_connect_object(remote, "changed", G_CALLBACK(on_room_details), instance, 0);
+		for (t = 0; list != NULL && t < json_array_get_length(list); t++)
+		{
+			JsonNode *node = json_array_get_element(list, t);
+			g_autoptr(MatrixEvent) event = JSON_NODE_HOLDS_VALUE(node)
+				? matrix_event_new_from_string(json_node_get_string(node), room_id, NULL) : NULL;
+
+			if (event != NULL)
+				g_ptr_array_add(all, g_steal_pointer(&event));
+		}
+	}
 	for (t = 0; room != NULL && event_types[t] != NULL; t++)
 	{
 		g_autoptr(GListModel) events = matrix_room_get_state_events(room, event_types[t]);
 		guint n = events != NULL ? g_list_model_get_n_items(events) : 0;
 		guint i;
 
-		for (i = 0; i < n && lattice_widget_data_get_n_items(data) < LIST_MAX; i++)
-		{
-			g_autoptr(MatrixEvent) event = g_list_model_get_item(events, i);
-			const gchar *key = matrix_event_get_state_key(event);
-			g_autoptr(LatticeWidgetItem) row = NULL;
+		for (i = 0; i < n; i++)
+			g_ptr_array_add(all, g_list_model_get_item(events, i));
+	}
+	for (t = 0; t < all->len && lattice_widget_data_get_n_items(data) < LIST_MAX; t++)
+	{
+		MatrixEvent *event = all->pdata[t];
+		const gchar *key = matrix_event_get_state_key(event);
+		g_autoptr(LatticeWidgetItem) row = NULL;
 
-			/* the same widget under both types: the standard one wins */
-			if (key == NULL || g_hash_table_contains(seen, key))
-				continue;
-			row = room_widget_row(event, room_id, lattice_account_get_user_id(account));
-			if (row == NULL)
-				continue;
-			g_hash_table_add(seen, (gpointer)key);
-			lattice_widget_data_add_item(data, row);
-		}
+		/* the same widget under both types: the standard one wins */
+		if (key == NULL || g_hash_table_contains(seen, key))
+			continue;
+		row = room_widget_row(event, room_id, lattice_account_get_user_id(account));
+		if (row == NULL)
+			continue;
+		g_hash_table_add(seen, (gpointer)key);
+		lattice_widget_data_add_item(data, row);
 	}
 	if (lattice_widget_data_get_n_items(data) == 0)
 		return lattice_widget_data_new_empty("This room has no widgets of its own");

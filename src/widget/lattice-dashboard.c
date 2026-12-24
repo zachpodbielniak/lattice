@@ -43,6 +43,7 @@
  */
 
 #include "lattice.h"
+#include "account/lattice-account-data-private.h"
 #include "widget/lattice-widget-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "account/lattice-account-private.h"
@@ -133,7 +134,7 @@ struct _LatticeDashboard
 	gboolean               dirty;          /* an edit not saved yet */
 	gboolean               newer;          /* the stored layout is a newer format: never write */
 	guint                  save_id;
-	MatrixClient          *client;         /* ref, the account's; NULL: memory only */
+	LatticeAccountData    *data;           /* ref, the account's; NULL: memory only */
 	gulong                 account_data_id;
 	gulong                 active_account_id;
 	gulong                 rooms_changed_id;
@@ -1512,10 +1513,10 @@ lattice_dashboard_dispose(
 	LatticeDashboard *self = LATTICE_DASHBOARD(object);
 
 	g_clear_handle_id(&self->save_id, g_source_remove);
-	if (self->client != NULL && self->account_data_id != 0)
-		g_signal_handler_disconnect(self->client, self->account_data_id);
+	if (self->data != NULL && self->account_data_id != 0)
+		g_signal_handler_disconnect(self->data, self->account_data_id);
 	self->account_data_id = 0;
-	g_clear_object(&self->client);
+	g_clear_object(&self->data);
 	if (self->app != NULL)
 	{
 		g_clear_signal_handler(&self->active_account_id, self->app);
@@ -1664,7 +1665,7 @@ on_saved(
 	LatticeDashboard *self = user_data;
 	g_autoptr(GError) error = NULL;
 
-	if (!matrix_client_set_account_data_finish(MATRIX_CLIENT(source), result, &error))
+	if (!lattice_account_data_finish(LATTICE_ACCOUNT_DATA(source), result, &error))
 	{
 		g_warning("could not store the dashboards: %s", error->message);
 		g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0, error->message);
@@ -1682,7 +1683,7 @@ on_save_timeout(
 	JsonNode *root;
 
 	self->save_id = 0;
-	if (self->client == NULL || self->newer)
+	if (self->data == NULL || self->newer)
 	{
 		self->dirty = FALSE;
 		return G_SOURCE_REMOVE;
@@ -1701,7 +1702,7 @@ on_save_timeout(
 	self->dirty = FALSE;
 	g_free(self->last_written);
 	self->last_written = g_steal_pointer(&json);
-	matrix_client_set_account_data_async(self->client, LATTICE_DASHBOARD_EVENT, json_node_get_object(root), NULL,
+	lattice_account_data_set_async(self->data, LATTICE_DASHBOARD_EVENT, json_node_get_object(root), NULL,
 	                                     on_saved, g_object_ref(self));
 	return G_SOURCE_REMOVE;
 }
@@ -1714,7 +1715,7 @@ schedule_save(
 	if (self->quiet > 0)
 		return;
 	self->dirty = TRUE;
-	if (self->client == NULL)
+	if (self->data == NULL)
 		return;
 	g_clear_handle_id(&self->save_id, g_source_remove);
 	self->save_id = g_timeout_add(SAVE_DELAY_MS, on_save_timeout, self);
@@ -1727,7 +1728,7 @@ static gchar *
 stored_layout(
 	LatticeDashboard *self
 ){
-	JsonObject *content = self->client != NULL ? matrix_client_get_account_data(self->client, LATTICE_DASHBOARD_EVENT)
+	JsonObject *content = self->data != NULL ? lattice_account_data_get(self->data, LATTICE_DASHBOARD_EVENT)
 	                                           : NULL;
 	g_autoptr(JsonNode) node = NULL;
 
@@ -1769,7 +1770,7 @@ reload_from_account(
 
 static void
 on_account_data_changed(
-	MatrixClient *client,
+	LatticeAccountData *client,
 	const gchar  *event_type,
 	gpointer      user_data
 ){
@@ -1790,16 +1791,16 @@ attach_account(
 	LatticeDashboard *self
 ){
 	LatticeAccount *account = NULL;
-	MatrixClient *client = NULL;
+	LatticeAccountData *client = NULL;
 	g_autofree gchar *json = NULL;
 
 	if (self->app != NULL && lattice_app_get_demo_source_internal(self->app) == NULL)
 		account = lattice_app_get_active_account(self->app);
 	if (account != NULL)
-		client = lattice_account_get_client_internal(account);
-	if (client == self->client)
+		client = lattice_account_get_data_internal(account);
+	if (client == self->data)
 		return;
-	if (self->client != NULL)
+	if (self->data != NULL)
 	{
 		/* an edit still waiting goes to the account it was made on */
 		if (self->save_id != 0)
@@ -1807,17 +1808,16 @@ attach_account(
 			g_source_remove(self->save_id);
 			on_save_timeout(self);
 		}
-		g_clear_signal_handler(&self->account_data_id, self->client);
-		g_clear_object(&self->client);
+		g_clear_signal_handler(&self->account_data_id, self->data);
+		g_clear_object(&self->data);
 	}
 	g_clear_pointer(&self->last_written, g_free);
 	self->newer = FALSE;
 	self->dirty = FALSE;
 	if (client != NULL)
 	{
-		self->client = g_object_ref(client);
-		self->account_data_id = g_signal_connect(client, "account-data-changed",
-		                                         G_CALLBACK(on_account_data_changed), self);
+		self->data = g_object_ref(client);
+		self->account_data_id = g_signal_connect(client, "changed", G_CALLBACK(on_account_data_changed), self);
 	}
 	json = stored_layout(self);
 	if (json != NULL)
@@ -2672,7 +2672,7 @@ lattice_dashboard_get_synced(
 	LatticeDashboard *self
 ){
 	g_return_val_if_fail(LATTICE_IS_DASHBOARD(self), FALSE);
-	return self->client != NULL && !self->newer;
+	return self->data != NULL && !self->newer;
 }
 
 /**

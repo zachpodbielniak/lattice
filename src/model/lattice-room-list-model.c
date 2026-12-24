@@ -56,6 +56,8 @@ struct _LatticeRoomListModel
 	GPtrArray         *present;     /* gchar*: the groups with rooms (filters, not collapse), in order */
 	gchar             *signature;   /* what the headers show, to tell when it changed */
 	guint              total_unread; /* as last announced (notify::total-unread) */
+	LatticeRoomListObserver observer; /* the daemon's, or NULL */
+	gpointer           observer_data;
 };
 
 enum
@@ -66,6 +68,26 @@ enum
 };
 
 static GParamSpec *props[N_PROPS];
+
+static void
+observe(
+	LatticeRoomListModel *self,
+	LatticeRoomListOp     op,
+	const gchar          *room_id
+){
+	if (self->observer != NULL)
+		self->observer(op, room_id, self->observer_data);
+}
+
+void
+lattice_room_list_model_set_observer_internal(
+	LatticeRoomListModel    *self,
+	LatticeRoomListObserver  observer,
+	gpointer                 user_data
+){
+	self->observer = observer;
+	self->observer_data = user_data;
+}
 
 enum
 {
@@ -698,6 +720,7 @@ lattice_room_list_model_update_room(
 	else
 		return;
 	rebuild(self);
+	observe(self, LATTICE_ROOM_LIST_OP_UPDATE, data->room_id);
 }
 
 /**
@@ -725,7 +748,8 @@ lattice_room_list_model_set_presence(
 	item = room_id != NULL ? g_hash_table_lookup(self->rooms, room_id) : NULL;
 	if (item == NULL)
 		return FALSE;
-	lattice_room_list_item_set_presence_internal(item, presence, status);
+	if (lattice_room_list_item_set_presence_internal(item, presence, status))
+		observe(self, LATTICE_ROOM_LIST_OP_UPDATE, room_id);
 	return TRUE;
 }
 
@@ -779,6 +803,7 @@ lattice_room_list_model_remove_room(
 	if (room_id == NULL || !g_hash_table_remove(self->rooms, room_id))
 		return FALSE;
 	rebuild(self);
+	observe(self, LATTICE_ROOM_LIST_OP_REMOVE, room_id);
 	return TRUE;
 }
 
@@ -1259,6 +1284,7 @@ lattice_room_list_model_set_group_order(
 	g_strfreev(self->order);
 	self->order = next;
 	rebuild(self);
+	observe(self, LATTICE_ROOM_LIST_OP_GROUPS, NULL);
 }
 
 /**
@@ -1422,6 +1448,7 @@ lattice_room_list_model_set_collapsed_groups(
 	g_strfreev(self->collapsed);
 	self->collapsed = (gchar **)g_ptr_array_steal(kept, NULL);
 	rebuild(self);
+	observe(self, LATTICE_ROOM_LIST_OP_GROUPS, NULL);
 }
 
 /**

@@ -73,6 +73,13 @@ struct _LatticeCall
 	gchar            *record_dir;      /* the recording's private directory, until taken or wiped */
 	guint             record_limit_id; /* stops a recording at ai.transcribe.max_minutes */
 	gboolean          record_stopping; /* the file is being finished */
+
+	/* in a client of the lattice daemon, which is in the call */
+	gboolean          remote;
+	LatticeAccount   *account;         /* weak */
+	gchar            *remote_unavailable;
+	gboolean          remote_e2ee;
+	gboolean          remote_recording;
 };
 
 /* ── LatticeCallRecorder (lattice-call-recorder.c, CALLS=1) ──────────── */
@@ -167,6 +174,72 @@ lattice_call_shutdown_internal(
 G_GNUC_INTERNAL gchar *
 lattice_call_clean_name_internal(
 	const gchar *text
+);
+
+/* Joins with @intent and the camera as said; completes @task (taken). */
+G_GNUC_INTERNAL void
+lattice_call_start_internal(
+	LatticeCall       *self,
+	LatticeCallIntent  intent,
+	gboolean           camera,
+	GTask             *task
+);
+
+/* The file of a recording the daemon made: @dir (taken) is this process's
+ * now; then ::recording-finished. */
+G_GNUC_INTERNAL void
+lattice_call_finish_recording_internal(
+	LatticeCall *self,
+	gchar       *dir,
+	const gchar *path,
+	const gchar *error
+);
+
+/* ── a call of the daemon in a client (lattice-call-remote.c) ────────── */
+
+G_GNUC_INTERNAL LatticeCall *
+lattice_call_new_remote_internal(
+	LatticeAccount *account,
+	const gchar    *room_id,
+	LatticeConfig  *config,
+	gboolean        room_encrypted,
+	gboolean        is_direct
+);
+
+G_GNUC_INTERNAL JsonObject *
+lattice_call_to_json_internal(
+	LatticeCall *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_apply_json_internal(
+	LatticeCall *self,
+	JsonObject  *object
+);
+
+G_GNUC_INTERNAL void
+lattice_call_remote_lost_internal(
+	LatticeCall *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_remote_frame_internal(
+	LatticeCall *self,
+	JsonObject  *params
+);
+
+/* @method about this call; @name (or NULL) with @value goes along. */
+G_GNUC_INTERNAL void
+lattice_call_remote_tell_internal(
+	LatticeCall *self,
+	const gchar *method,
+	const gchar *name,
+	gboolean     value
+);
+
+G_GNUC_INTERNAL void
+lattice_call_remote_list_devices_internal(
+	LatticeCall *self
 );
 
 /* ── LatticeCallParticipant (lattice-call-participant.c) ─────────────── */

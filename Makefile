@@ -55,6 +55,21 @@ LIB_SOURCES = \
 	src/core/lattice-app-groups.c \
 	src/core/lattice-instance.c \
 	src/tray/lattice-tray.c \
+	src/tray/lattice-tray-icon.c \
+	src/ipc/lattice-ipc-codec.c \
+	src/ipc/lattice-ipc-link.c \
+	src/ipc/lattice-daemon.c \
+	src/ipc/lattice-daemon-watch.c \
+	src/ipc/lattice-daemon-methods.c \
+	src/ipc/lattice-daemon-security.c \
+	src/ipc/lattice-daemon-account.c \
+	src/ipc/lattice-daemon-search.c \
+	src/ipc/lattice-daemon-calls.c \
+	src/ipc/lattice-daemon-qr.c \
+	src/ipc/lattice-daemon-desktop.c \
+	src/ipc/lattice-daemon-client.c \
+	src/ipc/lattice-remote.c \
+	src/ipc/lattice-remote-secrets.c \
 	src/util/lattice-file.c \
 	src/util/lattice-io.c \
 	src/util/lattice-editor.c \
@@ -102,6 +117,7 @@ LIB_SOURCES = \
 	src/model/lattice-url-preview.c \
 	src/model/lattice-timeline-item.c \
 	src/model/lattice-timeline-model.c \
+	src/model/lattice-timeline-journal.c \
 	src/model/lattice-composer-completion.c \
 	src/model/lattice-draft-store.c \
 	src/model/lattice-room-group.c \
@@ -146,6 +162,7 @@ LIB_SOURCES = \
 	src/account/lattice-account.c \
 	src/account/lattice-account-manager.c \
 	src/account/lattice-account-admin.c \
+	src/account/lattice-account-data.c \
 	src/account/lattice-pushers.c \
 	src/account/lattice-qr-login.c \
 	src/account/lattice-account-emotes.c \
@@ -189,6 +206,7 @@ LIB_SOURCES = \
 	src/call/lattice-call-device.c \
 	src/call/lattice-call-participant.c \
 	src/call/lattice-call.c \
+	src/call/lattice-call-remote.c \
 	src/call/lattice-call-rtc.c \
 	src/call/lattice-call-demo.c \
 	src/call/lattice-call-recorder.c \
@@ -203,6 +221,8 @@ PUBLIC_HEADERS = \
 	src/core/lattice-app.h \
 	src/core/lattice-instance.h \
 	src/tray/lattice-tray.h \
+	src/ipc/lattice-daemon.h \
+	src/ipc/lattice-daemon-client.h \
 	src/util/lattice-file.h \
 	src/util/lattice-io.h \
 	src/util/lattice-editor.h \
@@ -311,7 +331,7 @@ GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-defa
                     $(OUTDIR)/lattice-tallow-host.h
 
 # ── the binary: presentation only ──────────────────────────────────────
-CLIENT_SOURCES = clients/main.c \
+CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c \
 	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c) \
 	$(if $(filter 1,$(GTK)),$(wildcard clients/gtk/*.c)) \
 	$(if $(filter 1,$(TUI)),$(wildcard clients/tui/*.c)) \
@@ -1043,9 +1063,17 @@ tui-smoke: $(BIN_TARGET)
 	@echo "tui-smoke: passed"
 	@rm -rf $(SMOKE_TMP)
 
+.PHONY: test-through-daemon  ## Run the feature tests again with a lattice daemon between them and the account
+test-through-daemon: $(TEST_BINS)
+	tools/lattice-test-daemon.sh $(OUTDIR)
+
 # The GTK frontend signs in to a scripted homeserver on 127.0.0.1 (the
 # lattice-mock-hs helper) on a private headless display, never the real
 # one, and must reach the room list.  Opt-in: needs mutter and GTK.
+.PHONY: daemon-smoke  ## Run the daemon with two terminals, a window and a script as clients, headless, against a mock homeserver
+daemon-smoke: $(BIN_TARGET) $(MOCK_HS)
+	tools/lattice-headless.sh tools/lattice-daemon-smoke.sh $(OUTDIR)
+
 .PHONY: gui-smoke  ## Sign the GTK frontend in to a mock homeserver, headless, and check the room list
 gui-smoke: $(BIN_TARGET) $(MOCK_HS)
 	tools/lattice-gui-smoke.sh $(OUTDIR)
@@ -1147,11 +1175,25 @@ define lattice_desktop_file
 	echo "desktop entry: $(2) -> $$bin"
 endef
 
+# The systemd user unit, the same way: $(1) the binary, $(2) the unit file.
+define lattice_unit_file
+	@bin=$(1); nl=$$(printf '\nx'); nl=$${nl%x}; \
+	case "$$bin" in *[\"\`\$$\\%]*|*"$$nl"*) \
+		echo "lattice: cannot write a systemd unit for '$$bin': the path holds a character ExecStart cannot carry" >&2; exit 1;; \
+	esac; \
+	esc=$$(printf '%s' "$$bin" | sed 's/[|&]/\\&/g'); \
+	install -d "$$(dirname "$(2)")" && \
+	sed "s|@BIN@|$$esc|g" data/lattice-daemon.service.in > "$(2).tmp" && \
+	chmod 0644 "$(2).tmp" && mv -f "$(2).tmp" "$(2)" && \
+	echo "systemd user unit: $(2) -> $$bin (not enabled)"
+endef
+
 .PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry, icon and the built-in plugins, no libraries
 install-local: all install-plugins
 	install -d "$(LOCAL_BINDIR)"
 	install -m 0755 $(BIN_TARGET) "$(LOCAL_BINDIR)/lattice"
 	$(call lattice_desktop_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop)
+	$(if $(filter 1,$(DARWIN)),,$(call lattice_unit_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/systemd/user/lattice-daemon.service))
 	$(INSTALL_FILE) 0644 data/logo-256x256.png "$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
 	$(call lattice_icon_cache,$(LOCAL_DATADIR))
 	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
@@ -1160,6 +1202,7 @@ install-local: all install-plugins
 .PHONY: uninstall-local  ## Remove what install-local put in LOCAL_BINDIR and LOCAL_DATADIR
 uninstall-local:
 	rm -f "$(LOCAL_BINDIR)/lattice" "$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop" \
+		"$(LOCAL_DATADIR)/systemd/user/lattice-daemon.service" \
 		"$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
 	$(call lattice_icon_cache,$(LOCAL_DATADIR))
 	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
@@ -1195,11 +1238,13 @@ ifeq ($(GIR),1)
 endif
 	# the desktop entry points at $(BINDIR) (without DESTDIR: where it runs)
 	$(call lattice_desktop_file,"$(BINDIR)/lattice",$(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop)
+	$(if $(filter 1,$(DARWIN)),,$(call lattice_unit_file,"$(BINDIR)/lattice",$(DESTDIR)$(PREFIX)/lib/systemd/user/lattice-daemon.service))
 	$(INSTALL_FILE) 0644 data/logo-256x256.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
 	$(call lattice_icon_cache,$(DESTDIR)$(DATADIR))
 
 .PHONY: uninstall  ## Remove what install put under PREFIX
 uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/user/lattice-daemon.service
 	rm -f $(DESTDIR)$(BINDIR)/lattice $(DESTDIR)$(LIBDIR)/$(LIB_BASENAME).* \
 		$(DESTDIR)$(LIBDIR)/$(MATRIX_LOCAL) $(DESTDIR)$(LIBDIR)/$(MATRIX_RTC_LOCAL) \
 		$(DESTDIR)$(PKGCONFIGDIR)/$(notdir $(PC_FILE))

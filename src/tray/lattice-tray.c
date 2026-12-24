@@ -10,7 +10,8 @@
  *
  *   org.kde.StatusNotifierWatcher   the desktop's: icons register with it
  *   /StatusNotifierItem             ours: the pixmap, the tooltip, Activate
- *   /MenuBar                        ours: Show, Hide and Quit
+ *   /MenuBar                        ours: Show, Hide and Quit; the
+ *                                   daemon's: Open, Restart and Stop
  *
  * The icon is shown (#LatticeTray:shown) when ui.tray is on, the watcher
  * took our registration and it says a host draws the icons.  Only then may
@@ -29,6 +30,12 @@
  * The frontend draws the pixmap (with #LatticeTray:count-label in it),
  * says what its window does (lattice_tray_set_window_state()) and acts on
  * the signals.
+ *
+ * The daemon's icon (lattice_tray_new_for_daemon()) says that lattice runs
+ * in the background and is how it is reached without a window.  It has no
+ * window to hide, so it is there as long as the daemon is, with
+ * daemon.tray.  That it runs is no secret; how much is unread is, so the
+ * count still needs ui.tray.
  */
 
 #include "lattice.h"
@@ -58,7 +65,13 @@
 #define MENU_HIDE      (2)
 #define MENU_SEPARATOR (3)
 #define MENU_QUIT      (4)
-#define MENU_LAST      MENU_QUIT
+#define MENU_RESTART   (5)
+#define MENU_STOP      (6)
+
+/* what each kind of icon has in its menu, in order */
+static const gint window_menu[] = { MENU_SHOW, MENU_HIDE, MENU_SEPARATOR, MENU_QUIT };
+static const gint daemon_menu[] = { MENU_SHOW, MENU_SEPARATOR, MENU_RESTART, MENU_STOP };
+#define MENU_ITEMS (4)
 
 /* the most ids one menu call may name, and the longest activation token */
 #define MENU_MAX_IDS   (64)
@@ -178,6 +191,7 @@ struct _LatticeTray
 
 	LatticeApp      *app;
 	GDBusConnection *bus;
+	gboolean         daemon;           /* the daemon's icon, not a window's */
 
 	/* the desktop's side */
 	guint            watch_id;
@@ -240,6 +254,7 @@ enum
 	SIGNAL_SHOW_WINDOW,
 	SIGNAL_HIDE_WINDOW,
 	SIGNAL_QUIT,
+	SIGNAL_RESTART,
 	N_SIGNALS
 };
 
@@ -256,6 +271,14 @@ option(
 	const gchar *key
 ){
 	return lattice_config_get_boolean(lattice_app_get_config(self->app), key);
+}
+
+/* Whether the icon is wanted at all. */
+static gboolean
+wanted(
+	LatticeTray *self
+){
+	return option(self, self->daemon ? "daemon.tray" : "ui.tray");
 }
 
 /* ── the unread count ────────────────────────────────────────────────── */
@@ -321,12 +344,14 @@ refresh(
 	guint unread;
 
 	g_clear_handle_id(&self->refresh_id, g_source_remove);
-	locked = lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app));
+	/* the total is on the session bus for anybody to read: ui.tray asks
+	 * before it is turned on, and the daemon's icon does without it */
+	locked = lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app)) || !option(self, "ui.tray");
 	unread = locked ? 0 : total_unread(self);
 	label = lattice_tray_format_count(unread);
 	/* locked: not even that there are none */
 	if (locked)
-		tooltip = g_strdup("");
+		tooltip = g_strdup(self->daemon ? "Running in the background" : "");
 	else if (unread == 0)
 		tooltip = g_strdup("No unread messages");
 	else
@@ -520,11 +545,46 @@ ask_hide(
 
 /* ── the menu (com.canonical.dbusmenu) ───────────────────────────────── */
 
+static const gint *
+menu_items(
+	LatticeTray *self
+){
+	return self->daemon ? daemon_menu : window_menu;
+}
+
 static gboolean
 menu_id_known(
+	LatticeTray *self,
+	gint         id
+){
+	guint i;
+
+	for (i = 0; i < MENU_ITEMS; i++)
+	{
+		if (menu_items(self)[i] == id)
+			return TRUE;
+	}
+	return id == MENU_ROOT;
+}
+
+static const gchar *
+menu_label(
 	gint id
 ){
-	return id >= MENU_ROOT && id <= MENU_LAST;
+	switch (id)
+	{
+	case MENU_SHOW:
+		return "Show lattice";
+	case MENU_HIDE:
+		return "Hide lattice";
+	case MENU_RESTART:
+		return "Restart the daemon";
+	case MENU_STOP:
+		return "Stop the daemon";
+	case MENU_QUIT:
+	default:
+		return "Quit lattice";
+	}
 }
 
 /* Property @name of item @id, or NULL when it has the protocol's default. */
@@ -547,7 +607,7 @@ menu_property(
 	if (strcmp(name, "enabled") == 0)
 		return g_variant_new_boolean(TRUE);
 	if (strcmp(name, "label") == 0)
-		return g_variant_new_string(id == MENU_SHOW ? "Show lattice" : id == MENU_HIDE ? "Hide lattice" : "Quit lattice");
+		return g_variant_new_string(menu_label(id));
 	return NULL;
 }
 
@@ -585,11 +645,11 @@ menu_layout(
 	const gchar * const *names
 ){
 	GVariantBuilder below;
-	gint i;
+	guint i;
 
 	g_variant_builder_init(&below, G_VARIANT_TYPE("av"));
-	for (i = MENU_ROOT + 1; children && id == MENU_ROOT && i <= MENU_LAST; i++)
-		g_variant_builder_add(&below, "v", menu_layout(self, i, FALSE, names));
+	for (i = 0; children && id == MENU_ROOT && i < MENU_ITEMS; i++)
+		g_variant_builder_add(&below, "v", menu_layout(self, menu_items(self)[i], FALSE, names));
 	return g_variant_new("(i@a{sv}av)", id, menu_properties(self, id, names), &below);
 }
 
@@ -626,8 +686,10 @@ menu_event(
 		ask_show(self);
 	else if (id == MENU_HIDE)
 		ask_hide(self);
-	else if (id == MENU_QUIT)
+	else if (id == MENU_QUIT || id == MENU_STOP)
 		g_signal_emit(self, signals[SIGNAL_QUIT], 0);
+	else if (id == MENU_RESTART)
+		g_signal_emit(self, signals[SIGNAL_RESTART], 0);
 }
 
 static void
@@ -657,17 +719,19 @@ menu_group_properties(
 	n = g_variant_n_children(ids);
 	if (n == 0)
 	{
-		gint id;
+		guint k;
 
-		for (id = MENU_ROOT; id <= MENU_LAST; id++)
-			g_variant_builder_add(&out, "(i@a{sv})", id, menu_properties(self, id, names));
+		g_variant_builder_add(&out, "(i@a{sv})", MENU_ROOT, menu_properties(self, MENU_ROOT, names));
+		for (k = 0; k < MENU_ITEMS; k++)
+			g_variant_builder_add(&out, "(i@a{sv})", menu_items(self)[k],
+			                      menu_properties(self, menu_items(self)[k], names));
 	}
 	for (i = 0; i < MIN(n, MENU_MAX_IDS); i++)
 	{
 		gint id;
 
 		g_variant_get_child(ids, i, "i", &id);
-		if (menu_id_known(id))
+		if (menu_id_known(self, id))
 			g_variant_builder_add(&out, "(i@a{sv})", id, menu_properties(self, id, names));
 	}
 	g_dbus_method_invocation_return_value(invocation, g_variant_new("(a(ia{sv}))", &out));
@@ -693,7 +757,7 @@ menu_event_group(
 		gint id;
 
 		g_variant_get_child(events, i, "(isvu)", &id, NULL, NULL, NULL);
-		if (!menu_id_known(id))
+		if (!menu_id_known(self, id))
 			g_variant_builder_add(&errors, "i", id);
 	}
 	/* the answer first: an event may end the program */
@@ -704,7 +768,7 @@ menu_event_group(
 		gint id;
 
 		g_variant_get_child(events, i, "(isvu)", &id, &event, NULL, NULL);
-		if (menu_id_known(id))
+		if (menu_id_known(self, id))
 			menu_event(self, id, event);
 	}
 }
@@ -733,7 +797,7 @@ menu_method(
 		gint depth;
 
 		g_variant_get(parameters, "(ii^a&s)", &id, &depth, &names);
-		if (!menu_id_known(id))
+		if (!menu_id_known(self, id))
 			menu_unknown_id(invocation, id);
 		else
 			g_dbus_method_invocation_return_value(invocation, g_variant_new("(u@(ia{sv}av))", self->revision,
@@ -747,7 +811,7 @@ menu_method(
 		GVariant *value;
 
 		g_variant_get(parameters, "(i&s)", &id, &name);
-		value = menu_id_known(id) ? menu_property(self, id, name) : NULL;
+		value = menu_id_known(self, id) ? menu_property(self, id, name) : NULL;
 		if (value == NULL)
 			g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS,
 			                                      "Item %d has no such property", id);
@@ -759,7 +823,7 @@ menu_method(
 		const gchar *event;
 
 		g_variant_get(parameters, "(i&svu)", &id, &event, NULL, NULL);
-		if (!menu_id_known(id))
+		if (!menu_id_known(self, id))
 		{
 			menu_unknown_id(invocation, id);
 			return;
@@ -873,7 +937,9 @@ item_get_property(
 	(void)error;
 	if (strcmp(name, "Category") == 0)
 		return g_variant_new_string("Communications");
-	if (strcmp(name, "Id") == 0 || strcmp(name, "Title") == 0)
+	if (strcmp(name, "Id") == 0)
+		return g_variant_new_string(self->daemon ? "lattice-daemon" : "lattice");
+	if (strcmp(name, "Title") == 0)
 		return g_variant_new_string("lattice");
 	if (strcmp(name, "Status") == 0)
 		return g_variant_new_string("Active");
@@ -1235,7 +1301,9 @@ on_option_changed(
 
 	(void)config;
 	(void)key;
-	if (option(self, "ui.tray"))
+	/* the count comes and goes with ui.tray, whatever shows the icon */
+	queue_refresh(self);
+	if (wanted(self))
 	{
 		publish(self);
 		update_shown(self);
@@ -1547,10 +1615,18 @@ lattice_tray_class_init(
 	 * LatticeTray::quit:
 	 * @self: the tray
 	 *
-	 * Quit in the menu.
+	 * Quit in the menu, or Stop in the menu of the daemon's icon.
 	 */
 	signals[SIGNAL_QUIT] = g_signal_new("quit", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 	                                    G_TYPE_NONE, 0);
+	/**
+	 * LatticeTray::restart:
+	 * @self: the tray
+	 *
+	 * Restart in the menu of the daemon's icon.
+	 */
+	signals[SIGNAL_RESTART] = g_signal_new("restart", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+	                                       NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -1563,6 +1639,35 @@ lattice_tray_init(
 	self->grace_ms = LATTICE_TRAY_GRACE_MS;
 	self->revision = 1;
 	self->window_visible = TRUE;
+}
+
+/* What both kinds of icon start with. */
+static LatticeTray *
+tray_new(
+	LatticeApp      *app,
+	GDBusConnection *bus,
+	gboolean         daemon
+){
+	LatticeTray *self;
+
+	self = g_object_new(LATTICE_TYPE_TRAY, NULL);
+	self->app = g_object_ref(app);
+	self->bus = g_object_ref(bus);
+	self->daemon = daemon;
+	g_signal_connect(lattice_app_get_config(app), "changed::ui.tray", G_CALLBACK(on_option_changed), self);
+	if (daemon)
+		g_signal_connect(lattice_app_get_config(app), "changed::daemon.tray", G_CALLBACK(on_option_changed), self);
+	g_signal_connect(lattice_app_get_app_lock(app), "notify::locked", G_CALLBACK(on_locked), self);
+	g_signal_connect(app, "notify::demo", G_CALLBACK(on_demo), self);
+	g_signal_connect(lattice_account_manager_get_accounts(lattice_app_get_accounts(app)), "items-changed",
+	                 G_CALLBACK(on_accounts_changed), self);
+	follow_accounts(self);
+	refresh(self);
+	if (wanted(self))
+		publish(self);
+	self->watch_id = g_bus_watch_name_on_connection(bus, WATCHER_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
+	                                                on_watcher_appeared, on_watcher_vanished, self, NULL);
+	return self;
 }
 
 /**
@@ -1590,24 +1695,34 @@ lattice_tray_new(
 	LatticeApp      *app,
 	GDBusConnection *bus
 ){
+	g_return_val_if_fail(LATTICE_IS_APP(app), NULL);
+	g_return_val_if_fail(G_IS_DBUS_CONNECTION(bus), NULL);
+	return tray_new(app, bus, FALSE);
+}
+
+/**
+ * lattice_tray_new_for_daemon:
+ * @app: the daemon's client core
+ * @bus: the session bus
+ *
+ * The icon of the lattice daemon, shown as long as it runs (`daemon.tray`).
+ * Its menu opens a window (#LatticeTray::show-window), restarts the daemon
+ * (#LatticeTray::restart) and stops it (#LatticeTray::quit).  The icon
+ * goes with the object.
+ *
+ * Returns: (transfer full): the tray
+ */
+LatticeTray *
+lattice_tray_new_for_daemon(
+	LatticeApp      *app,
+	GDBusConnection *bus
+){
 	LatticeTray *self;
 
 	g_return_val_if_fail(LATTICE_IS_APP(app), NULL);
 	g_return_val_if_fail(G_IS_DBUS_CONNECTION(bus), NULL);
-	self = g_object_new(LATTICE_TYPE_TRAY, NULL);
-	self->app = g_object_ref(app);
-	self->bus = g_object_ref(bus);
-	g_signal_connect(lattice_app_get_config(app), "changed::ui.tray", G_CALLBACK(on_option_changed), self);
-	g_signal_connect(lattice_app_get_app_lock(app), "notify::locked", G_CALLBACK(on_locked), self);
-	g_signal_connect(app, "notify::demo", G_CALLBACK(on_demo), self);
-	g_signal_connect(lattice_account_manager_get_accounts(lattice_app_get_accounts(app)), "items-changed",
-	                 G_CALLBACK(on_accounts_changed), self);
-	follow_accounts(self);
-	refresh(self);
-	if (option(self, "ui.tray"))
-		publish(self);
-	self->watch_id = g_bus_watch_name_on_connection(bus, WATCHER_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
-	                                                on_watcher_appeared, on_watcher_vanished, self, NULL);
+	self = tray_new(app, bus, TRUE);
+	lattice_tray_set_icon(self, lattice_tray_draw_icon(FALSE));
 	return self;
 }
 

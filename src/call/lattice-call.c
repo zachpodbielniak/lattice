@@ -42,6 +42,7 @@
 
 #include "lattice.h"
 #include "call/lattice-call-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
 #ifdef LATTICE_HAVE_CALLS
@@ -52,6 +53,9 @@
 
 /* The one joined call in this process (a weak pointer), or NULL. */
 static LatticeCall *joined_call;
+
+/* In a client of the daemon: the call the daemon is in. */
+static LatticeCall *joined_remote;
 
 static const GEnumValue state_values[] = {
 	{ LATTICE_CALL_STATE_IDLE, "LATTICE_CALL_STATE_IDLE", "idle" },
@@ -138,6 +142,7 @@ lattice_call_dispose(
 	/* before the shutdown, which would stop it the waiting way */
 	recording_drop(self);
 	lattice_call_shutdown_internal(self);
+	g_clear_weak_pointer(&self->account);
 	g_clear_object(&self->participants);
 	g_clear_object(&self->microphones);
 	g_clear_object(&self->cameras);
@@ -152,8 +157,11 @@ lattice_call_finalize(
 	LatticeCall *self;
 
 	self = LATTICE_CALL(object);
+	g_free(self->remote_unavailable);
 	if (joined_call == self)
 		joined_call = NULL;
+	if (joined_remote == self)
+		joined_remote = NULL;
 	g_free(self->room_id);
 	g_free(self->error_message);
 	g_free(self->caller_id);
@@ -474,10 +482,14 @@ lattice_call_set_state_internal(
 		self->state = state;
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATE]);
 	}
-	if (state_is_joined(state))
-		joined_call = self;
-	else if (joined_call == self)
-		joined_call = NULL;
+	{
+		LatticeCall **joined = self->remote ? &joined_remote : &joined_call;
+
+		if (state_is_joined(state))
+			*joined = self;
+		else if (*joined == self)
+			*joined = NULL;
+	}
 	/* agreeing to an unencrypted call, or to another call server (or to
 	 * staying on ours), holds for that call only: however it ends (left,
 	 * or failed), the next join asks again */
@@ -667,12 +679,14 @@ lattice_call_shutdown_internal(
 	lattice_call_set_screen_sharing_internal(self, FALSE);
 	if (joined_call == self)
 		joined_call = NULL;
+	if (joined_remote == self)
+		joined_remote = NULL;
 }
 
 LatticeCall *
 lattice_call_get_joined_internal(void)
 {
-	return joined_call;
+	return joined_remote != NULL ? joined_remote : joined_call;
 }
 
 /* ── public: state ───────────────────────────────────────────────────── */
@@ -724,6 +738,8 @@ lattice_call_get_unavailable_reason(
 	LatticeCall *self
 ){
 	g_return_val_if_fail(LATTICE_IS_CALL(self), NULL);
+	if (self->remote)
+		return self->remote_unavailable;
 	if (self->demo)
 		return NULL;
 	if (!lattice_call_is_supported())
@@ -1263,6 +1279,8 @@ lattice_call_get_recording(
 	LatticeCall *self
 ){
 	g_return_val_if_fail(LATTICE_IS_CALL(self), FALSE);
+	if (self->remote)
+		return self->remote_recording;
 	return self->recorder != NULL;
 }
 
@@ -1292,6 +1310,10 @@ lattice_call_start_recording_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_CALL(self));
+	if (self->remote &&
+	    lattice_remote_ask_internal(self->account, self, lattice_call_start_recording_async, NULL, NULL, cancellable,
+	                                callback, user_data, "call.record", "room", 's', self->room_id, NULL))
+		return;
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_call_start_recording_async);
 #ifdef LATTICE_HAVE_CALLS
@@ -1347,6 +1369,12 @@ lattice_call_stop_recording(
 	LatticeCall *self
 ){
 	g_return_if_fail(LATTICE_IS_CALL(self));
+	if (self->remote)
+	{
+		if (self->remote_recording)
+			lattice_call_remote_tell_internal(self, "call.record_stop", NULL, FALSE);
+		return;
+	}
 #ifdef LATTICE_HAVE_CALLS
 	{
 		LatticeCallRecorder *recorder = self->recorder;
@@ -1402,6 +1430,8 @@ lattice_call_set_microphone_muted(
 	lattice_call_set_mic_internal(self, muted);
 	if (self->rtc != NULL)
 		lattice_call_rtc_set_microphone_muted(self->rtc, self->mic_muted);
+	if (self->remote)
+		lattice_call_remote_tell_internal(self, "call.mute", "muted", self->mic_muted);
 	sync_local_tile(self);
 }
 
@@ -1439,6 +1469,8 @@ lattice_call_set_camera_enabled(
 	lattice_call_set_camera_internal(self, enabled);
 	if (self->rtc != NULL)
 		lattice_call_rtc_set_camera_enabled(self->rtc, self->camera_enabled);
+	if (self->remote)
+		lattice_call_remote_tell_internal(self, "call.camera", "on", self->camera_enabled);
 	if (self->demo)
 		lattice_call_demo_set_camera_enabled(self, self->camera_enabled);
 	sync_local_tile(self);
@@ -1460,6 +1492,24 @@ lattice_call_set_media_enabled(
 ){
 	g_return_if_fail(LATTICE_IS_CALL(self));
 	self->media_enabled = enabled != FALSE;
+}
+
+void
+lattice_call_finish_recording_internal(
+	LatticeCall *self,
+	gchar       *dir,
+	const gchar *path,
+	const gchar *error
+){
+	g_free(self->record_dir);
+	self->record_dir = dir;
+	g_signal_emit(self, call_signals[SIGNAL_RECORDING_FINISHED], 0, path, error);
+	/* nobody took it: wiped */
+	if (self->record_dir != NULL)
+	{
+		lattice_file_wipe_dir_async(self->record_dir, NULL, NULL, NULL);
+		g_clear_pointer(&self->record_dir, g_free);
+	}
 }
 
 /* ── public: joining and leaving ─────────────────────────────────────── */
@@ -1575,6 +1625,8 @@ e2ee_available(
 ){
 	if (self->demo)
 		return TRUE;
+	if (self->remote)
+		return self->remote_e2ee;
 	return self->rtc != NULL && lattice_call_rtc_e2ee_available(self->rtc);
 }
 
@@ -1615,7 +1667,7 @@ lattice_call_check_join(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, reason);
 		return FALSE;
 	}
-	if (joined_call != NULL && joined_call != self)
+	if (self->remote ? (joined_remote != NULL && joined_remote != self) : (joined_call != NULL && joined_call != self))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
 		                    "You are already in a call in another room: hang up first");
@@ -1645,6 +1697,62 @@ lattice_call_check_join(
 		return FALSE;
 	}
 	return TRUE;
+}
+
+static void
+on_remote_joined(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+
+	(void)source;
+	if (g_task_propagate_boolean(G_TASK(result), &error))
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, error);
+}
+
+/* The daemon joins, with what the user agreed to here. */
+static void
+remote_join(
+	LatticeCall       *self,
+	LatticeCallIntent  intent,
+	gboolean           camera,
+	GTask             *task
+){
+	GError *error = NULL;
+
+	if (state_is_joined(self->state))
+	{
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	if (!lattice_call_check_join(self, &error))
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	if (!lattice_remote_ask_internal(self->account, self, remote_join, NULL, NULL, g_task_get_cancellable(task),
+	                                 on_remote_joined, task, "call.join", "room", 's', self->room_id, "intent", 's',
+	                                 intent == LATTICE_CALL_INTENT_VIDEO ? "video" : "audio", "camera", 'b', camera,
+	                                 "unencrypted", 'b', self->unencrypted_confirmed, "own_server", 'b',
+	                                 self->call_server_declined, "server", 's', self->call_server_confirmed, "media",
+	                                 'b', self->media_enabled, NULL))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_object_unref(task);
+		return;
+	}
+	/* shown at once; what the daemon says next stands */
+	self->intent = intent;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_INTENT]);
+	lattice_call_stop_ringing_internal(self);
+	lattice_call_set_state_internal(self, LATTICE_CALL_STATE_CONNECTING, NULL);
 }
 
 /* A join waiting for this account's own call server to be looked up. */
@@ -1691,6 +1799,11 @@ start_join(
 ){
 	JoinWait *w;
 
+	if (self->remote)
+	{
+		remote_join(self, intent, camera, task);
+		return;
+	}
 	if (!state_is_joined(self->state) && !self->demo && self->rtc != NULL &&
 	    lattice_call_rtc_needs_discovery(self->rtc))
 	{
@@ -1702,6 +1815,16 @@ start_join(
 		return;
 	}
 	start_join_now(self, intent, camera, task);
+}
+
+void
+lattice_call_start_internal(
+	LatticeCall       *self,
+	LatticeCallIntent  intent,
+	gboolean           camera,
+	GTask             *task
+){
+	start_join(self, intent, camera, task);
 }
 
 static void
@@ -1845,6 +1968,13 @@ lattice_call_leave_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_CALL(self));
+	if (self->remote)
+	{
+		forget_consent(self);
+		if (lattice_remote_ask_internal(self->account, self, lattice_call_leave_async, NULL, NULL, cancellable, callback,
+		                                user_data, "call.leave", "room", 's', self->room_id, NULL))
+			return;
+	}
 	task = g_task_new(self, cancellable, callback, user_data);
 	forget_consent(self);
 	if (!state_is_joined(self->state))
@@ -1918,6 +2048,8 @@ lattice_call_decline(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "Nothing is ringing");
 		return FALSE;
 	}
+	if (self->remote)
+		lattice_call_remote_tell_internal(self, "call.decline", NULL, FALSE);
 	if (self->rtc != NULL && self->ring_event_id != NULL &&
 	    !lattice_call_rtc_decline(self->rtc, self->ring_event_id, error))
 		return FALSE;
@@ -1953,6 +2085,8 @@ ensure_devices(
 		lattice_call_demo_list_devices(self->microphones, self->cameras);
 	else if (self->rtc != NULL)
 		lattice_call_rtc_list_devices(self->rtc, self->microphones, self->cameras);
+	else if (self->remote)
+		lattice_call_remote_list_devices_internal(self);
 }
 
 /**
@@ -2026,6 +2160,18 @@ lattice_call_select_device(
 	}
 	if (self->rtc != NULL && !lattice_call_rtc_select_device(self->rtc, device, error))
 		return FALSE;
+	if (self->remote && self->account != NULL && lattice_account_get_remote_internal(self->account) != NULL)
+	{
+		JsonObject *params = json_object_new();
+		guint position = 0;
+
+		(void)g_list_store_find(store, device, &position);
+		lattice_ipc_set_string(params, "room", self->room_id);
+		lattice_ipc_set_enum(params, "kind", LATTICE_TYPE_CALL_DEVICE_KIND, (gint)lattice_call_device_get_kind(device));
+		lattice_ipc_set_string(params, "name", lattice_call_device_get_name(device));
+		json_object_set_int_member(params, "index", position);
+		lattice_remote_account_tell(lattice_account_get_remote_internal(self->account), "call.select_device", params);
+	}
 	n = g_list_model_get_n_items(G_LIST_MODEL(store));
 	for (i = 0; i < n; i++)
 	{
@@ -2076,7 +2222,7 @@ lattice_call_check_screen_share(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Join the call before sharing your screen");
 		return FALSE;
 	}
-	if (!self->demo && (!lattice_call_is_supported() || self->rtc == NULL))
+	if (!self->demo && !self->remote && (!lattice_call_is_supported() || self->rtc == NULL))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "This build has no calls (CALLS=0)");
 		return FALSE;
@@ -2128,6 +2274,20 @@ lattice_call_set_screen_share_enabled_async(
 	GError *error;
 
 	g_return_if_fail(LATTICE_IS_CALL(self));
+	if (self->remote)
+	{
+		/* the portal's window opens over this client's */
+		error = NULL;
+		if (enabled && !self->screen_sharing && !lattice_call_check_screen_share(self, &error))
+		{
+			g_task_report_error(self, callback, user_data, lattice_call_set_screen_share_enabled_async, error);
+			return;
+		}
+		if (lattice_remote_ask_internal(self->account, self, lattice_call_set_screen_share_enabled_async, NULL, NULL,
+		                                cancellable, callback, user_data, "call.screen", "room", 's', self->room_id, "on",
+		                                'b', enabled, "parent_window", 's', parent_window, NULL))
+			return;
+	}
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_call_set_screen_share_enabled_async);
 	error = NULL;

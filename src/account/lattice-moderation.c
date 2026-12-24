@@ -32,6 +32,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
 #include <string.h>
@@ -125,6 +126,12 @@ lattice_room_report_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
+	if (lattice_remote_ask_internal(lattice_room_get_account_internal(self), self, lattice_room_action_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "room.action",
+	                                "room", 's', lattice_room_get_room_id(self),
+	                                "action", 's', "report",
+	                                "text", 's', reason, NULL))
+		return;
 	task = room_task(self, lattice_room_action_finish, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -160,6 +167,13 @@ lattice_room_report_event_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
+	if (lattice_remote_ask_internal(lattice_room_get_account_internal(self), self, lattice_room_action_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "room.action",
+	                                "room", 's', lattice_room_get_room_id(self),
+	                                "action", 's', "report_event",
+	                                "event_id", 's', event_id,
+	                                "text", 's', reason, NULL))
+		return;
 	task = room_task(self, lattice_room_action_finish, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -187,7 +201,7 @@ account_task(
 	g_task_set_source_tag(task, lattice_account_moderation_finish);
 	if (lattice_account_get_client_internal(self) == NULL || !lattice_account_get_signed_in(self))
 	{
-		refuse(task, LATTICE_ERROR_FAILED, "not signed in");
+		refuse(task, LATTICE_ERROR_FAILED, lattice_account_describe_no_client_internal(self));
 		return NULL;
 	}
 	return task;
@@ -233,6 +247,11 @@ lattice_account_report_user_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_moderation_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "account.report_user",
+	                                "user_id", 's', user_id,
+	                                "reason", 's', reason, NULL))
+		return;
 	task = account_task(self, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -383,6 +402,18 @@ lattice_room_get_server_acl(
 	d = NULL;
 	ip = TRUE;
 	found = (room != NULL) && matrix_room_get_server_acl(room, &a, &d, &ip);
+	if (lattice_room_get_details_internal(self) != NULL)
+	{
+		JsonObject *acl = lattice_ipc_get_object(lattice_room_get_details_internal(self), "server_acl");
+
+		found = acl != NULL;
+		if (found)
+		{
+			a = lattice_ipc_get_strv(acl, "allow");
+			d = lattice_ipc_get_strv(acl, "deny");
+			ip = lattice_ipc_get_bool(acl, "ip_literals");
+		}
+	}
 	if (!found)
 	{
 		const gchar *everyone[] = { "*", NULL };
@@ -486,6 +517,14 @@ lattice_room_set_server_acl_async(
 	const gchar *none[] = { NULL };
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
+	if (lattice_remote_ask_internal(lattice_room_get_account_internal(self), self, lattice_room_action_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "room.action",
+	                                "room", 's', lattice_room_get_room_id(self),
+	                                "action", 's', "set_server_acl",
+	                                "allow", 'v', allow,
+	                                "deny", 'v', deny,
+	                                "on", 'b', allow_ip_literals, NULL))
+		return;
 	task = room_task(self, lattice_room_action_finish, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -523,6 +562,11 @@ lattice_room_get_allowed_rooms(
 	gchar **rooms;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (lattice_room_get_details_internal(self) != NULL)
+	{
+		rooms = lattice_ipc_get_strv(lattice_room_get_details_internal(self), "allowed_rooms");
+		return rooms != NULL ? rooms : g_new0(gchar *, 1);
+	}
 	room = lattice_room_get_matrix_room_internal(self);
 	rooms = (room != NULL) ? matrix_room_get_join_rule_allow_rooms(room) : NULL;
 	return (rooms != NULL) ? rooms : g_new0(gchar *, 1);
@@ -582,6 +626,13 @@ lattice_room_set_restricted_join_async(
 	guint i;
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
+	if (lattice_remote_ask_internal(lattice_room_get_account_internal(self), self, lattice_room_action_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "room.action",
+	                                "room", 's', lattice_room_get_room_id(self),
+	                                "action", 's', "set_restricted_join",
+	                                "allow", 'v', allow_rooms,
+	                                "on", 'b', allow_knock, NULL))
+		return;
 	task = room_task(self, lattice_room_action_finish, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -623,6 +674,8 @@ lattice_room_get_tombstoned(
 	MatrixRoom *room;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), FALSE);
+	if (lattice_room_get_details_internal(self) != NULL)
+		return lattice_ipc_get_bool(lattice_room_get_details_internal(self), "tombstoned");
 	room = lattice_room_get_matrix_room_internal(self);
 	return room != NULL && matrix_room_get_tombstone_replacement(room) != NULL;
 }
@@ -641,6 +694,8 @@ lattice_room_get_tombstone_message(
 	MatrixRoom *room;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (lattice_room_get_details_internal(self) != NULL)
+		return lattice_ipc_get_string(lattice_room_get_details_internal(self), "tombstone");
 	room = lattice_room_get_matrix_room_internal(self);
 	return (room != NULL) ? matrix_room_get_tombstone_body(room) : NULL;
 }
@@ -664,6 +719,8 @@ lattice_room_get_successor_id(
 	MatrixRoom *successor;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (lattice_room_get_details_internal(self) != NULL)
+		return lattice_ipc_get_string(lattice_room_get_details_internal(self), "successor");
 	room = lattice_room_get_matrix_room_internal(self);
 	successor = (room != NULL) ? matrix_room_get_successor_room(room) : NULL;
 	return (successor != NULL) ? matrix_room_get_room_id(successor) : NULL;
@@ -686,6 +743,8 @@ lattice_room_get_predecessor_id(
 	MatrixRoom *predecessor;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (lattice_room_get_details_internal(self) != NULL)
+		return lattice_ipc_get_string(lattice_room_get_details_internal(self), "predecessor");
 	room = lattice_room_get_matrix_room_internal(self);
 	predecessor = (room != NULL) ? matrix_room_get_predecessor_room(room) : NULL;
 	return (predecessor != NULL) ? matrix_room_get_room_id(predecessor) : NULL;
@@ -704,6 +763,8 @@ lattice_room_get_room_version(
 	MatrixRoom *room;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (lattice_room_get_details_internal(self) != NULL)
+		return lattice_ipc_get_string(lattice_room_get_details_internal(self), "version");
 	room = lattice_room_get_matrix_room_internal(self);
 	return (room != NULL) ? matrix_room_get_room_version(room) : NULL;
 }
@@ -752,6 +813,12 @@ lattice_room_upgrade_async(
 	const gchar *p;
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
+	if (lattice_remote_ask_internal(lattice_room_get_account_internal(self), self, lattice_room_upgrade_async, lattice_remote_read_room, g_free, cancellable, callback, user_data,
+	                                "room.action",
+	                                "room", 's', lattice_room_get_room_id(self),
+	                                "action", 's', "upgrade",
+	                                "text", 's', new_version, NULL))
+		return;
 	task = room_task(self, lattice_room_upgrade_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -812,6 +879,12 @@ lattice_account_is_user_ignored(
 	MatrixClient *client;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (lattice_account_get_remote_internal(self) != NULL)
+	{
+		g_auto(GStrv) users = lattice_account_get_ignored_users(self);
+
+		return user_id != NULL && g_strv_contains((const gchar * const *)users, user_id);
+	}
 	client = lattice_account_get_client_internal(self);
 	return client != NULL && user_id != NULL && matrix_client_is_user_ignored(client, user_id);
 }
@@ -831,6 +904,8 @@ lattice_account_get_ignored_users(
 	gchar **users;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (lattice_account_get_remote_internal(self) != NULL)
+		return lattice_account_dup_remote_ignored_internal(self);
 	client = lattice_account_get_client_internal(self);
 	users = (client != NULL) ? matrix_client_get_ignored_users(client) : NULL;
 	return (users != NULL) ? users : g_new0(gchar *, 1);
@@ -879,6 +954,11 @@ lattice_account_ignore_user_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_moderation_finish, NULL, NULL, cancellable, callback, user_data,
+	                                "account.ignore_user",
+	                                "user_id", 's', user_id,
+	                                "ignore", 'b', ignore, NULL))
+		return;
 	task = account_task(self, cancellable, callback, user_data);
 	if (task == NULL)
 		return;

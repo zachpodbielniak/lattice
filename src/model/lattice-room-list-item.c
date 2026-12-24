@@ -1062,3 +1062,20 @@ lattice_room_flags_get_trust(
 		return LATTICE_TRUST_LEVEL_VERIFIED;
 	return LATTICE_TRUST_LEVEL_UNVERIFIED;
 }
+
+/* The room as plain data again; presence and marks are not part of it. */
+LatticeRoomData *
+lattice_room_list_item_dup_data_internal(
+	LatticeRoomListItem *self
+){
+	LatticeRoomData *data = lattice_room_data_new(self->room_id, self->name);
+
+	lattice_room_data_set_alias(data, self->canonical_alias);
+	lattice_room_data_set_details(data, self->avatar_mxc, self->topic);
+	lattice_room_data_set_activity(data, self->last_activity, self->last_message);
+	lattice_room_data_set_counts(data, self->unread_count, self->highlight_count);
+	lattice_room_data_set_flags(data, self->flags);
+	lattice_room_data_set_spaces(data, (const gchar * const *)self->spaces);
+	lattice_room_data_set_tags(data, (const gchar * const *)self->tags);
+	return data;
+}

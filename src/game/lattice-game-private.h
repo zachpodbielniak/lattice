@@ -67,6 +67,11 @@ typedef struct
 	 * Deterministic: it may only use values every client derives the
 	 * same way (opened cards).  Optional. */
 	void              (*settle)      (LatticeGame *game, gpointer state);
+	/* this client's secrets as JSON and back, so that the lattice daemon
+	 * and its clients play with the same ones.  Optional. */
+	JsonObject *      (*secrets_dup) (gpointer secrets);
+	gpointer          (*secrets_read)(JsonObject *object);
+	void              (*secrets_free)(gpointer secrets);
 } LatticeGameEngine;
 
 G_GNUC_INTERNAL const LatticeGameEngine *lattice_game_chess_engine(void);
@@ -152,6 +157,60 @@ G_GNUC_INTERNAL gboolean
 lattice_game_claim_duty_internal(
 	LatticeGame *self,
 	const gchar *name
+);
+
+/* ── the daemon and its clients ──────────────────────────────────────── */
+
+/* The game was fed, or changed: @from is the place in the order of
+ * feeding of what is new, @secrets whether they are other ones now. */
+typedef void (*LatticeGameObserver) (LatticeGame *game, guint from, gboolean secrets, gpointer user_data);
+
+G_GNUC_INTERNAL void
+lattice_game_set_observer_internal(
+	LatticeGame         *self,
+	LatticeGameObserver  observer,
+	gpointer             user_data
+);
+
+/* Somebody else (the daemon) answers for this game's player: no duties. */
+G_GNUC_INTERNAL void
+lattice_game_set_passive_internal(
+	LatticeGame *self
+);
+
+/* The start, what was fed since @from and, with @secrets, those. */
+G_GNUC_INTERNAL JsonObject *
+lattice_game_to_json_internal(
+	LatticeGame *self,
+	guint        from,
+	gboolean     secrets
+);
+
+G_GNUC_INTERNAL LatticeGame *
+lattice_game_new_from_json_internal(
+	JsonObject  *object,
+	const gchar *own_user_id
+);
+
+G_GNUC_INTERNAL void
+lattice_game_apply_json_internal(
+	LatticeGame *self,
+	JsonObject  *object
+);
+
+/* Sends @json, an action a client of the daemon made, as this game's
+ * player.  @secrets: what the client made for it, or NULL. */
+G_GNUC_INTERNAL gboolean
+lattice_game_send_for_internal(
+	LatticeGame  *self,
+	const gchar  *json,
+	JsonObject   *secrets,
+	GError      **error
+);
+
+G_GNUC_INTERNAL JsonObject *
+lattice_game_dup_secrets_internal(
+	LatticeGame *self
 );
 
 /* ── Computations off the main loop ──────────────────────────────────── */

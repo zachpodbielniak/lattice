@@ -15,6 +15,7 @@
  */
 
 #include "lattice.h"
+#include "config/lattice-config-private.h"
 
 #include <string.h>
 #include <glib/gstdio.h>
@@ -1286,4 +1287,70 @@ lattice_config_save(
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_PATH]);
 	}
 	return TRUE;
+}
+
+/* The value at @key as text, for comparing: NULL when the file has none. */
+static gchar *
+value_text(
+	YamlNode    *root,
+	const gchar *key
+){
+	YamlNode *node = lookup_node(root, key);
+	YamlSequence *list;
+	GString *text;
+	guint i;
+
+	if (node == NULL)
+		return NULL;
+	if (yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
+		return g_strdup(scalar_text(node));
+	list = yaml_node_get_sequence(node);
+	text = g_string_new("[");
+	for (i = 0; i < yaml_sequence_get_length(list); i++)
+	{
+		const gchar *item = scalar_text(yaml_sequence_get_element(list, i));
+
+		g_string_append(text, item != NULL ? item : "");
+		g_string_append_c(text, '\n');
+	}
+	return g_string_free(text, FALSE);
+}
+
+/*
+ * lattice_config_adopt_internal:
+ *
+ * Takes over the values of @fresh (the same file read again, after
+ * another program saved it) and announces every option that differs, so
+ * what follows ::changed follows the file.  Values set here and not saved
+ * yet are given up: the file is what everybody shares.
+ */
+void
+lattice_config_adopt_internal(
+	LatticeConfig *self,
+	LatticeConfig *fresh
+){
+	g_autoptr(GPtrArray) changed = g_ptr_array_new();
+	YamlNode *root;
+	guint i;
+
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+		g_autofree gchar *before = NULL;
+		g_autofree gchar *after = NULL;
+
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
+			continue;
+		before = value_text(self->root, opt->key);
+		after = value_text(fresh->root, opt->key);
+		if (g_strcmp0(before, after) != 0)
+			g_ptr_array_add(changed, (gpointer)opt->key);
+	}
+	root = self->root;
+	self->root = fresh->root;
+	fresh->root = root;
+	g_free(self->loaded_hash);
+	self->loaded_hash = g_strdup(fresh->loaded_hash);
+	for (i = 0; i < changed->len; i++)
+		g_signal_emit(self, signals[SIGNAL_CHANGED], g_quark_from_string(changed->pdata[i]), changed->pdata[i]);
 }

@@ -546,6 +546,18 @@ lattice_app_open_demo_media_picker(
 	const gchar *room_id
 );
 
+/**
+ * LatticeDaemonClient:
+ *
+ * See lattice-daemon-client.h.
+ */
+struct _LatticeDaemonClient;
+
+struct _LatticeDaemonClient *
+lattice_app_get_daemon_client(
+	LatticeApp *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_APP_H */

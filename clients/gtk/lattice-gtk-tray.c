@@ -288,6 +288,28 @@ on_action_show_window(
 	lattice_gtk_window_show(user_data, NULL);
 }
 
+/* The daemon's icon or a notification was clicked. */
+static void
+on_daemon_show(
+	LatticeDaemonClient *client,
+	const gchar         *account_id,
+	const gchar         *room_id,
+	const gchar         *token,
+	gpointer             user_data
+){
+	LatticeGtkBackend *self = user_data;
+	LatticeAccountManager *manager = lattice_app_get_accounts(self->app);
+
+	(void)client;
+	lattice_gtk_window_show(self, token);
+	/* locked: the lock page is all there is to show */
+	if (room_id == NULL || lattice_gtk_is_locked(self))
+		return;
+	if (account_id != NULL)
+		lattice_account_manager_set_active(manager, account_id, NULL);
+	lattice_gtk_sidebar_select_room(self, room_id);
+}
+
 /*
  * lattice_gtk_tray_start:
  *
@@ -323,6 +345,14 @@ lattice_gtk_tray_start(
 		self->app_name_id = g_bus_own_name_on_connection(bus, g_application_get_application_id(G_APPLICATION(self->adw_app)),
 		                                                 G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
 
+	/* the daemon has an icon of its own, and closing the window leaves
+	 * lattice running there: one icon is enough */
+	if (lattice_app_get_daemon_client(self->app) != NULL)
+	{
+		g_signal_connect_object(lattice_app_get_daemon_client(self->app), "show-window", G_CALLBACK(on_daemon_show),
+		                        self, 0);
+		return;
+	}
 	self->tray = lattice_tray_new(self->app, bus);
 	g_signal_connect(self->tray, "show-window", G_CALLBACK(on_tray_show), self);
 	g_signal_connect(self->tray, "hide-window", G_CALLBACK(on_tray_hide), self);
@@ -420,6 +450,13 @@ lattice_gtk_instance_claim(
 	g_signal_connect_object(self->instance, "show", G_CALLBACK(on_instance_show), self, 0);
 	result = lattice_instance_claim(self->instance, bus, token);
 	why = lattice_instance_result_describe(result);
+	/* a client of the daemon: the name keeps it to one window, and the
+	 * store is the daemon's */
+	if (why == NULL && lattice_app_get_daemon_client(self->app) != NULL)
+	{
+		self->default_store = lattice_instance_is_default_store(self->instance);
+		return TRUE;
+	}
 	if (why == NULL)
 	{
 		if (lattice_instance_lock(self->instance, LATTICE_GTK_LOCK_WAIT_MS, &error))

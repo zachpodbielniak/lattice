@@ -50,6 +50,7 @@
  */
 
 #include "lattice.h"
+#include "account/lattice-account-data-private.h"
 #include "account/lattice-account-private.h"
 #include "bridge/lattice-matrix-bridge-private.h"
 #include "bridge/lattice-bridge-threads-private.h"
@@ -160,14 +161,6 @@ struct _LatticeMatrixBridge
 };
 
 G_DEFINE_FINAL_TYPE(LatticeMatrixBridge, lattice_matrix_bridge, G_TYPE_OBJECT)
-
-enum
-{
-	SIGNAL_BATCH_INDEXED,
-	N_SIGNALS
-};
-
-static guint signals[N_SIGNALS];
 
 static void room_bridge_update_list(RoomBridge *rb);
 static void room_bridge_update_call(RoomBridge *rb);
@@ -2911,7 +2904,8 @@ on_synced(
 
 			if (!matrix_client_flush_event_index(self->client, &error))
 				g_debug("bridge: the event index was not flushed: %s", error->message);
-			g_signal_emit(self, signals[SIGNAL_BATCH_INDEXED], 0);
+			if (self->account != NULL && lattice_account_get_data_internal(self->account) != NULL)
+				lattice_account_data_emit_indexed(lattice_account_get_data_internal(self->account));
 		}
 	}
 	else
@@ -3104,16 +3098,6 @@ lattice_matrix_bridge_class_init(
 ){
 	G_OBJECT_CLASS(klass)->dispose = lattice_matrix_bridge_dispose;
 	G_OBJECT_CLASS(klass)->finalize = lattice_matrix_bridge_finalize;
-	/*
-	 * LatticeMatrixBridge::batch-indexed:
-	 *
-	 * A live sync batch was handed to the event index
-	 * (matrix_client_flush_event_index()): queries made from now on see
-	 * its messages.  Smart folders' watches run on it
-	 * (lattice-smart-folders.c).
-	 */
-	signals[SIGNAL_BATCH_INDEXED] = g_signal_new("batch-indexed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
-	                                             NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void

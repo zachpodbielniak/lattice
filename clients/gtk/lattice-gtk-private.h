@@ -465,6 +465,15 @@ lattice_gtk_login_autopilot(
 );
 
 /* lattice-gtk-room-settings.c */
+/* Runs @show again once @room's details are there (a client of the daemon
+ * may have to wait for them); FALSE when they are and it can go on. */
+gboolean
+lattice_gtk_room_wait(
+	LatticeGtkBackend *self,
+	LatticeRoom       *room,
+	void             (*show)(LatticeGtkBackend *self, const gchar *room_id)
+);
+
 void
 lattice_gtk_room_settings_show(
 	LatticeGtkBackend *self,

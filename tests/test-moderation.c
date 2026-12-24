@@ -259,7 +259,7 @@ test_report(
 
 	(void)data;
 	mock_homeserver_add_response(f->th->mock, "POST", "/_matrix/client/v3/users/*", 200, "{}", NULL, NULL);
-	room = lattice_account_get_room(f->account, "!deep:mock.test");
+	room = th_room(f->account, "!deep:mock.test");
 
 	result = NULL;
 	lattice_room_report_event_async(room, "$d2", "Spam", NULL, mock_store_result, &result);
@@ -360,7 +360,7 @@ test_acl(
 	guint before;
 
 	(void)data;
-	room = lattice_account_get_room(f->account, "!child:mock.test");
+	room = th_room(f->account, "!child:mock.test");
 	g_assert_true(lattice_room_get_server_acl(room, &allow, &deny, &ip));
 	g_assert_cmpstr(allow[0], ==, "*");
 	g_assert_cmpstr(deny[0], ==, "evil.example");
@@ -368,7 +368,7 @@ test_acl(
 	g_clear_pointer(&allow, g_strfreev);
 	g_clear_pointer(&deny, g_strfreev);
 	/* no ACL: everyone */
-	g_assert_false(lattice_room_get_server_acl(lattice_account_get_room(f->account, "!old:mock.test"), &allow, &deny,
+	g_assert_false(lattice_room_get_server_acl(th_room(f->account, "!old:mock.test"), &allow, &deny,
 	                                           &ip));
 	g_assert_cmpstr(allow[0], ==, "*");
 	g_assert_null(deny[0]);
@@ -398,9 +398,9 @@ test_acl(
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
 	result = NULL;
-	lattice_room_set_server_acl_async(lattice_account_get_room(f->account, "!deep:mock.test"), everyone, NULL, TRUE,
+	lattice_room_set_server_acl_async(th_room(f->account, "!deep:mock.test"), everyone, NULL, TRUE,
 	                                  NULL, mock_store_result, &result);
-	g_assert_false(finish_room(lattice_account_get_room(f->account, "!deep:mock.test"), &result, &error));
+	g_assert_false(finish_room(th_room(f->account, "!deep:mock.test"), &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
 	g_clear_error(&error);
 	g_assert_cmpuint(th_count_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/"), ==, before);
@@ -425,7 +425,7 @@ test_restricted(
 	guint before;
 
 	(void)data;
-	room = lattice_account_get_room(f->account, "!child:mock.test");
+	room = th_room(f->account, "!child:mock.test");
 	allowed = lattice_room_get_allowed_rooms(room);
 	g_assert_cmpuint(g_strv_length(allowed), ==, 1);
 	g_assert_cmpstr(allowed[0], ==, "!space:mock.test");
@@ -447,7 +447,7 @@ test_restricted(
 
 	/* refusals: nothing sent */
 	before = th_count_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/");
-	ancient = lattice_account_get_room(f->account, "!v1:mock.test");
+	ancient = th_room(f->account, "!v1:mock.test");
 	result = NULL;
 	lattice_room_set_restricted_join_async(ancient, spaces, FALSE, NULL, mock_store_result, &result);
 	g_assert_false(finish_room(ancient, &result, &error));
@@ -464,9 +464,9 @@ test_restricted(
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
 	result = NULL;
-	lattice_room_set_restricted_join_async(lattice_account_get_room(f->account, "!deep:mock.test"), spaces, FALSE,
+	lattice_room_set_restricted_join_async(th_room(f->account, "!deep:mock.test"), spaces, FALSE,
 	                                       NULL, mock_store_result, &result);
-	g_assert_false(finish_room(lattice_account_get_room(f->account, "!deep:mock.test"), &result, &error));
+	g_assert_false(finish_room(th_room(f->account, "!deep:mock.test"), &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
 	g_clear_error(&error);
 	g_assert_cmpuint(th_count_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/"), ==, before);
@@ -489,23 +489,23 @@ test_upgrade(
 
 	(void)data;
 	/* tombstone links, both ways, only when both sides agree */
-	room = lattice_account_get_room(f->account, "!old:mock.test");
+	room = th_room(f->account, "!old:mock.test");
 	g_assert_true(lattice_room_get_tombstoned(room));
 	g_assert_cmpstr(lattice_room_get_tombstone_message(room), ==, "This room moved");
 	g_assert_cmpstr(lattice_room_get_successor_id(room), ==, "!new:mock.test");
-	g_assert_cmpstr(lattice_room_get_predecessor_id(lattice_account_get_room(f->account, "!new:mock.test")), ==,
+	g_assert_cmpstr(lattice_room_get_predecessor_id(th_room(f->account, "!new:mock.test")), ==,
 	                "!old:mock.test");
 	g_assert_null(lattice_room_get_predecessor_id(room));
-	room = lattice_account_get_room(f->account, "!forged:mock.test");
+	room = th_room(f->account, "!forged:mock.test");
 	g_assert_true(lattice_room_get_tombstoned(room));
 	g_assert_null(lattice_room_get_successor_id(room));
-	g_assert_null(lattice_room_get_predecessor_id(lattice_account_get_room(f->account, "!child:mock.test")));
-	g_assert_false(lattice_room_get_tombstoned(lattice_account_get_room(f->account, "!child:mock.test")));
+	g_assert_null(lattice_room_get_predecessor_id(th_room(f->account, "!child:mock.test")));
+	g_assert_false(lattice_room_get_tombstoned(th_room(f->account, "!child:mock.test")));
 
 	/* the upgrade request */
 	add_front_route(f->th, "POST", "/_matrix/client/v3/rooms/!child:mock.test/upgrade", 200,
 	                "{\"replacement_room\":\"!upgraded:mock.test\"}");
-	room = lattice_account_get_room(f->account, "!child:mock.test");
+	room = th_room(f->account, "!child:mock.test");
 	g_assert_cmpstr(lattice_room_get_room_version(room), ==, "10");
 	g_assert_true(lattice_room_can(room, LATTICE_ROOM_PERMISSION_UPGRADE));
 	result = NULL;
@@ -520,7 +520,7 @@ test_upgrade(
 
 	/* refusals: nothing sent */
 	before = th_count_prefix(f->th, "POST", "/_matrix/client/v3/rooms/");
-	deep = lattice_account_get_room(f->account, "!deep:mock.test");
+	deep = th_room(f->account, "!deep:mock.test");
 	result = NULL;
 	lattice_room_upgrade_async(deep, "11", NULL, mock_store_result, &result);
 	mock_await(&result);

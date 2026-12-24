@@ -1,0 +1,148 @@
+#+title: The daemon and its clients
+#+description: One process has the accounts; windows, terminals and other programs are its clients: how it starts, the socket, the protocol, what is different from running alone, and how to write a frontend for it
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+* Why
+
+Two programs on one account store are two copies of one Matrix device, and that breaks its encryption (the comment at the top of =src/core/lattice-instance.c= says how). So only one lattice could run at a time. The daemon removes that limit: it is the one process that has the store, and everything that shows the accounts is a client of it. Any number of windows, terminals and other programs (cmacs, scripts) can be open at once.
+
+| Who | Has |
+|-----+-----|
+| the daemon | the accounts, sync, encryption keys, the send queue, read state, the search index, calls (microphone, camera and speakers included), notifications, the tray icon |
+| a client | what is on its screen: the open room, the focus, its theme and keys, its own app lock |
+
+The daemon is a =LatticeApp= without a frontend (=LatticeDaemon=, =src/ipc/lattice-daemon.c=). It never runs in a client's process and a client never opens the store.
+
+* Using it
+
+- Starting any frontend starts the daemon when none runs (=daemon.enabled=, on by default). It keeps running when the last client closes, so notifications go on.
+- =lattice daemon run|start|stop|restart|status= controls it; =status --json= is for scripts.
+- Its icon is in the tray while it runs (=daemon.tray=): Show lattice, Restart the daemon, Stop the daemon. It is a StatusNotifierItem with a dbusmenu, spoken over GIO: KDE and most panels show it natively, GNOME with the AppIndicator and KStatusNotifierItem extension, gowl's bar with its tray widget. The unread count is on the session bus for any program to read, so it is on the icon only with =ui.tray=, which asks first.
+- =lattice --standalone= (or =daemon.enabled: false=) opens the accounts in the program itself, as before; then only one program can run.
+
+** How it starts
+
+1. The client connects to the socket. If somebody answers, that is all.
+2. Otherwise it tries the store's lock. A lattice without the daemon that holds it is reported as such.
+3. It asks systemd for =lattice-daemon.service= when the user's own store and configuration are used, and where there is no such unit it starts =lattice daemon run= in a session of its own.
+4. It waits for the socket, at most =LATTICE_DAEMON_START_TIMEOUT_MS=. Two clients that start at once start at most one daemon: the lock decides.
+
+=make install= puts the unit in =$(PREFIX)/lib/systemd/user= and =make install-local= in =~/.local/share/systemd/user=. It is not enabled; with it the daemon is in its own cgroup with its log in the journal.
+
+** When it goes
+
+A client whose daemon went shows its accounts offline with "The lattice daemon is not running", keeps what was on screen, and connects again by itself when there is one. It does not start one: somebody may just have stopped it. A message written meanwhile fails and stays, to be sent again.
+
+A daemon whose socket was removed (the runtime directory is cleared at the end of a session) cannot be reached any more, and ends by itself.
+
+A restart (the icon, =lattice daemon restart=) lets the store go completely and then replaces the process with the installed program, so an update takes effect and systemd sees one that never ended.
+
+* Security
+
+- The socket is =$XDG_RUNTIME_DIR/lattice/<hash of the store>.sock=, mode =0600= in a =0700= directory, created closed (umask) rather than closed afterwards. The other end's user id is checked on every connection, both ways. A program of the same user can connect; it could read the keyring too.
+- *Access tokens, room keys and the store key never cross it*, and no method asks for them. =tests/test-daemon.c= searches everything a client receives.
+- What the user has to see or type crosses it once, between the daemon and the one client it concerns: a password, the store's passphrase, a recovery key (new, or typed in), the code of a QR sign-in. The keys a client uses itself, of plugins and AI providers, are read and written with =secrets.*=, which knows those two owners and refuses every other. With a keyring the client reads them there and does not ask. The buffers they pass through are wiped; json-glib's own copies are freed, not wiped.
+- *The unverified-session gate is the daemon's.* A client's controller asks its user, and the daemon checks again when the message arrives, against what it knows then. "Send anyway" names the sessions it was shown; with others it is refused. A client that never asks cannot send past it.
+- What a room allows is decided in the daemon and sent as a list (=can=); a client allows nothing before it came.
+- The app lock is each client's. While any client is locked, notifications say nothing about a message; a locked client's queries are refused and nothing it does marks a room read.
+- With =security.app_lock= and =security.secret_backend: passphrase= the passphrase is the lock's too. The daemon may have been given it long ago, so such a client starts locked. It opens with the passphrase, checked against the salted PBKDF2 verifier the daemon sends (=hello=, =lock.verifier=), never the passphrase itself.
+- A call is on only while a client shows it. When the last one that does goes, or crashes, the daemon hangs up: the microphone is never open with nothing on screen to say so.
+- The pictures of a call are files of mode =0600= beside the socket, one per stream, removed with it; a client opens only a path that begins with its own socket's.
+- A message is untrusted content on the way as well: it is sanitized by the client's own models, where it is drawn.
+
+* The protocol
+
+JSON-RPC 2.0, one message per line (UTF-8, at most 16 MiB), both ways: a message with an =id= is answered, one without is an event. Enums are their nicks (="sending"=), flags are arrays of nicks; a member that is absent is NULL, 0 or false. A client ignores events, members and nicks it does not know. =LATTICE_IPC_VERSION= is raised only for a change an older side would misread.
+
+An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= gives a request up.
+
+=account= is a user id; leaving it out means the daemon's active account.
+
+** Start
+
+=hello {protocol: 1, name, window}= comes first; =window= says the client can show itself. The answer has =version=, =accounts=, =active= and =loaded=; while =loaded= is false the stored accounts are still being opened, and =accounts.loaded= follows. Then =rooms.changed= brings every account's rooms. Only =daemon.*= works before =hello=.
+
+** Methods
+
+| Method | Parameters | Does |
+|--------+------------+------|
+| =daemon.status=, =daemon.stop {restart}= | | what =lattice daemon= uses |
+| =client.state= | =locked, active, focus_account, focus_room= | what the client shows, for notifications and presence |
+| =window.present= | =account, room, token= | brings a window up, or starts one |
+| =account.login= | =how= (password, sso, oidc), =homeserver, user, password, idp= | signs in; =login.open_uri= has the page to open |
+| =account.logout=, =.sync=, =.set_status=, =.set_display_name=, =.set_avatar=, =.directory= | =account=, ... | |
+| =timeline.open= | =room, thread= | the timeline (or a thread's), now and from now on: =timeline.changes=; the answer says =encrypted= and =unverified= |
+| =timeline.load_older=, =.fetch_event=, =.retry_decryption= | =room=, ... | |
+| =members.open=, =room.open=, =threads.open=, =threads.refresh= | =room= | =members.splice=, =room.details=, =threads.list= |
+| =chat.text= | =room, thread, text, reply_to, edits= | sends text as typed: Markdown or org, mentions, slash commands |
+| =chat.attach=, =chat.react=, =chat.redact= | =room=, ... | |
+| =chat.accept_unverified= | =room, unverified= | "send anyway", for exactly that description |
+| =chat.send=, =.discard=, =.command=, =.schedule=, =.poll=, =.location= | | what a client's =LatticeChatController= emits; liblattice uses these |
+| =room.shown=, =.mark_read=, =.typing=, =.tag=, =.create=, =.create_dm=, =.join=, =.action= | =room=, ... | =room.action= has an =action= (=set_name=, =invite=, =kick=, =leave=, =pin=, ...) |
+| =rooms.groups= | =order, collapsed= | the room list's groups |
+| =room.export=, =.preview=, =.knock= | | exporting a room (the daemon writes the files), looking at one before joining, asking to join |
+| =account.activate=, =.check_qr=, =.ignore_user=, =.report_user= | =account=, ... | |
+| =account.data_set=, =.store_get=, =.store_set= | | liblattice's own account data and local store (dashboards, smart folders) |
+| =security.devices= | =account= | the sessions; changes follow as events |
+| =security.verify=, =.verify_manually=, =.session=, =.acknowledge_identity= | | verifying a session or a person; =security.session= carries the emoji and each step, both ways |
+| =security.setup_recovery=, =.unlock=, =.enable_backup=, =.restore_backup=, =.cancel_restore= | | recovery and key backup |
+| =security.rename_device=, =.delete_device=, =.block_device=, =.delete_dehydrated=, =.refresh= | | |
+| =admin.*= | | password, e-mail addresses, deactivation |
+| =pushers.list=, =.add=, =.remove= | | push gateways |
+| =notifications.set_enabled=, =.set_room_level=, =.add_keyword=, =.remove_keyword= | | notification rules |
+| =emotes.open=, =.publish=, =.enable=, =.delete= | | emoji and sticker packs of the account and of rooms |
+| =space.children=, =.create=, =.add_child= | | spaces |
+| =scheduled.send_now=, =.cancel=; =live.open= | | scheduled messages; who shares a live location |
+| =reach.open=, =.fetch=, =.stop=, =.close=; =search.index_room= | | fetching older messages while searching; indexing a room |
+| =call.open=, =.join=, =.leave=, =.decline=, =.mute=, =.camera=, =.screen=, =.devices=, =.select_device=, =.record=, =.record_stop= | | calls |
+| =chat.game=, =game.send= | | games |
+| =qr.start=, =.confirm=, =.cancel= | | signing in with a QR code, and signing another device in |
+| =secrets.lookup=, =.store=, =.clear= | =owner, name, value= | see Security |
+| =query.run= | =query, room, server= | an LQL query; what it may read is in [[file:../search/privacy-security.org][search/privacy-security.org]] |
+| =media.get=, =media.read= | =mxc, width, height=; =handle, offset= | decrypted media as base64, in pieces of 512 KiB |
+
+** Events
+
+=accounts.changed=, =accounts.loaded=, =account.changed= (its state), =account.reset= (its rooms are new: open again), =account.action_failed=, =account.room_joined=, =rooms.changed= (=rooms=, =removed=, =all=, =group_order=, =groups_collapsed=), =timeline.changes=, =members.splice=, =room.details=, =room.typing=, =room.unverified=, =threads.list=, =window.show=, =login.open_uri=, =lock.verifier=, =security.session=, =security.identity_changed=, =security.lookup_changed=, =account.indexed=, =account.store_changed=, =room.live=, =call.state=, =call.incoming=, =call.recorded=, =qr.state=.
+
+The daemon asks two things. =passphrase.ask {title, detail, create}= is answered with ={passphrase}=: the store's passphrase is asked of every client at once, the first answer counts and the others get a =cancel=; a password that one client's request needs is asked of that client only. =call.frame {path, width, height, ...}= says a new picture is in the file; the answer says the client has read it, and only then is the next one written.
+
+Every change made before an answer is sent before it: when a request is answered, the client's models already show what it did.
+
+=timeline.changes= has =changes=, in order: =append=, =prepend=, =echo=, =replace= (=event=), =remove= (=event_id=), =send_state=, =send_failed=, =remove_echo= (=txn_id=), =receipt=, =fully_read=, =clear=, =thread=, =poll=, =preview=. Edits, reactions and redactions are events with a =relation= that change another row.
+
+=tools/lattice-daemon-ask.py= is a client in a hundred lines, for scripts and as an example.
+
+* Inside
+
+- *The journal* (=src/model/lattice-timeline-journal.c=). A timeline model keeps rows, not the events they came from. In the daemon a model also keeps the events: a snapshot of it gives an empty model the same rows, and an observer is told of every change. Outside the daemon there is none and it costs nothing.
+- *The watch* (=lattice-daemon-watch.c=), one per account, follows the real models and sends what changed, gathered once per turn of the main loop. A client that opens something gets all of it first and the changes after, on one connection.
+- *The remote account* (=lattice-remote.c=) is the other end: to a =LatticeAccount= what the sync bridge is without a daemon. It feeds the same =LatticeRoomListModel= and =LatticeTimelineModel= and takes what the controllers emit. So the frontends' code is the same either way.
+- Nothing blocks but =lattice_daemon_client_attach()=, which runs before a program's main loop.
+
+* A frontend
+
+A frontend that uses liblattice needs almost nothing: =clients/main.c= attaches the app before =lattice_backend_run()=, and =lattice_account_manager_load_async()= then lists the daemon's accounts. When =lattice_app_get_daemon_client()= is not NULL it
+
+- does not take the store's lock (=lattice_instance_lock()=), and shows no tray icon or notifications of its own;
+- connects to =LatticeDaemonClient::show-window= and shows itself and the room. A frontend with a window has to be given =LATTICE_DAEMON_CLIENT_WINDOW= in =attach()= in =clients/main.c=, which now does so for =gtk4= only.
+
+A program that does not link liblattice speaks the protocol; =chat.text= and the =*.open= methods are made for it.
+
+* What is different from running alone
+
+Everything =lattice --standalone= does works through the daemon. These run somewhere else than they look:
+
+- *Calls* run in the daemon, because the media keys come from the encryption engine. The microphone, camera and speakers are the daemon's computer's, and the screen-sharing question of the desktop comes from it.
+- *Exports* are written by the daemon, to a path on its side.
+- *Plugins*: =message_received= and room hooks run in the daemon, once per message; commands and widgets run in the client. Both may write one plugin's storage: each write merges what changed into the file under a lock, and the others read it again.
+
+* Tests
+
+- =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why.
+- =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up.
+- =tests/test-plugin-lua.c=, =storage-shared=: two processes' worth of plugins on one storage file.
+- =tests/test-daemon.c=: daemon and clients in one process against the mock homeserver: snapshots against live, two clients, signing in, reconnecting, the gate, the passphrase, settings, the socket, hostile input.
+- =tests/test-tray.c=, =/tray/daemon-icon=.
+- =make daemon-smoke=: the built program, headless: a terminal starts the daemon, a script signs in, two terminals and a window at once, restart, stop.

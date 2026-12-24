@@ -471,6 +471,33 @@ on_start_lookup(
 }
 
 /*
+ * on_passphrase_gate:
+ *
+ * With the passphrase backend the start-up passphrase is the gate, and in
+ * a client of the lattice daemon the daemon may have been given it long
+ * ago.  So such a client starts locked, and opens with the passphrase:
+ * the one its user gives the daemon, or here.
+ */
+static void
+on_passphrase_gate(
+	LatticeAccountManager *accounts,
+	const gchar           *what,
+	gpointer               user_data
+){
+	LatticeAppLock *self = LATTICE_APP_LOCK(user_data);
+
+	(void)accounts;
+	if (!uses_passphrase(self))
+		return;
+	if (strcmp(what, "close") == 0 && config_enabled(self))
+		set_locked(self, TRUE);
+	else if (strcmp(what, "open") == 0)
+		set_locked(self, FALSE);
+	else if (strcmp(what, "known") == 0)
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_METHOD]);
+}
+
+/*
  * lattice_app_lock_new_internal:
  *
  * The app's lock over its config and account manager (whose secret
@@ -505,6 +532,8 @@ lattice_app_lock_new_internal(
 		 * secret store right after making the app */
 		self->start_id = g_idle_add(on_start_lookup, self);
 	}
+	if (self->accounts != NULL)
+		g_signal_connect_object(self->accounts, "passphrase-gate", G_CALLBACK(on_passphrase_gate), self, 0);
 	schedule_check(self);
 	return self;
 }

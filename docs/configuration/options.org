@@ -652,6 +652,17 @@ Diagnostics. Logs never contain tokens, keys or message content.
   - Type: string; default =""=
   - Optional; example =~/.local/state/lattice/lattice.log=
 
+* =daemon=
+
+The lattice daemon: one process has the accounts, and the window, the terminal and other programs are its clients, so several can be open at once. `lattice daemon status`, `stop` and `restart` control it.
+
+- =daemon.enabled= :: Start as a client of the daemon, and start the daemon in the background when it is not running. It keeps running when the last client closes: notifications go on. `false`, or `lattice --standalone`, opens the accounts in the program itself, one program at a time.
+  - Type: boolean; default =true=
+  - Takes effect after a restart
+
+- =daemon.tray= :: Show the daemon's icon in the desktop's tray while it runs, with a menu to open, restart and stop it. The unread count is only on it with ui.tray.
+  - Type: boolean; default =true=
+
 * =web=
 
 The browser frontend (`lattice --backend web`): a server-rendered HTMX interface on a local HTTP port. Every start prints a fresh access token to the terminal; a browser needs it once, then holds an HttpOnly, SameSite=Strict session cookie.

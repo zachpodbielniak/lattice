@@ -83,6 +83,16 @@ void
 lattice_tui_moderation_open(
 	LatticeTuiBackend *self
 ){
+	{
+		LatticeRoom *room = open_room(self);
+
+		/* an editor filled in before the details came would save nothing over them */
+		if (room != NULL && !lattice_room_get_ready(room))
+		{
+			set_status(self, "The room is still loading; try again");
+			return;
+		}
+	}
 	load(self);
 	self->mod_edit = EDIT_NONE;
 	self->mod_knock = FALSE;

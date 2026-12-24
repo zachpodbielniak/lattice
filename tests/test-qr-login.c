@@ -491,6 +491,7 @@ manager_new(
 	lattice_account_manager_set_data_dir(manager, p->dirs[index]);
 	lattice_account_manager_use_memory_secrets(manager);
 	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(p->prompt));
+	th_use_daemon(p->qr->server->th, manager);
 	return manager;
 }
 

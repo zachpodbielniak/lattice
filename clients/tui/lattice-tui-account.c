@@ -439,6 +439,36 @@ on_account_notify(
 	lattice_tui_queue_redraw(LATTICE_TUI_BACKEND(user_data));
 }
 
+/*
+ * Another client of the daemon signed in while this one still asks who to
+ * be: there is somebody now.  The account may come first and be signed in
+ * a moment later, so this is asked at both.  Not once the user has begun
+ * to answer.
+ */
+static void
+leave_sign_in(
+	LatticeTuiBackend *self
+){
+	if (!self->login_nobody || self->account == NULL || !lattice_account_get_signed_in(self->account))
+		return;
+	self->login_nobody = FALSE;
+	if (lattice_app_get_daemon_client(self->app) != NULL && self->overlay == TUI_OVERLAY_LOGIN &&
+	    self->login_step == TUI_LOGIN_SERVER && self->login_account == NULL)
+		self->overlay = TUI_OVERLAY_NONE;
+}
+
+static void
+on_signed_in(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	leave_sign_in(LATTICE_TUI_BACKEND(user_data));
+	lattice_tui_queue_redraw(LATTICE_TUI_BACKEND(user_data));
+}
+
 /* Follows the active account's signals. */
 static void
 watch_active_account(
@@ -458,6 +488,7 @@ watch_active_account(
 	g_signal_connect(active, "typing-changed", G_CALLBACK(on_typing_changed), self);
 	g_signal_connect(active, "room-joined", G_CALLBACK(on_room_joined), self);
 	g_signal_connect(active, "notify::error", G_CALLBACK(on_account_notify), self);
+	g_signal_connect(active, "notify::signed-in", G_CALLBACK(on_signed_in), self);
 	g_signal_connect(active, "notify::display-name", G_CALLBACK(on_account_notify), self);
 }
 
@@ -467,10 +498,16 @@ on_active_account(
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
+	LatticeTuiBackend *self = LATTICE_TUI_BACKEND(user_data);
+	gboolean had_none = self->account == NULL;
+
 	(void)object;
 	(void)pspec;
-	watch_active_account(LATTICE_TUI_BACKEND(user_data));
-	lattice_tui_queue_redraw(LATTICE_TUI_BACKEND(user_data));
+	watch_active_account(self);
+	if (had_none)
+		self->login_nobody = TRUE;
+	leave_sign_in(self);
+	lattice_tui_queue_redraw(self);
 }
 
 static void

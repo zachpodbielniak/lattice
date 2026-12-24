@@ -57,6 +57,9 @@
 #include "media/lattice-media-private.h"
 #include "security/lattice-security-private.h"
 #include "account/lattice-notification-settings-private.h"
+#include "account/lattice-account-data-private.h"
+#include "ipc/lattice-remote-private.h"
+#include "model/lattice-scheduled-private.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -101,8 +104,10 @@ struct _LatticeAccount
 	MatrixStore           *store;
 	MatrixClient          *client;
 	MatrixCryptoMachine   *machine;
+	GCancellable          *machine_start; /* its start, while that runs */
 	LatticeSecurityCenter *security;
 	LatticeMatrixBridge   *bridge;
+	LatticeAccountData    *data;          /* dashboards, smart folders; NULL while signed out */
 	LatticeNotificationSettings *notification_settings; /* NULL until signed in */
 	LatticeRoomListModel  *empty_rooms;
 	gulong                 sync_state_id;
@@ -110,6 +115,13 @@ struct _LatticeAccount
 	gulong                 provider_id;
 	gulong                 progress_id;
 	GCancellable          *search_cancel; /* the history walk and backfill; NULL until the first sync */
+	LatticeRemoteAccount  *remote;        /* the daemon has the account; NULL without one */
+	gchar                 *remote_sync_api;
+	gchar                 *remote_status;
+	guint64                remote_upload_limit;
+	gchar                **remote_ignored;
+	GListStore            *remote_scheduled;   /* LatticeScheduledMessage */
+	gboolean               remote_email_pending;
 	guint                  search_walks;  /* history walks running: stored messages still being indexed */
 };
 
@@ -233,6 +245,12 @@ static void
 drop_machine(
 	LatticeAccount *self
 ){
+	/* a start still under way goes on by itself otherwise: it would finish
+	 * after the stop, and the machine would talk to the server for an
+	 * account that is gone */
+	if (self->machine_start != NULL)
+		g_cancellable_cancel(self->machine_start);
+	g_clear_object(&self->machine_start);
 	if (self->machine == NULL)
 		return;
 	matrix_crypto_machine_stop(self->machine);
@@ -249,6 +267,7 @@ release_client(
 	if (self->network_id != 0)
 		g_clear_signal_handler(&self->network_id, g_network_monitor_get_default());
 	lattice_account_emotes_release_internal(self);
+	g_clear_object(&self->data);
 	if (self->bridge != NULL)
 	{
 		lattice_matrix_bridge_shutdown(self->bridge);
@@ -300,6 +319,7 @@ lattice_account_dispose(
 	LatticeAccount *self;
 
 	self = LATTICE_ACCOUNT(object);
+	g_clear_pointer(&self->remote, lattice_remote_account_free);
 	release_client(self);
 	g_clear_object(&self->security);
 	g_clear_object(&self->http);
@@ -323,6 +343,11 @@ lattice_account_finalize(
 	g_free(self->error);
 	g_free(self->pending_uri);
 	g_free(self->sync_status);
+	g_free(self->remote_sync_api);
+	g_free(self->remote_status);
+	g_strfreev(self->remote_ignored);
+	g_clear_object(&self->remote_scheduled);
+	g_clear_object(&self->data);
 	g_clear_object(&self->empty_rooms);
 	G_OBJECT_CLASS(lattice_account_parent_class)->finalize(object);
 }
@@ -573,6 +598,7 @@ lattice_account_new_internal(
 	self->homeserver = g_strdup(homeserver);
 	self->user_id = g_strdup(user_id);
 	self->security = lattice_security_center_new_internal(self);
+	self->remote_scheduled = g_list_store_new(LATTICE_TYPE_SCHEDULED_MESSAGE);
 	return self;
 }
 
@@ -1064,6 +1090,17 @@ on_room_backfilled_for_index(
 	                                  on_room_reindexed, g_object_ref(task));
 }
 
+static gpointer
+read_rows(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	(void)error;
+	g_object_set_data(G_OBJECT(task), "lattice-rows", GSIZE_TO_POINTER((gsize)lattice_ipc_get_int(reply, "rows", 0)));
+	return NULL;
+}
+
 /*
  * lattice_account_index_room_async_internal:
  *
@@ -1082,6 +1119,10 @@ lattice_account_index_room_async_internal(
 	g_autoptr(GTask) task = NULL;
 	IndexRoom *job;
 
+	if (lattice_remote_ask_internal(self, self, lattice_account_index_room_async_internal, read_rows, NULL, cancellable,
+	                                callback, user_data, "search.index_room", "room", 's', room_id, "days", 'i',
+	                                (gint64)backfill_days, NULL))
+		return;
 	task = g_task_new(self, cancellable, callback, user_data);
 	if (self->client == NULL || !cfg_bool(self, "search.enabled"))
 	{
@@ -1108,6 +1149,9 @@ lattice_account_index_room_finish_internal(
 	GError        **error
 ){
 	g_return_val_if_fail(g_task_is_valid(result, self), -1);
+	if (self->remote != NULL)
+		return g_task_propagate_boolean(G_TASK(result), error)
+		       ? (gint64)GPOINTER_TO_SIZE(g_object_get_data(G_OBJECT(result), "lattice-rows")) : -1;
 	return (gint64)g_task_propagate_int(G_TASK(result), error);
 }
 
@@ -1510,7 +1554,9 @@ start_crypto(
 	policy = lattice_security_policy_from_config(account_config(self));
 	matrix_crypto_machine_set_policy(self->machine, policy);
 	lattice_security_center_bind_internal(self->security, self->client, self->machine);
-	matrix_crypto_machine_start_async(self->machine, NULL, on_crypto_started, g_object_ref(self));
+	g_clear_object(&self->machine_start);
+	self->machine_start = g_cancellable_new();
+	matrix_crypto_machine_start_async(self->machine, self->machine_start, on_crypto_started, g_object_ref(self));
 }
 
 /*
@@ -1550,6 +1596,8 @@ adopt_client(
 
 	g_clear_object(&self->notification_settings);
 	self->notification_settings = lattice_notification_settings_new_internal(self->client);
+	g_clear_object(&self->data);
+	self->data = lattice_account_data_new_local(self->client);
 	self->bridge = lattice_matrix_bridge_new(self, self->client);
 	lattice_account_emotes_adopt_internal(self);
 	self->signed_in = TRUE;
@@ -2008,6 +2056,30 @@ run_flow(
 	matrix_auth_flow_login_async(login->flow, self->http, g_task_get_cancellable(task), on_logged_in, task);
 }
 
+/* A client of the daemon signs in there; FALSE without one. */
+static gboolean
+daemon_login(
+	LatticeAccount      *self,
+	const gchar         *how,
+	const gchar         *user,
+	const gchar         *password,
+	const gchar         *idp,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	LatticeDaemonClient *client = self->manager != NULL
+		? lattice_account_manager_get_daemon_client_internal(self->manager) : NULL;
+	GTask *task;
+
+	if (client == NULL)
+		return FALSE;
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_login_finish);
+	lattice_daemon_client_login_internal(client, self, task, how, user, password, idp);
+	return TRUE;
+}
+
 /* Common start of every sign-in; NULL when it cannot start. */
 static GTask *
 login_begin(
@@ -2102,6 +2174,8 @@ lattice_account_login_password_async(
 	MatrixLoginPassword *flow;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (daemon_login(self, "password", user, password, NULL, cancellable, callback, user_data))
+		return;
 	task = login_begin(self, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -2261,6 +2335,8 @@ lattice_account_login_sso_async(
 	guint i;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (daemon_login(self, "sso", NULL, NULL, idp_id, cancellable, callback, user_data))
+		return;
 	task = login_begin(self, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -2487,6 +2563,8 @@ lattice_account_login_oidc_async(
 	GError *error;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (daemon_login(self, "oidc", NULL, NULL, NULL, cancellable, callback, user_data))
+		return;
 	task = login_begin(self, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -3006,6 +3084,14 @@ lattice_account_logout_async(
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_logout_async);
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		json_object_set_boolean_member(params, "delete_local", delete_local_data);
+		lattice_remote_account_run(self->remote, "account.logout", params, task);
+		return;
+	}
 	logout = g_new0(LogoutData, 1);
 	logout->delete_local = delete_local_data;
 	g_task_set_task_data(task, logout, logout_data_free);
@@ -3046,6 +3132,9 @@ lattice_account_start_sync(
 	LatticeAccount *self
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	/* the daemon syncs as long as it runs, whatever a client does */
+	if (self->remote != NULL)
+		return;
 	if (self->client == NULL || !self->signed_in || self->proxy_broken)
 		return;
 	self->sync_stopped = FALSE;
@@ -3066,6 +3155,8 @@ lattice_account_stop_sync(
 	LatticeAccount *self
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+		return;
 	/* on purpose: no automatic restart */
 	self->sync_stopped = TRUE;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
@@ -3331,6 +3422,8 @@ lattice_account_get_sync_api(
 	MatrixSyncProvider *provider;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return self->remote_sync_api;
 	if (self->client == NULL)
 		return NULL;
 	provider = matrix_client_get_sync_provider(self->client);
@@ -3375,6 +3468,8 @@ lattice_account_get_rooms(
 	LatticeAccount *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return lattice_remote_account_get_rooms(self->remote);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_rooms(self->bridge) : self->empty_rooms;
 }
 
@@ -3399,6 +3494,8 @@ lattice_account_get_timeline(
 	const gchar    *room_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return lattice_remote_account_get_timeline(self->remote, room_id, NULL);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_timeline(self->bridge, room_id) : NULL;
 }
 
@@ -3415,6 +3512,8 @@ lattice_account_get_members(
 	const gchar    *room_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return lattice_remote_account_get_members(self->remote, room_id);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_members(self->bridge, room_id) : NULL;
 }
 
@@ -3433,6 +3532,8 @@ lattice_account_get_call(
 	const gchar    *room_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return lattice_remote_account_get_call(self->remote, room_id);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_call(self->bridge, room_id) : NULL;
 }
 
@@ -3454,6 +3555,8 @@ lattice_account_get_live_locations(
 	const gchar    *room_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return lattice_remote_account_get_live(self->remote, room_id);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_live_locations(self->bridge, room_id) : NULL;
 }
 
@@ -3471,6 +3574,8 @@ lattice_account_get_room(
 	const gchar    *room_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return lattice_remote_account_get_room(self->remote, room_id);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_room(self->bridge, room_id) : NULL;
 }
 
@@ -3487,6 +3592,8 @@ lattice_account_get_typing_label(
 	const gchar    *room_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return lattice_remote_account_get_typing_label(self->remote, room_id);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_typing_label(self->bridge, room_id) : NULL;
 }
 
@@ -3503,6 +3610,8 @@ lattice_account_attach_controller(
 	LatticeChatController *controller
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+		lattice_remote_account_attach_controller(self->remote, controller);
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_attach_controller(self->bridge, controller);
 	lattice_account_emotes_attach_internal(self, controller);
@@ -3521,6 +3630,16 @@ lattice_account_open_room(
 	const gchar    *room_id
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_daemon_client_set_focus_internal(lattice_account_manager_get_daemon_client_internal(self->manager),
+		                                         self, room_id);
+		lattice_remote_account_tell(self->remote, "room.shown", params);
+		return;
+	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_open_room(self->bridge, room_id);
 }
@@ -3539,6 +3658,14 @@ lattice_account_mark_read(
 	const gchar    *room_id
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_remote_account_tell(self->remote, "room.mark_read", params);
+		return;
+	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_mark_read(self->bridge, room_id);
 }
@@ -3562,6 +3689,16 @@ lattice_account_set_room_tag(
 	gboolean        add
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_ipc_set_string(params, "tag", tag);
+		json_object_set_boolean_member(params, "add", add);
+		lattice_remote_account_tell(self->remote, "room.tag", params);
+		return;
+	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_set_room_tag(self->bridge, room_id, tag, add);
 }
@@ -3581,6 +3718,16 @@ lattice_account_set_room_group_order(
 	const gchar * const *order
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_strv(params, "order", order);
+		/* shown at once, as without a daemon */
+		lattice_room_list_model_set_group_order(lattice_remote_account_get_rooms(self->remote), order);
+		lattice_remote_account_tell(self->remote, "rooms.groups", params);
+		return;
+	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_set_group_order(self->bridge, order);
 }
@@ -3600,6 +3747,15 @@ lattice_account_set_room_groups_collapsed(
 	const gchar * const *collapsed
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_strv(params, "collapsed", collapsed);
+		lattice_room_list_model_set_collapsed_groups(lattice_remote_account_get_rooms(self->remote), collapsed);
+		lattice_remote_account_tell(self->remote, "rooms.groups", params);
+		return;
+	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_set_collapsed_groups(self->bridge, collapsed);
 }
@@ -3620,6 +3776,15 @@ lattice_account_set_typing(
 	gboolean        typing
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		json_object_set_boolean_member(params, "typing", typing);
+		lattice_remote_account_tell(self->remote, "room.typing", params);
+		return;
+	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_set_typing(self->bridge, room_id, typing);
 }
@@ -3642,6 +3807,22 @@ lattice_account_set_status_message(
 	GError        **error
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->remote != NULL && !cfg_bool(self, "security.send_presence"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "turn on security.send_presence to share a status");
+		return FALSE;
+	}
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "status", status);
+		lattice_remote_account_tell(self->remote, "account.set_status", params);
+		g_free(self->remote_status);
+		self->remote_status = (status != NULL && *status != '\0') ? g_strdup(status) : NULL;
+		return TRUE;
+	}
 	if (self->bridge == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
@@ -3661,6 +3842,8 @@ lattice_account_get_status_message(
 	LatticeAccount *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return self->remote_status;
 	return self->bridge != NULL ? lattice_matrix_bridge_get_status(self->bridge) : NULL;
 }
 
@@ -3678,8 +3861,35 @@ lattice_account_set_user_active(
 	gboolean        active
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		lattice_daemon_client_set_active_internal(lattice_account_manager_get_daemon_client_internal(self->manager),
+		                                          active);
+		return;
+	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_set_user_active(self->bridge, active);
+}
+
+/* The one with @id, or NULL. */
+static LatticeScheduledMessage *
+find_scheduled(
+	LatticeAccount  *self,
+	const gchar     *id,
+	GError         **error
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->remote_scheduled)); i++)
+	{
+		LatticeScheduledMessage *message = g_list_model_get_item(G_LIST_MODEL(self->remote_scheduled), i);
+
+		if (g_strcmp0(lattice_scheduled_message_get_id(message), id) == 0)
+			return message;
+		g_object_unref(message);
+	}
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no such message waits to be sent");
+	return NULL;
 }
 
 /**
@@ -3695,6 +3905,8 @@ lattice_account_get_scheduled_messages(
 	LatticeAccount *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+		return G_LIST_MODEL(self->remote_scheduled);
 	return self->bridge != NULL ? lattice_matrix_bridge_get_scheduled(self->bridge) : NULL;
 }
 
@@ -3713,6 +3925,18 @@ lattice_account_send_scheduled_now(
 	GError        **error
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->remote != NULL)
+	{
+		g_autoptr(LatticeScheduledMessage) message = find_scheduled(self, id, error);
+		JsonObject *params;
+
+		if (message == NULL)
+			return FALSE;
+		params = json_object_new();
+		lattice_ipc_set_string(params, "id", id);
+		lattice_remote_account_tell(self->remote, "scheduled.send_now", params);
+		return TRUE;
+	}
 	if (self->bridge == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
@@ -3737,6 +3961,18 @@ lattice_account_cancel_scheduled(
 	GError        **error
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->remote != NULL)
+	{
+		g_autoptr(LatticeScheduledMessage) message = find_scheduled(self, id, error);
+		JsonObject *params;
+
+		if (message == NULL)
+			return NULL;
+		params = json_object_new();
+		lattice_ipc_set_string(params, "id", id);
+		lattice_remote_account_tell(self->remote, "scheduled.cancel", params);
+		return g_strdup(lattice_scheduled_message_get_body(message));
+	}
 	if (self->bridge == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
@@ -3763,6 +3999,15 @@ lattice_account_retry_decryption(
 	const gchar    *event_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_ipc_set_string(params, "event_id", event_id);
+		lattice_remote_account_tell(self->remote, "timeline.retry_decryption", params);
+		return TRUE;
+	}
 	return self->bridge != NULL && lattice_matrix_bridge_retry_decryption(self->bridge, room_id, event_id);
 }
 
@@ -3779,6 +4024,8 @@ lattice_account_can_load_older(
 	const gchar    *room_id
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->remote != NULL)
+		return lattice_remote_account_can_load_older(self->remote, room_id, NULL);
 	return self->bridge != NULL && lattice_matrix_bridge_can_paginate(self->bridge, room_id);
 }
 
@@ -3825,6 +4072,11 @@ lattice_account_load_older_async(
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_load_older_async);
+	if (self->remote != NULL)
+	{
+		lattice_remote_account_load_older(self->remote, room_id, NULL, limit, task);
+		return;
+	}
 	if (self->bridge == NULL)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
@@ -3871,6 +4123,15 @@ lattice_account_send_text(
 	GError         **error
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->remote != NULL && text != NULL && *text != '\0')
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_ipc_set_string(params, "text", text);
+		lattice_remote_account_tell(self->remote, "chat.text", params);
+		return TRUE;
+	}
 	if (self->bridge == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
@@ -3936,6 +4197,11 @@ lattice_account_download_media_async(
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_download_media_async);
+	if (self->remote != NULL && mxc_uri != NULL && matrix_mxc_uri_is_valid(mxc_uri))
+	{
+		lattice_remote_account_download(self->remote, mxc_uri, thumbnail_width, thumbnail_height, task);
+		return;
+	}
 	if (self->bridge == NULL || mxc_uri == NULL || !matrix_mxc_uri_is_valid(mxc_uri))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an mxc:// address");
@@ -4152,6 +4418,20 @@ lattice_account_create_room_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_account_create_room_async);
+		lattice_ipc_set_string(params, "name", name);
+		lattice_ipc_set_string(params, "topic", topic);
+		json_object_set_boolean_member(params, "public", public_room);
+		json_object_set_boolean_member(params, "encrypted", encrypted);
+		lattice_ipc_set_strv(params, "invite", invite);
+		lattice_remote_account_run_string(self->remote, "room.create", params, "room", task);
+		return;
+	}
 	task = client_task(self, lattice_account_create_room_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -4183,6 +4463,17 @@ lattice_account_create_dm_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_account_create_dm_async);
+		lattice_ipc_set_string(params, "user_id", user_id);
+		json_object_set_boolean_member(params, "encrypted", encrypted);
+		lattice_remote_account_run_string(self->remote, "room.create_dm", params, "room", task);
+		return;
+	}
 	task = client_task(self, lattice_account_create_dm_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -4210,6 +4501,16 @@ lattice_account_join_room_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_account_join_room_async);
+		lattice_ipc_set_string(params, "room", room_id_or_alias);
+		lattice_remote_account_run_string(self->remote, "room.join", params, "room", task);
+		return;
+	}
 	task = client_task(self, lattice_account_join_room_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -4285,6 +4586,42 @@ on_directory(
 	g_task_return_pointer(task, g_steal_pointer(&store), g_object_unref);
 }
 
+/* The directory page a daemon answered, as the server's own entries. */
+static void
+on_remote_directory(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(JsonObject) page = NULL;
+	GListStore *rooms;
+	JsonArray *list;
+	GError *error = NULL;
+	guint i;
+
+	(void)source;
+	page = g_task_propagate_pointer(G_TASK(result), &error);
+	if (page == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	rooms = g_list_store_new(LATTICE_TYPE_PUBLIC_ROOM);
+	list = lattice_ipc_get_array(page, "rooms");
+	for (i = 0; list != NULL && i < json_array_get_length(list); i++)
+	{
+		JsonNode *node = json_array_get_element(list, i);
+		g_autoptr(LatticePublicRoom) room = JSON_NODE_HOLDS_OBJECT(node)
+			? lattice_public_room_new_from_json_internal(json_node_get_object(node)) : NULL;
+
+		if (room != NULL)
+			g_list_store_append(rooms, room);
+	}
+	g_object_set_data_full(G_OBJECT(task), "lattice-next", g_strdup(lattice_ipc_get_string(page, "next")), g_free);
+	g_task_return_pointer(task, rooms, g_object_unref);
+}
+
 /**
  * lattice_account_query_directory_async:
  * @self: a #LatticeAccount
@@ -4313,6 +4650,20 @@ lattice_account_query_directory_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "server", server);
+		lattice_ipc_set_string(params, "filter", filter);
+		lattice_ipc_set_string(params, "since", since);
+		json_object_set_int_member(params, "limit", limit);
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_account_query_directory_async);
+		lattice_remote_account_run_object(self->remote, "account.directory", params,
+		                                  g_task_new(self, cancellable, on_remote_directory, task));
+		return;
+	}
 	task = client_task(self, lattice_account_query_directory_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -4399,6 +4750,16 @@ lattice_account_set_display_name_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_account_set_display_name_async);
+		lattice_ipc_set_string(params, "name", display_name);
+		lattice_remote_account_run(self->remote, "account.set_display_name", params, task);
+		return;
+	}
 	task = client_task(self, lattice_account_set_display_name_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -4458,6 +4819,16 @@ lattice_account_set_avatar_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote != NULL)
+	{
+		JsonObject *params = json_object_new();
+
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_account_set_avatar_async);
+		lattice_ipc_set_string(params, "path", path);
+		lattice_remote_account_run(self->remote, "account.set_avatar", params, task);
+		return;
+	}
 	task = client_task(self, lattice_account_set_avatar_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -4532,6 +4903,11 @@ lattice_account_fetch_event_async(
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_fetch_event_async);
+	if (self->remote != NULL)
+	{
+		lattice_remote_account_fetch_event(self->remote, room_id, event_id, task);
+		return;
+	}
 	if (self->bridge == NULL)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "signed out");
@@ -4557,4 +4933,222 @@ lattice_account_fetch_event_finish(
 ){
 	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
 	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── an account the daemon has (src/ipc/) ────────────────────────────── */
+
+LatticeRemoteAccount *
+lattice_account_get_remote_internal(
+	LatticeAccount *self
+){
+	return self->remote;
+}
+
+void
+lattice_account_set_remote_internal(
+	LatticeAccount      *self,
+	LatticeDaemonClient *client
+){
+	if (self->remote != NULL)
+		return;
+	self->remote = lattice_remote_account_new(client, self);
+	g_clear_object(&self->notification_settings);
+	self->notification_settings = lattice_notification_settings_new_remote_internal(self);
+	g_clear_object(&self->data);
+	self->data = lattice_account_data_new_remote(self);
+	g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
+}
+
+void
+lattice_account_take_remote_internal(
+	LatticeAccount *self,
+	LatticeAccount *from
+){
+	g_return_if_fail(self->remote == NULL);
+	self->remote = g_steal_pointer(&from->remote);
+	if (self->remote != NULL)
+	{
+		lattice_remote_account_set_account(self->remote, self);
+		g_clear_object(&self->notification_settings);
+		self->notification_settings = lattice_notification_settings_new_remote_internal(self);
+		g_clear_object(&self->data);
+		self->data = lattice_account_data_new_remote(self);
+	}
+	g_signal_emit(from, signals[SIGNAL_ROOMS_CHANGED], 0);
+	g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
+}
+
+guint64
+lattice_account_get_remote_upload_limit_internal(
+	LatticeAccount *self
+){
+	return self->remote_upload_limit;
+}
+
+static void
+set_boolean_field(
+	LatticeAccount *self,
+	gboolean       *field,
+	gboolean        value,
+	guint           prop
+){
+	if (*field == value)
+		return;
+	*field = value;
+	g_object_notify_by_pspec(G_OBJECT(self), props[prop]);
+}
+
+static void
+set_uint_field(
+	LatticeAccount *self,
+	guint          *field,
+	guint           value,
+	guint           prop
+){
+	if (*field == value)
+		return;
+	*field = value;
+	g_object_notify_by_pspec(G_OBJECT(self), props[prop]);
+}
+
+/* The messages that wait to be sent, all of them. */
+static void
+take_scheduled(
+	LatticeAccount *self,
+	JsonArray      *list
+){
+	g_autoptr(GPtrArray) fresh = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	for (i = 0; i < json_array_get_length(list); i++)
+	{
+		JsonNode *node = json_array_get_element(list, i);
+		LatticeScheduledMessage *message;
+
+		if (!JSON_NODE_HOLDS_OBJECT(node))
+			continue;
+		/* the object a view holds goes on being that message */
+		message = find_scheduled(self, lattice_ipc_get_string(json_node_get_object(node), "id"), NULL);
+		if (message != NULL)
+			lattice_scheduled_message_set_delay_id_internal(message,
+			                                                lattice_ipc_get_string(json_node_get_object(node), "delay_id"));
+		else
+			message = lattice_scheduled_message_from_json_internal(json_node_get_object(node));
+		if (message == NULL)
+			continue;
+		lattice_scheduled_message_set_state_internal(message,
+			(LatticeScheduledState)lattice_ipc_get_enum(json_node_get_object(node), "now", LATTICE_TYPE_SCHEDULED_STATE,
+			                                            LATTICE_SCHEDULED_STATE_WAITING),
+			lattice_ipc_get_string(json_node_get_object(node), "why"));
+		g_ptr_array_add(fresh, message);
+	}
+	g_list_store_splice(self->remote_scheduled, 0, g_list_model_get_n_items(G_LIST_MODEL(self->remote_scheduled)),
+	                    fresh->pdata, fresh->len);
+}
+
+void
+lattice_account_apply_state_internal(
+	LatticeAccount *self,
+	JsonObject     *state
+){
+	if (state == NULL)
+		return;
+	g_object_freeze_notify(G_OBJECT(self));
+	set_string_prop(self, &self->user_id, lattice_ipc_get_string(state, "user_id"), PROP_USER_ID);
+	set_string_prop(self, &self->homeserver, lattice_ipc_get_string(state, "homeserver"), PROP_HOMESERVER);
+	set_string_prop(self, &self->display_name, lattice_ipc_get_string(state, "display_name"), PROP_DISPLAY_NAME);
+	set_string_prop(self, &self->avatar_mxc, lattice_ipc_get_string(state, "avatar_mxc"), PROP_AVATAR_MXC);
+	set_string_prop(self, &self->sync_status, lattice_ipc_get_string(state, "sync_status"), PROP_SYNC_STATUS);
+	set_string_prop(self, &self->remote_sync_api, lattice_ipc_get_string(state, "sync_api"), PROP_SYNC_API);
+	set_uint_field(self, &self->sync_rooms_loaded,
+	               (guint)CLAMP(lattice_ipc_get_int(state, "sync_rooms_loaded", 0), 0, G_MAXINT),
+	               PROP_SYNC_ROOMS_LOADED);
+	set_uint_field(self, &self->sync_rooms_total,
+	               (guint)CLAMP(lattice_ipc_get_int(state, "sync_rooms_total", 0), 0, G_MAXINT),
+	               PROP_SYNC_ROOMS_TOTAL);
+	set_boolean_field(self, &self->sync_loading, lattice_ipc_get_bool(state, "sync_loading"), PROP_SYNC_LOADING);
+	set_boolean_field(self, &self->signed_in, lattice_ipc_get_bool(state, "signed_in"), PROP_SIGNED_IN);
+	set_error(self, lattice_ipc_get_string(state, "error"));
+	set_sync_state(self, (LatticeSyncState)lattice_ipc_get_enum(state, "sync_state", LATTICE_TYPE_SYNC_STATE,
+	                                                            LATTICE_SYNC_STATE_OFFLINE));
+	g_free(self->remote_status);
+	self->remote_status = g_strdup(lattice_ipc_get_string(state, "status_message"));
+	self->remote_upload_limit = (guint64)MAX(lattice_ipc_get_int(state, "upload_limit", 0), 0);
+	g_strfreev(self->remote_ignored);
+	self->remote_ignored = lattice_ipc_get_strv(state, "ignored_users");
+	self->remote_email_pending = lattice_ipc_get_bool(state, "email_pending");
+	if (self->data != NULL && lattice_ipc_get_object(state, "data") != NULL)
+		lattice_account_data_apply_json(self->data, lattice_ipc_get_object(state, "data"));
+	if (lattice_ipc_get_array(state, "scheduled") != NULL)
+		take_scheduled(self, lattice_ipc_get_array(state, "scheduled"));
+	/* only when they changed */
+	if (self->notification_settings != NULL && lattice_ipc_get_object(state, "notifications") != NULL)
+		lattice_notification_settings_apply_json_internal(self->notification_settings,
+		                                                  lattice_ipc_get_object(state, "notifications"));
+	lattice_security_center_apply_remote_internal(self->security, lattice_ipc_get_object(state, "security"));
+	lattice_security_center_add_remote_sessions_internal(self->security,
+	                                                     lattice_ipc_get_array(state, "verifications"));
+	g_object_thaw_notify(G_OBJECT(self));
+}
+
+void
+lattice_account_set_unreachable_internal(
+	LatticeAccount *self,
+	const gchar    *why
+){
+	g_object_freeze_notify(G_OBJECT(self));
+	set_error(self, why);
+	set_string_prop(self, &self->sync_status, why, PROP_SYNC_STATUS);
+	set_boolean_field(self, &self->sync_loading, FALSE, PROP_SYNC_LOADING);
+	set_sync_state(self, LATTICE_SYNC_STATE_OFFLINE);
+	g_object_thaw_notify(G_OBJECT(self));
+	if (self->remote != NULL)
+		lattice_remote_account_lost(self->remote);
+}
+
+void
+lattice_account_emit_open_uri_internal(
+	LatticeAccount *self,
+	const gchar    *uri
+){
+	set_pending_uri(self, uri);
+	g_signal_emit(self, signals[SIGNAL_OPEN_URI], 0, uri);
+}
+
+const gchar *
+lattice_account_describe_no_client_internal(
+	LatticeAccount *self
+){
+	return self->remote != NULL
+		? "the lattice daemon does not do this"
+		: "not signed in";
+}
+
+gboolean
+lattice_account_get_remote_email_pending_internal(
+	LatticeAccount *self
+){
+	return self->remote_email_pending;
+}
+
+void
+lattice_account_set_remote_email_pending_internal(
+	LatticeAccount *self,
+	gboolean        pending
+){
+	self->remote_email_pending = pending;
+}
+
+gchar **
+lattice_account_dup_remote_ignored_internal(
+	LatticeAccount *self
+){
+	return self->remote_ignored != NULL ? g_strdupv(self->remote_ignored) : g_new0(gchar *, 1);
+}
+
+LatticeAccountData *
+lattice_account_get_data_internal(
+	LatticeAccount *self
+){
+	return self->data;
 }

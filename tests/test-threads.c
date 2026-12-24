@@ -155,6 +155,7 @@ test_demo_threads(void)
 	/* the thread view: the root, then the replies */
 	view = lattice_app_get_thread_timeline(app, LATTICE_DEMO_ROOM_ID, "$dev-02");
 	g_assert_nonnull(view);
+	th_catch_up();
 	ids = event_ids(view);
 	g_assert_cmpstr(ids, ==, "$dev-02 $thr-01 $thr-02 $thr-03");
 	g_assert_true(view == lattice_app_get_thread_timeline(app, LATTICE_DEMO_ROOM_ID, "$dev-02"));
@@ -260,6 +261,7 @@ fixture_init(
 	TH_WAIT_UNTIL(lattice_app_get_threads(f->app, THR_ROOM) != NULL &&
 	              g_list_model_get_n_items(lattice_app_get_threads(f->app, THR_ROOM)) == 1);
 	th_spin(20);
+	th_settle(f->account);
 }
 
 static void
@@ -323,6 +325,7 @@ test_sync_threads(void)
 	/* the thread view: root, then the loaded reply */
 	view = lattice_app_get_thread_timeline(f.app, THR_ROOM, "$root");
 	g_assert_nonnull(view);
+	th_catch_up();
 	ids = event_ids(view);
 	g_assert_cmpstr(ids, ==, "$root $r1");
 	g_clear_pointer(&ids, g_free);
@@ -364,6 +367,8 @@ test_inline_option(void)
 	ids = event_ids(main_tl);
 	g_assert_cmpstr(ids, ==, "$root $r1 $plain");
 	g_clear_pointer(&ids, g_free);
+	(void)lattice_app_get_thread_timeline(f.app, THR_ROOM, "$root");
+	th_catch_up();
 	ids = event_ids(lattice_app_get_thread_timeline(f.app, THR_ROOM, "$root"));
 	g_assert_cmpstr(ids, ==, "$root $r1");
 	fixture_clear(&f);

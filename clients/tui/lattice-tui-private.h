@@ -316,6 +316,7 @@ struct _LatticeTuiBackend
 	gchar                  *login_uri;
 	LatticeHomeserver      *login_hs;
 	LatticeAccount         *login_account;
+	gboolean                login_nobody;   /* the sign-in screen is there because there was no account */
 	GCancellable           *login_cancel;
 
 	/* the secret-store passphrase prompt */

@@ -521,6 +521,17 @@ static const LatticeConfigOption schema[] = {
 	{ "logging.file", T, CM, "", NULL, 0, 0, "~/.local/state/lattice/lattice.log",
 	  "Also append logs to this file (created 0600). Empty logs to stderr only." },
 
+	/* ── daemon ─────────────────────────────────────────────────────── */
+	{ "daemon", S, NF, NULL, NULL, 0, 0, NULL,
+	  "The lattice daemon: one process has the accounts, and the window, the terminal and other programs are its "
+	  "clients, so several can be open at once. `lattice daemon status`, `stop` and `restart` control it." },
+	{ "daemon.enabled", B, RS, "true", NULL, 0, 0, NULL,
+	  "Start as a client of the daemon, and start the daemon in the background when it is not running. It keeps "
+	  "running when the last client closes: notifications go on. `false`, or `lattice --standalone`, opens the "
+	  "accounts in the program itself, one program at a time." },
+	{ "daemon.tray", B, NF, "true", NULL, 0, 0, NULL,
+	  "Show the daemon's icon in the desktop's tray while it runs, with a menu to open, restart and stop it. "
+	  "The unread count is only on it with ui.tray." },
 	/* ── web ────────────────────────────────────────────────────────── */
 	{ "web", S, NF, NULL, NULL, 0, 0, NULL,
 	  "The browser frontend (`lattice --backend web`): a server-rendered HTMX interface on a local HTTP port.\n"

@@ -759,6 +759,65 @@ test_item(void)
 }
 
 static void
+on_restart(
+	LatticeTray *tray,
+	gpointer     user_data
+){
+	(void)tray;
+	(*(guint *)user_data)++;
+}
+
+/*
+ * The daemon's icon: there without ui.tray and without a count, with a
+ * menu of its own, and gone with the daemon.
+ */
+static void
+test_daemon_icon(void)
+{
+	Fixture f;
+	guint restarts = 0;
+
+	if (!fixture_init(&f, TRUE))
+		return;
+	desktop_tray_up(f.desktop, WATCHER_GOOD);
+	f.tray = lattice_tray_new_for_daemon(f.app, f.bus);
+	g_signal_connect(f.tray, "show-window", G_CALLBACK(on_show), &f);
+	g_signal_connect(f.tray, "quit", G_CALLBACK(on_quit), &f);
+	g_signal_connect(f.tray, "restart", G_CALLBACK(on_restart), &restarts);
+	/* ui.tray is off: the icon is there, the count is not */
+	TH_WAIT_UNTIL(lattice_tray_get_shown(f.tray));
+	g_assert_cmpstr(lattice_tray_get_count_label(f.tray), ==, "");
+	g_assert_cmpstr(lattice_tray_get_tooltip(f.tray), ==, "Running in the background");
+	{
+		g_autofree gchar *text = menu_text(&f);
+
+		g_assert_cmpstr(text, ==, "Show lattice|-|Restart the daemon|Stop the daemon");
+	}
+	menu_click(&f, 1);
+	TH_WAIT_UNTIL(f.shows == 1);
+	menu_click(&f, 5);
+	TH_WAIT_UNTIL(restarts == 1);
+	menu_click(&f, 6);
+	TH_WAIT_UNTIL(f.quits == 1);
+	/* a window's items are not in this menu */
+	must_fail(&f, "/MenuBar", MENU, "Event", g_variant_new("(isvu)", 2, "clicked", g_variant_new_int32(0), 0));
+	must_fail(&f, "/MenuBar", MENU, "Event", g_variant_new("(isvu)", 4, "clicked", g_variant_new_int32(0), 0));
+	/* it has its picture from the start */
+	{
+		g_autoptr(GVariant) pixmaps = g_variant_ref_sink(lattice_tray_draw_icon(TRUE));
+
+		g_assert_cmpuint(g_variant_n_children(pixmaps), >, 4);
+		g_assert_true(lattice_tray_set_icon(f.tray, pixmaps));
+	}
+	/* daemon.tray takes it away and brings it back */
+	set_option(&f, "daemon.tray", FALSE);
+	TH_WAIT_UNTIL(!lattice_tray_get_shown(f.tray));
+	set_option(&f, "daemon.tray", TRUE);
+	TH_WAIT_UNTIL(lattice_tray_get_shown(f.tray));
+	fixture_clear(&f);
+}
+
+static void
 test_menu(void)
 {
 	Fixture f;
@@ -1282,6 +1341,7 @@ main(
 	g_test_add_func("/tray/app-lock", test_app_lock);
 	g_test_add_func("/tray/restart", test_restart);
 	g_test_add_func("/tray/lost", test_lost);
+	g_test_add_func("/tray/daemon-icon", test_daemon_icon);
 	g_test_add_func("/tray/hostile-watcher", test_hostile_watcher);
 	/* a private bus of our own; never the session's */
 	daemon = g_find_program_in_path("dbus-daemon");

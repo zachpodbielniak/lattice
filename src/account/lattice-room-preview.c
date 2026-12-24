@@ -18,6 +18,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
 #include <string.h>
@@ -449,7 +450,7 @@ client_task(
 	g_task_set_source_tag(task, tag);
 	if (lattice_account_get_client_internal(self) == NULL || !lattice_account_get_signed_in(self))
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", lattice_account_describe_no_client_internal(self));
 		g_object_unref(task);
 		return NULL;
 	}
@@ -474,6 +475,36 @@ via_valid(
 		if (i >= LATTICE_SPACE_MAX_VIA || !matrix_id_is_valid_server_name(via[i]))
 			return FALSE;
 	return TRUE;
+}
+
+static gpointer
+read_preview(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	JsonObject *o = lattice_ipc_get_object(reply, "preview");
+	LatticeRoomPreview *self;
+
+	(void)task;
+	(void)error;
+	if (o == NULL || lattice_ipc_get_string(o, "room_id") == NULL)
+		return NULL;
+	self = lattice_room_preview_new(lattice_ipc_get_string(o, "room_id"), lattice_ipc_get_string(o, "name"),
+	                                lattice_ipc_get_string(o, "topic"),
+	                                (guint)CLAMP(lattice_ipc_get_int(o, "members", 0), 0, G_MAXINT),
+	                                (LatticeJoinRule)lattice_ipc_get_enum(o, "join_rule", LATTICE_TYPE_JOIN_RULE,
+	                                                                      LATTICE_JOIN_RULE_UNKNOWN));
+	self->avatar_mxc = g_strdup(lattice_ipc_get_string(o, "avatar_mxc"));
+	self->alias = g_strdup(lattice_ipc_get_string(o, "canonical_alias"));
+	self->version = g_strdup(lattice_ipc_get_string(o, "room_version"));
+	self->is_space = lattice_ipc_get_bool(o, "space");
+	self->encrypted = lattice_ipc_get_bool(o, "encrypted");
+	self->world_readable = lattice_ipc_get_bool(o, "world_readable");
+	self->guest_can_join = lattice_ipc_get_bool(o, "guest_can_join");
+	self->membership = (LatticeMembership)lattice_ipc_get_enum(o, "membership", LATTICE_TYPE_MEMBERSHIP,
+	                                                           LATTICE_MEMBERSHIP_NONE);
+	return self;
 }
 
 static void
@@ -520,6 +551,11 @@ lattice_account_preview_room_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_preview_room_async, read_preview, g_object_unref, cancellable, callback, user_data,
+	                                "room.preview",
+	                                "room", 's', room_id_or_alias,
+	                                "via", 'v', via, NULL))
+		return;
 	task = client_task(self, lattice_account_preview_room_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -597,6 +633,12 @@ lattice_account_knock_room_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_knock_room_async, lattice_remote_read_room, g_free, cancellable, callback, user_data,
+	                                "room.knock",
+	                                "room", 's', room_id_or_alias,
+	                                "reason", 's', reason,
+	                                "via", 'v', via, NULL))
+		return;
 	task = client_task(self, lattice_account_knock_room_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;

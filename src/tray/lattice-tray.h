@@ -35,6 +35,17 @@ lattice_tray_new(
 	GDBusConnection *bus
 );
 
+LatticeTray *
+lattice_tray_new_for_daemon(
+	LatticeApp      *app,
+	GDBusConnection *bus
+);
+
+GVariant *
+lattice_tray_draw_icon(
+	gboolean unread
+);
+
 gboolean
 lattice_tray_get_available(
 	LatticeTray *self

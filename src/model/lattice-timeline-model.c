@@ -30,6 +30,8 @@
 #include "model/lattice-timeline-item-private.h"
 #include "model/lattice-list-diff-private.h"
 #include "model/lattice-timeline-model-private.h"
+#include "game/lattice-game-private.h"
+#include "model/lattice-timeline-journal-private.h"
 
 #include <string.h>
 
@@ -66,6 +68,7 @@ struct _LatticeTimelineModel
 	GHashTable           *games;     /* game start event id -> LatticeGame */
 	guint                 frozen;    /* freezes not thawed yet: the rows wait */
 	gboolean              stale;     /* a rebuild was asked for meanwhile */
+	LatticeTimelineJournal *journal; /* what it was fed (in the daemon), or NULL */
 };
 
 static void lattice_timeline_model_list_init(GListModelInterface *iface);
@@ -81,6 +84,37 @@ enum
 };
 
 static GParamSpec *props[N_PROPS];
+
+/* The daemon's record of what this model is fed (see lattice-timeline-journal.c). */
+static void
+journal(
+	LatticeTimelineModel   *self,
+	LatticeTimelineOp       op,
+	const LatticeEventData *data,
+	const gchar            *id,
+	const gchar            *text,
+	gint                    state,
+	gpointer                object
+){
+	LatticeTimelineChange change;
+
+	if (self->journal == NULL)
+		return;
+	change.op = op;
+	change.data = data;
+	change.id = id;
+	change.text = text;
+	change.state = state;
+	change.object = object;
+	lattice_timeline_journal_record(self->journal, &change);
+}
+
+LatticeTimelineJournal *
+lattice_timeline_model_get_journal_internal(
+	LatticeTimelineModel *self
+){
+	return self->journal;
+}
 
 /* ── GListModel ──────────────────────────────────────────────────────── */
 
@@ -159,8 +193,18 @@ lattice_timeline_model_finalize(
 	g_hash_table_unref(self->dirty);
 	g_hash_table_unref(self->threads);
 	g_hash_table_unref(self->polls);
+	if (self->journal != NULL)
+	{
+		GHashTableIter games;
+		gpointer game;
+
+		g_hash_table_iter_init(&games, self->games);
+		while (g_hash_table_iter_next(&games, NULL, &game))
+			lattice_game_set_observer_internal(game, NULL, NULL);
+	}
 	g_hash_table_unref(self->games);
 	g_clear_object(&self->marker);
+	g_clear_pointer(&self->journal, lattice_timeline_journal_free);
 	G_OBJECT_CLASS(lattice_timeline_model_parent_class)->finalize(object);
 }
 
@@ -226,6 +270,8 @@ lattice_timeline_model_init(
 	LatticeTimelineModel *self
 ){
 	self->gap_ms = LATTICE_CHAT_RUN_GAP_MS;
+	if (lattice_timeline_journal_get_enabled())
+		self->journal = lattice_timeline_journal_new();
 	self->events = g_ptr_array_new_with_free_func(g_object_unref);
 	self->items = g_ptr_array_new_with_free_func(g_object_unref);
 	self->by_id = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -886,6 +932,7 @@ lattice_timeline_model_append_event(
 ){
 	g_return_if_fail(LATTICE_IS_TIMELINE_MODEL(self));
 	g_return_if_fail(data != NULL);
+	journal(self, LATTICE_TIMELINE_OP_APPEND, data, NULL, NULL, 0, NULL);
 	add_event(self, data, FALSE);
 }
 
@@ -904,6 +951,7 @@ lattice_timeline_model_prepend_event(
 ){
 	g_return_if_fail(LATTICE_IS_TIMELINE_MODEL(self));
 	g_return_if_fail(data != NULL);
+	journal(self, LATTICE_TIMELINE_OP_PREPEND, data, NULL, NULL, 0, NULL);
 	add_event(self, data, TRUE);
 }
 
@@ -934,6 +982,7 @@ lattice_timeline_model_add_local_echo(
 	g_clear_pointer(&copy->event_id, g_free);
 	if (copy->sender == NULL)
 		copy->sender = g_strdup(self->own_user_id);
+	journal(self, LATTICE_TIMELINE_OP_ECHO, copy, NULL, NULL, 0, NULL);
 	item = lattice_timeline_item_new_from_event(copy, self->own_user_id, code_font(self));
 	lattice_timeline_item_set_send_state(item, LATTICE_SEND_STATE_SENDING);
 	g_ptr_array_add(self->events, item);
@@ -967,6 +1016,7 @@ lattice_timeline_model_set_send_state(
 		return FALSE;
 	if (lattice_timeline_item_set_send_state(item, state))
 	{
+		journal(self, LATTICE_TIMELINE_OP_SEND_STATE, NULL, txn_id, NULL, (gint)state, NULL);
 		mark_dirty(self, item);
 		rebuild(self);
 	}
@@ -1003,6 +1053,7 @@ lattice_timeline_model_set_send_failed(
 	changed = lattice_timeline_item_set_send_error(item, reason) || changed;
 	if (changed)
 	{
+		journal(self, LATTICE_TIMELINE_OP_SEND_FAILED, NULL, txn_id, reason, 0, NULL);
 		mark_dirty(self, item);
 		rebuild(self);
 	}
@@ -1032,6 +1083,7 @@ lattice_timeline_model_remove_local_echo(
 	item = g_hash_table_lookup(self->by_txn, txn_id);
 	if (item == NULL || lattice_timeline_item_get_event_id(item) != NULL)
 		return FALSE;
+	journal(self, LATTICE_TIMELINE_OP_REMOVE_ECHO, NULL, txn_id, NULL, 0, NULL);
 	unregister_reply(self, item);
 	g_hash_table_remove(self->dirty, item);
 	g_ptr_array_remove(self->events, item);
@@ -1064,6 +1116,7 @@ lattice_timeline_model_replace_event(
 	item = g_hash_table_lookup(self->by_id, data->event_id);
 	if (item == NULL)
 		return FALSE;
+	journal(self, LATTICE_TIMELINE_OP_REPLACE, data, NULL, NULL, 0, NULL);
 	unregister_reply(self, item);
 	lattice_timeline_item_load(item, data, self->own_user_id, code_font(self));
 	mark_dirty(self, item);
@@ -1096,6 +1149,7 @@ lattice_timeline_model_remove_event(
 	item = g_hash_table_lookup(self->by_id, event_id);
 	if (item == NULL)
 		return FALSE;
+	journal(self, LATTICE_TIMELINE_OP_REMOVE, NULL, event_id, NULL, 0, NULL);
 	txn = lattice_timeline_item_get_txn_id(item);
 	if (txn != NULL && g_hash_table_lookup(self->by_txn, txn) == item)
 		g_hash_table_remove(self->by_txn, txn);
@@ -1124,6 +1178,7 @@ lattice_timeline_model_set_fully_read(
 	g_return_if_fail(LATTICE_IS_TIMELINE_MODEL(self));
 	if (g_strcmp0(self->fully_read, event_id) == 0)
 		return;
+	journal(self, LATTICE_TIMELINE_OP_FULLY_READ, NULL, event_id, NULL, 0, NULL);
 	g_free(self->fully_read);
 	self->fully_read = g_strdup(event_id);
 	rebuild(self);
@@ -1165,6 +1220,7 @@ lattice_timeline_model_set_receipt(
 	old = g_strdup(g_hash_table_lookup(self->receipts, user_id));
 	if (g_strcmp0(old, event_id) == 0)
 		return;
+	journal(self, LATTICE_TIMELINE_OP_RECEIPT, NULL, event_id, user_id, 0, NULL);
 	if (event_id != NULL)
 		g_hash_table_insert(self->receipts, g_strdup(user_id), g_strdup(event_id));
 	else
@@ -1226,6 +1282,7 @@ lattice_timeline_model_clear(
 	LatticeTimelineModel *self
 ){
 	g_return_if_fail(LATTICE_IS_TIMELINE_MODEL(self));
+	journal(self, LATTICE_TIMELINE_OP_CLEAR, NULL, NULL, NULL, 0, NULL);
 	g_hash_table_remove_all(self->by_id);
 	g_hash_table_remove_all(self->by_txn);
 	g_hash_table_remove_all(self->reactions);
@@ -1314,6 +1371,7 @@ on_thread_changed(
 	LatticeTimelineItem *item;
 
 	self = LATTICE_TIMELINE_MODEL(user_data);
+	journal(self, LATTICE_TIMELINE_OP_THREAD, NULL, NULL, NULL, 0, thread);
 	item = g_hash_table_lookup(self->by_id, lattice_thread_get_root_id(thread));
 	if (item == NULL || lattice_timeline_item_get_thread(item) != thread)
 		return;
@@ -1344,6 +1402,7 @@ lattice_timeline_model_set_thread(
 	root_id = lattice_thread_get_root_id(thread);
 	if (g_hash_table_lookup(self->threads, root_id) == thread)
 		return;
+	journal(self, LATTICE_TIMELINE_OP_THREAD, NULL, NULL, NULL, 0, thread);
 	g_hash_table_replace(self->threads, g_strdup(root_id), g_object_ref(thread));
 	g_signal_connect_object(thread, "changed", G_CALLBACK(on_thread_changed), self, 0);
 	item = g_hash_table_lookup(self->by_id, root_id);
@@ -1366,6 +1425,8 @@ on_poll_changed(
 
 	self = LATTICE_TIMELINE_MODEL(user_data);
 	event_id = lattice_poll_get_event_id(poll);
+	if (event_id != NULL)
+		journal(self, LATTICE_TIMELINE_OP_POLL, NULL, NULL, NULL, 0, poll);
 	item = (event_id != NULL) ? g_hash_table_lookup(self->by_id, event_id) : NULL;
 	if (item == NULL || lattice_timeline_item_get_poll(item) != poll)
 		return;
@@ -1400,6 +1461,7 @@ lattice_timeline_model_set_poll(
 	g_return_if_fail(event_id != NULL);
 	if (g_hash_table_lookup(self->polls, event_id) == poll)
 		return;
+	journal(self, LATTICE_TIMELINE_OP_POLL, NULL, NULL, NULL, 0, poll);
 	g_hash_table_replace(self->polls, g_strdup(event_id), g_object_ref(poll));
 	g_signal_connect_object(poll, "changed", G_CALLBACK(on_poll_changed), self, 0);
 	item = g_hash_table_lookup(self->by_id, event_id);
@@ -1408,6 +1470,17 @@ lattice_timeline_model_set_poll(
 		attach_poll(self, item);
 		rebuild(self);
 	}
+}
+
+/* The daemon's clients get what a game is fed. */
+static void
+on_game_fed(
+	LatticeGame *game,
+	guint        from,
+	gboolean     secrets,
+	gpointer     user_data
+){
+	journal(user_data, LATTICE_TIMELINE_OP_GAME, NULL, NULL, secrets ? "" : NULL, (gint)from, game);
 }
 
 static void
@@ -1453,6 +1526,11 @@ lattice_timeline_model_set_game(
 		return;
 	g_hash_table_replace(self->games, g_strdup(event_id), g_object_ref(game));
 	g_signal_connect_object(game, "changed", G_CALLBACK(on_game_changed), self, 0);
+	if (self->journal != NULL)
+	{
+		journal(self, LATTICE_TIMELINE_OP_GAME, NULL, NULL, "", 0, game);
+		lattice_game_set_observer_internal(game, on_game_fed, self);
+	}
 	item = g_hash_table_lookup(self->by_id, event_id);
 	if (item != NULL)
 	{
@@ -1502,6 +1580,7 @@ lattice_timeline_model_set_url_preview(
 		return FALSE;
 	if (lattice_timeline_item_set_url_preview(item, preview))
 	{
+		journal(self, LATTICE_TIMELINE_OP_PREVIEW, NULL, event_id, NULL, 0, preview);
 		mark_dirty(self, item);
 		rebuild(self);
 	}

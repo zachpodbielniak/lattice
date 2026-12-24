@@ -20,6 +20,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
 #include <string.h>
@@ -271,6 +272,38 @@ on_pushers(
 	g_task_return_pointer(task, store, g_object_unref);
 }
 
+static gpointer
+read_pushers(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	JsonArray *list = lattice_ipc_get_array(reply, "pushers");
+	GListStore *store = g_list_store_new(LATTICE_TYPE_PUSHER);
+	guint i;
+
+	(void)task;
+	(void)error;
+	for (i = 0; list != NULL && i < json_array_get_length(list); i++)
+	{
+		JsonNode *node = json_array_get_element(list, i);
+		JsonObject *o = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+		g_autoptr(LatticePusher) pusher = NULL;
+
+		if (o == NULL)
+			continue;
+		pusher = g_object_new(LATTICE_TYPE_PUSHER, NULL);
+		pusher->app_id = g_strdup(lattice_ipc_get_string(o, "app_id"));
+		pusher->pushkey = g_strdup(lattice_ipc_get_string(o, "pushkey"));
+		pusher->kind = g_strdup(lattice_ipc_get_string(o, "kind"));
+		pusher->app_display_name = g_strdup(lattice_ipc_get_string(o, "app_name"));
+		pusher->device_display_name = g_strdup(lattice_ipc_get_string(o, "device_name"));
+		pusher->url = g_strdup(lattice_ipc_get_string(o, "url"));
+		g_list_store_append(store, pusher);
+	}
+	return store;
+}
+
 /* A task that needs the signed-in client, or NULL (already failed). */
 static GTask *
 pusher_task(
@@ -286,7 +319,7 @@ pusher_task(
 	g_task_set_source_tag(task, tag);
 	if (lattice_account_get_client_internal(self) == NULL || !lattice_account_get_signed_in(self))
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", lattice_account_describe_no_client_internal(self));
 		g_object_unref(task);
 		return NULL;
 	}
@@ -312,6 +345,9 @@ lattice_account_get_pushers_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_get_pushers_async, read_pushers, g_object_unref, cancellable, callback, user_data,
+	                                "pushers.list", NULL))
+		return;
 	task = pusher_task(self, lattice_account_get_pushers_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -390,6 +426,13 @@ lattice_account_add_pusher_async(
 	GError *error = NULL;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_add_pusher_async, NULL, NULL, cancellable, callback, user_data,
+	                                "pushers.add",
+	                                "url", 's', url,
+	                                "pushkey", 's', pushkey,
+	                                "app_id", 's', app_id,
+	                                "device_name", 's', device_display_name, NULL))
+		return;
 	task = pusher_task(self, lattice_account_add_pusher_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -427,6 +470,11 @@ lattice_account_remove_pusher_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_remove_pusher_async, NULL, NULL, cancellable, callback, user_data,
+	                                "pushers.remove",
+	                                "app_id", 's', app_id,
+	                                "pushkey", 's', pushkey, NULL))
+		return;
 	task = pusher_task(self, lattice_account_remove_pusher_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;

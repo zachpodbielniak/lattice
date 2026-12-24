@@ -16,6 +16,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 
 #include <string.h>
 
@@ -91,6 +92,8 @@ has_older(
 	MatrixClient *client = account != NULL ? lattice_account_get_client_internal(account) : NULL;
 	MatrixRoom *room = client != NULL ? matrix_client_get_room(client, reveal->room_id) : NULL;
 
+	if (account != NULL && lattice_account_get_remote_internal(account) != NULL)
+		return lattice_remote_account_has_older(lattice_account_get_remote_internal(account), reveal->room_id);
 	return room != NULL && matrix_timeline_can_paginate_backwards(matrix_room_get_timeline(room));
 }
 

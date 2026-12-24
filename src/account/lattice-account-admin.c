@@ -31,6 +31,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
 #include <string.h>
@@ -347,6 +348,50 @@ lattice_account_admin_finish(
 	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
+/* Whether an address still waits, known with the answer. */
+static gpointer
+read_pending(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	(void)error;
+	lattice_account_set_remote_email_pending_internal(LATTICE_ACCOUNT(g_task_get_source_object(task)),
+	                                                  lattice_ipc_get_bool(reply, "pending"));
+	return NULL;
+}
+
+/* The addresses the daemon listed, already cleaned there; again here. */
+static gpointer
+read_3pids(
+	GTask       *task,
+	JsonObject  *reply,
+	GError     **error
+){
+	JsonArray *list = lattice_ipc_get_array(reply, "addresses");
+	GListStore *store = g_list_store_new(LATTICE_TYPE_THIRD_PARTY_ID);
+	guint i;
+
+	(void)task;
+	(void)error;
+	for (i = 0; list != NULL && i < json_array_get_length(list); i++)
+	{
+		JsonNode *node = json_array_get_element(list, i);
+		JsonObject *o = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+		g_autoptr(LatticeThirdPartyId) id = NULL;
+
+		if (o == NULL)
+			continue;
+		id = g_object_new(LATTICE_TYPE_THIRD_PARTY_ID, NULL);
+		id->medium = lattice_convert_clean_line(lattice_ipc_get_string(o, "medium"), 16);
+		id->address = lattice_convert_clean_line(lattice_ipc_get_string(o, "address"), 254);
+		id->added_at = lattice_ipc_get_int(o, "added_at", 0);
+		id->validated_at = lattice_ipc_get_int(o, "validated_at", 0);
+		g_list_store_append(store, id);
+	}
+	return store;
+}
+
 /* ── listing ─────────────────────────────────────────────────────────── */
 
 static void
@@ -407,6 +452,9 @@ lattice_account_list_3pids_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_list_3pids_async, read_3pids, g_object_unref, cancellable, callback, user_data,
+	                                "admin.addresses", NULL))
+		return;
 	task = admin_begin(self, lattice_account_list_3pids_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -509,6 +557,10 @@ lattice_account_request_email_async(
 	GError *error;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_request_email_async, read_pending, NULL, cancellable, callback, user_data,
+	                                "admin.request_email",
+	                                "email", 's', email, NULL))
+		return;
 	task = admin_begin(self, lattice_account_request_email_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -554,6 +606,8 @@ lattice_account_get_email_pending(
 	PendingEmail *pending;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (lattice_account_get_remote_internal(self) != NULL)
+		return lattice_account_get_remote_email_pending_internal(self);
 	pending = g_object_get_data(G_OBJECT(self), PENDING_EMAIL_KEY);
 	return pending != NULL && pending->sid != NULL;
 }
@@ -569,6 +623,12 @@ lattice_account_cancel_email(
 	LatticeAccount *self
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_account_get_remote_internal(self) != NULL)
+	{
+		lattice_remote_account_tell(lattice_account_get_remote_internal(self), "admin.cancel_email", NULL);
+		lattice_account_set_remote_email_pending_internal(self, FALSE);
+		return;
+	}
 	g_object_set_data(G_OBJECT(self), PENDING_EMAIL_KEY, NULL);
 }
 
@@ -636,6 +696,9 @@ lattice_account_confirm_email_async(
 	AdminOp *op;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_confirm_email_async, read_pending, NULL, cancellable, callback, user_data,
+	                                "admin.confirm_email", NULL))
+		return;
 	task = admin_begin(self, lattice_account_confirm_email_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -687,6 +750,11 @@ lattice_account_remove_3pid_async(
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_remove_3pid_async, NULL, NULL, cancellable, callback, user_data,
+	                                "admin.remove_address",
+	                                "medium", 's', medium,
+	                                "address", 's', address, NULL))
+		return;
 	task = admin_begin(self, lattice_account_remove_3pid_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -735,7 +803,7 @@ change_password_step(
 	op = g_task_get_task_data(task);
 	if (lattice_account_get_client_internal(self) == NULL)
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "signed out");
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", lattice_account_describe_no_client_internal(self));
 		g_object_unref(task);
 		return;
 	}
@@ -770,6 +838,11 @@ lattice_account_change_password_async(
 	AdminOp *op;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_change_password_async, NULL, NULL, cancellable, callback, user_data,
+	                                "admin.change_password",
+	                                "password", 's', new_password,
+	                                "sign_out_others", 'b', sign_out_others, NULL))
+		return;
 	task = admin_begin(self, lattice_account_change_password_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
@@ -859,7 +932,7 @@ deactivate_step(
 	op = g_task_get_task_data(task);
 	if (lattice_account_get_client_internal(self) == NULL)
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "signed out");
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", lattice_account_describe_no_client_internal(self));
 		g_object_unref(task);
 		return;
 	}
@@ -897,6 +970,11 @@ lattice_account_deactivate_async(
 	AdminOp *op;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (lattice_remote_ask_internal(self, self, lattice_account_deactivate_async, NULL, NULL, cancellable, callback, user_data,
+	                                "admin.deactivate",
+	                                "confirmation", 's', confirmation,
+	                                "erase", 'b', erase, NULL))
+		return;
 	task = admin_begin(self, lattice_account_deactivate_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;

@@ -179,6 +179,11 @@ lattice_room_get_membership(
 );
 
 gboolean
+lattice_room_get_ready(
+	LatticeRoom *self
+);
+
+gboolean
 lattice_room_get_is_direct(
 	LatticeRoom *self
 );

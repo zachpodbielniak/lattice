@@ -226,6 +226,7 @@ app_restart(
 	app_stop(f);
 	app_start(f);
 	manager = lattice_app_get_accounts(f->app);
+	th_use_daemon(f->th, manager);
 	lattice_account_manager_load_async(manager, NULL, mock_store_result, &result);
 	mock_await(&result);
 	g_assert_true(lattice_account_manager_load_finish(manager, result, &error));

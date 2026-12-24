@@ -696,6 +696,8 @@ lattice_gtk_space_browser_show(
 	GtkWidget *scroller;
 
 	space = lattice_app_get_room(self->app, space_id);
+	if (space != NULL && lattice_gtk_room_wait(self, space, lattice_gtk_space_browser_show))
+		return;
 	b = g_new0(Browser, 1);
 	b->self = self;
 	b->space_id = g_strdup(space_id);

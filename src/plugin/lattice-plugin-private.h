@@ -547,7 +547,9 @@ lattice_plugin_manager_storage_write_internal(
 	LatticePluginManager *self,
 	const gchar          *path,
 	gchar                *text,
-	gsize                 len
+	gsize                 len,
+	const gchar          *key,
+	const gchar          *value
 );
 
 G_GNUC_INTERNAL gchar *

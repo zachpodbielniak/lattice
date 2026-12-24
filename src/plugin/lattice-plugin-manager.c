@@ -36,7 +36,10 @@
 #include "matrix-glib.h"
 
 #include <stdlib.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/file.h>
+#include <unistd.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -116,20 +119,27 @@ typedef struct
 	GAsyncQueue     *queue;    /* StorageJob */
 	GThread         *thread;   /* started at the first write */
 	gboolean         quitting;
+	GWeakRef         owner;    /* the LatticePluginManager */
+	GHashTable      *serials;  /* path -> how many changes this process made to it */
 } StorageWriter;
 
 typedef struct
 {
-	gchar *text;
-	gsize  len;
+	gchar      *text;      /* the whole store as this process has it */
+	gsize       len;
+	GHashTable *changes;   /* key -> value or NULL (deleted), since the last write */
 } StorageText;
 
 typedef enum
 {
+	STORAGE_JOB_READ,      /* another process wrote the file */
 	STORAGE_JOB_WRITE,
 	STORAGE_JOB_BARRIER,
 	STORAGE_JOB_QUIT
 } StorageJobKind;
+
+static void storage_give(LatticePluginManager *self, const gchar *path, JsonObject *store);
+static void storage_writer_unref(gpointer data);
 
 /* a synchronous flush: the caller waits on @cond until @done */
 typedef struct
@@ -147,6 +157,8 @@ typedef struct
 	StorageBarrier *barrier; /* BARRIER, synchronous */
 } StorageJob;
 
+static gboolean storage_push(StorageWriter *writer, StorageJob *job);
+
 static void
 storage_text_free(
 	gpointer data
@@ -154,6 +166,7 @@ storage_text_free(
 	StorageText *text = data;
 
 	g_free(text->text);
+	g_clear_pointer(&text->changes, g_hash_table_unref);
 	g_free(text);
 }
 
@@ -168,6 +181,8 @@ storage_writer_new(void)
 	g_mutex_init(&writer->io);
 	writer->pending = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, storage_text_free);
 	writer->queue = g_async_queue_new();
+	g_weak_ref_init(&writer->owner, NULL);
+	writer->serials = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	return writer;
 }
 
@@ -181,24 +196,147 @@ storage_writer_ref(
 
 static void
 storage_writer_unref(
-	StorageWriter *writer
+	gpointer data
 ){
+	StorageWriter *writer = data;
+
 	if (!g_atomic_ref_count_dec(&writer->ref))
 		return;
 	g_hash_table_unref(writer->pending);
 	g_async_queue_unref(writer->queue);
+	g_weak_ref_clear(&writer->owner);
+	g_hash_table_unref(writer->serials);
 	g_mutex_clear(&writer->lock);
 	g_mutex_clear(&writer->io);
 	g_free(writer);
+}
+
+/* The object in @text, or NULL. */
+static JsonObject *
+storage_parse(
+	const gchar *text,
+	gsize        len
+){
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonNode *root;
+
+	if (text == NULL || !json_parser_load_from_data(parser, text, (gssize)len, NULL))
+		return NULL;
+	root = json_parser_get_root(parser);
+	return root != NULL && JSON_NODE_HOLDS_OBJECT(root) ? json_object_ref(json_node_get_object(root)) : NULL;
+}
+
+/* @changes on top of @store. */
+static void
+storage_overlay(
+	JsonObject *store,
+	GHashTable *changes
+){
+	GHashTableIter it;
+	gpointer key;
+	gpointer value;
+
+	g_hash_table_iter_init(&it, changes);
+	while (g_hash_table_iter_next(&it, &key, &value))
+	{
+		if (value != NULL)
+			json_object_set_string_member(store, key, value);
+		else if (json_object_has_member(store, key))
+			json_object_remove_member(store, key);
+	}
+}
+
+/* What a plugin's store holds now that another process wrote it, too. */
+typedef struct
+{
+	StorageWriter *writer;   /* ref */
+	gchar         *path;
+	JsonObject    *store;
+	guint          serial;   /* the path's, when the file was read */
+} StorageNews;
+
+/* Main loop: the plugin whose file it is goes on with the new store, and
+ * with what it changed itself and is not written yet. */
+static gboolean
+storage_take_news(
+	gpointer data
+){
+	StorageNews *news = data;
+	g_autoptr(LatticePluginManager) self = g_weak_ref_get(&news->writer->owner);
+
+	if (self != NULL)
+	{
+		gboolean current;
+
+		/* changed here since the file was read: what was read would undo
+		 * that, so it is read again behind the change */
+		g_mutex_lock(&news->writer->lock);
+		current = GPOINTER_TO_UINT(g_hash_table_lookup(news->writer->serials, news->path)) == news->serial;
+		if (!current)
+		{
+			StorageJob *job = g_new0(StorageJob, 1);
+
+			job->kind = STORAGE_JOB_READ;
+			job->path = g_strdup(news->path);
+			storage_push(news->writer, job);
+		}
+		g_mutex_unlock(&news->writer->lock);
+		if (current)
+			storage_give(self, news->path, news->store);
+	}
+	json_object_unref(news->store);
+	storage_writer_unref(news->writer);
+	g_free(news->path);
+	g_free(news);
+	return G_SOURCE_REMOVE;
+}
+
+/* Tells the main loop of @store (taken). */
+static void
+storage_tell(
+	StorageWriter *writer,
+	const gchar   *path,
+	JsonObject    *store,
+	guint          serial
+){
+	StorageNews *news = g_new0(StorageNews, 1);
+
+	news->writer = storage_writer_ref(writer);
+	news->path = g_strdup(path);
+	news->store = store;
+	news->serial = serial;
+	g_idle_add_full(G_PRIORITY_DEFAULT, storage_take_news, news, NULL);
+}
+
+/* Holds the file against the other lattice processes (the daemon and its
+ * clients); -1 when it cannot, which only loses that. */
+static gint
+storage_lock_file(
+	const gchar *path
+){
+	g_autofree gchar *name = g_strconcat(path, ".lock", NULL);
+	g_autofree gchar *dir = g_path_get_dirname(path);
+	gint fd;
+
+	g_mkdir_with_parents(dir, 0700);
+	fd = open(name, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd >= 0 && flock(fd, LOCK_EX) != 0)
+	{
+		close(fd);
+		return -1;
+	}
+	return fd;
 }
 
 /*
  * storage_write_one:
  *
  * The storage thread's part of one WRITE: take the latest text of @path
- * (none when an earlier job already wrote it) and write it.  A failure is
- * logged with the file and the reason; the plugin's store in memory keeps
- * the change, and the next write tries again.
+ * (none when an earlier job already wrote it) and write it.  Another
+ * lattice process may have written the file since this one read it, so
+ * what changed here goes on top of what is in it.  A failure is logged
+ * with the file and the reason; the plugin's store in memory keeps the
+ * change, and the next write tries again.
  */
 static void
 storage_write_one(
@@ -208,17 +346,80 @@ storage_write_one(
 	StorageText *text = NULL;
 	gpointer key = NULL;
 	g_autoptr(GError) error = NULL;
+	guint serial;
 
 	g_mutex_lock(&writer->io);
 	g_mutex_lock(&writer->lock);
 	if (g_hash_table_steal_extended(writer->pending, path, &key, (gpointer *)&text))
 		g_free(key);
+	serial = GPOINTER_TO_UINT(g_hash_table_lookup(writer->serials, path));
 	g_mutex_unlock(&writer->lock);
-	if (text != NULL && !lattice_file_write_atomic(path, text->text, (gssize)text->len, 0600, &error))
-		g_warning("plugin storage %s was not written: %s", path, error->message);
+	if (text != NULL)
+	{
+		gint lock = storage_lock_file(path);
+		g_autofree gchar *disk = NULL;
+		g_autofree gchar *merged = NULL;
+		g_autoptr(JsonObject) store = NULL;
+		gsize len = 0;
+
+		if (g_file_test(path, G_FILE_TEST_IS_REGULAR) && !g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+			g_file_get_contents(path, &disk, &len, NULL);
+		store = len <= LATTICE_PLUGIN_STORAGE_MAX_BYTES ? storage_parse(disk, len) : NULL;
+		if (store != NULL)
+		{
+			g_autoptr(JsonNode) root = json_node_new(JSON_NODE_OBJECT);
+
+			storage_overlay(store, text->changes);
+			json_node_set_object(root, store);
+			merged = json_to_string(root, FALSE);
+		}
+		if (merged != NULL && strlen(merged) > LATTICE_PLUGIN_STORAGE_MAX_BYTES)
+			g_warning("plugin storage %s was not written: it would exceed its cap", path);
+		else if (!lattice_file_write_atomic(path, merged != NULL ? merged : text->text,
+		                                    merged != NULL ? (gssize)strlen(merged) : (gssize)text->len, 0600, &error))
+			g_warning("plugin storage %s was not written: %s", path, error->message);
+		else if (merged != NULL)
+		{
+			g_autoptr(JsonObject) ours = storage_parse(text->text, text->len);
+			g_autoptr(JsonNode) a = json_node_new(JSON_NODE_OBJECT);
+			g_autoptr(JsonNode) b = json_node_new(JSON_NODE_OBJECT);
+
+			json_node_set_object(a, ours);
+			json_node_set_object(b, store);
+			if (!json_node_equal(a, b))
+				storage_tell(writer, path, json_object_ref(store), serial);
+		}
+		if (lock >= 0)
+			close(lock);
+	}
 	g_mutex_unlock(&writer->io);
 	if (text != NULL)
 		storage_text_free(text);
+}
+
+/* The storage thread's part of one READ. */
+static void
+storage_read_one(
+	StorageWriter *writer,
+	const gchar   *path
+){
+	g_autofree gchar *text = NULL;
+	JsonObject *store;
+	gsize len = 0;
+	gboolean pending;
+	guint serial;
+
+	g_mutex_lock(&writer->lock);
+	/* a change waits to be written: that write reads the file as well */
+	pending = g_hash_table_contains(writer->pending, path);
+	serial = GPOINTER_TO_UINT(g_hash_table_lookup(writer->serials, path));
+	g_mutex_unlock(&writer->lock);
+	if (pending || !g_file_test(path, G_FILE_TEST_IS_REGULAR) || g_file_test(path, G_FILE_TEST_IS_SYMLINK) ||
+	    !g_file_get_contents(path, &text, &len, NULL) || len > LATTICE_PLUGIN_STORAGE_MAX_BYTES)
+		return;
+	store = storage_parse(text, len);
+	if (store != NULL)
+		storage_tell(writer, path, store, serial);
 }
 
 /*
@@ -240,6 +441,9 @@ storage_thread(
 
 		switch (job->kind)
 		{
+		case STORAGE_JOB_READ:
+			storage_read_one(writer, job->path);
+			break;
 		case STORAGE_JOB_WRITE:
 			storage_write_one(writer, job->path);
 			break;
@@ -314,6 +518,7 @@ struct _LatticePluginManager
 	GHashTable     *pickers;      /* picker id -> LatticeMediaPicker (open ones) */
 	guint           next_picker;
 	StorageWriter  *storage;      /* plugin storage files, written off the main loop */
+	GFileMonitor   *storage_monitor; /* the other processes' writes, or NULL */
 	guint           generation;   /* bumped by every (un)load: stale async loads stop */
 
 	/* secret settings (credentials): where they are kept, and the ones
@@ -456,6 +661,9 @@ lattice_plugin_manager_dispose(
 	LatticePluginManager *self;
 
 	self = LATTICE_PLUGIN_MANAGER(object);
+	if (self->storage_monitor != NULL)
+		g_signal_handlers_disconnect_by_data(self->storage_monitor, self);
+	g_clear_object(&self->storage_monitor);
 	lattice_plugin_manager_unload_all(self);
 	if (self->http != NULL)
 		soup_session_abort(self->http);
@@ -618,6 +826,7 @@ lattice_plugin_manager_init(
 	self->pickers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->secrets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, secret_free);
 	self->storage = storage_writer_new();
+	g_weak_ref_set(&self->storage->owner, self);
 }
 
 /**
@@ -1151,28 +1360,101 @@ apply_grants(
 
 /* ── plugin storage files ────────────────────────────────────────────── */
 
+/* Main loop: @store is what @path holds now. */
+static void
+storage_give(
+	LatticePluginManager *self,
+	const gchar          *path,
+	JsonObject           *store
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->plugins)); i++)
+	{
+		g_autoptr(LatticePlugin) plugin = g_list_model_get_item(G_LIST_MODEL(self->plugins), i);
+		g_autofree gchar *own = lattice_plugin_host_storage_path(plugin);
+
+		if (strcmp(own, path) == 0 && lattice_plugin_get_state(plugin) == LATTICE_PLUGIN_STATE_LOADED)
+			lattice_plugin_set_storage_internal(plugin, store, NULL);
+	}
+}
+
+static void
+on_storage_dir(
+	GFileMonitor      *monitor,
+	GFile             *file,
+	GFile             *other,
+	GFileMonitorEvent  event,
+	gpointer           user_data
+){
+	LatticePluginManager *self = user_data;
+	g_autofree gchar *path = g_file_get_path(event == G_FILE_MONITOR_EVENT_RENAMED && other != NULL ? other : file);
+	StorageJob *job;
+
+	(void)monitor;
+	if (path == NULL || !g_str_has_suffix(path, ".json") ||
+	    (event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT && event != G_FILE_MONITOR_EVENT_RENAMED &&
+	     event != G_FILE_MONITOR_EVENT_CREATED && event != G_FILE_MONITOR_EVENT_MOVED_IN))
+		return;
+	job = g_new0(StorageJob, 1);
+	job->kind = STORAGE_JOB_READ;
+	job->path = g_steal_pointer(&path);
+	g_mutex_lock(&self->storage->lock);
+	storage_push(self->storage, job);
+	g_mutex_unlock(&self->storage->lock);
+}
+
+/* From now on the writes of the other lattice processes are read. */
+static void
+storage_follow(
+	LatticePluginManager *self,
+	const gchar          *path
+){
+	g_autofree gchar *name = NULL;
+	g_autoptr(GFile) dir = NULL;
+
+	if (self->storage_monitor != NULL)
+		return;
+	name = g_path_get_dirname(path);
+	dir = g_file_new_for_path(name);
+	self->storage_monitor = g_file_monitor_directory(dir, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+	if (self->storage_monitor != NULL)
+		g_signal_connect(self->storage_monitor, "changed", G_CALLBACK(on_storage_dir), self);
+}
+
 /*
  * lattice_plugin_manager_storage_write_internal:
  *
  * Queues @text (taken) as the new contents of the storage file @path.
  * Main loop; never touches the disk.  A later write of the same file
- * before this one reached the disk replaces it.
+ * before this one reached the disk replaces it.  @key is what changed, to
+ * @value (NULL: deleted).
  */
 void
 lattice_plugin_manager_storage_write_internal(
 	LatticePluginManager *self,
 	const gchar          *path,
 	gchar                *text,
-	gsize                 len
+	gsize                 len,
+	const gchar          *key,
+	const gchar          *value
 ){
 	StorageText *entry;
+	StorageText *earlier;
 	gboolean queued;
 
+	storage_follow(self, path);
 	entry = g_new0(StorageText, 1);
 	entry->text = text;
 	entry->len = len;
 	g_mutex_lock(&self->storage->lock);
-	queued = g_hash_table_contains(self->storage->pending, path);
+	earlier = g_hash_table_lookup(self->storage->pending, path);
+	entry->changes = earlier != NULL ? g_hash_table_ref(earlier->changes)
+	                                 : g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_hash_table_replace(entry->changes, g_strdup(key), g_strdup(value));
+	queued = earlier != NULL;
+	g_hash_table_replace(self->storage->serials, g_strdup(path), GUINT_TO_POINTER(
+		GPOINTER_TO_UINT(g_hash_table_lookup(self->storage->serials, path)) + 1));
 	g_hash_table_replace(self->storage->pending, g_strdup(path), entry);
 	if (!queued)
 	{
@@ -1937,6 +2219,12 @@ register_one(
 		return;
 	}
 	lattice_plugin_set_storage_internal(plugin, item->storage, item->storage_error);
+	if (item->storage != NULL && lattice_plugin_has_capability(plugin, "storage"))
+	{
+		g_autofree gchar *path = lattice_plugin_host_storage_path(plugin);
+
+		storage_follow(self, path);
+	}
 
 	self->depth++;
 	lattice_plugin_begin_call(plugin, -1, TRUE);

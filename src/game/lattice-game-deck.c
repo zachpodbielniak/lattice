@@ -29,7 +29,8 @@
  *
  * This client's keys (the deck key and the 52 position keys of each
  * hand it deals in) are its secrets: kept in memory, wiped on free, and
- * lost if lattice restarts mid-hand (the hand can then only be voided).
+ * lost if lattice (or its daemon, which shares them with its clients)
+ * restarts mid-hand (the hand can then only be voided).
  */
 
 #include "lattice.h"
@@ -77,6 +78,102 @@ card_secrets_free(
 	s = data;
 	g_hash_table_unref(s->hands);
 	g_free(s);
+}
+
+void
+lattice_deck_secrets_free(
+	gpointer secrets
+){
+	card_secrets_free(secrets);
+}
+
+/* @key's secret in @object under @name; nothing for no key. */
+static void
+key_to_json(
+	JsonObject       *object,
+	const gchar      *name,
+	MatrixGameSraKey *key
+){
+	gchar *text = key != NULL ? matrix_game_sra_key_export_secret(key) : NULL;
+
+	if (text == NULL)
+		return;
+	json_object_set_string_member(object, name, text);
+	matrix_secure_free_string(text);
+}
+
+static MatrixGameSraKey *
+key_from_json(
+	JsonObject  *object,
+	const gchar *name
+){
+	const gchar *text = lattice_game_json_string(object, name, LATTICE_DECK_MAX_ELEMENT);
+
+	return text != NULL ? matrix_game_sra_key_new_from_secret(text, NULL) : NULL;
+}
+
+/* {"<hand>": {"deck": key, "0": key, ... "51": key}} */
+JsonObject *
+lattice_deck_secrets_dup(
+	gpointer secrets
+){
+	CardSecrets *s = secrets;
+	JsonObject *object = json_object_new();
+	GHashTableIter it;
+	gpointer hand;
+	gpointer value;
+	guint i;
+
+	g_hash_table_iter_init(&it, s->hands);
+	while (g_hash_table_iter_next(&it, &hand, &value))
+	{
+		HandSecrets *h = value;
+		JsonObject *o = json_object_new();
+		g_autofree gchar *name = g_strdup_printf("%u", GPOINTER_TO_UINT(hand));
+
+		key_to_json(o, "deck", h->deck_key);
+		for (i = 0; i < N_CARDS; i++)
+		{
+			gchar position[8];
+
+			g_snprintf(position, sizeof position, "%u", i);
+			key_to_json(o, position, h->pos_keys[i]);
+		}
+		json_object_set_object_member(object, name, o);
+	}
+	return object;
+}
+
+gpointer
+lattice_deck_secrets_read(
+	JsonObject *object
+){
+	CardSecrets *s = g_new0(CardSecrets, 1);
+	g_autoptr(GList) hands = json_object_get_members(object);
+	GList *l;
+	guint i;
+
+	s->hands = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, hand_secrets_free);
+	for (l = hands; l != NULL; l = l->next)
+	{
+		JsonNode *node = json_object_get_member(object, l->data);
+		guint64 hand;
+		HandSecrets *h;
+
+		if (!JSON_NODE_HOLDS_OBJECT(node) || !g_ascii_string_to_unsigned(l->data, 10, 0, G_MAXINT, &hand, NULL))
+			continue;
+		h = g_new0(HandSecrets, 1);
+		h->deck_key = key_from_json(json_node_get_object(node), "deck");
+		for (i = 0; i < N_CARDS; i++)
+		{
+			gchar position[8];
+
+			g_snprintf(position, sizeof position, "%u", i);
+			h->pos_keys[i] = key_from_json(json_node_get_object(node), position);
+		}
+		g_hash_table_replace(s->hands, GUINT_TO_POINTER((guint)hand), h);
+	}
+	return s;
 }
 
 static CardSecrets *

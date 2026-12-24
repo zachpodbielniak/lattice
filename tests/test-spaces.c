@@ -311,15 +311,15 @@ test_bridge_spaces(
 	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(rooms)), ==, 2);
 	lattice_room_list_model_set_space(rooms, NULL);
 
-	space = lattice_account_get_room(f->account, "!space:mock.test");
+	space = th_room(f->account, "!space:mock.test");
 	g_assert_true(lattice_room_get_is_space(space));
 	children = lattice_room_get_space_children(space);
 	g_assert_true(g_strv_contains((const gchar * const *)children, "!child:mock.test"));
 	g_assert_true(g_strv_contains((const gchar * const *)children, "!sub:mock.test"));
 	g_assert_true(lattice_room_can(space, LATTICE_ROOM_PERMISSION_MANAGE_SPACE));
-	g_assert_false(lattice_room_can(lattice_account_get_room(f->account, "!sub:mock.test"),
+	g_assert_false(lattice_room_can(th_room(f->account, "!sub:mock.test"),
 	                                LATTICE_ROOM_PERMISSION_MANAGE_SPACE));
-	g_assert_false(lattice_room_can(lattice_account_get_room(f->account, "!child:mock.test"),
+	g_assert_false(lattice_room_can(th_room(f->account, "!child:mock.test"),
 	                                LATTICE_ROOM_PERMISSION_MANAGE_SPACE));
 }
 
@@ -459,8 +459,8 @@ test_children(
 	guint before;
 
 	(void)data;
-	space = lattice_account_get_room(f->account, "!space:mock.test");
-	sub = lattice_account_get_room(f->account, "!sub:mock.test");
+	space = th_room(f->account, "!space:mock.test");
+	sub = th_room(f->account, "!sub:mock.test");
 
 	add_child_id = "!deep:mock.test";
 	add_child_via = via;
@@ -490,7 +490,7 @@ test_children(
 	g_assert_false(run_action(sub, start_add, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
 	g_clear_error(&error);
-	g_assert_false(run_action(lattice_account_get_room(f->account, "!child:mock.test"), start_add, &error));
+	g_assert_false(run_action(th_room(f->account, "!child:mock.test"), start_add, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
 	add_child_via = bad_via;

@@ -847,7 +847,7 @@ lattice_plugin_host_storage_set(
 	}
 	lattice_plugin_set_storage_internal(plugin, copy, NULL);
 	path = lattice_plugin_host_storage_path(plugin);
-	lattice_plugin_manager_storage_write_internal(manager, path, g_steal_pointer(&text), len);
+	lattice_plugin_manager_storage_write_internal(manager, path, g_steal_pointer(&text), len, key, value);
 	return TRUE;
 }
 

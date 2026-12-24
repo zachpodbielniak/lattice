@@ -957,6 +957,7 @@ fixture_init(
 	th_spin(20);
 	if (break_crypto)
 		g_test_assert_expected_messages();
+	th_settle(f->account);
 }
 
 static void
