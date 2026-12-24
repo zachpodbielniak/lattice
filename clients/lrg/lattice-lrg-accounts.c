@@ -1,0 +1,372 @@
+/* lattice-lrg-accounts.c - accounts, notifications, the secret prompt
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include "lattice-lrg-private.h"
+
+#include <gio/gio.h>
+
+/* ── the prompt liblattice asks for a passphrase through ──────────────── */
+
+#define LATTICE_TYPE_LRG_PROMPT (lattice_lrg_prompt_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeLrgPrompt, lattice_lrg_prompt, LATTICE, LRG_PROMPT, GObject)
+
+struct _LatticeLrgPrompt
+{
+	GObject            parent_instance;
+	LatticeLrgBackend *backend;     /* not owned; NULL once it stopped */
+};
+
+static void lattice_lrg_prompt_iface_init(LatticeSecretPromptInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeLrgPrompt, lattice_lrg_prompt, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SECRET_PROMPT, lattice_lrg_prompt_iface_init))
+
+static void
+prompt_ask_async(
+	LatticeSecretPrompt *prompt,
+	const gchar         *title,
+	const gchar         *description,
+	gboolean             create,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	LatticeLrgPrompt *self = LATTICE_LRG_PROMPT(prompt);
+	g_autoptr(GTask) task = g_task_new(prompt, cancellable, callback, user_data);
+
+	if (self->backend == NULL)
+	{
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "lattice is closing");
+		return;
+	}
+	lattice_lrg_ask_passphrase(self->backend, title, description, create, task);
+}
+
+static gchar *
+prompt_ask_finish(
+	LatticeSecretPrompt *prompt,
+	GAsyncResult        *result,
+	GError             **error
+){
+	(void)prompt;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+lattice_lrg_prompt_iface_init(
+	LatticeSecretPromptInterface *iface
+){
+	iface->ask_passphrase_async = prompt_ask_async;
+	iface->ask_passphrase_finish = prompt_ask_finish;
+}
+
+static void
+lattice_lrg_prompt_class_init(
+	LatticeLrgPromptClass *klass
+){
+	(void)klass;
+}
+
+static void
+lattice_lrg_prompt_init(
+	LatticeLrgPrompt *self
+){
+	(void)self;
+}
+
+/* ── notifications ────────────────────────────────────────────────────── */
+
+#define LATTICE_TYPE_LRG_NOTIFIER (lattice_lrg_notifier_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeLrgNotifier, lattice_lrg_notifier, LATTICE, LRG_NOTIFIER, GObject)
+
+struct _LatticeLrgNotifier
+{
+	GObject            parent_instance;
+	LatticeLrgBackend *backend;
+	GDBusConnection   *bus;
+	GHashTable        *shown;       /* room id -> the daemon's id, to replace it */
+};
+
+static void lattice_lrg_notifier_iface_init(LatticeNotifierInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeLrgNotifier, lattice_lrg_notifier, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_NOTIFIER, lattice_lrg_notifier_iface_init))
+
+typedef struct
+{
+	LatticeLrgNotifier *self;
+	gchar              *room;
+} Shown;
+
+static void
+on_notified(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Shown *s = user_data;
+	g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
+	guint id = 0;
+
+	if (reply != NULL)
+	{
+		g_variant_get(reply, "(u)", &id);
+		if (s->room != NULL)
+			g_hash_table_insert(s->self->shown, g_strdup(s->room), GUINT_TO_POINTER(id));
+	}
+	g_object_unref(s->self);
+	g_free(s->room);
+	g_free(s);
+}
+
+/*
+ * notifier_show:
+ *
+ * A desktop notification.  The library gives no body unless the user
+ * allowed content (notifications.show_content), and none while locked;
+ * what it gives is escaped, for daemons read it as markup.
+ */
+static gboolean
+notifier_show(
+	LatticeNotifier      *notifier,
+	LatticeNotification  *notification,
+	GError              **error
+){
+	LatticeLrgNotifier *self = LATTICE_LRG_NOTIFIER(notifier);
+	const gchar *body = lattice_notification_get_body(notification);
+	const gchar *room = lattice_notification_get_room_id(notification);
+	g_autofree gchar *text = g_markup_escape_text(body != NULL ? body : "New message", -1);
+	GVariantBuilder hints;
+	guint replaces;
+	Shown *s;
+
+	if (self->bus == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "there is no session bus");
+		return FALSE;
+	}
+	replaces = room != NULL ? GPOINTER_TO_UINT(g_hash_table_lookup(self->shown, room)) : 0;
+	g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
+	g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string("org.lattice.Client"));
+	g_variant_builder_add(&hints, "{sv}", "suppress-sound",
+	                      g_variant_new_boolean(!lattice_notification_get_sound(notification)));
+	s = g_new0(Shown, 1);
+	s->self = g_object_ref(self);
+	s->room = g_strdup(room);
+	g_dbus_connection_call(self->bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+	                       "org.freedesktop.Notifications", "Notify",
+	                       g_variant_new("(susssasa{sv}i)", "lattice", replaces, "org.lattice.Client",
+	                                     lattice_notification_get_title(notification), text, NULL, &hints, -1),
+	                       G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL, on_notified, s);
+	return TRUE;
+}
+
+static void
+notifier_withdraw(
+	LatticeNotifier *notifier,
+	const gchar     *account_id,
+	const gchar     *room_id
+){
+	LatticeLrgNotifier *self = LATTICE_LRG_NOTIFIER(notifier);
+	guint id = room_id != NULL ? GPOINTER_TO_UINT(g_hash_table_lookup(self->shown, room_id)) : 0;
+
+	(void)account_id;
+	if (id == 0 || self->bus == NULL)
+		return;
+	g_hash_table_remove(self->shown, room_id);
+	g_dbus_connection_call(self->bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+	                       "org.freedesktop.Notifications", "CloseNotification", g_variant_new("(u)", id), NULL,
+	                       G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL, NULL);
+}
+
+static void
+lattice_lrg_notifier_iface_init(
+	LatticeNotifierInterface *iface
+){
+	iface->show = notifier_show;
+	iface->withdraw = notifier_withdraw;
+}
+
+static void
+lattice_lrg_notifier_finalize(
+	GObject *object
+){
+	LatticeLrgNotifier *self = LATTICE_LRG_NOTIFIER(object);
+
+	g_clear_object(&self->bus);
+	g_clear_pointer(&self->shown, g_hash_table_unref);
+	G_OBJECT_CLASS(lattice_lrg_notifier_parent_class)->finalize(object);
+}
+
+static void
+lattice_lrg_notifier_class_init(
+	LatticeLrgNotifierClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = lattice_lrg_notifier_finalize;
+}
+
+static void
+lattice_lrg_notifier_init(
+	LatticeLrgNotifier *self
+){
+	self->shown = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+}
+
+static void
+on_bus(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgNotifier *self = user_data;
+
+	(void)source;
+	self->bus = g_bus_get_finish(result, NULL);
+	g_object_unref(self);
+}
+
+/* ── the active account ───────────────────────────────────────────────── */
+
+static void
+on_action_failed(
+	LatticeAccount *account,
+	const gchar    *message,
+	gpointer        user_data
+){
+	(void)account;
+	lattice_lrg_set_status(user_data, message);
+}
+
+/* A room joined or made by a command: open it as soon as it is listed. */
+static void
+on_room_joined(
+	LatticeAccount *account,
+	const gchar    *room_id,
+	gpointer        user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)account;
+	if (lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
+	{
+		lattice_lrg_open_room(self, room_id);
+		return;
+	}
+	g_free(self->pending_room);
+	self->pending_room = g_strdup(room_id);
+}
+
+static void
+watch_account(
+	LatticeLrgBackend *self
+){
+	LatticeAccount *active = lattice_app_get_active_account(self->app);
+
+	if (active == self->account)
+		return;
+	if (self->account != NULL)
+		g_signal_handlers_disconnect_by_data(self->account, self);
+	g_set_object(&self->account, active);
+	if (active == NULL)
+		return;
+	g_signal_connect(active, "action-failed", G_CALLBACK(on_action_failed), self);
+	g_signal_connect(active, "room-joined", G_CALLBACK(on_room_joined), self);
+	g_signal_connect_swapped(active, "typing-changed", G_CALLBACK(lattice_lrg_wake), self);
+	g_signal_connect_swapped(active, "notify::error", G_CALLBACK(lattice_lrg_wake), self);
+}
+
+static void
+on_active_account(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	watch_account(user_data);
+	lattice_lrg_wake(user_data);
+}
+
+static void
+on_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_account_manager_load_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
+
+	if (self->app == NULL || self->quit)
+	{
+		g_object_unref(self);
+		return;
+	}
+	if (!ok)
+	{
+		lattice_lrg_set_status(self, error->message);
+		/* a wrong passphrase may be tried again; our reference goes along */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_DENIED))
+		{
+			lattice_lrg_set_status(self, "Wrong passphrase");
+			lattice_account_manager_load_async(LATTICE_ACCOUNT_MANAGER(source), NULL, on_loaded, self);
+			return;
+		}
+	}
+	watch_account(self);
+	if (self->page == LRG_PAGE_NONE && !lattice_lrg_is_locked(self) &&
+	    (self->account == NULL || !lattice_account_get_signed_in(self->account)))
+		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
+	g_object_unref(self);
+}
+
+/* Installs the prompt and the notifier and loads the stored accounts. */
+void
+lattice_lrg_accounts_start(
+	LatticeLrgBackend *self
+){
+	LatticeAccountManager *manager = lattice_app_get_accounts(self->app);
+	LatticeLrgPrompt *prompt;
+	LatticeLrgNotifier *notifier;
+
+	g_signal_connect(self->app, "notify::active-account", G_CALLBACK(on_active_account), self);
+	g_signal_connect_swapped(self->app, "notify::sync-state", G_CALLBACK(lattice_lrg_wake), self);
+	g_signal_connect_swapped(self->app, "notify::sync-status", G_CALLBACK(lattice_lrg_wake), self);
+	if (lattice_app_get_demo(self->app))
+		return;
+	prompt = g_object_new(LATTICE_TYPE_LRG_PROMPT, NULL);
+	prompt->backend = self;
+	notifier = g_object_new(LATTICE_TYPE_LRG_NOTIFIER, NULL);
+	notifier->backend = self;
+	g_bus_get(G_BUS_TYPE_SESSION, NULL, on_bus, g_object_ref(notifier));
+	self->prompt = G_OBJECT(prompt);
+	self->notifier = G_OBJECT(notifier);
+	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+	lattice_app_set_notifier(self->app, LATTICE_NOTIFIER(notifier));
+	lattice_account_manager_load_async(manager, NULL, on_loaded, g_object_ref(self));
+}
+
+void
+lattice_lrg_accounts_stop(
+	LatticeLrgBackend *self
+){
+	g_signal_handlers_disconnect_by_data(self->app, self);
+	if (self->account != NULL)
+		g_signal_handlers_disconnect_by_data(self->account, self);
+	g_clear_object(&self->account);
+	if (self->prompt != NULL)
+	{
+		LATTICE_LRG_PROMPT(self->prompt)->backend = NULL;
+		lattice_account_manager_set_secret_prompt(lattice_app_get_accounts(self->app), NULL);
+	}
+	if (self->notifier != NULL)
+	{
+		LATTICE_LRG_NOTIFIER(self->notifier)->backend = NULL;
+		lattice_app_set_notifier(self->app, NULL);
+	}
+	g_clear_object(&self->prompt);
+	g_clear_object(&self->notifier);
+}

@@ -218,6 +218,11 @@ lattice_keymap_bind(
 	GError             **error
 );
 
+void
+lattice_keymap_bind_messages(
+	LatticeKeymap *self
+);
+
 gboolean
 lattice_keymap_bind_from_string(
 	LatticeKeymap  *self,

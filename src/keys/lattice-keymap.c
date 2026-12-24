@@ -694,6 +694,49 @@ lattice_keymap_bind(
 }
 
 /**
+ * lattice_keymap_bind_messages:
+ * @self: a #LatticeKeymap
+ *
+ * Binds the keys of a window's normal mode in a modal profile (doom, vim):
+ * moving over messages, acting on the selected one, and between rooms.
+ * The commands are the frontend's to register.  Does nothing in a profile
+ * without modes.  Call it before the user's own `keys.bindings`, which then
+ * win.
+ */
+void
+lattice_keymap_bind_messages(
+	LatticeKeymap *self
+){
+	static const struct
+	{
+		const gchar *keys;
+		const gchar *command;
+	} normal[] = {
+		/* moving: the message cursor; counts allowed (5k) */
+		{ "j", "select-next" },        { "k", "select-previous" },       { "g g", "select-first" },
+		{ "G", "select-last" },        { "ESC", "select-none" },      { "l", "thread-enter" },
+		{ "h", "thread-leave" },
+		{ "C-d", "scroll-half-down" }, { "C-u", "scroll-half-up" },
+		{ "C-e", "scroll-line-down" }, { "C-y", "scroll-line-up" },
+		/* on the selected message */
+		{ "r", "message-reply" },      { "t", "message-thread" },        { "e", "message-edit" },
+		{ "+", "message-react" },      { "p", "message-pin" },           { "f", "message-forward" },
+		{ "s", "message-share" },      { "y", "message-copy" },          { "Y", "message-copy-link" },
+		{ "v", "message-source" },     { "d d", "message-remove" },      { "RET", "message-menu" },
+		/* elsewhere */
+		{ "i", "focus-composer" },     { "a", "focus-composer" },        { "o", "focus-composer" },
+		{ "J", "next-room" },          { "K", "previous-room" },         { "/", "search-rooms" },
+	};
+	gsize i;
+
+	g_return_if_fail(LATTICE_IS_KEYMAP(self));
+	if (!lattice_keymap_is_modal(self))
+		return;
+	for (i = 0; i < G_N_ELEMENTS(normal); i++)
+		lattice_keymap_bind(self, LATTICE_KEYMAP_STATE_NORMAL, normal[i].keys, normal[i].command, NULL);
+}
+
+/**
  * lattice_keymap_bind_from_string:
  * @self: a #LatticeKeymap
  * @line: "SEQUENCE = COMMAND", with an optional "normal:" or "global:"

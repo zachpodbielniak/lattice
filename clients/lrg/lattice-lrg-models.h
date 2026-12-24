@@ -1,0 +1,240 @@
+/* lattice-lrg-models.h - what the libregnum frontend decides without drawing
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Page logic over liblattice and nothing else: no libregnum header, so
+ * tests/test-lrg-models-*.c check it in every build, with or without
+ * LRG_BACKEND.  `make layering-check` keeps it that way.
+ */
+
+#ifndef LATTICE_LRG_MODELS_H
+#define LATTICE_LRG_MODELS_H
+
+#include <lattice.h>
+
+G_BEGIN_DECLS
+
+/* ── colours (lattice-lrg-look-model.c) ──────────────────────────────── */
+
+typedef struct
+{
+	guint8 r;
+	guint8 g;
+	guint8 b;
+} LatticeLrgRgb;
+
+gdouble
+lattice_lrg_contrast(
+	LatticeLrgRgb a,
+	LatticeLrgRgb b
+);
+
+LatticeLrgRgb
+lattice_lrg_mix(
+	LatticeLrgRgb a,
+	LatticeLrgRgb b,
+	gdouble       t
+);
+
+LatticeLrgRgb
+lattice_lrg_readable(
+	LatticeLrgRgb text,
+	LatticeLrgRgb ground,
+	gdouble       ratio
+);
+
+gdouble
+lattice_lrg_panel_opacity(
+	LatticeLrgRgb text,
+	LatticeLrgRgb panel,
+	LatticeLrgRgb worst,
+	gdouble       wanted,
+	gdouble       ratio
+);
+
+LatticeLrgRgb
+lattice_lrg_theme_rgb(
+	LatticeTheme  *theme,
+	const gchar   *name,
+	LatticeLrgRgb  fallback
+);
+
+/* One theme seen through one scene, as RGB. */
+typedef struct
+{
+	LatticeLrgRgb window;
+	LatticeLrgRgb panel;
+	LatticeLrgRgb text;
+	LatticeLrgRgb dim;
+	LatticeLrgRgb accent;        /* fills: selection, buttons, own bubbles */
+	LatticeLrgRgb on_accent;
+	LatticeLrgRgb highlight;     /* accent-coloured text and lines */
+	LatticeLrgRgb link;
+	LatticeLrgRgb bubble;        /* other people's messages */
+	LatticeLrgRgb bubble_text;
+	LatticeLrgRgb success;
+	LatticeLrgRgb warning;
+	LatticeLrgRgb error;
+	LatticeLrgRgb background[3];
+	gdouble       panel_opacity;
+	gboolean      dark;
+} LatticeLrgPalette;
+
+void
+lattice_lrg_palette_init(
+	LatticeLrgPalette *self,
+	LatticeTheme      *theme,
+	LatticeScene      *scene
+);
+
+LatticeLrgRgb
+lattice_lrg_sender_color(
+	const LatticeLrgPalette *palette,
+	const gchar             *user_id
+);
+
+/* How much of a scene the settings allow. */
+typedef struct
+{
+	gboolean glass;
+	gboolean bloom;
+	gboolean moving;          /* the background */
+	gboolean animations;      /* rows, panels, transitions */
+	gdouble  particles;       /* share of a scene's counts, 0 for none */
+	gdouble  fps;             /* while only the background moves; 0: full rate */
+} LatticeLrgEffects;
+
+void
+lattice_lrg_effects_init(
+	LatticeLrgEffects *self,
+	LatticeConfig     *config
+);
+
+/* ── the sidebar (lattice-lrg-sidebar-model.c) ───────────────────────── */
+
+#define LATTICE_TYPE_LRG_SIDEBAR_ENTRY (lattice_lrg_sidebar_entry_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeLrgSidebarEntry, lattice_lrg_sidebar_entry, LATTICE, LRG_SIDEBAR_ENTRY, GObject)
+
+LatticeRoomListItem *
+lattice_lrg_sidebar_entry_get_room(
+	LatticeLrgSidebarEntry *self
+);
+
+const gchar *
+lattice_lrg_sidebar_entry_get_group(
+	LatticeLrgSidebarEntry *self
+);
+
+const gchar *
+lattice_lrg_sidebar_entry_get_label(
+	LatticeLrgSidebarEntry *self
+);
+
+gboolean
+lattice_lrg_sidebar_entry_get_folded(
+	LatticeLrgSidebarEntry *self
+);
+
+guint
+lattice_lrg_sidebar_entry_get_unread(
+	LatticeLrgSidebarEntry *self,
+	guint                  *highlights
+);
+
+#define LATTICE_TYPE_LRG_SIDEBAR_MODEL (lattice_lrg_sidebar_model_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeLrgSidebarModel, lattice_lrg_sidebar_model, LATTICE, LRG_SIDEBAR_MODEL, GObject)
+
+LatticeLrgSidebarModel *
+lattice_lrg_sidebar_model_new(
+	LatticeRoomListModel *rooms
+);
+
+void
+lattice_lrg_sidebar_model_refresh(
+	LatticeLrgSidebarModel *self
+);
+
+gint
+lattice_lrg_sidebar_model_find_room(
+	LatticeLrgSidebarModel *self,
+	const gchar            *room_id
+);
+
+const gchar *
+lattice_lrg_sidebar_model_step(
+	LatticeLrgSidebarModel *self,
+	const gchar            *room_id,
+	gint                    delta
+);
+
+/* ── keys (lattice-lrg-keys-model.c) ─────────────────────────────────── */
+
+gchar *
+lattice_lrg_key_name(
+	gint         code,
+	const gchar *layout_name,
+	gboolean     ctrl,
+	gboolean     alt,
+	gboolean     shift,
+	gboolean     super
+);
+
+gchar *
+lattice_lrg_char_name(
+	gunichar c,
+	gboolean alt
+);
+
+gboolean
+lattice_lrg_count_feed(
+	guint       *count,
+	const gchar *key
+);
+
+/* ── timeline rows (lattice-lrg-timeline-model.c) ────────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_ROW_MESSAGE,      /* a bubble */
+	LATTICE_LRG_ROW_NOTE,         /* a centred, dim line */
+	LATTICE_LRG_ROW_DIVIDER,      /* a day, or "new messages" */
+	LATTICE_LRG_ROW_WARNING       /* a security warning */
+} LatticeLrgRowKind;
+
+LatticeLrgRowKind
+lattice_lrg_row_kind(
+	LatticeTimelineItem *item
+);
+
+const gchar *
+lattice_lrg_row_shield(
+	LatticeTimelineItem *item,
+	gboolean            *bad
+);
+
+gchar *
+lattice_lrg_row_card(
+	LatticeTimelineItem  *item,
+	const gchar         **icon,
+	gchar               **detail
+);
+
+void
+lattice_lrg_fit_size(
+	guint    width,
+	guint    height,
+	gdouble  max_width,
+	gdouble  max_height,
+	gdouble *out_width,
+	gdouble *out_height
+);
+
+gchar *
+lattice_lrg_initials(
+	const gchar *name
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_LRG_MODELS_H */
