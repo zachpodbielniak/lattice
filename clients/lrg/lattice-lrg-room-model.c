@@ -141,6 +141,8 @@ lattice_lrg_room_settings_rows(
 	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_TOPIC);
 	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "settings", "avatar", "Picture", "The path of an image on this computer.", NULL);
 	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_AVATAR);
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ITEM, "settings", "choose:avatar", "Choose a picture\xe2\x80\xa6", NULL, NULL);
+	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_AVATAR);
 
 	if (notifications != NULL)
 	{

@@ -20,6 +20,13 @@ With =ui.keymap: none=, the default, it behaves like any desktop program. The ke
 | =Ctrl+K= | go to a room by name |
 | =Ctrl+P=, =Ctrl+Shift+P= | every command by name |
 | =F1= | every key in force |
+| =Alt+Up=, =Alt+Down= | the room before, the next |
+| =Alt+End= | the newest message |
+| =Ctrl+Alt+Left=, =Ctrl+Alt+Right= | the pane before, the next |
+| =Ctrl+Alt+L=, =Ctrl+Shift+W= | arrange the panes another way; close this one |
+| =Alt+$= | other words for a misspelled one |
+
+A key that your profile or =keys.bindings= uses for something else stays that.
 
 * With doom or vim keys
 
@@ -70,6 +77,9 @@ It rises over the bottom of the window: the matches, then the line you type in. 
 | =room-files=, =room-polls=, =room-extensions= | what is in the open room |
 | =voice-call=, =video-call=, =answer-call=, =decline-call=, =hang-up=, =mute=, =camera=, =share-screen=, =return-to-call= | [[file:live.org::*Calls][calls]] |
 | =new-game= | [[file:live.org::*Games][a game]] in the open room |
+| =add=, =new-poll=, =share-place=, =send-later=, =sticker-packs= | [[file:conversation.org::*Files][what the plus button has]] |
+| =spell-suggest= | [[file:conversation.org::*What you write][spelling]] |
+| =about= | which lattice and which libregnum this is |
 | =dashboard-menu=, =ai-caption= | dashboards, their columns and sizes; a caption for a picture that waits |
 
 Bind them like any other:
@@ -87,7 +97,10 @@ Panes, the query pane, the dashboard and the AI page have theirs in [[file:works
 
 - Click a room, a space, a heading, a reaction (yours is added or taken back), a reply (goes to the message, however old), a thread, a link preview, a picture, an answer of a poll.
 - Rest on a message for its toolbar: react, reply, thread, everything else. A right click opens the menu.
-- Drop files on the window to send them.
+- Drop files on a conversation to send them there.
+- Rest on a button, a name or a mark: it says what it is.
+- Drag a room to another group, the edge of the room list, and the space between two panes. Pressed twice, an edge goes back.
+- A right click on a space, a room, a heading or the send button has what can be done with it.
 - Drag over a message to copy that part of it. Click a hidden part (a spoiler) to show it.
 - Links open in the desktop's program for them; only =http=, =https= and =mailto= do.
 - The wheel scrolls what it is over; the button above the composer goes back to the newest message.
@@ -100,7 +113,7 @@ What is open over the room takes the keys until it closes, so nothing typed ther
 |-------+------|
 | a message's menu | =Up=, =Down= (or =j=, =k=), =Enter=, =Escape= |
 | emoji and stickers | your profile's picker keys ([[file:../../keys/index.org][keys]]): typing filters at once; with doom and vim =h j k l= move and =/= searches |
-| a picture | =+=, =-=, =0= (all of it), =1= (its own size), the arrows, =Left= and =Right= (the picture before, after), =s= (save), =Escape= |
+| a picture | =+=, =-=, =0= (all of it), =1= (its own size), the arrows, =Left= and =Right= (the picture before, after), =s= (save), =c= (copy), =Escape= |
 | a recording | =Enter= (stop, then send), =Space= (listen), =Escape= (throw away) |
 
 * Pages

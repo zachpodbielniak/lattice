@@ -61,6 +61,9 @@ A new recovery key is not a row's text: it is drawn letter by letter from the on
 
 * Several panes, widgets, queries, models
 
+- A tip (what the pointer rests on: a name, an address, why a sender is doubted) is drawn as plain text, never over the lock; the lock also ends a drag, whose label has a room's name (=/lrgui/tips=, =/lrgui/drag/room=).
+- A copied picture is decoded by the library like any other and written anew as a PNG: what another program pastes is its pixels, without the sender's file or its metadata. It is only read by the program that pastes it.
+- "Use my location" is the only thing that asks where this computer is: when it is pressed, through the desktop's portal, once (=test-locate-client=).
 - Only the focused pane of a focused, unlocked window counts as looked at. Another pane marks nothing as read and silences nothing (=/lrgui-live/looking=).
 - A query runs in the library, on its own thread, over this account's history only; while the lock is closed there is no pane to run one from, and what is found is drawn as plain text. The lock closes the page and drops its rows.
 - A room's widget is somebody else's web page: it is never loaded. Its address is shown whole and opens in the browser after a question.

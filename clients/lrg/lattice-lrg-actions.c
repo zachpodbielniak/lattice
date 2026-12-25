@@ -297,6 +297,12 @@ lattice_lrg_message_action(
 
 	if (self->pane->controller == NULL || lattice_lrg_is_locked(self))
 		return;
+	if (strcmp(action, "copy-picture") == 0)
+	{
+		if (lattice_lrg_is_picture(item))
+			lattice_lrg_media_copy(self, lattice_timeline_item_get_media_mxc(item));
+		return;
+	}
 	actions = lattice_commands_message_actions(self->commands, self->pane->room_id, item);
 	if (strcmp(action, "toggle-pin") == 0)
 		action = offered(actions, "unpin") ? "unpin" : "pin";
@@ -536,6 +542,16 @@ lattice_lrg_open_menu(
 	actions = lattice_commands_message_actions(self->commands, self->pane->room_id, item);
 	if (actions->len == 0)
 		return;
+	/* the clipboard is the frontend's; beside saving it */
+	if (lattice_lrg_is_picture(item))
+	{
+		guint at;
+
+		for (at = 0; at < actions->len; at++)
+			if (strcmp(lattice_candidate_get_value(g_ptr_array_index(actions, at)), "save") == 0)
+				break;
+		g_ptr_array_insert(actions, (gint)at, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Copy the picture", NULL, "copy-picture"));
+	}
 	m = g_new0(Menu, 1);
 	m->room_id = g_strdup(self->pane->room_id);
 	m->key = g_strdup(lattice_timeline_cursor_key(item));

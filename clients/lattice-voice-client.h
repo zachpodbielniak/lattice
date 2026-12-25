@@ -92,6 +92,14 @@ lattice_voice_play_file_full(
 void
 lattice_voice_play_stop(void);
 
+void
+lattice_voice_play_set_volume(
+	gdouble volume
+);
+
+gdouble
+lattice_voice_play_get_volume(void);
+
 /* whether a recorder that was freed still stops, sends or closes its
  * source: its end needs the main context (@main_context) or a worker */
 gboolean

@@ -25,14 +25,12 @@
  */
 
 #include "lattice-gtk-private.h"
+#include "../lattice-locate-client.h"
 
 #include <string.h>
 
 /* How often the live bar refreshes "updated N min ago". */
 #define LIVE_REFRESH_S (30)
-
-/* How long "Use my location" waits for the portal. */
-#define PORTAL_TIMEOUT_S (20)
 
 static GtkWidget *
 plain_label(
@@ -729,29 +727,8 @@ typedef struct
 	GtkWidget       *live;
 	GtkWidget       *minutes;
 	GtkWidget       *locate;
-	GDBusConnection *bus;          /* the session bus, when the portal answered */
-	gchar           *session;      /* portal session handle */
-	guint            signal_id;
-	guint            timeout_id;
-	GCancellable    *cancellable;  /* cancelled when the dialog goes */
+	LatticeLocator  *locator;      /* the desktop's location portal */
 } ShareDialog;
-
-static void
-portal_close(
-	ShareDialog *sd
-){
-	if (sd->bus != NULL && sd->signal_id != 0)
-		g_dbus_connection_signal_unsubscribe(sd->bus, sd->signal_id);
-	sd->signal_id = 0;
-	if (sd->bus != NULL && sd->session != NULL)
-		g_dbus_connection_call(sd->bus, "org.freedesktop.portal.Desktop", sd->session,
-		                       "org.freedesktop.portal.Session", "Close", NULL, NULL, G_DBUS_CALL_FLAGS_NONE, -1,
-		                       NULL, NULL, NULL);
-	g_clear_pointer(&sd->session, g_free);
-	if (sd->timeout_id != 0)
-		g_source_remove(sd->timeout_id);
-	sd->timeout_id = 0;
-}
 
 static void
 share_dialog_free(
@@ -760,172 +737,47 @@ share_dialog_free(
 	ShareDialog *sd;
 
 	sd = data;
-	g_cancellable_cancel(sd->cancellable);
-	g_clear_object(&sd->cancellable);
-	portal_close(sd);
-	g_clear_object(&sd->bus);
+	lattice_locator_free(sd->locator);
 	g_free(sd);
 }
 
-/* The portal's LocationUpdated: fills the coordinates once, then stops. */
+/* There is a location portal: "Use my location" can be offered. */
 static void
-on_location_updated(
-	GDBusConnection *connection,
-	const gchar     *sender,
-	const gchar     *path,
-	const gchar     *iface,
-	const gchar     *name,
-	GVariant        *parameters,
-	gpointer         user_data
-){
-	ShareDialog *sd;
-	g_autoptr(GVariant) dict = NULL;
-	const gchar *handle;
-	gdouble lat;
-	gdouble lon;
-
-	(void)connection;
-	(void)sender;
-	(void)path;
-	(void)iface;
-	(void)name;
-	sd = user_data;
-	if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(oa{sv})")))
-		return;
-	g_variant_get(parameters, "(&o@a{sv})", &handle, &dict);
-	if (g_strcmp0(handle, sd->session) != 0)
-		return;
-	if (g_variant_lookup(dict, "Latitude", "d", &lat) && g_variant_lookup(dict, "Longitude", "d", &lon))
-	{
-		g_autoptr(LatticeLocation) loc = lattice_location_new(lat, lon, -1, NULL, NULL);
-
-		if (loc != NULL)
-		{
-			gchar a[G_ASCII_DTOSTR_BUF_SIZE];
-			gchar b[G_ASCII_DTOSTR_BUF_SIZE];
-			g_autofree gchar *text = g_strdup_printf("%s, %s", g_ascii_formatd(a, sizeof a, "%.6f", lat),
-			                                         g_ascii_formatd(b, sizeof b, "%.6f", lon));
-
-			gtk_editable_set_text(GTK_EDITABLE(sd->coords), text);
-		}
-	}
-	gtk_widget_set_sensitive(sd->locate, TRUE);
-	portal_close(sd);
-}
-
-static gboolean
-on_portal_timeout(
+on_locator_ready(
 	gpointer user_data
 ){
-	ShareDialog *sd;
-
-	sd = user_data;
-	sd->timeout_id = 0;
-	lattice_gtk_toast(sd->chat->backend, "Your location is not available; enter coordinates instead");
-	gtk_widget_set_sensitive(sd->locate, TRUE);
-	portal_close(sd);
-	return G_SOURCE_REMOVE;
+	gtk_widget_set_visible(((ShareDialog *)user_data)->locate, TRUE);
 }
 
 static void
-on_portal_started(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
+on_located(
+	const gchar *coordinates,
+	gpointer     user_data
 ){
-	g_autoptr(GVariant) reply = NULL;
-	g_autoptr(GError) error = NULL;
 	ShareDialog *sd;
 
-	reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
-	if (reply != NULL)
-		return;
-	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		return;
 	sd = user_data;
-	lattice_gtk_toast(sd->chat->backend, "Your location is not available; enter coordinates instead");
 	gtk_widget_set_sensitive(sd->locate, TRUE);
-	portal_close(sd);
-}
-
-static void
-on_portal_session(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(GVariant) reply = NULL;
-	g_autoptr(GError) error = NULL;
-	ShareDialog *sd;
-	GVariantBuilder options;
-
-	reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
-	if (reply == NULL && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		return;
-	sd = user_data;
-	if (reply == NULL)
-	{
+	if (coordinates != NULL)
+		gtk_editable_set_text(GTK_EDITABLE(sd->coords), coordinates);
+	else
 		lattice_gtk_toast(sd->chat->backend, "Your location is not available; enter coordinates instead");
-		gtk_widget_set_sensitive(sd->locate, TRUE);
-		return;
-	}
-	g_variant_get(reply, "(o)", &sd->session);
-	sd->signal_id = g_dbus_connection_signal_subscribe(sd->bus, "org.freedesktop.portal.Desktop",
-	                                                   "org.freedesktop.portal.Location", "LocationUpdated",
-	                                                   "/org/freedesktop/portal/desktop", NULL,
-	                                                   G_DBUS_SIGNAL_FLAGS_NONE, on_location_updated, sd, NULL);
-	g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-	g_dbus_connection_call(sd->bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-	                       "org.freedesktop.portal.Location", "Start",
-	                       g_variant_new("(osa{sv})", sd->session, "", &options), NULL, G_DBUS_CALL_FLAGS_NONE, -1,
-	                       sd->cancellable, on_portal_started, sd);
-	sd->timeout_id = g_timeout_add_seconds(PORTAL_TIMEOUT_S, on_portal_timeout, sd);
 }
 
-/* "Use my location": the XDG location portal, city accuracy, one fix. */
+/* "Use my location": the portal, street accuracy, one position. */
 static void
 on_locate_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
 	ShareDialog *sd;
-	GVariantBuilder options;
 
 	(void)button;
 	sd = user_data;
-	if (sd->bus == NULL || sd->session != NULL)
+	if (!lattice_locator_can_ask(sd->locator))
 		return;
 	gtk_widget_set_sensitive(sd->locate, FALSE);
-	g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-	g_variant_builder_add(&options, "{sv}", "session_handle_token", g_variant_new_string("lattice_location"));
-	g_variant_builder_add(&options, "{sv}", "accuracy", g_variant_new_uint32(4)); /* street */
-	g_dbus_connection_call(sd->bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-	                       "org.freedesktop.portal.Location", "CreateSession", g_variant_new("(a{sv})", &options),
-	                       G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, -1, sd->cancellable, on_portal_session, sd);
-}
-
-/* The portal answered its version: "Use my location" can be offered. */
-static void
-on_portal_probe(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(GVariant) reply = NULL;
-	GtkWidget *locate;
-
-	reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
-	locate = GTK_WIDGET(user_data);
-	/* a button no longer in a window: the dialog is gone */
-	if (reply != NULL && gtk_widget_get_root(locate) != NULL)
-	{
-		ShareDialog *sd = g_object_get_data(G_OBJECT(locate), "lattice-share");
-
-		if (sd != NULL && sd->bus == NULL)
-			sd->bus = g_object_ref(G_DBUS_CONNECTION(source));
-		gtk_widget_set_visible(locate, TRUE);
-	}
-	g_object_unref(locate);
+	lattice_locator_ask(sd->locator);
 }
 
 static void
@@ -978,8 +830,6 @@ on_share_send(
 	adw_dialog_close(sd->dialog);
 }
 
-static void on_session_bus(GObject *source, GAsyncResult *result, gpointer user_data);
-
 /*
  * lattice_gtk_location_dialog:
  *
@@ -1000,7 +850,6 @@ lattice_gtk_location_dialog(
 
 	sd = g_new0(ShareDialog, 1);
 	sd->chat = chat;
-	sd->cancellable = g_cancellable_new();
 	sd->dialog = adw_dialog_new();
 	adw_dialog_set_title(sd->dialog, "Share location");
 	adw_dialog_set_content_width(sd->dialog, 440);
@@ -1032,7 +881,6 @@ lattice_gtk_location_dialog(
 	gtk_widget_set_valign(sd->locate, GTK_ALIGN_CENTER);
 	gtk_widget_set_tooltip_text(sd->locate, "Use my location");
 	gtk_widget_set_visible(sd->locate, FALSE);
-	g_object_set_data(G_OBJECT(sd->locate), "lattice-share", sd);
 	g_signal_connect(sd->locate, "clicked", G_CALLBACK(on_locate_clicked), sd);
 	adw_entry_row_add_suffix(ADW_ENTRY_ROW(sd->coords), sd->locate);
 	sd->description = adw_entry_row_new();
@@ -1057,31 +905,9 @@ lattice_gtk_location_dialog(
 
 	/* the location portal, only if the session has one (never activated by
 	 * us); the bus is asked for without waiting */
-	g_bus_get(G_BUS_TYPE_SESSION, NULL, on_session_bus, g_object_ref(sd->locate));
+	sd->locator = lattice_locator_new(NULL, on_locator_ready, on_located, sd);
 	adw_dialog_present(sd->dialog, chat->backend->window);
 	gtk_widget_grab_focus(sd->coords);
-}
-
-/* the session bus is there (or not): probe the location portal */
-static void
-on_session_bus(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, NULL);
-
-	(void)source;
-	if (bus == NULL)
-	{
-		g_object_unref(user_data);
-		return;
-	}
-	g_dbus_connection_call(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-	                       "org.freedesktop.DBus.Properties", "Get",
-	                       g_variant_new("(ss)", "org.freedesktop.portal.Location", "version"),
-	                       G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, on_portal_probe,
-	                       user_data);
 }
 
 /*

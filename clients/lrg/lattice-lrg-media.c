@@ -724,3 +724,144 @@ lattice_lrg_media_frames_clear(
 	if (self->frames != NULL)
 		g_hash_table_foreach_remove(self->frames, begins_with, (gpointer)prefix);
 }
+
+/* ── onto the clipboard ───────────────────────────────────────────────── */
+
+/* The largest side of a copied picture */
+#define COPY_SIDE (4096)
+
+typedef struct
+{
+	GBytes *pixels;
+	guint   width;
+	guint   height;
+} Encoding;
+
+static void
+encoding_free(
+	gpointer data
+){
+	Encoding *e = data;
+
+	g_bytes_unref(e->pixels);
+	g_free(e);
+}
+
+/* As a PNG, which every program takes; on a worker thread. */
+static void
+encode(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	Encoding *e = data;
+	Image image = { 0 };
+	guchar *png;
+	int size = 0;
+
+	(void)source;
+	(void)cancellable;
+	/* only read by the encoder */
+	image.data = (void *)g_bytes_get_data(e->pixels, NULL);
+	image.width = (int)e->width;
+	image.height = (int)e->height;
+	image.mipmaps = 1;
+	image.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+	png = ExportImageToMemory(image, ".png", &size);
+	if (png == NULL || size <= 0)
+	{
+		if (png != NULL)
+			MemFree(png);
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the picture could not be copied");
+		return;
+	}
+	g_task_return_pointer(task, g_bytes_new_with_free_func(png, (gsize)size, (GDestroyNotify)MemFree, png), (GDestroyNotify)g_bytes_unref);
+}
+
+static void
+on_encoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeLrgBackend) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) png = g_task_propagate_pointer(G_TASK(result), &error);
+
+	(void)source;
+	if (self->app == NULL || lattice_lrg_is_locked(self))
+		return;
+	if (png == NULL)
+		lattice_lrg_set_status(self, error->message);
+	else if (self->clipboard != NULL && lrg_clipboard_reader_put(self->clipboard, "image/png", png))
+		lattice_lrg_set_status(self, "Picture copied");
+	else
+		lattice_lrg_set_status(self, "Pictures can only be copied on Wayland; save it instead");
+}
+
+static void
+on_copy_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeLrgBackend) self = user_data;
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GError) error = NULL;
+	guint w = 0;
+	guint h = 0;
+	g_autoptr(GBytes) pixels = lattice_media_decode_image_finish(result, &w, &h, &error);
+	Encoding *e;
+
+	(void)source;
+	if (pixels == NULL || w == 0 || h == 0 || g_bytes_get_size(pixels) < (gsize)w * h * 4)
+	{
+		if (self->app != NULL)
+			lattice_lrg_set_status(self, error != NULL ? error->message : "This picture cannot be copied");
+		return;
+	}
+	e = g_new0(Encoding, 1);
+	e->pixels = g_steal_pointer(&pixels);
+	e->width = w;
+	e->height = h;
+	task = g_task_new(NULL, NULL, on_encoded, g_object_ref(self));
+	g_task_set_task_data(task, e, encoding_free);
+	g_task_run_in_thread(task, encode);
+}
+
+static void
+on_copy_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeLrgBackend) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) data = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+
+	if (self->app == NULL)
+		return;
+	if (data == NULL)
+		lattice_lrg_set_status(self, error->message);
+	else
+		lattice_media_decode_image_async(data, COPY_SIDE, COPY_SIDE, NULL, on_copy_decoded, g_object_ref(self));
+}
+
+/*
+ * lattice_lrg_media_copy:
+ *
+ * Puts the original of a picture on the clipboard: fetched, decoded by the
+ * library like any picture of a stranger, and written anew, so what is pasted
+ * elsewhere is only its pixels.
+ */
+void
+lattice_lrg_media_copy(
+	LatticeLrgBackend *self,
+	const gchar       *mxc
+){
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || lattice_lrg_is_locked(self))
+		return;
+	lattice_lrg_set_status(self, "Copying the picture\xe2\x80\xa6");
+	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_copy_downloaded, g_object_ref(self));
+}

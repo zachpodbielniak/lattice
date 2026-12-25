@@ -93,6 +93,7 @@ export_fill(
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "state", "With what happened to the room",
 	                           "Who came and went, new names, encryption.", e->state ? "true" : "false");
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "path", "File", NULL, e->path);
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "choose:path", "Choose where\xe2\x80\xa6", NULL, NULL);
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "export", e->busy ? "Writing\xe2\x80\xa6" : "Write it", NULL,
 	                     "Export");
 	for (i = 0; e->busy && i < form->rows->len; i++)

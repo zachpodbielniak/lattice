@@ -648,6 +648,7 @@ lattice_lrg_look_refresh(
 	LatticeLrgBackend *self
 ){
 	g_autofree gchar *wanted = lattice_config_get_string(self->config, "lrg.scene");
+	g_autofree gchar *font = lattice_config_get_string(self->config, "ui.font");
 	g_autoptr(LatticeScene) scene = lattice_scene_find(self->scenes, wanted);
 
 	/* one being edited is shown instead */
@@ -658,12 +659,14 @@ lattice_lrg_look_refresh(
 	lattice_lrg_palette_init(&self->palette, lattice_app_get_theme(self->app), self->scene);
 	self->look_radius = (gfloat)lattice_scene_get_number(self->scene, "panel.radius");
 	self->look_gap = (gfloat)lattice_scene_get_number(self->scene, "panel.gap");
+	self->text_size = lattice_lrg_font_size(font);
 	self->background = effect_for(self);
 	setup_particles(self);
 	apply_theme(self);
 	if (self->shell != NULL)
 	{
 		lattice_lrg_shell_relayout(self);
+		lattice_lrg_panes_foreach(self, lattice_lrg_composer_look);
 		lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 	}
 	lattice_lrg_wake(self);

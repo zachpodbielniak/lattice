@@ -173,6 +173,9 @@ main () {
 	drive "${build}" panes emacs \
 		"${DEV} wait:300 M-x s p l i t - r i g h t RET wait:200 a l i c e await:matches=1 RET await:panes=2 M-x n e x t - l a y o u t RET wait:200 M-x n e x t - l a y o u t RET wait:200 M-x o t h e r - p a n e RET wait:200 expect:room=!lattice-dev:lattice.demo M-x d a s h b o a r d RET wait:500 expect:page=none M-x c l o s e - p a n e RET await:panes=1" &
 	pids+=($!)
+	drive "${build}" hands emacs \
+		"${DEV} wait:300 expect:side=290 drag:388,400,468,404 wait:300 expect:side=370 hover:1116,725 await:tip=Emoji click:1082,725 await:form=add Down RET await:form=new-poll press:Return type:Tea? press:Return Down press:Return type:Yes press:Return Down press:Return type:No press:Return wait:200 expect:row=answer:2 Down Down Down Down RET await:form=none M-x a d d RET await:form=add Down Down RET await:form=share-place press:Escape await:form=none click:700,725 type:good_morning rclick:1226,725 await:form=send-later press:Escape await:form=none M-x s t i c k e r - p a c k s RET await:form=sticker-packs press:Escape await:form=none" &
+	pids+=($!)
 	export LATTICE_SCREENSHOT_GIF_PICKER=1
 	drive "${build}" work emacs \
 		"wait:600 await:form=gif Right Down wait:300 press:Escape await:form=none ${DEV} wait:200 M-x q u e r y RET await:form=query type:messages_|_summarize_n=count(),_by:{sender}_|_chart wait:200 press:Return await:row=chart expect:row=row:0 press:Escape press:Escape await:form=none M-x r o o m - f i l e s RET await:form=widget wait:200 press:Escape await:form=none M-x d a s h b o a r d RET wait:400 Down Right RET await:form=widget wait:300 press:Escape await:form=none expect:page=none" &

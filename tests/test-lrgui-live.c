@@ -695,7 +695,7 @@ test_conversation(void)
 	path = g_build_filename(l.dir, "recipe.txt", NULL);
 	g_assert_true(g_file_set_contents(path, "onions, stock, patience", -1, NULL));
 	uploads = l.server->th->uploads;
-	lattice_lrg_attach_path(l.c.self, path);
+	lattice_lrg_attach_path(l.c.self->pane, path);
 	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 1);
 	lrg_text_area_set_text(l.c.self->pane->entry, "how it is made");
 	lattice_lrg_composer_send(l.c.self->pane);
@@ -802,7 +802,7 @@ test_file_waits_for_daemon(void)
 	lattice_lrg_close_picker(l.c.self);
 	daemon_down(&l);
 	LIVE_UNTIL(&l, !lattice_daemon_client_get_connected(l.link));
-	lattice_lrg_attach_path(l.c.self, path);
+	lattice_lrg_attach_path(l.c.self->pane, path);
 	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 1);
 	lattice_lrg_composer_send(l.c.self->pane);
 	/* a message marked "Not sent", with the file kept for later */

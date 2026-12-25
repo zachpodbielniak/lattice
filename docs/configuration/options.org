@@ -24,7 +24,7 @@ User interface settings shared by every backend.
   - Type: string; default =""=
   - Optional; example =JetBrains Mono 10=
 
-- =ui.chat_width= :: Width of the message column (GTK): 0 follows the window (ui.chat_fill of the conversation's width); a number is a fixed maximum in pixels (at least 360), wider windows centre it.
+- =ui.chat_width= :: Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); a number is a fixed maximum in pixels (at least 360), wider windows centre it.
   - Type: integer 0..4000; default =0=
 
 - =ui.zoom= :: Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages (Ctrl+= in, Ctrl+- out, Ctrl+0 back to 100).
@@ -33,7 +33,7 @@ User interface settings shared by every backend.
 - =ui.keymap= :: The style of keys (GTK and terminal): none is a desktop application's usual shortcuts and nothing else (Ctrl+F searches the room, Ctrl+Shift+F every room, Ctrl+Shift+P runs any command, F1 lists the keys); doom is vim navigation out of the composer with Emacs chords everywhere (C-x C-f, C-x b, C-x C-s, M-x, C-c C-c) and a SPC leader; emacs is the chords without modes; vim is navigation only. Half-typed chords list what may follow at the bottom of the window.
   - One of =none|doom|emacs|vim=; default =none=
 
-- =ui.tab_width= :: How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: copying gives them back.
+- =ui.tab_width= :: How many columns a tab advances in messages and code blocks (GTK, terminal, web, libregnum). The text keeps its tabs: copying gives them back.
   - Type: integer 1..16; default =4=
 
 - =ui.window_buttons= :: The window's minimize, maximize and close buttons (GTK): auto hides them under a tiling window manager (gowl, cmacs --gowl, sway, Hyprland, niri, river, i3, ...), which places and closes windows from the keyboard, and shows them everywhere else; show and hide say so outright.
@@ -75,7 +75,7 @@ User interface settings shared by every backend.
 - =ui.animations= :: Enable interface animations (GTK and libregnum).
   - Type: boolean; default =true=
 
-- =ui.scroll_speed= :: How far one notch of a mouse wheel scrolls, in percent (GTK and terminal). 100 moves a tall transcript about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK a notch glides instead of jumping while ui.animations is on. Touchpads scroll as far as the fingers move and are not changed by this.
+- =ui.scroll_speed= :: How far one notch of a mouse wheel scrolls, in percent (GTK, terminal and libregnum). 100 moves a tall transcript about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK a notch glides instead of jumping while ui.animations is on. Touchpads scroll as far as the fingers move and are not changed by this.
   - Type: integer 25..400; default =100=
 
 - =ui.gif_autoplay= :: Animated images (GIF, animated WebP and PNG) in the timeline: `always` plays them, looping; `hover` while the pointer is over one; `click` shows a play badge and plays on a click; `never` shows the first frame. The image viewer always plays. With ui.animations off (or the desktop's animations off) `always` and `hover` act as `click`. GTK plays them; the web page plays them under `always`; the terminal shows the first frame (docs/media/index.org).

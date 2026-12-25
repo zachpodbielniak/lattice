@@ -29,6 +29,7 @@ enum
 	HIT_OUT,
 	HIT_FIT,
 	HIT_SAVE,
+	HIT_COPY,
 	HIT_PICTURE
 };
 
@@ -228,6 +229,10 @@ viewer_paint(
 	lattice_lrg_paint_button(view, list, LRG_ICON_CROSS, NULL, at, y + 8.0f, 32.0f, 32.0f, FALSE, HIT_CLOSE);
 	at -= 36.0f;
 	lattice_lrg_paint_button(view, list, LRG_ICON_DOWNLOAD, NULL, at, y + 8.0f, 32.0f, 32.0f, FALSE, HIT_SAVE);
+	lattice_lrg_view_tip(view, "Save");
+	at -= 36.0f;
+	lattice_lrg_paint_button(view, list, LRG_ICON_FILE, NULL, at, y + 8.0f, 32.0f, 32.0f, FALSE, HIT_COPY);
+	lattice_lrg_view_tip(view, "Copy the picture");
 	at -= 36.0f;
 	lattice_lrg_paint_button(view, list, LRG_ICON_PLUS, NULL, at, y + 8.0f, 32.0f, 32.0f, FALSE, HIT_IN);
 	if (v->fitted)
@@ -345,6 +350,9 @@ viewer_event(
 	case HIT_AFTER:
 		go(self, 1);
 		break;
+	case HIT_COPY:
+		lattice_lrg_media_copy(self, v->mxc);
+		break;
 	case HIT_SAVE:
 		save(self);
 		break;
@@ -375,6 +383,8 @@ lattice_lrg_viewer_key(
 		go(self, 1);
 	else if (strcmp(key, "s") == 0 || strcmp(key, "C-s") == 0)
 		save(self);
+	else if (strcmp(key, "c") == 0 || strcmp(key, "C-c") == 0)
+		lattice_lrg_media_copy(self, v->mxc);
 	else if (!v->fitted)
 		return TRUE;
 	else if (strcmp(key, "+") == 0 || strcmp(key, "=") == 0)

@@ -318,6 +318,122 @@ open_outside(
 		lattice_lrg_set_status(self, error->message);
 }
 
+/* An audio file for the player of the desktop. */
+typedef struct
+{
+	LatticeLrgBackend *self;
+	gchar             *mxc;
+	gchar             *name;
+	gboolean           looked;    /* which players there are was asked for */
+} Outside;
+
+static void
+outside_free(
+	Outside *o
+){
+	g_object_unref(o->self);
+	g_free(o->mxc);
+	g_free(o->name);
+	g_free(o);
+}
+
+static void outside_go(Outside *o);
+
+static void
+on_outside_players(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Outside *o = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GListModel) found = lattice_external_players_detect_finish(result, &error);
+
+	(void)source;
+	if (found != NULL && o->self->app != NULL && !lattice_lrg_is_locked(o->self))
+	{
+		g_set_object(&o->self->players, found);
+		outside_go(o);
+		return;
+	}
+	if (o->self->app != NULL && error != NULL)
+		lattice_lrg_set_status(o->self, error->message);
+	outside_free(o);
+}
+
+static void
+on_outside_bytes(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Outside *o = user_data;
+	LatticeLrgBackend *self = o->self;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	g_autoptr(LatticeExternalPlayer) player = NULL;
+
+	/* what is in a room is not opened behind the lock's back */
+	if (self->app != NULL && !lattice_lrg_is_locked(self))
+	{
+		if (bytes != NULL)
+			player = lattice_external_players_choose(self->players, self->config, &error);
+		if (player != NULL)
+			lattice_external_player_play_bytes_async(player, bytes, o->name, NULL, on_outside_done, g_object_ref(self));
+		else
+			lattice_lrg_set_status(self, error->message);
+	}
+	outside_free(o);
+}
+
+static void
+outside_go(
+	Outside *o
+){
+	LatticeLrgBackend *self = o->self;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeExternalPlayer) player = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *text = NULL;
+
+	if (self->players == NULL && !o->looked)
+	{
+		o->looked = TRUE;
+		lattice_external_players_detect_async(NULL, on_outside_players, o);
+		return;
+	}
+	/* before anything is fetched for nobody */
+	player = lattice_external_players_choose(self->players, self->config, &error);
+	if (player == NULL)
+	{
+		lattice_lrg_set_status(self, error->message);
+		outside_free(o);
+		return;
+	}
+	name = lattice_external_player_describe(player);
+	text = g_strdup_printf("Opening in %s", name);
+	lattice_lrg_set_status(self, text);
+	lattice_app_download_media_async(self->app, o->mxc, 0, 0, NULL, on_outside_bytes, o);
+}
+
+/* Gives a room's file to the player media.video.external_player names. */
+void
+lattice_lrg_play_outside(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	const gchar       *name
+){
+	Outside *o;
+
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || lattice_lrg_is_locked(self))
+		return;
+	o = g_new0(Outside, 1);
+	o->self = g_object_ref(self);
+	o->mxc = g_strdup(mxc);
+	o->name = g_strdup(name != NULL ? name : "audio");
+	outside_go(o);
+}
+
 /* ── playing ──────────────────────────────────────────────────────────── */
 
 #ifdef LATTICE_HAVE_GST

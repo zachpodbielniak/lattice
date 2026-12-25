@@ -20,7 +20,10 @@ Rules first: =clients/lrg/= is presentation only, like every frontend ([[file:..
 | =lattice-lrg-composer.c= | writing, replies, completion, the question before sending |
 | =lattice-lrg-actions.c= | the message cursor, the toolbar's actions, the menu |
 | =lattice-lrg-cards.c= | polls and places in rows; the banner; the threads' list |
-| =lattice-lrg-attach.c= | files on their way: the portal, drops, pastes, sending in turn |
+| =lattice-lrg-attach.c= | files on their way: drops, pastes, sending in turn |
+| =lattice-lrg-choose.c= | the desktop's file chooser, for whoever needs a file |
+| =lattice-lrg-add.c= | the plus button; a new poll, a place (over =clients/lattice-locate-client.c=), sending later, sticker packs |
+| =lattice-lrg-spell.c= | spelling in the composer |
 | =lattice-lrg-voice.c= | playing and recording, over =clients/lattice-voice-client.c= |
 | =lattice-lrg-picker.c= | emoji, stickers, reactions |
 | =lattice-lrg-viewer.c= | one picture, as large as the window |
@@ -100,6 +103,12 @@ A texture updated in place needs a real window to go wrong: =test-lrgui= has non
 The menu, the picker and the viewer are views over the whole shell, each hidden until its =data= is set. They take the pointer everywhere, and =lattice_lrg_keys_feed()= offers them each key before the key map. What they keep of a message is its key (=lattice_timeline_cursor_key()=), never a row or an item: rows are used again, and a message may be gone. =leave_room()= and the lock close them all.
 
 Actions on messages go through =lattice_lrg_message_action()=. It asks =lattice_commands_message_actions()= whether the library offers the action, then runs =message-actions EVENT ACTION=. Only reply, edit and react are done here, because they need this frontend's composer or picker.
+
+* Dragging and tips
+
+=self->dragging= says what the pointer holds: the room list's edge and a divider belong to the shell (=shell_event()=), a room to its row. The canvas gives every move to the widget that took the press, so a drag may leave it. =lattice_lrg_drag_cancel()= ends one; the lock does that, and a row that is taken away while it is dragged.
+
+=lattice_lrg_view_tip()= after something was drawn says what it is; =lattice_lrg_view_tip_at()= does it for a place that cannot be clicked. The shell draws the tip once the pointer has rested, never over the lock. The text is a stranger's as often as not: it goes through =lattice_lrg_paint_label()= like any other.
 
 * Views
 

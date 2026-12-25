@@ -640,6 +640,26 @@ cmd_page(
 		lattice_lrg_open_new(self, LATTICE_LRG_NEW_CHAT);
 	else if (strcmp(which, "plugins") == 0)
 		lattice_lrg_open_plugins(self);
+	else if (strcmp(which, "add") == 0)
+		lattice_lrg_open_add(self);
+	else if (strcmp(which, "poll") == 0)
+		lattice_lrg_open_new_poll(self);
+	else if (strcmp(which, "place") == 0)
+		lattice_lrg_open_share_place(self);
+	else if (strcmp(which, "later") == 0)
+		lattice_lrg_open_send_later(self);
+	else if (strcmp(which, "packs") == 0)
+		lattice_lrg_open_sticker_packs(self);
+	else if (strcmp(which, "spell") == 0)
+		lattice_lrg_spell_offer(self);
+	else if (strcmp(which, "about") == 0)
+	{
+		g_autofree gchar *text = g_strdup_printf("lattice %s\n\nA Matrix client, library first, drawn by libregnum %s.\n\n"
+		                                         "Copyright (C) 2026 Zach Podbielniak\nLicense: AGPL-3.0-or-later. There is no warranty.",
+		                                         lattice_get_version(), LRG_VERSION_STRING);
+
+		lattice_lrg_show_text(self, "About lattice", text);
+	}
 	else if (strcmp(which, "export") == 0)
 		lattice_lrg_open_export(self, self->pane->room_id, argument);
 	else if (strcmp(which, "groups") == 0)
@@ -951,6 +971,13 @@ register_commands(
 	for (i = 0; i < G_N_ELEMENTS(calls); i++)
 		lattice_commands_register(c, calls[i].name, calls[i].what, cmd_call, (gpointer)calls[i].slash, NULL);
 	lattice_commands_register(c, "new-game", "Start a game in this room: chess, Battleship, blackjack, hold'em", cmd_new_game, NULL, NULL);
+	lattice_commands_register(c, "add", "Add files, a poll, a place or a game to the conversation", cmd_page, "add", NULL);
+	lattice_commands_register(c, "new-poll", "Ask the room something", cmd_page, "poll", NULL);
+	lattice_commands_register(c, "share-place", "Share a place with the room, once or live", cmd_page, "place", NULL);
+	lattice_commands_register(c, "send-later", "Send what is written at a time you choose", cmd_page, "later", NULL);
+	lattice_commands_register(c, "sticker-packs", "Publish sticker packs, or use a room's everywhere", cmd_page, "packs", NULL);
+	lattice_commands_register(c, "spell-suggest", "Other words for the misspelled one at the cursor", cmd_page, "spell", NULL);
+	lattice_commands_register(c, "about", "Which lattice this is", cmd_page, "about", NULL);
 	lattice_commands_register(c, "return-to-call", "Show the call you are in", cmd_call, "return", NULL);
 	lattice_commands_register(c, "edit-in-editor", "Write the message in your editor (composer.editor)", cmd_edit_in_editor, NULL,
 	                          NULL);
@@ -1373,6 +1400,10 @@ static void
 apply_profile(
 	LatticeLrgBackend *self
 ){
+	static const struct { const gchar *key; const gchar *command; } desktop[] = {
+		{ "M-Up", "previous-room" }, { "M-Down", "next-room" }, { "M-End", "scroll-bottom" }, { "C-S-w", "close-pane" },
+		{ "C-M-Right", "other-pane" }, { "C-M-Left", "previous-pane" }, { "C-M-l", "next-layout" }, { "M-$", "spell-suggest" }
+	};
 	g_autofree gchar *profile = lattice_config_get_string(self->config, "ui.keymap");
 	g_auto(GStrv) lines = lattice_config_get_string_list(self->config, "keys.bindings");
 	guint i;
@@ -1385,6 +1416,9 @@ apply_profile(
 	/* what a desktop application has, in every profile that leaves it free */
 	if (lattice_keymap_lookup(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-k") == NULL)
 		(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-k", "switch-room", NULL);
+	for (i = 0; i < G_N_ELEMENTS(desktop); i++)
+		if (lattice_keymap_lookup(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, desktop[i].key) == NULL)
+			(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, desktop[i].key, desktop[i].command, NULL);
 	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-=", "zoom-in", NULL);
 	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-+", "zoom-in", NULL);
 	(void)lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C--", "zoom-out", NULL);

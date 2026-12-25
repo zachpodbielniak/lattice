@@ -598,6 +598,7 @@ lattice_voice_client_flush(void)
 /* ── playback ────────────────────────────────────────────────────────── */
 
 static GstElement *player;
+static gdouble player_volume = 1.0;
 static guint player_watch;
 static void (*player_ended)(gpointer user_data);
 static gpointer player_ended_data;
@@ -656,7 +657,7 @@ lattice_voice_play_file_full(
 	/* sound only: a file that claims to be audio may hold a picture track,
 	 * for which playbin would open a window (GST_PLAY_FLAG_AUDIO,
 	 * GST_PLAY_FLAG_SOFT_VOLUME) */
-	g_object_set(player, "uri", uri, "flags", 0x12, NULL);
+	g_object_set(player, "uri", uri, "flags", 0x12, "volume", player_volume, NULL);
 	bus = gst_element_get_bus(player);
 	player_watch = gst_bus_add_watch(bus, on_player_bus, NULL);
 	if (gst_element_set_state(player, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
@@ -722,6 +723,22 @@ lattice_voice_play_get_position(
 	*position_ms = CLAMP(position, 0, duration) / GST_MSECOND;
 	*duration_ms = duration / GST_MSECOND;
 	return TRUE;
+}
+
+/* How loud what plays is, and what plays next: 0..1. */
+void
+lattice_voice_play_set_volume(
+	gdouble volume
+){
+	player_volume = CLAMP(volume, 0.0, 1.0);
+	if (player != NULL)
+		g_object_set(player, "volume", player_volume, NULL);
+}
+
+gdouble
+lattice_voice_play_get_volume(void)
+{
+	return player_volume;
 }
 
 /* Goes to a share (0..1) of what plays. */

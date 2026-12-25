@@ -124,6 +124,7 @@ profile_fill(
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, NULL, NULL, "Profile", "What other people see of you.");
 	(void)add(form, LATTICE_LRG_FORM_ENTRY, "name", "Name", NULL, lattice_account_get_display_name(p->account));
 	(void)add(form, LATTICE_LRG_FORM_ENTRY, "avatar", "Picture", "The path of an image on this computer.", NULL);
+	(void)add(form, LATTICE_LRG_FORM_ITEM, "choose:avatar", "Choose a picture\xe2\x80\xa6", NULL, NULL);
 	(void)add(form, LATTICE_LRG_FORM_ENTRY, "status", "Status", "Shared with your presence, when that is on.",
 	          lattice_account_get_status_message(p->account));
 

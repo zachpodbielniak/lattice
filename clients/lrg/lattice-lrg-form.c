@@ -747,7 +747,13 @@ activate(
 		id = g_strdup(row->id);
 		(void)lattice_lrg_form_ref(form);
 		g_clear_pointer(&form->note, g_free);
-		if (form->funcs->act != NULL)
+		/* the file chooser, for the entry above */
+		if (g_str_has_prefix(id, "choose:"))
+			lattice_lrg_choose_for(form, id + 7, strcmp(id, "choose:path") == 0 ? LATTICE_LRG_CHOOSE_SAVE
+			                       : strcmp(id, "choose:theme") == 0 ? LATTICE_LRG_CHOOSE_THEME : LATTICE_LRG_CHOOSE_PICTURE,
+			                       strcmp(id, "choose:path") == 0 ? "Where to write it"
+			                       : strcmp(id, "choose:theme") == 0 ? "Import a theme" : "Choose a picture", NULL);
+		else if (form->funcs->act != NULL)
 			form->funcs->act(form, id);
 		lattice_lrg_form_unref(form);
 		break;
@@ -1258,7 +1264,7 @@ paint_control(
 		const gchar *text = *label != '\0' ? label : row->title;
 		gfloat w = MIN(width, lattice_lrg_label_width(self, text, 13.0f, LRG_FACE_BOLD) + 28.0f);
 		GrlColor c = lattice_lrg_color(row->danger ? p->error : p->highlight, row->enabled ? 1.0 : 0.45);
-		GrlColor bg = lattice_lrg_color(row->danger ? p->error : p->highlight, 0.14);
+		GrlColor bg = lattice_lrg_color(row->danger ? p->error : p->highlight, row->enabled ? 0.14 : 0.04);
 
 		lrg_paint_list_rect(list, x + width - w, middle - 15.0f, w, 30.0f, 9.0f, &bg);
 		lrg_paint_list_border(list, x + width - w, middle - 15.0f, w, 30.0f, 9.0f, 1.0f, &c);

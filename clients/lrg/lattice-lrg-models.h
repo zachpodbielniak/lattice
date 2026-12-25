@@ -213,6 +213,26 @@ lattice_lrg_row_shield(
 	gboolean            *bad
 );
 
+const gchar *
+lattice_lrg_row_doubt(
+	LatticeTimelineItem *item
+);
+
+/* How many of those who read a message are shown with a picture */
+#define LATTICE_LRG_READERS (5)
+
+gchar *
+lattice_lrg_seen_by(
+	const gchar * const *names,
+	guint                total
+);
+
+gfloat
+lattice_lrg_chat_column(
+	gfloat width,
+	gint64 wanted
+);
+
 gchar *
 lattice_lrg_row_card(
 	LatticeTimelineItem  *item,
@@ -541,14 +561,75 @@ lattice_lrg_tiles_next(
 	const gchar *layout
 );
 
+/* How the space is shared: what one column or row has of the sum. */
+typedef struct
+{
+	gdouble columns[LATTICE_LRG_MAX_PANES];
+	gdouble rows[LATTICE_LRG_MAX_PANES];
+} LatticeLrgTileShares;
+
+/* A divider: after column or row index of count. */
+typedef struct
+{
+	gboolean column;
+	guint    index;
+	guint    count;
+} LatticeLrgTileEdge;
+
+/* The least a divider is wide for the pointer */
+#define LATTICE_LRG_EDGE_MIN (8.0)
+
+void
+lattice_lrg_tile_shares_init(
+	LatticeLrgTileShares *shares,
+	const gchar          *layout
+);
+
 LatticeLrgTile
 lattice_lrg_tiles_place(
-	const gchar *layout,
-	guint        n,
-	guint        i,
-	gdouble      width,
-	gdouble      height,
-	gdouble      gap
+	const gchar                *layout,
+	const LatticeLrgTileShares *shares,
+	guint                       n,
+	guint                       i,
+	gdouble                     width,
+	gdouble                     height,
+	gdouble                     gap
+);
+
+gboolean
+lattice_lrg_tiles_edge_at(
+	const gchar                *layout,
+	const LatticeLrgTileShares *shares,
+	guint                       n,
+	gdouble                     width,
+	gdouble                     height,
+	gdouble                     gap,
+	gdouble                     x,
+	gdouble                     y,
+	LatticeLrgTileEdge         *edge
+);
+
+void
+lattice_lrg_tiles_move_edge(
+	LatticeLrgTileShares     *shares,
+	const LatticeLrgTileEdge *edge,
+	gdouble                   length,
+	gdouble                   gap,
+	gdouble                   at,
+	gdouble                   least
+);
+
+/* What messages are written in without a size of the user's */
+#define LATTICE_LRG_TEXT_SIZE (14.5f)
+
+gfloat
+lattice_lrg_font_size(
+	const gchar *font
+);
+
+void
+lattice_lrg_poll_answers_settle(
+	GPtrArray *answers
 );
 
 /* ── rooms (lattice-lrg-room-model.c) ────────────────────────────────── */

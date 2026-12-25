@@ -18,7 +18,7 @@ build/release/lattice --lrg --demo
 
 They are the names clawtilla uses. libregnum is not a submodule and never becomes one: it is large, and most builds do not want it. It is never detected by itself either; without =LRG_BACKEND=1= nothing looks at =LRG_DIR=, and =lattice= gains no dependency.
 
-lattice needs libregnum *0.35.4* or newer. An older one stops the compiler with a line that says so.
+lattice needs libregnum *0.36.1* or newer. An older one stops the compiler with a line that says so.
 
 From a worktree the default path points beside the worktree, so name it:
 
@@ -34,7 +34,7 @@ A checkout that is not there is an error, not a build without the frontend: a =l
 make LRG_BACKEND=1 list-deps DISTRO=fedora
 #+end_src
 
-prints lattice's packages and these, which libregnum and its window library need: =zlib-ng-compat-devel libpq-devel sqlite-devel fribidi-devel readline-devel wayland-devel wayland-protocols-devel libxkbcommon-devel libX11-devel libXcursor-devel libXext-devel libXfixes-devel libXi-devel libXinerama-devel libXrandr-devel mesa-libGL-devel alsa-lib-devel python3-devel=. =debian= and =arch= work too. On an immutable host add them to the image.
+prints lattice's packages and these, which libregnum and its window library need: =zlib-ng-compat-devel libpq-devel sqlite-devel fribidi-devel harfbuzz-devel readline-devel wayland-devel wayland-protocols-devel libxkbcommon-devel libX11-devel libXcursor-devel libXext-devel libXfixes-devel libXi-devel libXinerama-devel libXrandr-devel mesa-libGL-devel alsa-lib-devel python3-devel=. =debian= and =arch= work too. On an immutable host add them to the image.
 
 libregnum links Python, gjs and OpenXR when their development packages are installed, and lattice then links them as well.
 
@@ -68,5 +68,5 @@ Switching =LRG_BACKEND= or =LRG_DIR= rebuilds what depends on it.
 |---------+------------|
 | =LRG_BACKEND=1 needs a libregnum checkout, and there is none at LRG_DIR=…= | clone it there, or pass =LRG_DIR= |
 | =lrg-yaml-check: libregnum's yaml-glib … does not descend from lattice's= | update libregnum and its submodules |
-| =clients/lrg needs libregnum 0.35.4 or newer= | update =LRG_DIR= |
+| =clients/lrg needs libregnum 0.36.1 or newer= | update =LRG_DIR= |
 | =undefined reference to= a function of a library, at the end | a package from the list above is missing; =LRG_DIR= was built with something this machine no longer has: =make -C $LRG_DIR clean= and again |

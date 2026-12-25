@@ -176,6 +176,17 @@ prefs_fill(
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ITEM, "lrg", "edit-scene", "Edit the scene",
 	                           "Colours, glass, light, motion and particles, while you watch.");
 	lattice_lrg_prefs_rows(form->rows, self->config, themes);
+	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, "ui", NULL, "Your own themes", NULL);
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, "ui", "theme", "Import a theme", "The path of a .json or .css theme file.",
+	                           NULL);
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, "ui", "choose:theme", "Choose the file\xe2\x80\xa6", NULL, NULL);
+	if (lattice_theme_is_user_theme(lattice_app_get_theme(self->app)))
+	{
+		LatticeLrgFormRow *row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, "ui", "remove-theme", "Remove the theme in use",
+		                                              lattice_theme_get_label(lattice_app_get_theme(self->app)), "Remove\xe2\x80\xa6");
+
+		row->danger = TRUE;
+	}
 	/* the rest of the schema's pages, under their own names */
 	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
 	{
@@ -231,6 +242,107 @@ on_key_saved(
 	lattice_lrg_form_unref(form);
 }
 
+/* ── the user's own themes ────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeLrgForm          *form;
+	GFile                   *file;     /* to import */
+	gchar                   *nick;     /* to remove */
+	LatticeThemeImportFlags  flags;
+	LatticeThemeImportFlags  asking;
+} ThemeJob;
+
+static void
+theme_job_free(
+	gpointer data
+){
+	ThemeJob *job = data;
+
+	lattice_lrg_form_unref(job->form);
+	g_clear_object(&job->file);
+	g_free(job->nick);
+	g_free(job);
+}
+
+static void import_theme(ThemeJob *job);
+
+static void
+on_import_anyway(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	ThemeJob *job = user_data;
+
+	(void)self;
+	(void)yes;
+	job->flags |= job->asking;
+	import_theme(job);
+}
+
+static void
+on_theme_imported(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThemeJob *job = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *nick = lattice_app_import_theme_finish(LATTICE_APP(source), result, &error);
+
+	/* what it would change, or replace, is asked before it does */
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		job->asking = LATTICE_THEME_IMPORT_ALLOW_STYLES;
+		lattice_lrg_ask_full(job->form, "Import a theme that is more than colours?", error->message, "Import it", on_import_anyway, job,
+		                     theme_job_free);
+		return;
+	}
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT))
+	{
+		job->asking = LATTICE_THEME_IMPORT_REPLACE;
+		lattice_lrg_ask_full(job->form, "Replace your theme?", error->message, "Replace it", on_import_anyway, job, theme_job_free);
+		return;
+	}
+	lattice_lrg_form_say(job->form, nick != NULL ? "Imported, and in use" : error->message);
+	lattice_lrg_form_update(job->form);
+	theme_job_free(job);
+}
+
+static void
+import_theme(
+	ThemeJob *job
+){
+	lattice_app_import_theme_async(job->form->self->app, job->file, job->flags, NULL, on_theme_imported, job);
+}
+
+static void
+on_theme_removed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThemeJob *job = user_data;
+	g_autoptr(GError) error = NULL;
+
+	lattice_lrg_form_say(job->form, lattice_app_remove_theme_finish(LATTICE_APP(source), result, &error) ? "Removed" : error->message);
+	lattice_lrg_form_update(job->form);
+	theme_job_free(job);
+}
+
+static void
+on_remove_theme(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	ThemeJob *job = user_data;
+
+	(void)yes;
+	lattice_app_remove_theme_async(self->app, job->nick, NULL, on_theme_removed, job);
+}
+
 static void
 prefs_set(
 	LatticeLrgForm *form,
@@ -246,6 +358,19 @@ prefs_set(
 			                             lattice_lrg_form_ref(form));
 			return;
 		}
+	if (strcmp(id, "theme") == 0)
+	{
+		ThemeJob *job;
+		g_autofree gchar *path = lattice_path_expand(value);
+
+		if (*value == '\0')
+			return;
+		job = g_new0(ThemeJob, 1);
+		job->form = lattice_lrg_form_ref(form);
+		job->file = g_file_new_for_path(path);
+		import_theme(job);
+		return;
+	}
 	lattice_lrg_change_setting(form, id, value);
 }
 
@@ -300,6 +425,18 @@ prefs_act(
 	if (strcmp(id, "edit-scene") == 0)
 	{
 		lattice_lrg_open_scene_editor(form->self);
+		return;
+	}
+	if (strcmp(id, "remove-theme") == 0)
+	{
+		LatticeTheme *theme = lattice_app_get_theme(form->self->app);
+		g_autofree gchar *text = g_strdup_printf("\"%s\" is deleted from your theme folder, and lattice goes back to the System theme.",
+		                                         lattice_theme_get_label(theme));
+		ThemeJob *job = g_new0(ThemeJob, 1);
+
+		job->form = lattice_lrg_form_ref(form);
+		job->nick = g_strdup(lattice_theme_get_nick(theme));
+		lattice_lrg_ask_full(form, "Remove this theme?", text, "Remove", on_remove_theme, job, theme_job_free);
 		return;
 	}
 	/* a model or an effort: the provider is asked what there is */

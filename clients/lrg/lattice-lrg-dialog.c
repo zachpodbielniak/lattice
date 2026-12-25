@@ -71,6 +71,7 @@ typedef struct
 	LatticeAccount    *account;
 	GCancellable      *cancel;
 	gchar            *address;
+	gchar            *uri;            /* the page the browser was given */
 } Page;
 
 static Page *
@@ -128,6 +129,7 @@ page_free(
 	g_free(page->text);
 	g_free(page->yes);
 	g_free(page->error);
+	g_free(page->uri);
 	g_free(page->address);
 	g_free(page->late_error);
 	g_clear_object(&page->layout);
@@ -235,7 +237,8 @@ yes_label(
 	case LRG_PAGE_LOCK:
 		return "Unlock";
 	case LRG_PAGE_LOGIN:
-		return page->step == LOGIN_SERVER ? "Continue" : page->step == LOGIN_PASSWORD ? "Sign in" : NULL;
+		return page->step == LOGIN_SERVER ? "Continue" : page->step == LOGIN_PASSWORD ? "Sign in"
+		       : page->step == LOGIN_BROWSER && page->uri != NULL ? "Open again" : NULL;
 	case LRG_PAGE_TEXT:
 		return "Close";
 	case LRG_PAGE_PIN:
@@ -256,7 +259,7 @@ no_label(
 	case LRG_PAGE_PASSPHRASE:
 		return "Cancel";
 	case LRG_PAGE_LOGIN:
-		return page->step != LOGIN_SERVER ? "Back" : page->can_leave ? "Cancel" : NULL;
+		return page->step != LOGIN_SERVER ? "Back" : page->can_leave ? "Cancel" : "Demo";
 	default:
 		return NULL;
 	}
@@ -335,7 +338,11 @@ page_paint(
 			right -= w + 10.0f;
 		}
 		if (no != NULL)
+		{
 			lattice_lrg_paint_button(view, list, LRG_ICON_NONE, no, right - 90.0f, top, 90.0f, 38.0f, FALSE, HIT_NO);
+			if (page->page == LRG_PAGE_LOGIN && page->step == LOGIN_SERVER && !page->can_leave)
+				lattice_lrg_view_tip(view, "Try lattice with rooms that are made up, offline");
+		}
 	}
 }
 
@@ -365,7 +372,15 @@ on_asked(
 		if (page->page == LRG_PAGE_LOGIN && page->step != LOGIN_SERVER)
 			login_step(self, LOGIN_SERVER);
 		else
+		{
+			/* nobody is signed in: rooms to look at, without a server */
+			if (page->page == LRG_PAGE_LOGIN && !page->can_leave)
+			{
+				lattice_app_activate_demo(self->app);
+				lattice_lrg_open_room(self, LATTICE_DEMO_ROOM_ID);
+			}
 			lattice_lrg_close_page(self);
+		}
 		break;
 	case HIT_METHOD_PASSWORD:
 		login_step(self, LOGIN_PASSWORD);
@@ -640,7 +655,8 @@ lattice_lrg_dialog_back(
 ){
 	Page *page = page_of(self);
 
-	if (page != NULL && no_label(page) != NULL)
+	/* Escape does not start the demo */
+	if (page != NULL && no_label(page) != NULL && (page->page != LRG_PAGE_LOGIN || page->step != LOGIN_SERVER || page->can_leave))
 		ask(self, page, HIT_NO);
 }
 
@@ -1081,14 +1097,43 @@ on_signed_in(
 	g_object_unref(self);
 }
 
+/* Waiting for the browser; its address in a field, to be copied. */
+static void
+show_browser(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	set_text(self, page, "Continue in your browser",
+	         page->uri != NULL ? "Sign in on the page that opened. This window goes on by itself when you are done. If no page opened, "
+	                             "open this address yourself:"
+	                           : "Sign in on the page that opened. This window goes on by itself when you are done.");
+	if (page->uri != NULL)
+	{
+		drop_fields(self, page);
+		add_field(self, page, "Address", page->uri, FALSE);
+	}
+}
+
 static void
 on_open_uri(
 	LatticeAccount *account,
 	const gchar    *uri,
 	gpointer        user_data
 ){
-	(void)account;
-	lattice_lrg_open_uri(user_data, uri);
+	LatticeLrgBackend *self = user_data;
+	Page *page = self->parked != NULL ? self->parked : page_of(self);
+
+	lattice_lrg_open_uri(self, uri);
+	/* where no browser opened, the address can be opened by hand */
+	if (page == NULL || page->page != LRG_PAGE_LOGIN || page->account != account || page->step != LOGIN_BROWSER)
+		return;
+	g_free(page->uri);
+	page->uri = g_strdup(uri);
+	if (page != self->parked)
+	{
+		show_browser(self, page);
+		lattice_lrg_shell_relayout(self);
+	}
 }
 
 /* The account signing in; NULL with the page's error set. */
@@ -1123,6 +1168,7 @@ login_browser(
 
 	if (account == NULL)
 		return;
+	g_clear_pointer(&page->uri, g_free);
 	login_step(self, LOGIN_BROWSER);
 	g_clear_object(&page->cancel);
 	page->cancel = g_cancellable_new();
@@ -1191,8 +1237,7 @@ login_step(
 		add_field(self, page, "Password", NULL, TRUE);
 		break;
 	case LOGIN_BROWSER:
-		set_text(self, page, "Continue in your browser",
-		         "Sign in on the page that opened. This window goes on by itself when you are done.");
+		show_browser(self, page);
 		break;
 	case LOGIN_WORKING:
 		set_text(self, page, "Signing in\xe2\x80\xa6", NULL);
@@ -1265,7 +1310,9 @@ page_accept(
 		}
 		break;
 	case LRG_PAGE_LOGIN:
-		if (page->step == LOGIN_SERVER)
+		if (page->step == LOGIN_BROWSER && page->uri != NULL)
+			lattice_lrg_open_uri(self, page->uri);
+		else if (page->step == LOGIN_SERVER)
 		{
 			g_autofree gchar *address = field_text(page->fields[0]);
 

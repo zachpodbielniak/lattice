@@ -247,6 +247,60 @@ lattice_lrg_open_room_menu(
 		(void)open_menu(self, &room_menu_funcs, lattice_room_list_item_get_name(item), room_id);
 }
 
+/* ── a space ──────────────────────────────────────────────────────────── */
+
+static void
+space_menu_fill(
+	LatticeLrgForm *form
+){
+	Menu *m = form->data;
+
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "read", "Mark all as read",
+	                           *m->id != '\0' ? "Every room in it." : "Every room.", NULL);
+	if (*m->id == '\0')
+		return;
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "explore", "What is in it", "Rooms to join, or to add.", NULL);
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "info", "About, people, settings", NULL, NULL);
+}
+
+static void
+space_menu_act(
+	LatticeLrgForm *form,
+	const gchar    *id
+){
+	LatticeLrgBackend *self = form->self;
+	g_autofree gchar *space = g_strdup(((Menu *)form->data)->id);
+	g_autofree gchar *what = g_strdup(id);
+
+	lattice_lrg_close_form(form);
+	if (strcmp(what, "read") == 0)
+	{
+		guint n = lattice_app_mark_all_read(self->app, *space != '\0' ? space : NULL);
+		g_autofree gchar *text = n == 0 ? g_strdup("Nothing was unread")
+		                         : g_strdup_printf("Marked %u %s as read", n, n == 1 ? "room" : "rooms");
+
+		lattice_lrg_set_status(self, text);
+	}
+	else if (strcmp(what, "explore") == 0)
+		lattice_lrg_open_space(self, space);
+	else
+		lattice_lrg_open_room_page(self, space, "about");
+}
+
+static const LatticeLrgFormFuncs space_menu_funcs = { .name = "space-menu", .fill = space_menu_fill, .act = space_menu_act };
+
+/* @space_id is empty for all rooms. */
+void
+lattice_lrg_open_space_menu(
+	LatticeLrgBackend *self,
+	const gchar       *space_id
+){
+	LatticeRoomListItem *space = *space_id != '\0' ? lattice_room_list_model_lookup(self->rooms, space_id) : NULL;
+
+	(void)open_menu(self, &space_menu_funcs, space != NULL ? lattice_room_list_item_get_name(space) : *space_id != '\0' ? "Space"
+	                : "All rooms", space_id);
+}
+
 /* ── a group ──────────────────────────────────────────────────────────── */
 
 static void

@@ -42,6 +42,8 @@ readonly -a SHOTS=(
 	'call|deep-space|catppuccin-mocha|emacs|1360x860|wait:900 M-x v i d e o - c a l l RET wait:3500|LATTICE_SCREENSHOT_ROOM=!design:lattice.demo'
 	'video|aurora|dracula|emacs|1360x860|wait:900 click:712,162 wait:3000|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
 	'chess|underwater|tokyo-night|emacs|1360x1000|wait:900 wheel:700,500,30 wait:900 click:560,360 await:form=game RET RET wait:600|LATTICE_SCREENSHOT_ROOM=!games:lattice.demo'
+	'trust|holographic|tokyo-night|emacs|1360x860|wait:900|LATTICE_SCREENSHOT_ROOM=!dm-bob:lattice.demo'
+	'poll|aurora|catppuccin-mocha|emacs|1360x860|wait:600 M-x n e w - p o l l RET await:form=new-poll press:Return type:Where_shall_we_eat? press:Return Down press:Return type:Thai press:Return Down press:Return type:Pizza press:Return wait:300|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'narrow|holographic|catppuccin-mocha|none|560x760||'
 	'login|deep-space|catppuccin-mocha|none|1100x760||LATTICE_SCREENSHOT_LOGIN=1'
 )
