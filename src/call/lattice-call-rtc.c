@@ -1922,8 +1922,8 @@ device_probe_free(
 ){
 	DeviceProbe *probe = data;
 
-	g_object_unref(probe->microphones);
-	g_object_unref(probe->cameras);
+	g_clear_object(&probe->microphones);
+	g_clear_object(&probe->cameras);
 	g_list_free_full(probe->devices, gst_object_unref);
 	g_free(probe);
 }
@@ -1954,19 +1954,29 @@ probe_devices_thread(
 
 static void fill_devices(LatticeCallRtc *self, GList *devices, GListStore *microphones, GListStore *cameras);
 
-/* Back on the main loop: the stores fill (and their views follow). */
+/*
+ * Back on the main loop: the stores fill (and their views follow).
+ *
+ * The call and the stores are let go here, not with the task: GTask's
+ * worker drops its own hold on the task after it has answered, so the task
+ * (and all it holds) may be freed on that thread, and a call must only ever
+ * be taken apart on the main loop.
+ */
 static void
 on_devices_probed(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	g_autoptr(LatticeCall) call = user_data;
 	DeviceProbe *probe = g_task_get_task_data(G_TASK(result));
-	LatticeCallRtc *self = lattice_call_get_rtc_internal(LATTICE_CALL(source));
+	LatticeCallRtc *self = lattice_call_get_rtc_internal(call);
 
-	(void)user_data;
+	(void)source;
 	if (self != NULL)
 		fill_devices(self, probe->devices, probe->microphones, probe->cameras);
+	g_clear_object(&probe->microphones);
+	g_clear_object(&probe->cameras);
 }
 
 /*
@@ -1988,7 +1998,8 @@ lattice_call_rtc_list_devices(
 	probe = g_new0(DeviceProbe, 1);
 	probe->microphones = g_object_ref(microphones);
 	probe->cameras = g_object_ref(cameras);
-	task = g_task_new(self->call, NULL, on_devices_probed, NULL);
+	/* the call is the callback's to let go of, never the task's (see there) */
+	task = g_task_new(NULL, NULL, on_devices_probed, g_object_ref(self->call));
 	g_task_set_task_data(task, probe, device_probe_free);
 	g_task_run_in_thread(task, probe_devices_thread);
 }
