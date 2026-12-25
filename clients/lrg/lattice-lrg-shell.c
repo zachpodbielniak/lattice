@@ -377,6 +377,8 @@ shell_layout(
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->picker_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->form_view), 0.0f, 0.0f, width, height);
+	lrg_widget_set_visible(LRG_WIDGET(self->form_view), !locked && lattice_lrg_form_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->picker_view), !locked && lattice_lrg_picker_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->viewer_view), !locked && lattice_lrg_viewer_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->menu_view), !locked && lattice_lrg_menu_is_open(self));
@@ -471,6 +473,7 @@ lattice_lrg_shell_build(
 	lattice_lrg_banner_build(self);
 	lattice_lrg_timeline_build(self);
 	lattice_lrg_composer_build(self);
+	lattice_lrg_form_build(self);
 	lattice_lrg_viewer_build(self);
 	lattice_lrg_picker_build(self);
 	lattice_lrg_actions_build(self);

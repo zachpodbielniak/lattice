@@ -188,6 +188,7 @@ leave_room(
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
 	lattice_lrg_close_picker(self);
+	lattice_lrg_close_forms(self);
 }
 
 static void
@@ -235,7 +236,7 @@ open_view(
 		else
 			self->room_untold = TRUE;
 		lattice_lrg_sidebar_reveal(self);
-		if (!lattice_keymap_is_modal(self->keymap) && self->page == LRG_PAGE_NONE)
+		if (!lattice_keymap_is_modal(self->keymap) && !lattice_lrg_is_covered(self))
 			lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
 	}
 	lattice_lrg_shell_relayout(self);
@@ -525,6 +526,7 @@ lattice_lrg_setup(
 	/* the shell needs a sidebar to measure, the sidebar the shell's panel */
 	lattice_lrg_shell_build(self);
 	lattice_lrg_keys_init(self);
+	lattice_lrg_settings_watch(self);
 	lattice_lrg_shell_add_veil(self);
 	lattice_lrg_open_page(self, LRG_PAGE_NONE);
 	lrg_container_add_child(LRG_CONTAINER(self->canvas), LRG_WIDGET(self->shell));
@@ -560,6 +562,7 @@ lattice_lrg_teardown(
 	lattice_lrg_voice_clear(self);
 	lattice_lrg_accounts_stop(self);
 	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(self->app), self);
+	g_signal_handlers_disconnect_by_data(self->config, self);
 	if (self->rooms != NULL)
 		g_signal_handlers_disconnect_by_data(self->rooms, self);
 	(void)g_cancellable_cancel(self->media_cancel);
@@ -570,10 +573,13 @@ lattice_lrg_teardown(
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
 	self->rail = self->side = self->chat = self->banner = self->header = self->bar = self->popup = NULL;
-	self->menu_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
+	self->menu_view = self->form_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
 	self->room_list = self->timeline_list = NULL;
 	self->room_filter = NULL;
 	self->picker_entry = NULL;
+	self->form_search = self->form_editor = NULL;
+	g_clear_pointer(&self->forms, g_ptr_array_unref);
+	g_clear_object(&self->scene_draft);
 	self->entry = NULL;
 	self->page = LRG_PAGE_NONE;
 	g_clear_object(&self->sidebar);

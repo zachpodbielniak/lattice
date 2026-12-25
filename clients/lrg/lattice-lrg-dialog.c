@@ -8,7 +8,7 @@
  * opened and thrown away when it closes, so no field outlives its page.
  *
  * Secrets: password, PIN and passphrase fields are masked, their text is
- * overwritten as soon as it is handed over (take_secret()), and none is
+ * overwritten as soon as it is handed over (lattice_lrg_lattice_lrg_take_secret()), and none is
  * ever shown, logged or kept.
  *
  * Locked, the lock page is all there is: the shell hides every panel, the
@@ -56,6 +56,7 @@ typedef struct
 	LrgTextArea      *reader;
 	LatticeLrgAnswer  answer;
 	gpointer          answer_data;
+	GDestroyNotify    answer_destroy; /* when it was not answered with yes */
 	GTask            *task;           /* a passphrase being asked for */
 	gboolean          create;
 	gboolean          busy;
@@ -77,13 +78,13 @@ page_of(
 }
 
 /*
- * take_secret:
+ * lattice_lrg_take_secret:
  *
  * The text of a field, whose own copy is overwritten and emptied.  Free
  * with lattice_secret_free().
  */
-static gchar *
-take_secret(
+gchar *
+lattice_lrg_take_secret(
 	LrgTextInput *field
 ){
 	const gchar *text = lrg_text_input_get_text(field);
@@ -116,6 +117,8 @@ page_free(
 ){
 	Page *page = data;
 
+	if (page->answer_destroy != NULL)
+		page->answer_destroy(page->answer_data);
 	g_free(page->title);
 	g_free(page->text);
 	g_free(page->yes);
@@ -492,7 +495,7 @@ drop_fields(
 		LrgTextInput *field = g_steal_pointer(&page->fields[i]);
 
 		if (lrg_text_input_get_password_mode(field))
-			lattice_secret_free(take_secret(field));
+			lattice_secret_free(lattice_lrg_take_secret(field));
 		lrg_container_remove_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(field));
 	}
 }
@@ -651,7 +654,7 @@ lattice_lrg_close_page(
 			set_error(self, late);
 		return;
 	}
-	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap))
+	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap) && !lattice_lrg_form_is_open(self))
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
 	else
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
@@ -709,15 +712,35 @@ lattice_lrg_ask(
 	LatticeLrgAnswer   answer,
 	gpointer           user_data
 ){
+	lattice_lrg_ask_full(self, title, text, yes, answer, user_data, NULL);
+}
+
+/* The same; @destroy frees @user_data when it is not answered with yes
+ * (then @answer has it). */
+void
+lattice_lrg_ask_full(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data,
+	GDestroyNotify     destroy
+){
 	Page *page;
 
 	if (lattice_lrg_is_locked(self))
+	{
+		if (destroy != NULL)
+			destroy(user_data);
 		return;
+	}
 	page = new_page(self, LRG_PAGE_CONFIRM);
 	set_text(self, page, title, text);
 	page->yes = g_strdup(yes);
 	page->answer = answer;
 	page->answer_data = user_data;
+	page->answer_destroy = destroy;
 	focus_first(self, page);
 }
 
@@ -838,6 +861,7 @@ lattice_lrg_lock_changed(
 	lattice_minibuffer_cancel(self->minibuffer);
 	/* nobody is recorded behind a lock */
 	lattice_lrg_voice_leave(self);
+	lattice_lrg_close_forms(self);
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
@@ -1107,6 +1131,7 @@ page_accept(
 
 		/* the answer may open the next page */
 		page->answer = NULL;
+		page->answer_destroy = NULL;
 		lattice_lrg_close_page(self);
 		if (answer != NULL)
 			answer(self, TRUE, data);
@@ -1116,7 +1141,7 @@ page_accept(
 		lattice_lrg_close_page(self);
 		break;
 	case LRG_PAGE_LOCK:
-		first = take_secret(page->fields[0]);
+		first = lattice_lrg_take_secret(page->fields[0]);
 		if (*first != '\0')
 		{
 			set_error(self, NULL);
@@ -1126,8 +1151,8 @@ page_accept(
 		break;
 	case LRG_PAGE_PIN:
 	case LRG_PAGE_PASSPHRASE:
-		first = take_secret(page->fields[0]);
-		second = page->n_fields > 1 ? take_secret(page->fields[1]) : NULL;
+		first = lattice_lrg_take_secret(page->fields[0]);
+		second = page->n_fields > 1 ? lattice_lrg_take_secret(page->fields[1]) : NULL;
 		if (*first == '\0')
 			set_error(self, "Enter something first");
 		else if (second != NULL && strcmp(first, second) != 0)
@@ -1170,7 +1195,7 @@ page_accept(
 			g_autofree gchar *user = field_text(page->fields[0]);
 			LatticeAccount *account;
 
-			first = take_secret(page->fields[1]);
+			first = lattice_lrg_take_secret(page->fields[1]);
 			if (*user == '\0' || *first == '\0')
 			{
 				set_error(self, "Enter your user name and password");
@@ -1249,4 +1274,11 @@ lattice_lrg_leave_login(
 	typed = field_text(page->fields[0]);
 	if (page->address == NULL && (*typed == '\0' || strcmp(typed, "matrix.org") == 0))
 		lattice_lrg_close_page(self);
+}
+
+gboolean
+lattice_lrg_is_covered(
+	LatticeLrgBackend *self
+){
+	return self->page != LRG_PAGE_NONE || lattice_lrg_form_is_open(self);
 }

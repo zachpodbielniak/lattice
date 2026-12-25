@@ -484,7 +484,7 @@ lattice_lrg_composer_send(
 	g_autofree gchar *text = NULL;
 
 	/* never from under a page: what is typed there is not for the room */
-	if (self->controller == NULL || lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
+	if (self->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
 	if (lattice_lrg_voice_send(self))
 		return;
@@ -504,7 +504,7 @@ lattice_lrg_composer_send_text(
 	g_autofree gchar *room = NULL;
 	g_autoptr(GError) error = NULL;
 
-	if (self->controller == NULL || lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
+	if (self->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
 	text = g_strdup(lrg_text_area_get_text(self->entry));
 	if (*text == '\0')
@@ -666,6 +666,16 @@ lattice_lrg_composer_room_changed(
 	lrg_text_area_set_text(self->entry, draft != NULL ? draft : "");
 	self->loading_draft = FALSE;
 	lattice_lrg_composer_mode_changed(self);
+}
+
+/* The composer's own settings, as they are now. */
+void
+lattice_lrg_composer_settings(
+	LatticeLrgBackend *self
+){
+	lrg_text_area_set_submit_on_enter(self->entry, lattice_config_get_boolean(self->config, "composer.send_on_enter"));
+	lattice_composer_completion_set_emoji_enabled(self->completion,
+	                                              lattice_config_get_boolean(self->config, "composer.emoji_completion"));
 }
 
 void

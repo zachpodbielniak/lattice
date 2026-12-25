@@ -1240,7 +1240,7 @@ void
 lattice_lrg_timeline_seen(
 	LatticeLrgBackend *self
 ){
-	if (self->room_id == NULL || self->timeline_list == NULL || !self->focused || self->page != LRG_PAGE_NONE ||
+	if (self->room_id == NULL || self->timeline_list == NULL || !self->focused || lattice_lrg_is_covered(self) ||
 	    lattice_lrg_is_locked(self) || !lrg_flow_list_get_at_end(self->timeline_list))
 		return;
 	self->unseen = 0;

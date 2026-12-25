@@ -203,7 +203,7 @@ on_file_info(
 		if (a->self->app != NULL && a->self->controller == a->controller)
 		{
 			/* never away from a page: what is typed there may be a secret */
-			if (a->self->page == LRG_PAGE_NONE && !lattice_lrg_is_locked(a->self) &&
+			if (!lattice_lrg_is_covered(a->self) && !lattice_lrg_is_locked(a->self) &&
 			    lrg_canvas_get_focused_widget(a->self->canvas) == NULL)
 				lrg_canvas_set_focused_widget(a->self->canvas, LRG_WIDGET(a->self->entry));
 			lattice_lrg_composer_mode_changed(a->self);

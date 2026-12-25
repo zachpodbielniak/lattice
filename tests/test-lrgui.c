@@ -1596,6 +1596,246 @@ test_banner_and_threads(void)
 	client_down(&c);
 }
 
+/* The row @id of the form on top, selected; it is brought on screen. */
+static LatticeLrgFormRow *
+form_row(
+	Client      *c,
+	const gchar *id
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(c->self);
+	LatticeLrgFormRow *row = lattice_lrg_form_find(form->rows, id);
+
+	if (row == NULL)
+		g_error("no row %s in %s", id, form->funcs->name);
+	g_free(form->section);
+	form->section = g_strdup(row->section);
+	lattice_lrg_form_update(form);
+	g_free(form->selected);
+	form->selected = g_strdup(id);
+	form->reveal = TRUE;
+	frames(c, 1280, 800, 2);
+	return lattice_lrg_form_find(form->rows, id);
+}
+
+/* Types into the form's entry and gives it. */
+static void
+form_type(
+	Client      *c,
+	const gchar *id,
+	const gchar *text
+){
+	(void)form_row(c, id);
+	press(c, "RET");
+	g_assert_true(lrg_canvas_get_focused_widget(c->self->canvas) == LRG_WIDGET(c->self->form_editor));
+	lrg_text_input_set_text(c->self->form_editor, text);
+	press_enter(c);
+	frames(c, 1280, 800, 2);
+}
+
+/* The preferences: applied at once, a protection only after a question. */
+static void
+test_preferences(void)
+{
+	Client c;
+	LatticeLrgForm *form;
+	guint i;
+	gboolean moved = FALSE;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lrg_text_area_set_text(c.self->entry, "a draft");
+	g_assert_true(lattice_commands_run(c.self->commands, "preferences"));
+	form = lattice_lrg_form_top(c.self);
+	g_assert_nonnull(form);
+	frames(&c, 1280, 800, 2);
+
+	/* every section draws, at every size */
+	for (i = 0; i < form->sections->len / 2; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		frames(&c, 640, 300, 1);
+		press(&c, "TAB");
+	}
+	/* no key reaches the room, and nothing is sent from under it */
+	press(&c, "x y z");
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "a draft");
+	i = g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline));
+	lattice_lrg_composer_send(c.self);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline)), ==, i);
+
+	/* a switch, a number out of range, a choice, a list */
+	(void)form_row(&c, "composer.send_on_enter");
+	moved = lattice_config_get_boolean(c.config, "composer.send_on_enter");
+	press(&c, "RET");
+	g_assert_cmpint(lattice_config_get_boolean(c.config, "composer.send_on_enter"), ==, !moved);
+	form_type(&c, "ui.zoom", "100000");
+	g_assert_cmpint(lattice_config_get_int(c.config, "ui.zoom"), ==, 100);
+	g_assert_nonnull(form->note);
+	form_type(&c, "ui.zoom", "110");
+	g_assert_cmpint(lattice_config_get_int(c.config, "ui.zoom"), ==, 110);
+	form_type(&c, "ui.zoom", "100");
+	(void)form_row(&c, "ui.keymap");
+	press(&c, "RET");
+	g_assert_true(lattice_lrg_form_top(c.self) != form);
+	(void)form_row(&c, "+vim");
+	press(&c, "RET");
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+	g_assert_true(lattice_keymap_is_modal(c.self->keymap));
+	(void)form_row(&c, "keys.bindings");
+	press(&c, "RET");
+	form_type(&c, "=", "C-c v = next-scene");
+	form_type(&c, "=", "C-c V = effects-level");
+	{
+		g_auto(GStrv) list = lattice_config_get_string_list(c.config, "keys.bindings");
+
+		g_assert_cmpuint(g_strv_length(list), ==, 2);
+	}
+	(void)form_row(&c, "0");
+	press(&c, "RET");
+	{
+		g_auto(GStrv) list = lattice_config_get_string_list(c.config, "keys.bindings");
+
+		g_assert_cmpuint(g_strv_length(list), ==, 1);
+		g_assert_cmpstr(list[0], ==, "C-c V = effects-level");
+	}
+	press(&c, "ESC");
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+
+	/* loosening a protection: a question; no leaves it, yes does it */
+	(void)form_row(&c, "notifications.show_content");
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	g_assert_false(lattice_config_get_boolean(c.config, "notifications.show_content"));
+	press(&c, "ESC");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+	g_assert_false(lattice_config_get_boolean(c.config, "notifications.show_content"));
+	g_assert_cmpstr(form_row(&c, "notifications.show_content")->value, ==, "false");
+	press(&c, "RET");
+	press(&c, "y");
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lattice_config_get_boolean(c.config, "notifications.show_content"));
+	/* tightening needs none */
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
+	g_assert_false(lattice_config_get_boolean(c.config, "notifications.show_content"));
+
+	/* a key for AI is typed masked and stays in no row */
+	(void)form_row(&c, "key:claude");
+	press(&c, "RET");
+	g_assert_true(lrg_text_input_get_password_mode(c.self->form_editor));
+	lrg_text_input_set_text(c.self->form_editor, "sk-very-secret");
+	press(&c, "ESC");
+	for (i = 0; i < form->rows->len; i++)
+	{
+		const LatticeLrgFormRow *row = g_ptr_array_index(form->rows, i);
+
+		g_assert_true(row->value == NULL || strstr(row->value, "sk-very-secret") == NULL);
+	}
+	g_assert_true(lrg_text_input_get_text(c.self->form_editor) == NULL ||
+	              *lrg_text_input_get_text(c.self->form_editor) == '\0');
+
+	/* a search finds across sections; Escape clears it, then closes */
+	press(&c, "/");
+	lrg_text_input_set_text(c.self->form_search, "gif");
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpuint(form->visible->len, >, 0);
+	g_assert_cmpuint(form->visible->len, <, 20);
+	press(&c, "ESC");
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+
+	/* the lock closes it */
+	lattice_lrg_open_preferences(c.self, "ui.zoom");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->selected, ==, "ui.zoom");
+	lock_it(&c);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	lattice_lrg_open_preferences(c.self, NULL);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	client_down(&c);
+}
+
+/* A change shows at once, is gone when it is not saved, and saved is a
+ * scene of one's own. */
+static void
+test_scene_editor(void)
+{
+	Client c;
+	g_autofree gchar *dir = lattice_scene_get_user_dir();
+	g_autofree gchar *path = g_build_filename(dir, "very-calm.yaml", NULL);
+	g_autofree gchar *text = NULL;
+	gdouble before;
+	guint spins;
+
+	if (no_font())
+		return;
+	(void)g_unlink(path);
+	client_up(&c, "none", "off");
+	frames(&c, 1280, 800, 3);
+	before = lattice_scene_get_number(c.self->scene, "panel.radius");
+	lattice_lrg_open_scene_editor(c.self);
+	form_type(&c, "panel.radius", "3");
+	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.radius"), 3.0, 1e-6);
+	(void)form_row(&c, "background.effect");
+	press(&c, "Right");
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.radius"), before, 1e-6);
+
+	lattice_lrg_open_scene_editor(c.self);
+	form_type(&c, "panel.radius", "3");
+	/* a shipped scene's name is refused */
+	form_type(&c, "name", "Aurora");
+	(void)form_row(&c, "save");
+	press(&c, "RET");
+	g_assert_nonnull(strstr(lattice_lrg_form_top(c.self)->note, "choose another"));
+	form_type(&c, "name", "Very calm");
+	(void)form_row(&c, "save");
+	press(&c, "RET");
+	for (spins = 0; spins < 3000; spins++)
+	{
+		g_autofree gchar *now = lattice_config_get_string(c.config, "lrg.scene");
+
+		if (strcmp(now, "very-calm") == 0 && lattice_lrg_form_top(c.self)->note != NULL &&
+		    g_str_has_prefix(lattice_lrg_form_top(c.self)->note, "Saved"))
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(spins, <, 3000);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_nonnull(strstr(text, "radius: 3"));
+	g_assert_nonnull(strstr(text, "extends: deep-space"));
+	for (spins = 0; spins < 500; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	press(&c, "ESC");
+	g_assert_cmpstr(lattice_scene_get_nick(c.self->scene), ==, "very-calm");
+	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.radius"), 3.0, 1e-6);
+
+	/* over itself: asked, and what was set before is kept */
+	lattice_lrg_open_scene_editor(c.self);
+	form_type(&c, "panel.gap", "5");
+	(void)form_row(&c, "save");
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&c, "y");
+	for (spins = 0; spins < 1500; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	press(&c, "ESC");
+	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.gap"), 5.0, 1e-6);
+	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.radius"), 3.0, 1e-6);
+	(void)g_unlink(path);
+	client_down(&c);
+}
+
 /* Reduced motion: once laid out, nothing moves and nothing flies. */
 static void
 test_still(void)
@@ -1790,6 +2030,8 @@ main(
 #endif
 	g_test_add_func("/lrgui/cards", test_cards);
 	g_test_add_func("/lrgui/banner-and-threads", test_banner_and_threads);
+	g_test_add_func("/lrgui/preferences", test_preferences);
+	g_test_add_func("/lrgui/scene-editor", test_scene_editor);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

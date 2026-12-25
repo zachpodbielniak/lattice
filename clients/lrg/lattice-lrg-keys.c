@@ -70,6 +70,8 @@ lattice_lrg_keys_feed(
 		}
 		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
 	}
+	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_form_is_open(self))
+		return lattice_lrg_form_key(self, key);
 	if (lattice_lrg_picker_key(self, key))
 		return TRUE;
 	/* typed into the picker's search: no key of the room's */
@@ -489,6 +491,27 @@ cmd_reload_scenes(
 }
 
 static void
+cmd_preferences(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	lattice_lrg_open_preferences(owner(commands), argument != NULL && *argument != '\0' ? argument : NULL);
+}
+
+static void
+cmd_edit_scene(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_scene_editor(owner(commands));
+}
+
+static void
 cmd_threads(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -515,7 +538,7 @@ register_commands(
 ){
 	/* said openly instead of being missing: another frontend has them */
 	static const struct { const gchar *name; const gchar *what; } later[] = {
-		{ "preferences", "The preferences dialog" }, { "room-info", "Room info" },
+		{ "room-info", "Room info" },
 		{ "room-settings", "Room settings" }, { "dashboard", "The dashboard" },
 		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
 		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
@@ -550,6 +573,8 @@ register_commands(
 	lattice_commands_register(c, "zoom-in", "Make everything larger", cmd_zoom, GINT_TO_POINTER(1), NULL);
 	lattice_commands_register(c, "zoom-out", "Make everything smaller", cmd_zoom, GINT_TO_POINTER(-1), NULL);
 	lattice_commands_register(c, "zoom-reset", "Back to the usual size", cmd_zoom, GINT_TO_POINTER(0), NULL);
+	lattice_commands_register(c, "preferences", "Every setting (with a name: that one)", cmd_preferences, NULL, NULL);
+	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);
 	lattice_commands_register(c, "next-scene", "Show the next look", cmd_next_scene, NULL, NULL);
 	lattice_commands_register(c, "reload-scenes", "Read your scene files again", cmd_reload_scenes, NULL, NULL);
@@ -967,7 +992,10 @@ apply_profile(
 	g_auto(GStrv) lines = lattice_config_get_string_list(self->config, "keys.bindings");
 	guint i;
 
-	self->keymap = lattice_keymap_new(lattice_keymap_profile_from_string(profile));
+	if (self->keymap != NULL)
+		lattice_keymap_set_profile(self->keymap, lattice_keymap_profile_from_string(profile));
+	else
+		self->keymap = lattice_keymap_new(lattice_keymap_profile_from_string(profile));
 	lattice_keymap_bind_messages(self->keymap);
 	/* what a desktop application has, in every profile that leaves it free */
 	if (lattice_keymap_lookup(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-k") == NULL)
@@ -991,6 +1019,16 @@ apply_profile(
 			lattice_lrg_set_status(self, text);
 		}
 	}
+}
+
+/* Another profile, or other keys of the user's.  A key that was taken out
+ * of the list works until the next start. */
+void
+lattice_lrg_keys_refresh(
+	LatticeLrgBackend *self
+){
+	apply_profile(self);
+	lattice_lrg_wake(self);
 }
 
 void

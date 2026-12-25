@@ -522,7 +522,7 @@ lattice_lrg_open_menu(
 	Menu *m;
 
 	lattice_lrg_close_menu(self);
-	if (self->controller == NULL || lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
+	if (self->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
 	actions = lattice_commands_message_actions(self->commands, self->room_id, item);
 	if (actions->len == 0)
