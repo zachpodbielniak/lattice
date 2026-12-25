@@ -58,6 +58,7 @@ typedef struct
 	LatticeLrgAnswer  answer;
 	gpointer          answer_data;
 	GDestroyNotify    answer_destroy; /* when it was not answered with yes */
+	LatticeLrgForm   *about;          /* the form that asked, or NULL; counted */
 	GTask            *task;           /* a passphrase being asked for */
 	gboolean          create;
 	gboolean          busy;
@@ -121,6 +122,8 @@ page_free(
 
 	if (page->answer_destroy != NULL)
 		page->answer_destroy(page->answer_data);
+	if (page->about != NULL)
+		lattice_lrg_form_unref(page->about);
 	g_free(page->title);
 	g_free(page->text);
 	g_free(page->yes);
@@ -567,6 +570,16 @@ lattice_lrg_dialog_n_fields(
 	return page != NULL ? page->n_fields : 0;
 }
 
+/* What the page in front says, or NULL; for tests. */
+const gchar *
+lattice_lrg_dialog_get_text(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	return page != NULL && page->layout != NULL ? lrg_text_layout_get_text(page->layout) : NULL;
+}
+
 /* How many ways to sign in the page offers; for the headless scripts. */
 guint
 lattice_lrg_dialog_n_choices(
@@ -712,24 +725,10 @@ lattice_lrg_show_text(
 	focus_first(self, page);
 }
 
-/* A question; @answer runs only when it is answered with yes. */
-void
-lattice_lrg_ask(
+static void
+open_question(
 	LatticeLrgBackend *self,
-	const gchar       *title,
-	const gchar       *text,
-	const gchar       *yes,
-	LatticeLrgAnswer   answer,
-	gpointer           user_data
-){
-	lattice_lrg_ask_full(self, title, text, yes, answer, user_data, NULL);
-}
-
-/* The same; @destroy frees @user_data when it is not answered with yes
- * (then @answer has it). */
-void
-lattice_lrg_ask_full(
-	LatticeLrgBackend *self,
+	LatticeLrgForm    *about,
 	const gchar       *title,
 	const gchar       *text,
 	const gchar       *yes,
@@ -739,7 +738,8 @@ lattice_lrg_ask_full(
 ){
 	Page *page;
 
-	if (lattice_lrg_is_locked(self))
+	/* the page that asks went away meanwhile: with it, what it asks about */
+	if (lattice_lrg_is_locked(self) || (about != NULL && about->closed))
 	{
 		if (destroy != NULL)
 			destroy(user_data);
@@ -751,7 +751,54 @@ lattice_lrg_ask_full(
 	page->answer = answer;
 	page->answer_data = user_data;
 	page->answer_destroy = destroy;
+	page->about = about != NULL ? lattice_lrg_form_ref(about) : NULL;
 	focus_first(self, page);
+}
+
+/* A question; @answer runs only when it is answered with yes. */
+void
+lattice_lrg_ask(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data
+){
+	open_question(self, NULL, title, text, yes, answer, user_data, NULL);
+}
+
+/*
+ * lattice_lrg_ask_full:
+ * @about: the form that asks
+ * @destroy: frees @user_data when it is not answered with yes (then @answer
+ *   has it)
+ *
+ * A question of a form's.  It goes when the form does: after another account
+ * was chosen, say, a yes would be about that one.
+ */
+void
+lattice_lrg_ask_full(
+	LatticeLrgForm   *about,
+	const gchar      *title,
+	const gchar      *text,
+	const gchar      *yes,
+	LatticeLrgAnswer  answer,
+	gpointer          user_data,
+	GDestroyNotify    destroy
+){
+	open_question(about->self, about, title, text, yes, answer, user_data, destroy);
+}
+
+/* Forms were closed: a question of one of them is withdrawn. */
+void
+lattice_lrg_dialog_forms_closed(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	if (page != NULL && page->page == LRG_PAGE_CONFIRM && page->about != NULL && page->about->closed)
+		lattice_lrg_close_page(self);
 }
 
 /* A question that was withdrawn: its page goes, if it is still there. */

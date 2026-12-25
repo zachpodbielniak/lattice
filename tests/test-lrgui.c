@@ -1890,9 +1890,15 @@ test_verification(void)
 	g_usleep(550 * 1000);
 	press(&c, "RET");
 	until_row(&c, "sas");
+	g_usleep(550 * 1000);
 	(void)form_row(&c, "sas");
 	press(&c, "RET");
 	until_row(&c, "match");
+	/* the buttons changed a moment ago: a Return meant for the last ones says nothing here */
+	(void)form_row(&c, "match");
+	press(&c, "RET");
+	g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED);
+	g_usleep(550 * 1000);
 	frames(&c, 1280, 800, 2);
 	{
 		g_auto(GStrv) names = lattice_verification_session_get_emoji_names(session);
@@ -1907,6 +1913,8 @@ test_verification(void)
 	(void)form_row(&c, "match");
 	press(&c, "RET");
 	until_row(&c, "close");
+	/* what was selected is gone, and nothing that acts took its place */
+	g_assert_null(lattice_lrg_form_top(c.self)->selected);
 	g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_DONE);
 	press(&c, "ESC");
 	g_assert_false(lattice_lrg_form_is_open(c.self));
@@ -2255,10 +2263,25 @@ test_find(void)
 	form = lattice_lrg_form_top(c.self);
 	g_assert_nonnull(lattice_lrg_form_find(form->rows, "rule:0"));
 	/* a word is checked before anything else happens to it */
-	form_type(&c, "keyword", "   ");
-	g_assert_null(lattice_lrg_form_find(form->rows, "word:   "));
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(lattice_notification_settings_check_keyword("a*b", NULL, &error));
+		form_type(&c, "keyword", "a*b");
+		g_assert_null(lattice_lrg_form_find(form->rows, "word:a*b"));
+		g_assert_cmpstr(form->note, ==, error->message);
+	}
+	form_type(&c, "keyword", "salad");
+	until_row(&c, "word:salad");
 	form_type(&c, "keyword", "soup");
 	until_row(&c, "word:soup");
+	/* a word is removed, and a second Return is not for the one that took its place */
+	(void)form_row(&c, "word:salad");
+	press(&c, "RET");
+	press(&c, "RET");
+	frames(&c, 1280, 800, 3);
+	g_assert_null(lattice_lrg_form_find(form->rows, "word:salad"));
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "word:soup"));
 	client_down(&c);
 }
 
@@ -2305,6 +2328,15 @@ test_export(void)
 	g_assert_cmpint(g_stat(path, &st), ==, 0);
 	g_assert_cmpuint(st.st_mode & 0777, ==, 0600);
 
+	/* nothing can be changed while it is looked whether the file is there: it is that one that is written */
+	lattice_lrg_form_top(c.self)->funcs->act(lattice_lrg_form_top(c.self), "export");
+	g_assert_false(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "path")->enabled);
+	lattice_lrg_form_top(c.self)->funcs->set(lattice_lrg_form_top(c.self), "path", "/nowhere/else");
+	g_assert_cmpstr(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "path")->value, ==, path);
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+
 	/* somebody's file: not without asking */
 	g_assert_true(g_file_set_contents(path, "mine", -1, NULL));
 	(void)form_row(&c, "export");
@@ -2347,7 +2379,6 @@ test_plugins(void)
 	plugin = lattice_plugin_manager_lookup(manager, "gif-search");
 	g_assert_nonnull(plugin);
 
-	/* the question has each permission in words, with the sites */
 	asked = lattice_plugin_describe_consent(plugin, NULL);
 	may = lattice_plugin_get_requested_capabilities(plugin);
 	g_assert_cmpuint(g_strv_length(may), >, 2);
@@ -2366,6 +2397,8 @@ test_plugins(void)
 	(void)form_row(&c, "on");
 	press(&c, "RET");
 	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	/* the question on screen has each permission in words, with the sites */
+	g_assert_cmpstr(lattice_lrg_dialog_get_text(c.self), ==, asked);
 	press(&c, "ESC");
 	until_page(&c, LRG_PAGE_NONE, 0);
 	g_assert_false(lattice_plugin_manager_is_enabled(manager, "gif-search"));
@@ -2393,6 +2426,95 @@ test_plugins(void)
 	(void)form_row(&c, "on");
 	press(&c, "RET");
 	g_assert_false(lattice_plugin_manager_is_enabled(manager, "gif-search"));
+	lattice_lrg_close_forms(c.self);
+
+	/* a plugin that is on gets another site: kept, asked about at once, not reached without a yes */
+	lattice_lrg_open_plugins(c.self);
+	until_row(&c, "plugin:glab-issue");
+	(void)form_row(&c, "plugin:glab-issue");
+	press(&c, "RET");
+	(void)form_row(&c, "on");
+	press(&c, "RET");
+	press(&c, "y");
+	until_said(&c, "Turned on");
+	until_row(&c, "setting:host");
+	form_type(&c, "setting:host", "https://git.elsewhere.example");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	g_assert_nonnull(strstr(lattice_lrg_dialog_get_text(c.self), "git.elsewhere.example"));
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	until_said(&c, "cannot reach that site");
+	until_row(&c, "setting:host");
+	g_assert_cmpstr(form_row(&c, "setting:host")->value, ==, "https://git.elsewhere.example");
+	g_assert_false(lattice_plugin_manager_is_granted(manager, "glab-issue", "network"));
+	client_down(&c);
+}
+
+/* What is typed, pressed or answered goes where it was meant to, or nowhere. */
+static void
+test_form_hands(void)
+{
+	Client c;
+	LatticeLrgForm *form;
+	const gchar *join;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+
+	/* a key being typed, and a search takes its row away: it goes to no other row */
+	lattice_lrg_open_preferences(c.self, NULL);
+	form = lattice_lrg_form_top(c.self);
+	(void)form_row(&c, "key:claude");
+	press(&c, "RET");
+	g_assert_true(form->editing);
+	lrg_text_input_set_text(c.self->form_editor, "sk-not-for-anyone");
+	lrg_text_input_set_text(c.self->form_search, "monospace");
+	g_assert_false(form->editing);
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->form_editor)));
+	g_assert_true(lrg_text_input_get_text(c.self->form_editor) == NULL || *lrg_text_input_get_text(c.self->form_editor) == '\0');
+	/* another row chosen: the same */
+	lrg_text_input_set_text(c.self->form_search, "");
+	(void)form_row(&c, "key:claude");
+	press(&c, "RET");
+	lrg_text_input_set_text(c.self->form_editor, "sk-not-for-anyone");
+	(void)form_row(&c, "ui.font");
+	lattice_lrg_form_update(form);
+	/* only the plugins' page turns plugins on */
+	g_assert_false(lattice_lrg_form_find(form->rows, "plugins.enable")->enabled);
+	g_assert_false(lattice_lrg_form_find(form->rows, "plugins.grants")->enabled);
+	lattice_lrg_close_forms(c.self);
+
+	/* who may join is chosen from the list, never stepped through; anyone is asked about */
+	lattice_lrg_open_room(c.self, PLAIN);
+	lattice_lrg_open_room_page(c.self, NULL, "settings");
+	form = lattice_lrg_form_top(c.self);
+	join = form_row(&c, "join")->value;
+	if (strcmp(join, "public") != 0)
+	{
+		press(&c, "Left");
+		g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "choose");
+		press(&c, "ESC");
+		form->funcs->set(form, "join", "public");
+		g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+		press(&c, "ESC");
+		until_page(&c, LRG_PAGE_NONE, 0);
+	}
+	lattice_lrg_close_forms(c.self);
+
+	/* a question goes with the page that asked it: a yes after that is about nothing */
+	lattice_lrg_open_room_menu(c.self, PLAIN);
+	(void)form_row(&c, "leave");
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	lattice_lrg_close_forms(c.self);
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
+
+	/* a command run by a click is about the room that is open */
+	lattice_lrg_open_room(c.self, "!lattice-dev:lattice.demo");
+	g_assert_cmpstr(lattice_commands_get_room_id(c.self->commands), ==, "!lattice-dev:lattice.demo");
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpstr(lattice_commands_get_room_id(c.self->commands), ==, PLAIN);
 	client_down(&c);
 }
 
@@ -2445,6 +2567,7 @@ main(
 	g_test_add_func("/lrgui/find", test_find);
 	g_test_add_func("/lrgui/export", test_export);
 	g_test_add_func("/lrgui/plugins", test_plugins);
+	g_test_add_func("/lrgui/form-hands", test_form_hands);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

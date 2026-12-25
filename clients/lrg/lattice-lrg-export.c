@@ -23,7 +23,7 @@ typedef struct
 	gint                  days;
 	gboolean              media;
 	gboolean              state;
-	gboolean              busy;
+	gboolean              busy;       /* nothing may be changed: it would not be what was checked */
 	LatticeExportOptions *options;    /* of the one under way */
 } Export;
 
@@ -70,6 +70,7 @@ export_fill(
 	g_autofree gchar *format = g_strdup_printf("%d", (gint)e->format);
 	g_autofree gchar *days = g_strdup_printf("%d", e->days);
 	LatticeLrgFormRow *row;
+	guint i;
 
 	if (room == NULL)
 	{
@@ -92,8 +93,10 @@ export_fill(
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "state", "With what happened to the room",
 	                           "Who came and went, new names, encryption.", e->state ? "true" : "false");
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "path", "File", NULL, e->path);
-	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "export", e->busy ? "Writing\xe2\x80\xa6" : "Write it", NULL,
-	                     "Export")->enabled = !e->busy;
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "export", e->busy ? "Writing\xe2\x80\xa6" : "Write it", NULL,
+	                     "Export");
+	for (i = 0; e->busy && i < form->rows->len; i++)
+		((LatticeLrgFormRow *)g_ptr_array_index(form->rows, i))->enabled = FALSE;
 }
 
 static void run_export(LatticeLrgForm *form);
@@ -148,7 +151,7 @@ on_exported(
 	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) && !form->closed)
 	{
 		stopped(form, NULL);
-		lattice_lrg_ask_full(form->self, "Export plaintext?", error->message, "Export", on_plaintext, lattice_lrg_form_ref(form),
+		lattice_lrg_ask_full(form, "Export plaintext?", error->message, "Export", on_plaintext, lattice_lrg_form_ref(form),
 		                     (GDestroyNotify)lattice_lrg_form_unref);
 	}
 	else
@@ -202,7 +205,7 @@ on_looked(
 	{
 		stopped(form, NULL);
 		if (!form->closed)
-			lattice_lrg_ask_full(form->self, "Replace this file?", ((Export *)form->data)->path, "Replace", on_replace,
+			lattice_lrg_ask_full(form, "Replace this file?", ((Export *)form->data)->path, "Replace", on_replace,
 			                     lattice_lrg_form_ref(form), (GDestroyNotify)lattice_lrg_form_unref);
 	}
 	lattice_lrg_form_unref(form);
@@ -216,6 +219,9 @@ export_set(
 ){
 	Export *e = form->data;
 
+	/* typed before it began, given now */
+	if (e->busy)
+		return;
 	if (strcmp(id, "format") == 0)
 	{
 		e->format = (LatticeExportFormat)CLAMP(atoi(value), 0, LATTICE_EXPORT_FORMAT_TEXT);

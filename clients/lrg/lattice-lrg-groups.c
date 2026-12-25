@@ -98,6 +98,7 @@ room_menu_fill(
 			}
 		}
 		row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_CHOICE, NULL, "group", "Group", NULL, plain ? "" : current);
+		row->picks = TRUE;
 		row->choices = g_strv_builder_end(ids);
 		row->labels = g_strv_builder_end(names);
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "new-group", "Move it to a new group",
@@ -212,7 +213,7 @@ room_menu_act(
 
 	if (strcmp(id, "leave") == 0)
 	{
-		lattice_lrg_ask_full(self, "Leave this room?", "You will need an invitation to come back to a private room.", "Leave", on_leave,
+		lattice_lrg_ask_full(form, "Leave this room?", "You will need an invitation to come back to a private room.", "Leave", on_leave,
 		                     lattice_lrg_form_ref(form), (GDestroyNotify)lattice_lrg_form_unref);
 		return;
 	}
@@ -315,7 +316,7 @@ group_act(
 	{
 		g_autofree gchar *name = lattice_room_group_name_for_id(m->id);
 
-		lattice_lrg_ask_full(form->self, "Delete this group?", name, "Delete", on_delete, lattice_lrg_form_ref(form),
+		lattice_lrg_ask_full(form, "Delete this group?", name, "Delete", on_delete, lattice_lrg_form_ref(form),
 		                     (GDestroyNotify)lattice_lrg_form_unref);
 		return;
 	}

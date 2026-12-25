@@ -827,6 +827,7 @@ space_fill(
 			g_strv_builder_add(names, lattice_room_list_item_get_name(item));
 		}
 		row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_CHOICE, "manage", "add", "Put a room in", NULL, "");
+		row->picks = TRUE;
 		row->choices = g_strv_builder_end(ids);
 		row->labels = g_strv_builder_end(names);
 	}
@@ -836,7 +837,7 @@ space_fill(
 	{
 		LatticeSpaceChild *child = g_ptr_array_index(s->children, i);
 		const gchar *name = lattice_space_child_get_name(child);
-		g_autofree gchar *id = g_strdup_printf("remove:%u", i);
+		g_autofree gchar *id = g_strconcat("remove:", lattice_space_child_get_room_id(child), NULL);
 
 		if (g_strcmp0(lattice_space_child_get_parent_id(child), s->space_id) != 0)
 			continue;
@@ -934,7 +935,6 @@ space_act(
 ){
 	LatticeLrgBackend *self = form->self;
 	Space *s = form->data;
-	gboolean remove = g_str_has_prefix(id, "remove:");
 	LatticeSpaceChild *child;
 	LatticeAccount *account;
 	LatticeRoom *room;
@@ -945,17 +945,17 @@ space_act(
 		space_ask(form, TRUE);
 		return;
 	}
-	i = (guint)g_ascii_strtoull(id + (remove ? 7 : 6), NULL, 10);
+	if (g_str_has_prefix(id, "remove:"))
+	{
+		if ((room = managed(form)) != NULL)
+			lattice_room_remove_space_child_async(room, id + 7, NULL, on_space_changed, lattice_lrg_form_ref(form));
+		return;
+	}
+	i = (guint)g_ascii_strtoull(id + 6, NULL, 10);
 	if (i >= s->children->len)
 		return;
 	child = g_ptr_array_index(s->children, i);
-	if (remove)
-	{
-		if ((room = managed(form)) != NULL)
-			lattice_room_remove_space_child_async(room, lattice_space_child_get_room_id(child), NULL, on_space_changed,
-			                                      lattice_lrg_form_ref(form));
-	}
-	else if (lattice_space_child_get_joined(child))
+	if (lattice_space_child_get_joined(child))
 	{
 		if (lattice_space_child_get_is_space(child))
 			lattice_lrg_open_space(self, lattice_space_child_get_room_id(child));

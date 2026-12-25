@@ -1002,6 +1002,8 @@ test_room_page(void)
 	post(&l, ROOM, "m.room.topic", TH_BOB, "{\"topic\":\"jars\"}");
 	LIVE_UNTIL(&l, row_shows(&l, "topic", "jars"));
 	g_assert_true(row_shows(&l, "acl-deny", "evil.example, not a server!"));
+	(void)choose_row(&l, "spaces");
+	form_give(&l, "spaces", "!club:mock.test");
 	(void)choose_row(&l, "acl-deny");
 	form_give(&l, "acl-deny", "evil.example");
 	(void)choose_row(&l, "acl-apply");
@@ -1009,6 +1011,10 @@ test_room_page(void)
 	press(&l.c, "y");
 	LIVE_UNTIL(&l, sent_to_room(&l, "PUT", "state/m.room.server_acl") != NULL);
 	g_assert_nonnull(strstr(sent_to_room(&l, "PUT", "state/m.room.server_acl"), "evil.example"));
+
+	/* that was about servers: what was typed about spaces waits on */
+	LIVE_UNTIL(&l, g_strcmp0(form->note, "Done") == 0);
+	g_assert_true(row_shows(&l, "spaces", "!club:mock.test"));
 
 	/* the row at the top is the room's link */
 	(void)choose_row(&l, "who");
@@ -1021,6 +1027,12 @@ test_room_page(void)
 	form = lattice_lrg_form_top(l.c.self);
 	g_assert_cmpstr(form->funcs->name, ==, "member");
 	g_assert_true(row_shows(&l, "role", "50"));
+	/* an equal cannot be demoted again: asked about */
+	form->funcs->set(form, "role", "100");
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&l.c, "ESC");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	g_assert_null(sent_to_room(&l, "PUT", "state/m.room.power_levels"));
 	(void)choose_row(&l, "reason");
 	form_give(&l, "reason", "ate the soup");
 	(void)choose_row(&l, "kick");
@@ -1043,6 +1055,19 @@ test_room_page(void)
 	g_assert_null(lattice_lrg_form_find(form->rows, "kick"));
 	g_assert_null(lattice_lrg_form_find(form->rows, "ban"));
 	g_assert_null(lattice_lrg_form_find(form->rows, "report"));
+
+	/* somebody met in another room is asked there, not in the one that is open */
+	lattice_lrg_close_forms(l.c.self);
+	{
+		guint here = th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" ROOM "/send/");
+		guint there = th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" OTHER "/send/");
+
+		lattice_lrg_open_devices_of(l.c.self, OTHER, TH_BOB);
+		(void)choose_row(&l, "verify");
+		press(&l.c, "RET");
+		LIVE_UNTIL(&l, th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" OTHER "/send/") > there);
+		g_assert_cmpuint(th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" ROOM "/send/"), ==, here);
+	}
 
 	/* closed with a change still on its way */
 	lattice_lrg_close_forms(l.c.self);

@@ -30,8 +30,8 @@ typedef struct
 	gulong                       notifications_id;
 	guint                        soon;
 	LatticeLrgRoomDraft          draft;
-	gboolean                     drafted;        /* the draft has the room's own to start from */
-	gboolean                     touched;        /* and something was typed since */
+	gboolean                     acl_typed;      /* and something was typed since, about servers */
+	gboolean                     spaces_typed;   /* or about spaces */
 } RoomPage;
 
 typedef struct
@@ -74,7 +74,7 @@ ask_first(
 
 	q->form = lattice_lrg_form_ref(form);
 	q->what = g_strdup(what);
-	lattice_lrg_ask_full(form->self, title, text, yes, answer, q, question_free);
+	lattice_lrg_ask_full(form, title, text, yes, answer, q, question_free);
 }
 
 /* A change of the room is through, or not. */
@@ -178,6 +178,8 @@ on_members_of_member(
 	lattice_lrg_form_update(user_data);
 }
 
+static void on_member_answer(LatticeLrgBackend *self, gboolean yes, gpointer user_data);
+
 static void
 member_set(
 	LatticeLrgForm *form,
@@ -196,7 +198,13 @@ member_set(
 	{
 		gint64 level;
 
-		if (g_ascii_string_to_signed(value, 10, G_MININT32, G_MAXINT32, &level, NULL))
+		if (!g_ascii_string_to_signed(value, 10, G_MININT32, G_MAXINT32, &level, NULL))
+			;
+		else if (level >= 100)
+			ask_first(form, "admin", "Make them an admin?",
+			          "An admin can do everything here that you can, and you cannot take it back from them.", "Make them an admin",
+			          on_member_answer);
+		else
 			lattice_room_set_power_level_async(p->room, p->user_id, level, NULL, on_done, lattice_lrg_form_ref(form));
 	}
 	else if (strcmp(id, "ignore") == 0)
@@ -221,7 +229,9 @@ on_member_answer(
 	LatticeAccount *account = lattice_app_get_active_account(self->app);
 	const gchar *reason = p->reason != NULL && *p->reason != '\0' ? p->reason : NULL;
 
-	if (yes && strcmp(q->what, "kick") == 0)
+	if (yes && strcmp(q->what, "admin") == 0)
+		lattice_room_set_power_level_async(p->room, p->user_id, 100, NULL, on_done, lattice_lrg_form_ref(q->form));
+	else if (yes && strcmp(q->what, "kick") == 0)
 		lattice_room_kick_async(p->room, p->user_id, reason, NULL, on_done, lattice_lrg_form_ref(q->form));
 	else if (yes && strcmp(q->what, "ban") == 0)
 		lattice_room_ban_async(p->room, p->user_id, reason, NULL, on_done, lattice_lrg_form_ref(q->form));
@@ -252,7 +262,7 @@ member_act(
 		if (g_strcmp0(p->user_id, lattice_app_get_own_user_id(form->self->app)) == 0)
 			lattice_lrg_open_security(form->self);
 		else
-			lattice_lrg_open_devices_of(form->self, p->user_id);
+			lattice_lrg_open_devices_of(form->self, lattice_room_get_room_id(p->room), p->user_id);
 	}
 	else if (strcmp(id, "kick") == 0)
 		ask_first(form, id, "Remove them from the room?", p->user_id, "Remove", on_member_answer);
@@ -303,27 +313,39 @@ draft_clear(
 	memset(draft, 0, sizeof(*draft));
 }
 
-/* The page's draft starts from what the room has, and follows it until something is typed. */
+/*
+ * The page's draft starts from what the room has, and follows it until
+ * something is typed; servers and spaces are applied, and so kept, apart.
+ */
 static void
 draft_follow(
 	RoomPage *p
 ){
-	g_auto(GStrv) allow = NULL;
-	g_auto(GStrv) deny = NULL;
-	g_auto(GStrv) spaces = NULL;
-	g_autofree gchar *version = g_steal_pointer(&p->draft.version);
-	g_autofree gchar *reason = g_steal_pointer(&p->draft.reason);
+	LatticeLrgRoomDraft *d = &p->draft;
 
-	draft_clear(&p->draft);
-	(void)lattice_room_get_server_acl(p->room, &allow, &deny, &p->draft.ip);
-	spaces = lattice_room_get_allowed_rooms(p->room);
-	p->draft.allow = allow != NULL ? g_strjoinv(", ", allow) : g_strdup("");
-	p->draft.deny = deny != NULL ? g_strjoinv(", ", deny) : g_strdup("");
-	p->draft.spaces = spaces != NULL ? g_strjoinv(", ", spaces) : g_strdup("");
-	p->draft.knock = lattice_room_get_join_rule(p->room) == LATTICE_JOIN_RULE_KNOCK_RESTRICTED;
-	p->draft.version = version != NULL ? g_steal_pointer(&version) : g_strdup("");
-	p->draft.reason = reason != NULL ? g_steal_pointer(&reason) : g_strdup("");
-	p->drafted = TRUE;
+	if (!p->acl_typed)
+	{
+		g_auto(GStrv) allow = NULL;
+		g_auto(GStrv) deny = NULL;
+
+		(void)lattice_room_get_server_acl(p->room, &allow, &deny, &d->ip);
+		g_free(d->allow);
+		g_free(d->deny);
+		d->allow = allow != NULL ? g_strjoinv(", ", allow) : g_strdup("");
+		d->deny = deny != NULL ? g_strjoinv(", ", deny) : g_strdup("");
+	}
+	if (!p->spaces_typed)
+	{
+		g_auto(GStrv) spaces = lattice_room_get_allowed_rooms(p->room);
+
+		g_free(d->spaces);
+		d->spaces = spaces != NULL ? g_strjoinv(", ", spaces) : g_strdup("");
+		d->knock = lattice_room_get_join_rule(p->room) == LATTICE_JOIN_RULE_KNOCK_RESTRICTED;
+	}
+	if (d->version == NULL)
+		d->version = g_strdup("");
+	if (d->reason == NULL)
+		d->reason = g_strdup("");
 }
 
 static void
@@ -438,7 +460,7 @@ room_fill(
 	/* the first time the rows are made before the page has what it needs */
 	if (p->form == NULL)
 		return;
-	if (lattice_room_get_ready(p->room) && (!p->drafted || !p->touched))
+	if (lattice_room_get_ready(p->room))
 		draft_follow(p);
 	lattice_lrg_form_section(form, "about", "About");
 	lattice_lrg_form_section(form, "people", "People");
@@ -527,6 +549,49 @@ split_ids(
 	return g_strv_builder_end(ids);
 }
 
+/* Applied: the page follows the room again.  Refused: what was typed stays. */
+static void
+on_draft_done(
+	LatticeRoom    *room,
+	GAsyncResult   *result,
+	LatticeLrgForm *form,
+	gboolean       *typed
+){
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_room_action_finish(room, result, &error))
+	{
+		*typed = FALSE;
+		lattice_lrg_form_say(form, "Done");
+	}
+	else
+		lattice_lrg_form_say(form, error->message);
+	lattice_lrg_form_update(form);
+	lattice_lrg_form_unref(form);
+}
+
+static void
+on_acl_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgForm *form = user_data;
+
+	on_draft_done(LATTICE_ROOM(source), result, form, &((RoomPage *)form->data)->acl_typed);
+}
+
+static void
+on_spaces_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgForm *form = user_data;
+
+	on_draft_done(LATTICE_ROOM(source), result, form, &((RoomPage *)form->data)->spaces_typed);
+}
+
 static void
 apply_acl(
 	LatticeLrgForm *form
@@ -541,9 +606,8 @@ apply_acl(
 		lattice_lrg_form_say(form, error->message);
 		return;
 	}
-	p->touched = FALSE;
 	lattice_room_set_server_acl_async(p->room, (const gchar * const *)allow, (const gchar * const *)deny, p->draft.ip, NULL,
-	                                  on_done, lattice_lrg_form_ref(form));
+	                                  on_acl_done, lattice_lrg_form_ref(form));
 }
 
 static void
@@ -556,7 +620,9 @@ on_room_answer(
 	RoomPage *p = q->form->data;
 
 	(void)self;
-	if (yes && strcmp(q->what, "encryption") == 0)
+	if (yes && strcmp(q->what, "public") == 0)
+		lattice_room_set_join_rule_async(p->room, LATTICE_JOIN_RULE_PUBLIC, NULL, on_done, lattice_lrg_form_ref(q->form));
+	else if (yes && strcmp(q->what, "encryption") == 0)
 		lattice_room_enable_encryption_async(p->room, NULL, on_done, lattice_lrg_form_ref(q->form));
 	else if (yes && strcmp(q->what, "acl") == 0)
 		apply_acl(q->form);
@@ -572,13 +638,13 @@ on_room_answer(
 
 static void
 draft_set(
-	RoomPage    *p,
 	gchar      **field,
-	const gchar *value
+	const gchar *value,
+	gboolean    *typed
 ){
 	g_free(*field);
 	*field = g_strstrip(g_strdup(value));
-	p->touched = TRUE;
+	*typed = TRUE;
 }
 
 static void
@@ -616,15 +682,20 @@ room_set(
 		p->draft.version = g_strstrip(g_strdup(value));
 	}
 	else if (strcmp(id, "acl-allow") == 0)
-		draft_set(p, &p->draft.allow, value);
+		draft_set(&p->draft.allow, value, &p->acl_typed);
 	else if (strcmp(id, "acl-deny") == 0)
-		draft_set(p, &p->draft.deny, value);
+		draft_set(&p->draft.deny, value, &p->acl_typed);
 	else if (strcmp(id, "spaces") == 0)
-		draft_set(p, &p->draft.spaces, value);
-	else if (strcmp(id, "acl-ip") == 0 || strcmp(id, "spaces-knock") == 0)
+		draft_set(&p->draft.spaces, value, &p->spaces_typed);
+	else if (strcmp(id, "acl-ip") == 0)
 	{
-		*(strcmp(id, "acl-ip") == 0 ? &p->draft.ip : &p->draft.knock) = on;
-		p->touched = TRUE;
+		p->draft.ip = on;
+		p->acl_typed = TRUE;
+	}
+	else if (strcmp(id, "spaces-knock") == 0)
+	{
+		p->draft.knock = on;
+		p->spaces_typed = TRUE;
 	}
 	else if (!lattice_room_get_ready(p->room))
 		lattice_lrg_form_say(form, "This room's settings have not come yet");
@@ -649,6 +720,10 @@ room_set(
 		          "This cannot be undone: once a room is encrypted it stays encrypted. Bridges and bots that cannot read encrypted "
 		          "messages will stop working, and people who join later cannot read what was said before.", "Turn on",
 		          on_room_answer);
+	else if (strcmp(id, "join") == 0 && strcmp(value, "public") == 0 &&
+	         lattice_room_get_join_rule(p->room) != LATTICE_JOIN_RULE_PUBLIC)
+		ask_first(form, "public", "Let anyone join?", "Everybody who knows its address can come in without being asked.",
+		          "Let anyone join", on_room_answer);
 	else if (strcmp(id, "join") == 0 && lattice_lrg_join_rule_from_id(value, &rule))
 		lattice_room_set_join_rule_async(p->room, rule, NULL, on_done, lattice_lrg_form_ref(form));
 	else if (strcmp(id, "history") == 0 && lattice_lrg_history_from_id(value, &history))
@@ -669,6 +744,7 @@ show_section(
 	form->section = g_strdup(section);
 	g_free(form->selected);
 	form->selected = g_strdup(row);
+	form->chosen = row != NULL;
 	form->scroll = 0.0f;
 	form->reveal = row != NULL;
 	lattice_lrg_form_update(form);
@@ -771,8 +847,7 @@ room_act(
 	{
 		g_auto(GStrv) spaces = split_ids(p->draft.spaces);
 
-		p->touched = FALSE;
-		lattice_room_set_restricted_join_async(p->room, (const gchar * const *)spaces, p->draft.knock, NULL, on_done,
+		lattice_room_set_restricted_join_async(p->room, (const gchar * const *)spaces, p->draft.knock, NULL, on_spaces_done,
 		                                       lattice_lrg_form_ref(form));
 	}
 	else if (strcmp(id, "upgrade") == 0)
@@ -822,7 +897,6 @@ lattice_lrg_open_room_page(
 	if (notifications != NULL)
 		p->notifications = g_object_ref(notifications);
 	draft_follow(p);
-	p->drafted = lattice_room_get_ready(room);
 	form = lattice_lrg_open_form(self, &room_funcs, lattice_room_get_display_name(room), p, room_page_free);
 	if (form == NULL)
 		return;

@@ -30,6 +30,8 @@ typedef struct
 	LatticeLrgForm *form;
 	gchar          *plugin;
 	gchar          *capability;
+	gchar          *shown;        /* what the question said */
+	gboolean        saved;        /* a setting waits to be loaded, whatever the answer */
 } Consent;
 
 static void
@@ -41,6 +43,7 @@ consent_free(
 	lattice_lrg_form_unref(c->form);
 	g_free(c->plugin);
 	g_free(c->capability);
+	g_free(c->shown);
 	g_free(c);
 }
 
@@ -244,6 +247,20 @@ plugin_fill(
 		setting_row(form, plugin, keys[i]);
 }
 
+static void ask_consent(LatticeLrgForm *form, LatticePlugin *plugin, const gchar *capability, gboolean saved);
+
+/* Not a yes.  A site that was typed is kept, and not reached until it is allowed. */
+static void
+consent_refused(
+	gpointer data
+){
+	Consent *c = data;
+
+	if (c->saved && c->form->self->app != NULL)
+		commit(c->form, "Saved; the plugin cannot reach that site until you allow it");
+	consent_free(c);
+}
+
 /* Yes: turned on with all it asks for, or allowed one thing. */
 static void
 on_consent(
@@ -252,19 +269,36 @@ on_consent(
 	gpointer           user_data
 ){
 	Consent *c = user_data;
+	const gchar *one[2] = { c->capability, NULL };
 	LatticePluginManager *manager = lattice_app_get_plugins(self->app);
 	LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, c->plugin);
+	g_autofree gchar *now = plugin != NULL ? lattice_plugin_describe_consent(plugin, c->capability != NULL ? one : NULL) : NULL;
 	g_autoptr(GError) error = NULL;
-	gboolean ok = FALSE;
 
-	if (yes && plugin != NULL)
+	(void)yes;
+	if (plugin == NULL)
+		lattice_lrg_form_say(c->form, "The plugins were just being read again: nothing was allowed, try once more");
+	else if (g_strcmp0(now, c->shown) != 0)
 	{
-		ok = c->capability == NULL ? lattice_plugin_manager_approve(manager, plugin, &error)
-		     : lattice_plugin_manager_set_granted(manager, c->plugin, c->capability, TRUE, &error);
-		if (ok)
-			commit(c->form, c->capability == NULL ? "Turned on" : "Allowed");
-		else
-			lattice_lrg_form_say(c->form, error->message);
+		/* read again meanwhile, and it asks for something else now */
+		ask_consent(c->form, plugin, c->capability, c->saved);
+		consent_free(c);
+		return;
+	}
+	else if (c->capability == NULL ? lattice_plugin_manager_approve(manager, plugin, &error)
+	         : lattice_plugin_manager_set_granted(manager, c->plugin, c->capability, TRUE, &error))
+	{
+		commit(c->form, c->capability == NULL ? "Turned on" : "Allowed");
+		consent_free(c);
+		return;
+	}
+	else
+		lattice_lrg_form_say(c->form, error->message);
+	if (c->saved)
+	{
+		g_autofree gchar *said = g_strdup(c->form->note);
+
+		commit(c->form, said);
 	}
 	consent_free(c);
 }
@@ -273,10 +307,10 @@ static void
 ask_consent(
 	LatticeLrgForm *form,
 	LatticePlugin  *plugin,
-	const gchar    *capability
+	const gchar    *capability,
+	gboolean        saved
 ){
 	const gchar *one[2] = { capability, NULL };
-	g_autofree gchar *text = lattice_plugin_describe_consent(plugin, capability != NULL ? one : NULL);
 	g_autofree gchar *title = g_strdup_printf(capability == NULL ? "Turn on \xe2\x80\x9c%s\xe2\x80\x9d?"
 	                                          : "Allow \xe2\x80\x9c%s\xe2\x80\x9d to do this?", lattice_plugin_get_name(plugin));
 	Consent *c = g_new0(Consent, 1);
@@ -284,7 +318,9 @@ ask_consent(
 	c->form = lattice_lrg_form_ref(form);
 	c->plugin = g_strdup(lattice_plugin_get_id(plugin));
 	c->capability = g_strdup(capability);
-	lattice_lrg_ask_full(form->self, title, text, capability == NULL ? "Turn on and allow" : "Allow", on_consent, c, consent_free);
+	c->shown = lattice_plugin_describe_consent(plugin, capability != NULL ? one : NULL);
+	c->saved = saved;
+	lattice_lrg_ask_full(form, title, c->shown, capability == NULL ? "Turn on and allow" : "Allow", on_consent, c, consent_refused);
 }
 
 static void
@@ -318,14 +354,14 @@ plugin_set(
 	if (plugin == NULL)
 		return;
 	if (strcmp(id, "on") == 0 && on)
-		ask_consent(form, plugin, NULL);
+		ask_consent(form, plugin, NULL, FALSE);
 	else if (strcmp(id, "on") == 0)
 	{
 		if (lattice_plugin_manager_set_enabled(manager, p->plugin, FALSE, &error))
 			commit(form, "Turned off; what it was allowed was taken back");
 	}
 	else if (g_str_has_prefix(id, "may:") && on)
-		ask_consent(form, plugin, id + 4);
+		ask_consent(form, plugin, id + 4, FALSE);
 	else if (g_str_has_prefix(id, "may:"))
 	{
 		if (lattice_plugin_manager_set_granted(manager, p->plugin, id + 4, FALSE, &error))
@@ -344,10 +380,11 @@ plugin_set(
 		                lattice_plugin_manager_is_enabled(manager, p->plugin) &&
 		                !lattice_plugin_manager_is_granted(manager, p->plugin, "network");
 
-		/* a new site is kept, and not reached until it is allowed */
-		commit(form, site ? "Saved; the plugin cannot reach that site until you allow it" : "Saved");
-		if (site && (plugin = lattice_plugin_manager_lookup(manager, p->plugin)) != NULL)
-			ask_consent(form, plugin, "network");
+		/* asked while the plugin is still there: loading them again empties the list */
+		if (site)
+			ask_consent(form, plugin, "network", TRUE);
+		else
+			commit(form, "Saved");
 	}
 	if (error != NULL)
 		lattice_lrg_form_say(form, error->message);
@@ -372,7 +409,7 @@ plugins_act(
 		lattice_lrg_form_update(form);
 	}
 	else if (strcmp(id, "review") == 0 && (plugin = lattice_plugin_manager_lookup(manager, p->plugin)) != NULL)
-		ask_consent(form, plugin, NULL);
+		ask_consent(form, plugin, NULL, FALSE);
 	else if (g_str_has_prefix(id, "plugin:") && (plugin = lattice_plugin_manager_lookup(manager, id + 7)) != NULL)
 		(void)open_page(form->self, lattice_plugin_get_name(plugin), id + 7);
 }

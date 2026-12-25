@@ -418,6 +418,9 @@ lattice_lrg_prefs_rows(
 		row = lattice_lrg_form_add(rows, kind, page, option->key, title, detail);
 		row->value = lattice_lrg_option_text(config, option);
 		row->protects = (option->flags & LATTICE_CONFIG_FLAG_SECURITY) != 0;
+		/* only the plugins' page writes these: it asks first */
+		if (strcmp(option->key, "plugins.enable") == 0 || strcmp(option->key, "plugins.grants") == 0)
+			row->enabled = FALSE;
 		if (kind == LATTICE_LRG_FORM_NUMBER)
 		{
 			row->min = (gdouble)option->min;

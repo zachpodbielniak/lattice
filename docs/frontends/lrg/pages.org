@@ -13,7 +13,7 @@ What GTK has as dialogs is here one kind of page: a sheet of glass with rows, ov
 |-----+------|
 | =Up=, =Down= (=k=, =j= in every profile) | the row before, the next |
 | =Enter= | flips a switch, opens an entry, a list or a button |
-| =Left=, =Right= | the value before, the next; a slider one step |
+| =Left=, =Right= | the value before, the next; a slider one step. Where each step would count (a role, who may join) they open the list instead |
 | =Tab=, =Shift+Tab= | the next section, the one before |
 | =/=, =Ctrl+F= | search every section of the page |
 | =Escape= | leaves the entry, then the search, then the page |
@@ -29,6 +29,7 @@ A greyed row shows its value and takes nothing: you are not allowed to change it
 - An option that protects you is only loosened after a question that says what it exposes. Tightening it asks nothing.
 - Leaving the computer with an AI feature asks as GTK does ([[file:../../ai/settings.org][AI settings]]).
 - API keys go to the secret store. A row says nothing about a key but its title.
+- Which plugins are on and what they may do is only shown here: their own page changes it, and asks.
 
 ** The scene editor
 
@@ -67,7 +68,7 @@ The sign-in page has "With a QR code": the other device scans it, and nothing ha
 - *Settings*: name, topic, picture, what notifies, encryption, who may join and read. "Who can join" says "Members of chosen spaces" when that is set, and is changed under Moderation then.
 - *Moderation*: which servers may take part, joining from spaces, upgrading, reporting. What is typed about servers and spaces waits for "Apply", and a sync in between does not take it away.
 
-What cannot be taken back or shuts somebody out is asked about first. Nothing can be changed before the room's settings have come from the daemon.
+What cannot be taken back or shuts somebody out is asked about first, and so are letting anyone join and making somebody an admin. Nothing can be changed before the room's settings have come from the daemon.
 
 A *right click* on a room, or =M-x room-menu=, has the short things: read, its group, what notifies, leaving. A right click on a group's heading moves, renames or deletes the group; =M-x room-groups= lists them.
 

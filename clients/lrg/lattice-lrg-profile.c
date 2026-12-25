@@ -21,6 +21,7 @@ typedef struct
 {
 	LatticeAccount *account;          /* or NULL: nobody is signed in */
 	GListModel     *addresses;        /* LatticeThirdPartyId, NULL until they came */
+	gboolean        no_addresses;     /* the server did not say */
 	gchar          *password;         /* the first of the two, wiped */
 	gboolean        sign_out_others;
 	gboolean        delete_data;
@@ -51,6 +52,7 @@ on_addresses(
 	g_autoptr(GError) error = NULL;
 	GListModel *all = lattice_account_list_3pids_finish(LATTICE_ACCOUNT(source), result, &error);
 
+	p->no_addresses = all == NULL;
 	if (all != NULL)
 	{
 		g_clear_object(&p->addresses);
@@ -127,6 +129,11 @@ profile_fill(
 
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, NULL, NULL, "Email addresses",
 	                           "Used to reset your password and, if you allow it, to be found.");
+	/* not known is not none */
+	if (p->addresses == NULL)
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, NULL,
+		                           p->no_addresses ? "Your homeserver did not say which there are."
+		                                           : "Asking your homeserver which there are\xe2\x80\xa6", NULL);
 	for (i = 0; p->addresses != NULL && i < g_list_model_get_n_items(p->addresses); i++)
 	{
 		g_autoptr(LatticeThirdPartyId) one = g_list_model_get_item(p->addresses, i);
@@ -366,7 +373,7 @@ profile_act(
 		                                           "your encrypted history is lost."
 		                                         : "\n\nWhat is stored on this computer stays, encrypted.");
 
-		lattice_lrg_ask_full(self, "Sign out?", text, "Sign out", on_sign_out, lattice_lrg_form_ref(form),
+		lattice_lrg_ask_full(form, "Sign out?", text, "Sign out", on_sign_out, lattice_lrg_form_ref(form),
 		                     (GDestroyNotify)lattice_lrg_form_unref);
 	}
 }

@@ -193,6 +193,17 @@ test_secure_defaults(void)
 	g_assert_true(lattice_config_needs_confirmation(c, "ui.tray", "true"));
 	g_assert_false(lattice_config_needs_confirmation(c, "ui.tray", "false"));
 	g_assert_false(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "false"));
+	{
+		/* a list of what was agreed to: more needs an answer, less does not */
+		const gchar *agreed[] = { "unencrypted:claude", "unencrypted:openai", NULL };
+
+		g_assert_true(lattice_config_needs_confirmation(c, "ai.confirmed", "unencrypted:claude"));
+		g_assert_true(lattice_config_set_string_list(c, "ai.confirmed", agreed, NULL));
+		g_assert_false(lattice_config_needs_confirmation(c, "ai.confirmed", "unencrypted:openai"));
+		g_assert_false(lattice_config_needs_confirmation(c, "ai.confirmed", ""));
+		g_assert_true(lattice_config_needs_confirmation(c, "ai.confirmed", "unencrypted:openai\nencrypted:claude"));
+		g_assert_true(lattice_config_set_string_list(c, "ai.confirmed", agreed + 2, NULL));
+	}
 	/* the web frontend stays on loopback unless the user confirms otherwise */
 	{
 		g_autofree gchar *listen = lattice_config_get_string(c, "web.listen");

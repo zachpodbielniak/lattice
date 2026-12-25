@@ -91,7 +91,7 @@ static void
 ask_ai_step(
 	Change *c
 ){
-	lattice_lrg_ask_full(c->form->self, lattice_ai_confirmation_get_heading(c->ai, c->step),
+	lattice_lrg_ask_full(c->form, lattice_ai_confirmation_get_heading(c->ai, c->step),
 	                     lattice_ai_confirmation_get_body(c->ai, c->step),
 	                     lattice_ai_confirmation_get_accept_label(c->ai, c->step), on_ai_step, c, change_free);
 }
@@ -145,7 +145,7 @@ lattice_lrg_change_setting(
 		g_autofree gchar *heading = g_strdup_printf("%s: lower this protection?", title);
 		g_autofree gchar *body = g_strdup_printf("%s\n\n%s would be: %s", summary, key, *value != '\0' ? value : "(empty)");
 
-		lattice_lrg_ask_full(self, heading, body, "Lower it", on_loosen, c, change_free);
+		lattice_lrg_ask_full(form, heading, body, "Lower it", on_loosen, c, change_free);
 	}
 }
 
@@ -366,6 +366,8 @@ typedef struct
 	GHashTable   *changed;    /* key -> text */
 	gchar        *name;
 	gboolean      saved;
+	gboolean      drafting;    /* a worker reads the shader for a draft */
+	gboolean      again;       /* and there was another change since */
 } Editor;
 
 static void
@@ -380,32 +382,133 @@ editor_free(
 	g_free(e);
 }
 
-/* Puts what is being edited on screen. */
+static void
+take_draft(
+	LatticeLrgForm *form,
+	LatticeScene   *draft
+){
+	LatticeLrgBackend *self = form->self;
+	g_auto(GStrv) warnings = lattice_scene_get_warnings(draft);
+
+	if (warnings[0] != NULL)
+		lattice_lrg_form_say(form, warnings[0]);
+	g_set_object(&self->scene_draft, draft);
+	lattice_lrg_look_refresh(self);
+}
+
+/* What a draft is made from, for a worker. */
+typedef struct
+{
+	gchar        *yaml;
+	LatticeScene *base;
+} Draft;
+
+static void
+draft_free(
+	gpointer data
+){
+	Draft *d = data;
+
+	g_free(d->yaml);
+	g_object_unref(d->base);
+	g_free(d);
+}
+
+static void
+draft_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	Draft *d = task_data;
+	g_autofree gchar *dir = lattice_scene_get_user_dir();
+	GError *error = NULL;
+	LatticeScene *draft = lattice_scene_new_from_yaml("draft", d->yaml, -1, d->base, dir, &error);
+
+	(void)source;
+	(void)cancellable;
+	if (draft == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, draft, g_object_unref);
+}
+
+static void show_draft(LatticeLrgForm *form);
+
+static void
+on_draft(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeLrgForm *form = user_data;
+	Editor *e = form->data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeScene) draft = g_task_propagate_pointer(G_TASK(result), &error);
+
+	(void)source;
+	e->drafting = FALSE;
+	if (!form->closed)
+	{
+		/* a slider went on meanwhile: only the newest counts */
+		if (e->again)
+			show_draft(form);
+		else if (draft != NULL)
+			take_draft(form, draft);
+		else
+			lattice_lrg_form_say(form, error->message);
+	}
+	lattice_lrg_form_unref(form);
+}
+
+/* Whether the draft names a shader of the user's: a file to read. */
+static gboolean
+has_shader(
+	Editor *e
+){
+	GHashTableIter iter;
+	gpointer value;
+
+	g_hash_table_iter_init(&iter, e->changed);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (g_str_has_suffix(value, ".glsl"))
+			return TRUE;
+	return FALSE;
+}
+
+/* Puts what is being edited on screen; at once, unless a file has to be read for it. */
 static void
 show_draft(
 	LatticeLrgForm *form
 ){
-	LatticeLrgBackend *self = form->self;
 	Editor *e = form->data;
 	g_autofree gchar *yaml = lattice_lrg_scene_yaml(e->name, lattice_scene_get_nick(e->base), e->changed);
-	g_autofree gchar *dir = lattice_scene_get_user_dir();
 	g_autoptr(GError) error = NULL;
-	LatticeScene *draft = lattice_scene_new_from_yaml("draft", yaml, -1, e->base, dir, &error);
+	g_autoptr(LatticeScene) draft = NULL;
 
-	if (draft == NULL)
+	if (has_shader(e))
 	{
-		lattice_lrg_form_say(form, error->message);
+		g_autoptr(GTask) task = NULL;
+		Draft *d;
+
+		e->again = e->drafting;
+		if (e->drafting)
+			return;
+		e->drafting = TRUE;
+		d = g_new0(Draft, 1);
+		d->yaml = g_steal_pointer(&yaml);
+		d->base = g_object_ref(e->base);
+		task = g_task_new(NULL, NULL, on_draft, lattice_lrg_form_ref(form));
+		g_task_set_task_data(task, d, draft_free);
+		g_task_run_in_thread(task, draft_thread);
 		return;
 	}
-	{
-		g_auto(GStrv) warnings = lattice_scene_get_warnings(draft);
-
-		if (warnings[0] != NULL)
-			lattice_lrg_form_say(form, warnings[0]);
-	}
-	g_clear_object(&self->scene_draft);
-	self->scene_draft = draft;
-	lattice_lrg_look_refresh(self);
+	draft = lattice_scene_new_from_yaml("draft", yaml, -1, e->base, NULL, &error);
+	if (draft == NULL)
+		lattice_lrg_form_say(form, error->message);
+	else
+		take_draft(form, draft);
 }
 
 static const struct { const gchar *id; const gchar *title; } parts[] = {
@@ -608,7 +711,7 @@ editor_save(
 	{
 		g_autofree gchar *text = g_strdup_printf("%s is there already. What it says now, comments too, would be lost.", s->path);
 
-		lattice_lrg_ask_full(self, "Replace your scene?", text, "Replace", write_scene, s, save_free);
+		lattice_lrg_ask_full(form, "Replace your scene?", text, "Replace", write_scene, s, save_free);
 		return;
 	}
 	write_scene(self, TRUE, s);

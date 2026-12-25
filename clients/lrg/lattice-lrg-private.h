@@ -206,8 +206,10 @@ struct _LatticeLrgForm
 	gchar                     *section;
 	GArray                    *visible;    /* indices into rows */
 	gchar                     *selected;   /* a row's id */
+	gboolean                   chosen;     /* some row was selected in what is shown: see refresh_visible() */
 	gboolean                   reveal;     /* scroll to it */
-	gboolean                   editing;    /* the entry lies over it */
+	gboolean                   editing;    /* the entry lies over a row */
+	gchar                     *editing_id; /* that row's id: what is typed goes there or nowhere */
 	gboolean                   clear;      /* nothing dims what is behind */
 	gboolean                   small;      /* no search */
 	gfloat                     scroll;
@@ -1010,6 +1012,7 @@ lattice_lrg_open_verification(
 void
 lattice_lrg_open_devices_of(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *user_id
 );
 
@@ -1366,6 +1369,11 @@ lattice_lrg_dialog_n_fields(
 	LatticeLrgBackend *self
 );
 
+const gchar *
+lattice_lrg_dialog_get_text(
+	LatticeLrgBackend *self
+);
+
 guint
 lattice_lrg_dialog_n_choices(
 	LatticeLrgBackend *self
@@ -1417,13 +1425,18 @@ lattice_lrg_ask(
 
 void
 lattice_lrg_ask_full(
-	LatticeLrgBackend *self,
-	const gchar       *title,
-	const gchar       *text,
-	const gchar       *yes,
-	LatticeLrgAnswer   answer,
-	gpointer           user_data,
-	GDestroyNotify     destroy
+	LatticeLrgForm   *about,
+	const gchar      *title,
+	const gchar      *text,
+	const gchar      *yes,
+	LatticeLrgAnswer  answer,
+	gpointer          user_data,
+	GDestroyNotify    destroy
+);
+
+void
+lattice_lrg_dialog_forms_closed(
+	LatticeLrgBackend *self
 );
 
 gchar *

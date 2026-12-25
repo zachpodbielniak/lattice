@@ -80,6 +80,7 @@ lattice_lrg_form_unref(
 	g_free(form->title);
 	g_free(form->section);
 	g_free(form->selected);
+	g_free(form->editing_id);
 	g_free(form->note);
 	g_object_unref(form->self);
 	g_free(form);
@@ -133,6 +134,8 @@ selected_place(
 	return -1;
 }
 
+static void stop_editing(LatticeLrgBackend *self);
+
 static void
 select_place(
 	LatticeLrgForm *form,
@@ -140,8 +143,11 @@ select_place(
 ){
 	if (place < 0 || (guint)place >= form->visible->len)
 		return;
+	if (form->editing && g_strcmp0(row_at(form, (guint)place)->id, form->editing_id) != 0)
+		stop_editing(form->self);
 	g_free(form->selected);
 	form->selected = g_strdup(row_at(form, (guint)place)->id);
+	form->chosen = TRUE;
 	form->reveal = TRUE;
 }
 
@@ -152,10 +158,29 @@ refresh_visible(
 ){
 	g_clear_pointer(&form->visible, g_array_unref);
 	form->visible = lattice_lrg_form_visible(form->rows, form->sections->len > 0 ? form->section : NULL, query_of(form));
+	/* what is typed never passes to another row */
+	if (form->editing)
+	{
+		guint i;
+
+		for (i = 0; i < form->visible->len; i++)
+			if (g_strcmp0(row_at(form, i)->id, form->editing_id) == 0)
+				break;
+		if (i == form->visible->len)
+			stop_editing(form->self);
+	}
 	if (selected_place(form) < 0)
 	{
+		/*
+		 * The row that was selected went away under the user's hands: a
+		 * Return on its way must not press whatever button takes its place
+		 */
+		gint first = lattice_lrg_form_step(form->rows, form->visible, -1, 1);
+
 		g_clear_pointer(&form->selected, g_free);
-		select_place(form, lattice_lrg_form_step(form->rows, form->visible, -1, 1));
+		if (first >= 0 && !(form->chosen && (row_at(form, (guint)first)->kind == LATTICE_LRG_FORM_BUTTON ||
+		                             row_at(form, (guint)first)->kind == LATTICE_LRG_FORM_ITEM)))
+			select_place(form, first);
 	}
 	form->width = -1.0f;
 	lattice_lrg_wake(form->self);
@@ -168,7 +193,10 @@ stop_editing(
 	LatticeLrgForm *form = lattice_lrg_form_top(self);
 
 	if (form != NULL)
+	{
 		form->editing = FALSE;
+		g_clear_pointer(&form->editing_id, g_free);
+	}
 	if (lrg_text_input_get_password_mode(self->form_editor))
 		lattice_secret_free(lattice_lrg_take_secret(self->form_editor));
 	lrg_widget_set_visible(LRG_WIDGET(self->form_editor), FALSE);
@@ -211,8 +239,6 @@ lattice_lrg_form_update(
 		}
 	}
 	refresh_visible(form);
-	if (form->editing && lattice_lrg_form_find(form->rows, form->selected) == NULL)
-		stop_editing(form->self);
 }
 
 /* A line at the bottom of the form: an error, or what was done. */
@@ -294,6 +320,7 @@ lattice_lrg_close_form(
 			top->funcs->closed(top);
 		lattice_lrg_form_unref(top);
 	}
+	lattice_lrg_dialog_forms_closed(self);
 	if (self->form_search != NULL)
 		lrg_text_input_set_text(self->form_search, "");
 	if (lattice_lrg_form_top(self) != NULL)
@@ -357,6 +384,8 @@ begin_editing(
 
 	select_place(form, place);
 	form->editing = TRUE;
+	g_free(form->editing_id);
+	form->editing_id = g_strdup(row->id);
 	lrg_text_input_set_password_mode(self->form_editor, secret);
 	lrg_text_input_set_placeholder(self->form_editor, secret ? "Type it here" : "");
 	lrg_text_input_set_text(self->form_editor, secret || row->value == NULL ? "" : row->value);
@@ -495,16 +524,24 @@ list_fill(
 	LatticeLrgForm *form
 ){
 	Pick *p = form->data;
-	g_auto(GStrv) lines = *p->value != '\0' ? g_strsplit(p->value, "\n", -1) : NULL;
+	LatticeLrgFormRow *row = p->below->closed ? NULL : lattice_lrg_form_find(p->below->rows, p->id);
+	g_auto(GStrv) lines = NULL;
 	guint i;
+
+	/* what is in force: a change may have waited for an answer */
+	if (row != NULL && row->value != NULL)
+	{
+		g_free(p->value);
+		p->value = g_strdup(row->value);
+	}
+	lines = *p->value != '\0' ? g_strsplit(p->value, "\n", -1) : NULL;
 
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "=", "Add", "Return adds it to the list.");
 	for (i = 0; lines != NULL && lines[i] != NULL; i++)
 	{
 		g_autofree gchar *id = g_strdup_printf("%u", i);
-		LatticeLrgFormRow *row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, id, lines[i], NULL);
 
-		row->value = g_strdup("Remove");
+		row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, id, lines[i], NULL, "Remove");
 		row->danger = TRUE;
 	}
 	if (lines == NULL)
@@ -635,6 +672,12 @@ nudge(
 		return;
 	row = row_at(form, (guint)place);
 	select_place(form, place);
+	/* not a value to pass through on the way to another */
+	if (row->picks && lattice_lrg_form_accepts(row))
+	{
+		lattice_lrg_form_choose(form, row->id, (const gchar * const *)row->choices, (const gchar * const *)row->labels, row->typed);
+		return;
+	}
 	value = lattice_lrg_form_accepts(row) ? lattice_lrg_form_nudge(row, dir) : NULL;
 	if (value != NULL)
 		give_value(form, row->id, value);
@@ -649,6 +692,7 @@ show_section(
 	g_free(form->section);
 	form->section = g_strdup(g_ptr_array_index(form->sections, index * 2));
 	form->scroll = 0.0f;
+	form->chosen = FALSE;
 	g_clear_pointer(&form->selected, g_free);
 	lrg_text_input_set_text(form->self->form_search, "");
 	refresh_visible(form);
@@ -679,9 +723,9 @@ on_editor_submitted(
 	LatticeLrgForm *form = lattice_lrg_form_top(self);
 	g_autofree gchar *id = NULL;
 
-	if (form == NULL || !form->editing || form->selected == NULL)
+	if (form == NULL || !form->editing || form->editing_id == NULL)
 		return;
-	id = g_strdup(form->selected);
+	id = g_strdup(form->editing_id);
 	(void)lattice_lrg_form_ref(form);
 	if (lrg_text_input_get_password_mode(entry))
 	{
@@ -715,6 +759,8 @@ on_search_changed(
 	if (form == NULL)
 		return;
 	form->scroll = 0.0f;
+	form->chosen = FALSE;
+	g_clear_pointer(&form->selected, g_free);
 	refresh_visible(form);
 }
 
@@ -997,7 +1043,7 @@ paint_control(
 		if (empty)
 			text = g_strdup(row->kind == LATTICE_LRG_FORM_SECRET ? (*label != '\0' ? label : "Click to type")
 			                : row->kind == LATTICE_LRG_FORM_ASK ? "Default" : "Not set");
-		if (form->editing && g_strcmp0(row->id, form->selected) == 0)
+		if (form->editing && g_strcmp0(row->id, form->editing_id) == 0)
 			break;
 		lrg_paint_list_border(list, x, middle - 16.0f, width, 32.0f, 9.0f, 1.0f, &soft);
 		{
@@ -1140,7 +1186,7 @@ paint_rows(
 		/* cut in half at an edge it takes no clicks, and is only looked at */
 		if (at >= y - h * 0.5f && at + h <= y + height + h * 0.5f)
 			paint_control(view, form, row, i, list, x + width - control, at, control, h);
-		if (form->editing && (gint)i == chosen)
+		if (form->editing && g_strcmp0(row->id, form->editing_id) == 0)
 		{
 			LrgWidget *editor = LRG_WIDGET(self->form_editor);
 

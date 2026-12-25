@@ -465,6 +465,7 @@ Final =GObject=, made by the manager (or =lattice_plugin_new_from_dir()= alone, 
 | =lattice_plugin_has_capability(self, capability)= / =lattice_plugin_has_hook(self, hook)= | |
 | =lattice_plugin_hook_to_string(hook)= / =lattice_plugin_hook_from_string(name, hook)= / =lattice_plugin_hook_get_function(hook)= | manifest names (=before_send=) and functions (=on_before_send=) |
 | =lattice_plugin_capability_is_known(capability)= | |
+| =lattice_plugin_describe_consent(plugin, capabilities)= | the text of the question before anything is granted: what the plugin says it is, each capability in words, the folders and sites it reaches; =NULL= for all it requests. GTK and libregnum ask with it |
 | =lattice_plugin_get_suite(self)= / =lattice_plugin_get_setting_shared(self, key)= | the suite (transfer none, nullable) and whether a setting is the suite's (set once for all its plugins) |
 
 =LatticePluginSettingType= adds =SECRET= (append-only): a credential kept in the secret store, never in the configuration (which holds =LATTICE_PLUGIN_SECRET_SAVED=, ="saved"=), never given to the plugin, sent by lattice as a header to its =for= setting's site only; at most =LATTICE_PLUGIN_SECRET_MAX_BYTES= (4096).

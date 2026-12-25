@@ -293,6 +293,9 @@ open_view(
 		self->controller = g_object_ref(controller);
 		g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), self);
 	}
+	/* what a command is about, also when a click runs it */
+	if (self->commands != NULL)
+		lattice_commands_set_room_id(self->commands, self->room_id);
 	lattice_lrg_banner_room_changed(self);
 	lattice_lrg_timeline_rebind(self);
 	lattice_lrg_composer_room_changed(self);
@@ -525,7 +528,9 @@ rebind_rooms(
 	{
 		if (self->rooms != NULL)
 		{
+			/* the pages are about the other account, with a room open or without */
 			lattice_lrg_open_room(self, NULL);
+			lattice_lrg_close_forms(self);
 			g_signal_handlers_disconnect_by_data(self->rooms, self);
 			lattice_lrg_media_clear(self);
 		}

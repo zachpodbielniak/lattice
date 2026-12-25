@@ -397,6 +397,7 @@ typedef struct
 	gdouble                step;
 	gdouble                height;    /* of a drawn row */
 	gboolean               typed;     /* a choice that may be typed, too */
+	gboolean               picks;     /* always chosen from the list: no step to the next one takes effect */
 	gboolean               enabled;
 	gboolean               protects;  /* loosening it is asked about */
 	gboolean               danger;    /* a button that takes something away */

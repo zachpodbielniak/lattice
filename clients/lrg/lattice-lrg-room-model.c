@@ -109,6 +109,7 @@ join_row(
 	          "Members of chosen spaces: see Moderation.", now);
 	row->choices = g_strv_builder_end(ids);
 	row->labels = g_strv_builder_end(labels);
+	row->picks = TRUE;
 	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_JOIN_RULE);
 }
 
@@ -183,6 +184,7 @@ lattice_lrg_room_settings_rows(
 		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_CHOICE, "settings", "history", "Who can read the history", NULL, now);
 		row->choices = g_strv_builder_end(ids);
 		row->labels = g_strv_builder_end(labels);
+		row->picks = TRUE;
 		row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_HISTORY_VISIBILITY);
 	}
 	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, "settings", "guests", "Allow guests", NULL,
@@ -210,7 +212,8 @@ lattice_lrg_room_people_rows(
 
 	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "people", "invite", "Invite", "An id: @name:server", NULL);
 	row->enabled = lattice_room_get_ready(room) && lattice_room_can(room, LATTICE_ROOM_PERMISSION_INVITE);
-	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "people", NULL, count, NULL);
+	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "people", NULL,
+	                           n == 0 && !lattice_room_get_ready(room) ? "Waiting for its members\xe2\x80\xa6" : count, NULL);
 	for (i = 0; i < n && i < LATTICE_LRG_MEMBERS_MAX; i++)
 	{
 		g_autoptr(LatticeMember) member = g_list_model_get_item(members, i);
@@ -277,6 +280,7 @@ lattice_lrg_member_rows(
 			g_strv_builder_add(labels, label);
 		}
 		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_CHOICE, NULL, "role", "Role", NULL, now);
+		row->picks = TRUE;
 		row->choices = g_strv_builder_end(ids);
 		row->labels = g_strv_builder_end(labels);
 	}

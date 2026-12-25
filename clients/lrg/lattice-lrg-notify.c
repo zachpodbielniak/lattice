@@ -81,6 +81,14 @@ ask_pushers(
 		lattice_account_get_pushers_async(account, form->cancel, on_pushers, lattice_lrg_form_ref(form));
 }
 
+/* A gateway's row is that gateway's: after one was removed no other has its id. */
+static gchar *
+gateway_id(
+	LatticePusher *pusher
+){
+	return g_strdup_printf("gateway:%s\n%s", lattice_pusher_get_app_id(pusher), lattice_pusher_get_pushkey(pusher));
+}
+
 static void
 notify_fill(
 	LatticeLrgForm *form
@@ -99,6 +107,12 @@ notify_fill(
 	{
 		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, "rules", NULL, "Sign in to change these.", NULL);
 		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, "keywords", NULL, "Sign in to change these.", NULL);
+	}
+	else if (lattice_notification_settings_get_server_default(n->settings))
+	{
+		/* not known is not off */
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, "rules", NULL, "Waiting for your homeserver's rules\xe2\x80\xa6", NULL);
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, "keywords", NULL, "Waiting for your homeserver's rules\xe2\x80\xa6", NULL);
 	}
 	else
 	{
@@ -144,7 +158,7 @@ notify_fill(
 		for (i = 0; i < count; i++)
 		{
 			g_autoptr(LatticePusher) pusher = g_list_model_get_item(n->pushers, i);
-			g_autofree gchar *id = g_strdup_printf("gateway:%u", i);
+			g_autofree gchar *id = gateway_id(pusher);
 			g_autofree gchar *line = lattice_pusher_describe(pusher);
 			const gchar *name = lattice_pusher_get_app_display_name(pusher);
 
@@ -282,11 +296,17 @@ notify_act(
 	}
 	else if (g_str_has_prefix(id, "gateway:"))
 	{
-		g_autoptr(LatticePusher) pusher = n->pushers != NULL ? g_list_model_get_item(n->pushers, (guint)atoi(id + 8)) : NULL;
+		guint i;
 
-		if (pusher != NULL)
-			lattice_account_remove_pusher_async(account, lattice_pusher_get_app_id(pusher), lattice_pusher_get_pushkey(pusher), NULL,
-			                                    on_pusher, lattice_lrg_form_ref(form));
+		for (i = 0; n->pushers != NULL && i < g_list_model_get_n_items(n->pushers); i++)
+		{
+			g_autoptr(LatticePusher) pusher = g_list_model_get_item(n->pushers, i);
+			g_autofree gchar *its = gateway_id(pusher);
+
+			if (strcmp(its, id) == 0)
+				lattice_account_remove_pusher_async(account, lattice_pusher_get_app_id(pusher), lattice_pusher_get_pushkey(pusher),
+				                                    NULL, on_pusher, lattice_lrg_form_ref(form));
+		}
 	}
 }
 

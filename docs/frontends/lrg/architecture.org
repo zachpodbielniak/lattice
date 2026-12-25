@@ -125,6 +125,7 @@ Most pages are a =LatticeLrgForm=: a table of functions (=LatticeLrgFormFuncs=) 
 
 - An answer that comes later holds the page with =lattice_lrg_form_ref()= and lets go of it with =lattice_lrg_form_unref()=. The page may have been closed meanwhile, by the user or by the app lock: =form->closed= says so, =lattice_lrg_form_say()= and =_update()= then do nothing on screen. Never open a room for an answer to a page that was put away.
 - =closed()= is where signal handlers go that must not outlive the page.
-- A question is =lattice_lrg_ask_full()=: its answer function owns the data on yes, the destroy function frees it otherwise. A switch that asks first stays where it was until the answer, because =fill()= shows what is, not what was wished for.
+- A row's id names the thing, never its place in a list: after one is removed the next must not have the id of the last.
+- A question is =lattice_lrg_ask_full()=, given the page it belongs to and withdrawn with it: its answer function owns the data on yes, the destroy function frees it otherwise. A switch that asks first stays where it was until the answer, because =fill()= shows what is, not what was wished for.
 - A secret is a =LATTICE_LRG_FORM_SECRET= row: masked, without a value, wiped after =set()=.
 - Rows with decisions in them (what may be changed, which choices there are) go into a =*-model.c= and get a case in =test-lrg-models=.

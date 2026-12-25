@@ -124,7 +124,7 @@ typedef struct
 	LatticeVerificationSession *session;
 	gulong                      notify_id;
 	gboolean                    numbers;    /* instead of emoji */
-	gint64                      since;      /* when it opened by itself, else 0 */
+	gint64                      since;      /* when it opened by itself or changed, else 0 */
 	GBytes                     *qr;
 	guint                       qr_width;
 } Verify;
@@ -343,9 +343,13 @@ on_verify_state(
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
+	LatticeLrgForm *form = user_data;
+
 	(void)object;
 	(void)pspec;
-	lattice_lrg_form_update(user_data);
+	/* other buttons than a moment ago: a press on its way is not for them */
+	((Verify *)form->data)->since = g_get_monotonic_time();
+	lattice_lrg_form_update(form);
 }
 
 static void
@@ -529,7 +533,7 @@ on_sign_out(
 
 	(void)yes;
 	/* the server may want the password: the account's prompt asks */
-	if (self->security != NULL)
+	if (self->security != NULL && !form->closed)
 		lattice_security_center_delete_device_async(self->security, ((DeviceData *)form->data)->device_id, NULL, on_done,
 		                                            lattice_lrg_form_ref(form));
 	lattice_lrg_form_unref(form);
@@ -555,7 +559,7 @@ device_act(
 			lattice_lrg_open_verification(self, session);
 	}
 	else if (strcmp(id, "signout") == 0)
-		lattice_lrg_ask_full(self, "Sign out this session?",
+		lattice_lrg_ask_full(form, "Sign out this session?",
 		                     "It loses access to your account and your encrypted messages. Your homeserver may ask for your "
 		                     "password.", "Sign out", on_sign_out, lattice_lrg_form_ref(form),
 		                     (GDestroyNotify)lattice_lrg_form_unref);
@@ -612,12 +616,30 @@ add_devices(
 
 /* ── another person's sessions ────────────────────────────────────────── */
 
+typedef struct
+{
+	gchar *user_id;
+	gchar *room_id;    /* where they were looked up: a request goes there */
+} Person;
+
+static void
+person_free(
+	gpointer data
+){
+	Person *p = data;
+
+	g_free(p->user_id);
+	g_free(p->room_id);
+	g_free(p);
+}
+
 static void
 person_fill(
 	LatticeLrgForm *form
 ){
 	LatticeLrgBackend *self = form->self;
-	const gchar *user_id = form->data;
+	const Person *who = form->data;
+	const gchar *user_id = who->user_id;
 	LatticeTrustLevel trust;
 
 	if (self->security == NULL)
@@ -629,7 +651,7 @@ person_fill(
 	                           ? "This person's identity changed since you verified them. They may have reset it, or somebody "
 	                             "pretends to be them: verify again, or accept the new one."
 	                           : "You have not verified this person.", NULL);
-	if (trust != LATTICE_TRUST_LEVEL_VERIFIED && self->room_id != NULL)
+	if (trust != LATTICE_TRUST_LEVEL_VERIFIED && who->room_id != NULL)
 		(void)button(form, "verify", "Verify this person", "Compare emoji with them, best face to face.", "Verify");
 	if (trust == LATTICE_TRUST_LEVEL_IDENTITY_CHANGED)
 		(void)button(form, "acknowledge", "Accept the new identity", "Without verifying it: the warning goes, trust does not come "
@@ -644,14 +666,15 @@ person_act(
 	const gchar    *id
 ){
 	LatticeLrgBackend *self = form->self;
-	const gchar *user_id = form->data;
+	const Person *who = form->data;
+	const gchar *user_id = who->user_id;
 	g_autoptr(GError) error = NULL;
 
 	if (g_str_has_prefix(id, "device:"))
 		open_device(self, user_id, id + 7);
 	else if (strcmp(id, "verify") == 0)
 	{
-		g_autoptr(LatticeVerificationSession) session = lattice_security_center_verify_user(self->security, self->room_id, user_id,
+		g_autoptr(LatticeVerificationSession) session = lattice_security_center_verify_user(self->security, who->room_id, user_id,
 		                                                                                    &error);
 
 		if (session == NULL)
@@ -672,13 +695,21 @@ static const LatticeLrgFormFuncs person_funcs = { .name = "person", .fill = pers
 void
 lattice_lrg_open_devices_of(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *user_id
 ){
+	Person *who;
+
 	lattice_lrg_security_follow(self);
 	if (self->security == NULL)
 		lattice_lrg_set_status(self, "Sign in to see that");
 	else
-		(void)lattice_lrg_open_form(self, &person_funcs, user_id, g_strdup(user_id), g_free);
+	{
+		who = g_new0(Person, 1);
+		who->user_id = g_strdup(user_id);
+		who->room_id = g_strdup(room_id);
+		(void)lattice_lrg_open_form(self, &person_funcs, user_id, who, person_free);
+	}
 }
 
 /* ── the new recovery key ─────────────────────────────────────────────── */
@@ -967,11 +998,13 @@ on_reset(
 ){
 	LatticeLrgForm *form = user_data;
 
+	(void)self;
 	(void)yes;
-	if (self->security != NULL)
+	/* the identity the question was about, never that of an account chosen since */
+	if (!form->closed)
 	{
 		lattice_lrg_form_say(form, "Making a new identity\xe2\x80\xa6");
-		lattice_security_center_setup_recovery_async(self->security, NULL, TRUE, NULL, on_setup, lattice_lrg_form_ref(form));
+		lattice_security_center_setup_recovery_async(((Center *)form->data)->center, NULL, TRUE, NULL, on_setup, lattice_lrg_form_ref(form));
 	}
 	lattice_lrg_form_unref(form);
 }
@@ -995,7 +1028,7 @@ security_act(
 		lattice_security_center_setup_recovery_async(s, NULL, FALSE, NULL, on_setup, lattice_lrg_form_ref(form));
 	}
 	else if (strcmp(id, "reset") == 0)
-		lattice_lrg_ask_full(self, "Reset your encryption identity?",
+		lattice_lrg_ask_full(form, "Reset your encryption identity?",
 		                     "Everyone who verified you will see that your identity changed and must verify you again. Your old "
 		                     "recovery key stops working. Do this only if you lost it.", "Reset", on_reset,
 		                     lattice_lrg_form_ref(form), (GDestroyNotify)lattice_lrg_form_unref);
