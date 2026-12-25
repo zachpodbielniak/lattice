@@ -70,6 +70,14 @@ lattice_lrg_keys_feed(
 		}
 		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
 	}
+	if (lattice_lrg_picker_key(self, key))
+		return TRUE;
+	/* typed into the picker's search: no key of the room's */
+	if (lattice_lrg_picker_is_open(self))
+		return FALSE;
+	if (lattice_lrg_menu_key(self, key) || (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT &&
+	                                        lattice_lrg_viewer_key(self, key)))
+		return TRUE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 		return lattice_minibuffer_handle_key(self->minibuffer, key);
 	if (lattice_keymap_get_pending(self->keymap) == NULL && lattice_lrg_composer_key(self, key))
@@ -254,6 +262,7 @@ cmd_select_none(
 	(void)argument;
 	(void)user_data;
 	lrg_canvas_set_focused_widget(owner(commands)->canvas, NULL);
+	lattice_lrg_cursor_clear(owner(commands));
 }
 
 /* The marked text of the field with the focus. */
@@ -480,6 +489,17 @@ cmd_reload_scenes(
 }
 
 static void
+cmd_threads(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_show_threads(owner(commands));
+}
+
+static void
 cmd_not_yet(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -495,27 +515,21 @@ register_commands(
 ){
 	/* said openly instead of being missing: another frontend has them */
 	static const struct { const gchar *name; const gchar *what; } later[] = {
-		{ "select-next", "Selecting messages" }, { "select-previous", "Selecting messages" },
-		{ "select-first", "Selecting messages" }, { "select-last", "Selecting messages" },
-		{ "thread-enter", "Selecting messages" }, { "thread-leave", "Selecting messages" },
-		{ "message-menu", "Selecting messages" }, { "message-reply", "Selecting messages" },
-		{ "message-thread", "Selecting messages" }, { "message-edit", "Selecting messages" },
-		{ "message-react", "Selecting messages" }, { "message-pin", "Pinning" }, { "message-forward", "Forwarding" },
-		{ "message-share", "Sharing messages" }, { "message-copy", "Selecting messages" },
-		{ "message-copy-link", "Selecting messages" }, { "message-source", "Selecting messages" },
-		{ "message-remove", "Selecting messages" }, { "preferences", "The preferences dialog" },
-		{ "room-info", "Room info" }, { "room-settings", "Room settings" }, { "threads", "The list of threads" },
-		{ "dashboard", "The dashboard" }, { "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
+		{ "preferences", "The preferences dialog" }, { "room-info", "Room info" },
+		{ "room-settings", "Room settings" }, { "dashboard", "The dashboard" },
+		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
 		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
 		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
 		{ "edit-in-editor", "Writing in your editor" }, { "room-people", "Room info" }, { "room-files", "Room info" },
 		{ "room-polls", "Room info" }, { "room-extensions", "Room info" }, { "copy-room-link", "Room info" },
-		{ "message-copy-plain", "Selecting messages" }, { "message-copy-org", "Selecting messages" }, { "split-right", "Split panes" }, { "split-below", "Split panes" }
+		{ "split-right", "Split panes" }, { "split-below", "Split panes" }
 	};
 	LatticeCommands *c = self->commands;
 	guint i;
 
 	g_object_set_data(G_OBJECT(c), "lattice-lrg-backend", self);
+	lattice_lrg_actions_register(self);
+	lattice_commands_register(c, "threads", "The room's threads: choose one to open it", cmd_threads, NULL, NULL);
 	lattice_commands_register(c, "send-message", "Send what is written", cmd_send, NULL, NULL);
 	lattice_commands_register(c, "focus-composer", "Write a message", cmd_focus_composer, NULL, NULL);
 	lattice_commands_register(c, "select-none", "Leave the field that has the focus", cmd_select_none, NULL, NULL);
@@ -641,8 +655,7 @@ on_attach_file(
 	gpointer         user_data
 ){
 	(void)commands;
-	(void)path;
-	lattice_lrg_not_yet(user_data, "Sending files");
+	lattice_lrg_attach_path(user_data, path);
 }
 
 static void

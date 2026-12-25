@@ -118,6 +118,7 @@ LIB_SOURCES = \
 	src/model/lattice-url-preview.c \
 	src/model/lattice-timeline-item.c \
 	src/model/lattice-timeline-model.c \
+	src/model/lattice-timeline-cursor.c \
 	src/model/lattice-timeline-journal.c \
 	src/model/lattice-composer-completion.c \
 	src/model/lattice-draft-store.c \
@@ -273,6 +274,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-url-preview.h \
 	src/model/lattice-timeline-item.h \
 	src/model/lattice-timeline-model.h \
+	src/model/lattice-timeline-cursor.h \
 	src/model/lattice-composer-completion.h \
 	src/model/lattice-draft-store.h \
 	src/model/lattice-room-group.h \

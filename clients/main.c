@@ -18,6 +18,9 @@
 #include <unistd.h>
 
 #include "clients.h"
+#ifdef LATTICE_HAVE_GST
+#include "lattice-voice-client.h"
+#endif
 
 static gchar    *opt_backend = NULL;
 static gchar    *opt_config = NULL;
@@ -725,6 +728,10 @@ main(
 	/* the frontend is gone: wait for the plugin storage writes still
 	 * queued, so nothing a plugin stored is lost at exit */
 	lattice_plugin_manager_flush_storage(lattice_app_get_plugins(app));
+#ifdef LATTICE_HAVE_GST
+	/* the microphone closed, recordings that were not sent wiped */
+	lattice_voice_client_flush();
+#endif
 	lattice_io_flush();
 	lattice_log_flush();
 	return status;

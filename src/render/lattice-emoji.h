@@ -29,6 +29,9 @@ lattice_emoji_expand_shortcodes(
 );
 
 GListModel *
+lattice_emoji_list(void);
+
+GListModel *
 lattice_emoji_search(
 	const gchar *query,
 	guint        max_results

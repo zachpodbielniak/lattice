@@ -861,6 +861,19 @@ test_message_actions(void)
 	g_assert_cmpstr(k.shown_title, ==, "Share message");
 	g_assert_true(g_str_has_prefix(k.shown_text, k.copied));
 
+	/* Save: only what has a file, only mxc://, and a stranger's file name
+	 * cannot leave the folder or hide */
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions $dev-02"));
+	g_assert_false(offers(f.mb, "save"));
+	keys(f.mb, "C-g");
+	lattice_commands_save_attachment(f.cmds, "https://example.org/x", "x.png");
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), !=, LATTICE_MINIBUFFER_PROMPT);
+	lattice_commands_save_attachment(f.cmds, "mxc://example.org/x", "../../.bash\nrc");
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(f.mb), "/attachment.bash_rc"));
+	g_assert_null(strstr(lattice_minibuffer_get_input(f.mb), ".."));
+	keys(f.mb, "C-g");
+
 	/* Reply, Reply in thread */
 	act_on(&f, "Reviews welcome", "reply");
 	g_assert_cmpstr(lattice_chat_controller_get_reply_to(controller), ==, "$dev-02");

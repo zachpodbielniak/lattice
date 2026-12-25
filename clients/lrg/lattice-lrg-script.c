@@ -14,6 +14,7 @@
  *   press:Return       a key given to the focused widget (Return, Tab,
  *                      Escape, All for Ctrl+A)
  *   click:X,Y          the left button, in window pixels
+ *   rclick:X,Y         the right button
  *   wheel:X,Y,N        the wheel over a place, N notches (up is positive)
  *   text:WORD          put into the composer; SEND sends it
  *   wait:MS            time passes
@@ -24,7 +25,8 @@
  * choices=N (ways to sign in, at least), room=ID (empty for none), rooms=N and rows=N (at least N), message=WORD, sent=WORD (it is on
  * the server), draft=TEXT, scene=NAME, background=EFFECT, scale=N,
  * prompt=TEXT and matches=N (at least),
- * locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
+ * open=menu|viewer|picker|none, playing=yes|no (a moving picture is on
+ * screen), files=N, locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
  *
  * What is typed and clicked goes in as the frame's input, so it takes the
  * way a person's takes.  Nothing here runs without LATTICE_SCREENSHOT.
@@ -150,6 +152,13 @@ holds(
 		return strcmp(self->room_id != NULL ? self->room_id : "", value) == 0;
 	if (strcmp(name, "thread") == 0)
 		return (self->thread_root != NULL) == (strcmp(value, "yes") == 0);
+	if (strcmp(name, "open") == 0)
+		return strcmp(lattice_lrg_menu_is_open(self) ? "menu" : lattice_lrg_picker_is_open(self) ? "picker"
+		              : lattice_lrg_viewer_is_open(self) ? "viewer" : "none", value) == 0;
+	if (strcmp(name, "playing") == 0)
+		return (self->frame_due != 0) == (strcmp(value, "yes") == 0);
+	if (strcmp(name, "files") == 0)
+		return lattice_lrg_attach_count(self) == (guint)g_ascii_strtoull(value, NULL, 10);
 	if (strcmp(name, "locked") == 0)
 		return lattice_lrg_is_locked(self) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "rooms") == 0)
@@ -218,12 +227,13 @@ lattice_lrg_script_input(
 	input->pointer_y = self->script_y;
 	if (self->script_button == 1)
 	{
-		input->buttons_pressed = input->buttons_down = LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT);
+		input->buttons_pressed = input->buttons_down = LRG_CANVAS_BUTTON_MASK(self->script_right ? GRL_MOUSE_BUTTON_RIGHT : GRL_MOUSE_BUTTON_LEFT);
 		self->script_button = 2;
 	}
 	else if (self->script_button == 2)
 	{
-		input->buttons_released = LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT);
+		input->buttons_released = LRG_CANVAS_BUTTON_MASK(self->script_right ? GRL_MOUSE_BUTTON_RIGHT : GRL_MOUSE_BUTTON_LEFT);
+		self->script_right = FALSE;
 		self->script_button = 0;
 	}
 	input->wheel_y += self->script_wheel;
@@ -347,6 +357,13 @@ run_word(
 		self->script_x = (gfloat)x;
 		self->script_y = (gfloat)y;
 		self->script_button = 1;
+	}
+	else if (sscanf(word, "rclick:%d,%d", &x, &y) == 2)
+	{
+		self->script_x = (gfloat)x;
+		self->script_y = (gfloat)y;
+		self->script_button = 1;
+		self->script_right = TRUE;
 	}
 	else if (sscanf(word, "wheel:%d,%d,%d", &x, &y, &n) == 3)
 	{

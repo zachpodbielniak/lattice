@@ -55,7 +55,15 @@ typedef struct
 } StopWaiter;
 
 static void finish_stop(LatticeVoiceRecorder *self);
+static void on_stopped_for_send(LatticeVoiceRecorder *self, const GError *error, gpointer user_data);
 static void recorder_destroy(LatticeVoiceRecorder *self);
+
+/* recorders not destroyed yet (main thread only), and workers that close
+ * one and wipe its file */
+static guint live_recorders;
+static GMutex teardown_lock;
+static GCond teardown_cond;
+static guint teardowns;
 
 static void
 ensure_gst(void)
@@ -192,6 +200,7 @@ lattice_voice_recorder_start(
 
 	ensure_gst();
 	self = g_new0(LatticeVoiceRecorder, 1);
+	live_recorders++;
 	self->func = func;
 	self->user_data = user_data;
 	self->builder = lattice_waveform_builder_new();
@@ -257,17 +266,21 @@ on_shut_down(
 
 	(void)source;
 	(void)result;
-	self->stopping = FALSE;
 	self->stopped = TRUE;
 	waiters = g_steal_pointer(&self->waiters);
 	if (self->error != NULL)
 		error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, self->error);
-	for (i = 0; waiters != NULL && i < waiters->len && !self->free_pending; i++)
+	/* still "stopping" while they are told: one that frees the recorder
+	 * only marks it, and it is destroyed below.  A send that was asked for
+	 * goes on all the same */
+	for (i = 0; waiters != NULL && i < waiters->len; i++)
 	{
 		StopWaiter *w = g_ptr_array_index(waiters, i);
 
-		w->done(self, error, w->user_data);
+		if (!self->free_pending || w->done == on_stopped_for_send)
+			w->done(self, error, w->user_data);
 	}
+	self->stopping = FALSE;
 	if (self->free_pending && !self->sending)
 		recorder_destroy(self);
 }
@@ -422,7 +435,7 @@ on_stopped_for_send(
 	if (error != NULL)
 	{
 		self->sending = FALSE;
-		if (job->done != NULL)
+		if (job->done != NULL && !self->free_pending)
 			job->done(self, error, job->user_data);
 		g_object_unref(job->controller);
 		g_free(job);
@@ -496,6 +509,10 @@ teardown_thread(
 		gst_element_set_state(t->pipeline, GST_STATE_NULL);
 	if (t->path != NULL)
 		lattice_voice_recording_discard(t->path);
+	g_mutex_lock(&teardown_lock);
+	teardowns--;
+	g_cond_broadcast(&teardown_cond);
+	g_mutex_unlock(&teardown_lock);
 	g_task_return_boolean(task, TRUE);
 }
 
@@ -510,6 +527,7 @@ recorder_destroy(
 		g_source_remove(self->limit_id);
 	if (self->poll_id != 0)
 		g_source_remove(self->poll_id);
+	live_recorders--;
 	t = g_new0(Teardown, 1);
 	if (self->pipeline != NULL && !self->stopped)
 		t->pipeline = gst_object_ref(self->pipeline);
@@ -519,6 +537,9 @@ recorder_destroy(
 	{
 		task = g_task_new(NULL, NULL, NULL, NULL);
 		g_task_set_task_data(task, t, teardown_free);
+		g_mutex_lock(&teardown_lock);
+		teardowns++;
+		g_mutex_unlock(&teardown_lock);
 		g_task_run_in_thread(task, teardown_thread);
 	}
 	else
@@ -549,10 +570,37 @@ lattice_voice_recorder_free(
 	recorder_destroy(self);
 }
 
+gboolean
+lattice_voice_client_is_busy(
+	gboolean *main_context
+){
+	gboolean busy;
+
+	*main_context = live_recorders > 0;
+	g_mutex_lock(&teardown_lock);
+	busy = teardowns > 0;
+	g_mutex_unlock(&teardown_lock);
+	return busy || *main_context;
+}
+
+/* Waits for the workers, five seconds at most: the end of the program. */
+void
+lattice_voice_client_flush(void)
+{
+	gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+	g_mutex_lock(&teardown_lock);
+	while (teardowns > 0 && g_cond_wait_until(&teardown_cond, &teardown_lock, until))
+		;
+	g_mutex_unlock(&teardown_lock);
+}
+
 /* ── playback ────────────────────────────────────────────────────────── */
 
 static GstElement *player;
 static guint player_watch;
+static void (*player_ended)(gpointer user_data);
+static gpointer player_ended_data;
 
 static gboolean
 on_player_bus(
@@ -562,7 +610,12 @@ on_player_bus(
 ){
 	if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS || GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
 	{
+		void (*ended)(gpointer user_data) = player_ended;
+		gpointer data = player_ended_data;
+
 		lattice_voice_play_stop();
+		if (ended != NULL)
+			ended(data);
 		return G_SOURCE_REMOVE;
 	}
 	return G_SOURCE_CONTINUE;
@@ -572,6 +625,17 @@ on_player_bus(
 gboolean
 lattice_voice_play_file(
 	const gchar  *path,
+	GError      **error
+){
+	return lattice_voice_play_file_full(path, NULL, NULL, error);
+}
+
+/* Plays a local file; @ended hears when it stopped by itself. */
+gboolean
+lattice_voice_play_file_full(
+	const gchar  *path,
+	void        (*ended)(gpointer user_data),
+	gpointer      user_data,
 	GError      **error
 ){
 	g_autofree gchar *uri = NULL;
@@ -589,7 +653,10 @@ lattice_voice_play_file(
 		return FALSE;
 	}
 	gst_object_ref_sink(player);
-	g_object_set(player, "uri", uri, NULL);
+	/* sound only: a file that claims to be audio may hold a picture track,
+	 * for which playbin would open a window (GST_PLAY_FLAG_AUDIO,
+	 * GST_PLAY_FLAG_SOFT_VOLUME) */
+	g_object_set(player, "uri", uri, "flags", 0x12, NULL);
 	bus = gst_element_get_bus(player);
 	player_watch = gst_bus_add_watch(bus, on_player_bus, NULL);
 	if (gst_element_set_state(player, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
@@ -598,6 +665,8 @@ lattice_voice_play_file(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the recording cannot be played");
 		return FALSE;
 	}
+	player_ended = ended;
+	player_ended_data = user_data;
 	return TRUE;
 }
 
@@ -620,6 +689,8 @@ lattice_voice_play_stop(void)
 {
 	g_autoptr(GTask) task = NULL;
 
+	player_ended = NULL;
+	player_ended_data = NULL;
 	if (player == NULL)
 		return;
 	if (player_watch != 0)
@@ -634,4 +705,34 @@ gboolean
 lattice_voice_is_playing(void)
 {
 	return player != NULL;
+}
+
+/* Where the playback is, in ms; FALSE while it cannot say. */
+gboolean
+lattice_voice_play_get_position(
+	gint64 *position_ms,
+	gint64 *duration_ms
+){
+	gint64 position = 0;
+	gint64 duration = 0;
+
+	if (player == NULL || !gst_element_query_position(player, GST_FORMAT_TIME, &position) ||
+	    !gst_element_query_duration(player, GST_FORMAT_TIME, &duration) || duration <= 0)
+		return FALSE;
+	*position_ms = CLAMP(position, 0, duration) / GST_MSECOND;
+	*duration_ms = duration / GST_MSECOND;
+	return TRUE;
+}
+
+/* Goes to a share (0..1) of what plays. */
+void
+lattice_voice_play_seek(
+	gdouble fraction
+){
+	gint64 duration = 0;
+
+	if (player == NULL || !gst_element_query_duration(player, GST_FORMAT_TIME, &duration) || duration <= 0)
+		return;
+	(void)gst_element_seek_simple(player, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
+	                              (gint64)(CLAMP(fraction, 0.0, 1.0) * (gdouble)duration));
 }

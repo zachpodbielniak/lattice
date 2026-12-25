@@ -44,11 +44,21 @@ enum
 	HIT_DISCARD,
 	HIT_PREVIEW,
 	HIT_CARD,
-	HIT_IMAGE
+	HIT_IMAGE,
+	HIT_VIEW,
+	HIT_PLAY,
+	HIT_SOUND,
+	HIT_WAVE,
+	HIT_TOOL
 };
+
+#define TOOL_SIZE (28.0f)
 
 /* The side a picture in a message is asked for at */
 #define IMAGE_SIDE (900)
+
+/* The same for a moving one, whose every frame is kept */
+#define ANIMATION_SIDE (480)
 
 typedef struct
 {
@@ -65,9 +75,11 @@ typedef struct
 	gdouble              image_w;
 	gdouble              image_h;
 	gboolean             has_image;
+	gfloat               panel_h;     /* a poll or a place, 0 without */
 	gboolean             own;
 	gboolean             head;        /* first of a run: avatar and name */
 	gboolean             reveal;      /* spoilers opened */
+	gboolean             playing;     /* a moving picture started with a click */
 	gchar               *card;
 	gchar               *card_detail;
 	const gchar         *card_icon;
@@ -138,7 +150,23 @@ text_from(
 		gboolean has_color = FALSE;
 		gboolean has_back = FALSE;
 		gfloat scale = 1.0f;
-		guint end = lattice_lrg_span_run(spans, lattice_rich_text_get_text(rich), &i);
+		guint end;
+
+		/* a custom emoji: a picture in place of its :shortcode:, which stays
+		 * until it came; the sanitizer let only mxc:// through */
+		if (style & LATTICE_TEXT_STYLE_EMOTE)
+		{
+			GrlTexture *texture = lattice_lrg_media_get(self, lattice_text_span_get_link(span), LATTICE_LRG_EMOTE_PIXELS);
+			gfloat w = LATTICE_LRG_EMOTE_SIZE;
+
+			if (texture == NULL)
+				continue;
+			w *= CLAMP((gfloat)grl_texture_get_width(texture) / (gfloat)MAX(1, grl_texture_get_height(texture)), 0.25f, 4.0f);
+			lrg_text_layout_add_object(layout, lattice_text_span_get_start(span), lattice_text_span_get_end(span), w,
+			                           LATTICE_LRG_EMOTE_SIZE, texture);
+			continue;
+		}
+		end = lattice_lrg_span_run(spans, lattice_rich_text_get_text(rich), &i);
 
 		if (style & LATTICE_TEXT_STYLE_BOLD)
 			out |= LRG_TEXT_LAYOUT_STYLE_BOLD;
@@ -367,11 +395,19 @@ row_measure(
 			inner = MAX(inner, MIN(max, 60.0f + MAX(lattice_lrg_label_width(self, row->card, 14.0f, LRG_FACE_BOLD),
 			                                        lattice_lrg_label_width(self, row->card_detail, 12.0f,
 			                                                                LRG_FACE_REGULAR))));
+		if (lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO)
+			inner = MAX(inner, MIN(max, 280.0f));
 		if (reply_height(row) > 0.0f)
 			inner = MAX(inner, MIN(max, 24.0f + lattice_lrg_label_width(self, lattice_timeline_item_get_reply_preview(row->item),
 			                                                           12.0f, LRG_FACE_REGULAR)));
 		if (preview_height(row) > 0.0f)
 			inner = MAX(inner, MIN(max, 340.0f));
+		row->panel_h = 0.0f;
+		if (lattice_timeline_item_get_poll(row->item) != NULL || lattice_timeline_item_get_location(row->item) != NULL)
+		{
+			inner = MIN(max, 380.0f);
+			row->panel_h = lattice_lrg_card_height(self, row->item, inner);
+		}
 		row->bubble_w = ceilf(inner + PAD_X * 2.0f);
 		row->bubble_x = row->own ? width - SIDE_PADDING - row->bubble_w : SIDE_PADDING + GUTTER;
 		row->laid_width = width;
@@ -382,7 +418,9 @@ row_measure(
 	y += reply_height(row);
 	if (row->has_image)
 		y += (gfloat)row->image_h + (row->text != NULL ? 6.0f : 0.0f);
-	if (row->card != NULL)
+	if (row->panel_h > 0.0f)
+		y += row->panel_h;
+	else if (row->card != NULL)
 		y += 42.0f + (row->text != NULL ? 4.0f : 0.0f);
 	if (row->text != NULL)
 		y += row->text_h;
@@ -541,10 +579,36 @@ paint_image(
 	const gchar *mxc = lattice_timeline_item_get_media_mxc(row->item);
 	guint64 size = lattice_timeline_item_get_media_size(row->item);
 	gboolean allowed = lattice_lrg_auto_load(self->config, size) || lattice_lrg_media_has(self, mxc, IMAGE_SIDE);
-	GrlTexture *texture = allowed ? lattice_lrg_media_get(self, mxc, IMAGE_SIDE) : NULL;
+	GrlTexture *texture = NULL;
 	gfloat w = (gfloat)row->image_w;
 	gfloat h = (gfloat)row->image_h;
+	gboolean moves = FALSE;
 
+	if (allowed)
+	{
+		LatticeGifAutoplay mode = lattice_media_gif_autoplay_effective(self->config, TRUE);
+		gboolean play = lattice_lrg_animation_wanted(mode, view->inside, row->playing);
+
+		(void)lattice_lrg_view_hit(view, x, y, w, h, HIT_VIEW, NULL);
+		if (mode != LATTICE_GIF_AUTOPLAY_NEVER &&
+		    lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(row->item)))
+			texture = lattice_lrg_media_animate(self, mxc, ANIMATION_SIDE, play, &moves);
+		if (texture == NULL)
+			texture = lattice_lrg_media_get(self, mxc, IMAGE_SIDE);
+		if (texture != NULL)
+			lrg_paint_list_image(list, texture, NULL, x, y, w, h, 8.0f, NULL);
+		if (moves && !play)
+		{
+			GrlColor disc = lattice_lrg_color(self->palette.window, 0.72);
+			GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
+
+			(void)lattice_lrg_view_hit(view, x + w * 0.5f - 22.0f, y + h * 0.5f - 22.0f, 44.0f, 44.0f, HIT_PLAY, NULL);
+			lrg_paint_list_circle(list, x + w * 0.5f, y + h * 0.5f, 22.0f, &disc);
+			lrg_paint_list_icon(list, LRG_ICON_PLAY, x + w * 0.5f - 10.0f, y + h * 0.5f - 11.0f, 22.0f, 1.8f, &fg);
+		}
+		if (texture != NULL)
+			return;
+	}
 	if (texture == NULL)
 		texture = lattice_lrg_media_blurhash(self, lattice_timeline_item_get_media_blurhash(row->item));
 	if (texture != NULL)
@@ -676,6 +740,42 @@ paint_receipts(
 	}
 }
 
+/*
+ * The toolbar of the message under the pointer or the cursor: beside the
+ * bubble, over it when there is no room.  A message not sent yet has none.
+ */
+static void
+paint_tools(
+	LatticeLrgView *view,
+	Row            *row,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width
+){
+	static const struct { const gchar *action; LrgIcon icon; } tools[] = {
+		{ "react", LRG_ICON_HEART }, { "reply", LRG_ICON_ARROW_LEFT }, { "thread", LRG_ICON_MENU },
+		{ "menu", LRG_ICON_CHEVRON_DOWN }
+	};
+	LatticeLrgBackend *self = view->lattice;
+	gfloat w = TOOL_SIZE * (gfloat)G_N_ELEMENTS(tools) + 6.0f;
+	gfloat left = row->own ? MAX(x + SIDE_PADDING, x + row->bubble_x - w - 8.0f)
+	              : MIN(x + width - SIDE_PADDING - w, x + row->bubble_x + row->bubble_w + 8.0f);
+	guint i;
+
+	lattice_lrg_paint_sheet(self, list, left, y, w, TOOL_SIZE + 4.0f);
+	for (i = 0; i < G_N_ELEMENTS(tools); i++)
+	{
+		gfloat at = left + 3.0f + (gfloat)i * TOOL_SIZE;
+		gboolean over = lattice_lrg_view_hit(view, at, y + 2.0f, TOOL_SIZE, TOOL_SIZE, HIT_TOOL, tools[i].action);
+		GrlColor fg = lattice_lrg_color(over ? self->palette.highlight : self->palette.dim, 1.0);
+
+		if (over)
+			lattice_lrg_paint_selection(self, list, at, y + 2.0f, TOOL_SIZE, TOOL_SIZE, 0.6);
+		lrg_paint_list_icon(list, tools[i].icon, at + 7.0f, y + 9.0f, 14.0f, 1.8f, &fg);
+	}
+}
+
 static void
 row_paint(
 	LatticeLrgView *view,
@@ -695,6 +795,7 @@ row_paint(
 	gfloat at = by + PAD_Y;
 	gfloat inner = row->bubble_w - PAD_X * 2.0f;
 	LatticeUrlPreview *preview;
+	gboolean selected;
 
 	if (row->kind != LATTICE_LRG_ROW_MESSAGE)
 	{
@@ -703,6 +804,11 @@ row_paint(
 	}
 	if (row->laid_width != width)
 		(void)row_measure(view, width);
+	selected = self->cursor_id != NULL && lattice_timeline_cursor_accepts(row->item) &&
+	           (g_strcmp0(self->cursor_id, lattice_timeline_item_get_event_id(row->item)) == 0 ||
+	            g_strcmp0(self->cursor_id, lattice_timeline_item_get_txn_id(row->item)) == 0);
+	if (selected)
+		lattice_lrg_paint_selection(self, list, x + 6.0f, by - 3.0f, width - 12.0f, height - row->bubble_y + 2.0f, 0.55);
 
 	/* who, when, and how far to trust it */
 	{
@@ -767,17 +873,29 @@ row_paint(
 		paint_image(view, row, list, bx + PAD_X, at);
 		at += (gfloat)row->image_h + (row->text != NULL ? 6.0f : 0.0f);
 	}
-	if (row->card != NULL)
+	if (row->panel_h > 0.0f)
+	{
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
+
+		lattice_lrg_card_paint(view, row->item, list, bx + PAD_X, at, inner, &ink, &soft);
+		at += row->panel_h;
+	}
+	else if (row->card != NULL)
 	{
 		GrlColor disc = lattice_lrg_color(row->own ? p->on_accent : p->highlight, 0.22);
 		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
 
-		(void)lattice_lrg_view_hit(view, bx, at, row->bubble_w, 40.0f, HIT_CARD, NULL);
-		lrg_paint_list_circle(list, bx + PAD_X + 19.0f, at + 19.0f, 19.0f, &disc);
-		lrg_paint_list_icon(list, lrg_paint_icon_from_name(row->card_icon), bx + PAD_X + 10.0f, at + 10.0f, 18.0f, 1.8f, &ink);
-		lattice_lrg_paint_label(self, list, row->card, bx + PAD_X + 50.0f, at + 1.0f, inner - 50.0f, 14.0f, LRG_FACE_BOLD, &ink);
-		lattice_lrg_paint_label(self, list, row->card_detail, bx + PAD_X + 50.0f, at + 21.0f, inner - 50.0f, 12.0f,
-		                        LRG_FACE_REGULAR, &soft);
+		if (lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO)
+			lattice_lrg_voice_paint(view, row->item, list, bx + PAD_X, at, inner, &ink, &soft, HIT_SOUND, HIT_WAVE);
+		else
+		{
+			(void)lattice_lrg_view_hit(view, bx, at, row->bubble_w, 40.0f, HIT_CARD, NULL);
+			lrg_paint_list_circle(list, bx + PAD_X + 19.0f, at + 19.0f, 19.0f, &disc);
+			lrg_paint_list_icon(list, lrg_paint_icon_from_name(row->card_icon), bx + PAD_X + 10.0f, at + 10.0f, 18.0f, 1.8f, &ink);
+			lattice_lrg_paint_label(self, list, row->card, bx + PAD_X + 50.0f, at + 1.0f, inner - 50.0f, 14.0f, LRG_FACE_BOLD, &ink);
+			lattice_lrg_paint_label(self, list, row->card_detail, bx + PAD_X + 50.0f, at + 21.0f, inner - 50.0f, 12.0f,
+			                        LRG_FACE_REGULAR, &soft);
+		}
 		at += 42.0f + (row->text != NULL ? 4.0f : 0.0f);
 	}
 	if (row->text != NULL)
@@ -818,7 +936,9 @@ row_paint(
 		lattice_lrg_paint_label(self, list, "edited", row->own ? bx - w - 8.0f : bx + row->bubble_w + 8.0f,
 		                        by + row->bubble_h - 18.0f, 0.0f, 10.5f, LRG_FACE_REGULAR, &dim);
 	}
-	(void)height;
+	if ((view->inside || selected) && lattice_timeline_item_get_send_state(row->item) != LATTICE_SEND_STATE_FAILED &&
+	    lattice_timeline_cursor_accepts(row->item))
+		paint_tools(view, row, list, x, by, width);
 }
 
 static gboolean
@@ -868,6 +988,8 @@ act(
 	const gchar *id = lattice_timeline_item_get_event_id(row->item);
 	const gchar *txn = lattice_timeline_item_get_txn_id(row->item);
 
+	if (lattice_lrg_card_clicked(self, row->item, hit))
+		return;
 	switch (hit->id)
 	{
 	case HIT_REACTION:
@@ -900,7 +1022,32 @@ act(
 	case HIT_IMAGE:
 		(void)lattice_lrg_media_get(self, lattice_timeline_item_get_media_mxc(row->item), IMAGE_SIDE);
 		break;
+	case HIT_SOUND:
+		lattice_lrg_voice_toggle(self, row->item);
+		break;
+	case HIT_WAVE:
+		/* a place in what plays; else it starts */
+		if (!lattice_lrg_voice_seek(self, row->item, hit->width > 0.0f ? (self->pointer_x - hit->x) / hit->width : 0.0))
+			lattice_lrg_voice_toggle(self, row->item);
+		break;
+	case HIT_VIEW:
+		lattice_lrg_view_message(self, row->item);
+		break;
+	case HIT_PLAY:
+		row->playing = TRUE;
+		break;
+	case HIT_TOOL:
+		if (strcmp(hit->data, "menu") == 0)
+			lattice_lrg_open_menu(self, row->item, hit->x, hit->y + hit->height + 4.0f);
+		else
+			lattice_lrg_message_action(self, row->item, hit->data);
+		break;
 	case HIT_CARD:
+		if (lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_FILE)
+		{
+			lattice_lrg_message_action(self, row->item, "save");
+			break;
+		}
 		lattice_lrg_not_yet(self, row->card_detail != NULL ? row->card_detail : "Opening this");
 		break;
 	default:
@@ -923,6 +1070,12 @@ row_event(
 
 	if (row->kind != LATTICE_LRG_ROW_MESSAGE || self->controller == NULL)
 		return FALSE;
+	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN &&
+	    lrg_ui_event_get_button(event) == GRL_MOUSE_BUTTON_RIGHT)
+	{
+		lattice_lrg_open_menu(self, row->item, x, y);
+		return TRUE;
+	}
 	hit = lattice_lrg_view_clicked(view, event);
 	if (hit != NULL)
 	{
@@ -1018,6 +1171,21 @@ create_row(
 		g_clear_pointer(&self->reveal_id, g_free);
 	}
 	return LRG_WIDGET(view);
+}
+
+/* Lights the row at @position up; FALSE when there is none yet. */
+gboolean
+lattice_lrg_timeline_light(
+	LatticeLrgBackend *self,
+	guint              position
+){
+	LrgWidget *widget = lrg_flow_list_get_row(self->timeline_list, position);
+
+	if (widget == NULL)
+		return FALSE;
+	((Row *)LATTICE_LRG_VIEW(widget)->data)->flash.value = 1.0f;
+	lrg_widget_queue_layout(widget);
+	return TRUE;
 }
 
 static gboolean

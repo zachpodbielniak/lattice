@@ -337,6 +337,17 @@ live_ready(
 
 /* ── the cases ───────────────────────────────────────────────────────── */
 
+static gboolean
+password_typed(
+	Live *l
+){
+	LrgWidget *field = lrg_canvas_get_focused_widget(l->c.self->canvas);
+	const gchar *text = field != NULL && LRG_IS_TEXT_INPUT(field) ? lrg_text_input_get_text(LRG_TEXT_INPUT(field)) : NULL;
+
+	/* an entry that was emptied has no text at all */
+	return text != NULL && *text != '\0';
+}
+
 /* A wrong password stays on the page; the right one leads to the rooms, and
  * a message goes and comes. */
 static void
@@ -349,7 +360,8 @@ test_sign_in(void)
 	live_init(&l);
 	ask_server(&l);
 	sign_in(&l, "not it");
-	LIVE_UNTIL(&l, lattice_lrg_dialog_n_fields(l.c.self) == 0);
+	/* taken: the page is busy, or back already with an empty entry */
+	LIVE_UNTIL(&l, lattice_lrg_dialog_n_fields(l.c.self) == 0 || !password_typed(&l));
 	until_page(&l.c, LRG_PAGE_LOGIN, 2);
 	frames(&l.c, 1280, 800, 2);
 	fill(&l.c, "alice");
@@ -583,6 +595,122 @@ test_lock(void)
 	live_clear(&l);
 }
 
+static guint
+n_reactions(
+	Live        *l,
+	const gchar *text
+){
+	LatticeTimelineItem *item = find(l, text);
+
+	return item != NULL ? g_list_model_get_n_items(lattice_timeline_item_get_reactions(item)) : 0;
+}
+
+/* What the messages' menu, the picker and the file row do reaches the
+ * server: a reaction, a reply, an edit, a file with its caption, a poll and
+ * a vote in it.  (Its homeserver knows no removals: /lrgui/remove.) */
+static void
+test_conversation(void)
+{
+	Live l;
+	g_autofree gchar *path = NULL;
+	g_autoptr(LatticePollAnswer) answer = NULL;
+	LatticeLrgHit vote;
+	LatticeTimelineItem *item;
+	guint uploads;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+
+	/* the server's own reaction event comes back and is counted once */
+	lattice_lrg_message_action(l.c.self, find(&l, "soup is on"), "react");
+	g_assert_true(lattice_lrg_picker_is_open(l.c.self));
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, n_reactions(&l, "soup is on") == 1);
+
+	lattice_lrg_message_action(l.c.self, find(&l, "soup is on"), "reply");
+	lrg_text_area_set_text(l.c.self->entry, "smells good");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, is_state(&l, "smells good", LATTICE_SEND_STATE_SENT));
+	g_assert_nonnull(lattice_timeline_item_get_reply_to(find(&l, "smells good")));
+
+	lattice_lrg_message_action(l.c.self, find(&l, "smells good"), "edit");
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->entry), ==, "smells good");
+	lrg_text_area_set_text(l.c.self->entry, "smells great");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, find(&l, "smells great") != NULL && lattice_timeline_item_get_edited(find(&l, "smells great")));
+
+	/* a file by its path, as the chooser, a drop and a paste end up */
+	path = g_build_filename(l.dir, "recipe.txt", NULL);
+	g_assert_true(g_file_set_contents(path, "onions, stock, patience", -1, NULL));
+	uploads = l.server->th->uploads;
+	lattice_lrg_attach_path(l.c.self, path);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
+	lrg_text_area_set_text(l.c.self->entry, "how it is made");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 0);
+	LIVE_UNTIL(&l, is_state(&l, "how it is made", LATTICE_SEND_STATE_SENT));
+	g_assert_cmpuint(l.server->th->uploads, ==, uploads + 1);
+	g_assert_cmpstr(lattice_timeline_item_get_media_filename(find(&l, "how it is made")), ==, "recipe.txt");
+
+	/* a poll, and a click on its second answer */
+	lrg_text_area_set_text(l.c.self->entry, "/poll Seconds? | Yes | No");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, find(&l, "Seconds?") != NULL && lattice_timeline_item_get_poll(find(&l, "Seconds?")) != NULL &&
+	               lattice_poll_can_vote(lattice_timeline_item_get_poll(find(&l, "Seconds?"))));
+	item = find(&l, "Seconds?");
+	answer = g_list_model_get_item(lattice_poll_get_answers(lattice_timeline_item_get_poll(item)), 1);
+	memset(&vote, 0, sizeof(vote));
+	vote.id = LATTICE_LRG_HIT_VOTE;
+	vote.data = g_strdup(lattice_poll_answer_get_id(answer));
+	g_assert_true(lattice_lrg_card_clicked(l.c.self, item, &vote));
+	LIVE_UNTIL(&l, lattice_poll_get_n_voters(lattice_timeline_item_get_poll(find(&l, "Seconds?"))) == 1);
+	g_free(vote.data);
+	live_clear(&l);
+}
+
+/* The daemon gone while a file waits: it stays, says so, and goes later. */
+static void
+test_file_waits_for_daemon(void)
+{
+	Live l;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *txn_id = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+	guint uploads;
+
+	if (no_font() || no_daemon())
+		return;
+	live_ready(&l);
+	path = g_build_filename(l.dir, "recipe.txt", NULL);
+	g_assert_true(g_file_set_contents(path, "onions", -1, NULL));
+	lattice_lrg_open_picker(l.c.self, LATTICE_LRG_PICK_STICKER, NULL);
+	lattice_lrg_close_picker(l.c.self);
+	daemon_down(&l);
+	LIVE_UNTIL(&l, !lattice_daemon_client_get_connected(l.link));
+	lattice_lrg_attach_path(l.c.self, path);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
+	lattice_lrg_composer_send(l.c.self);
+	/* a message marked "Not sent", with the file kept for later */
+	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
+	daemon_up(&l);
+	lattice_account_manager_load_async(lattice_app_get_accounts(l.app), NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(lattice_app_get_accounts(l.app), result, &error));
+	g_clear_object(&result);
+	LIVE_UNTIL(&l, lattice_daemon_client_get_connected(l.link));
+	LIVE_UNTIL(&l, lattice_app_get_sync_state(l.c.app) == LATTICE_SYNC_STATE_ONLINE);
+	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
+	uploads = l.server->th->uploads;
+	txn_id = g_strdup(lattice_timeline_item_get_txn_id(find(&l, "recipe.txt")));
+	g_assert_true(lattice_chat_controller_retry(l.c.self->controller, txn_id, &error));
+	g_assert_no_error(error);
+	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_SENT));
+	g_assert_cmpuint(l.server->th->uploads, ==, uploads + 1);
+	live_clear(&l);
+}
+
 /* The daemon goes and comes back: the room stays on screen, what is being
  * written stays, what could not be sent stays and goes out afterwards. */
 static void
@@ -733,6 +861,8 @@ main(
 	g_test_add_func("/lrgui-live/looking", test_looking);
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
+	g_test_add_func("/lrgui-live/conversation", test_conversation);
+	g_test_add_func("/lrgui-live/file-waits-for-daemon", test_file_waits_for_daemon);
 	g_test_add_func("/lrgui-live/daemon-restarts", test_daemon_restarts);
 	g_test_add_func("/lrgui-live/signed-in-elsewhere", test_signed_in_elsewhere);
 	status = g_test_run();

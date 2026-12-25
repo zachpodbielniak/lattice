@@ -32,83 +32,13 @@
 
 #include <string.h>
 
-/* the message's key: its event id, or the transaction id of a local echo */
-const gchar *
-lattice_tui_cursor_key(
-	LatticeTimelineItem *item
-){
-	return lattice_timeline_item_get_event_id(item) != NULL ? lattice_timeline_item_get_event_id(item)
-	                                                        : lattice_timeline_item_get_txn_id(item);
-}
-
-/*
- * lattice_tui_cursor_selectable:
- *
- * Whether the cursor stops on @item: not a day divider, the unread
- * marker, a state change or a security notice.
- */
-gboolean
-lattice_tui_cursor_selectable(
-	LatticeTimelineItem *item
-){
-	if (lattice_timeline_item_is_virtual(item) || lattice_tui_cursor_key(item) == NULL)
-		return FALSE;
-	switch (lattice_timeline_item_get_kind(item))
-	{
-	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
-	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
-	case LATTICE_TIMELINE_ITEM_KIND_STATE:
-	case LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING:
-		return FALSE;
-	default:
-		return TRUE;
-	}
-}
-
 /* where @key is in the transcript shown, or -1 */
 static gint
 position_of(
 	LatticeTuiBackend *self,
 	const gchar       *key
 ){
-	GListModel *list = self->timeline != NULL ? G_LIST_MODEL(self->timeline) : NULL;
-	guint i;
-
-	if (list == NULL || key == NULL)
-		return -1;
-	for (i = g_list_model_get_n_items(list); i > 0; i--)
-	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i - 1);
-
-		if (g_strcmp0(lattice_tui_cursor_key(item), key) == 0)
-			return (gint)(i - 1);
-	}
-	return -1;
-}
-
-/* the selectable position nearest @from, looking toward @dir first, or -1 */
-static gint
-nearest(
-	GListModel *list,
-	gint        n,
-	gint        from,
-	gint        dir
-){
-	gint pass;
-
-	for (pass = 0; pass < 2; pass++, dir = -dir)
-	{
-		gint at;
-
-		for (at = from; at >= 0 && at < n; at += dir)
-		{
-			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)at);
-
-			if (lattice_tui_cursor_selectable(item))
-				return at;
-		}
-	}
-	return -1;
+	return self->timeline != NULL ? lattice_timeline_cursor_find(G_LIST_MODEL(self->timeline), key) : -1;
 }
 
 /* @position selected; the next draw brings it on screen */
@@ -119,19 +49,12 @@ select_position(
 ){
 	GListModel *list = G_LIST_MODEL(self->timeline);
 	g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)position);
-	gboolean last = TRUE;
-	guint i;
+	gboolean last = lattice_timeline_cursor_end(list, TRUE) == position;
 
 	if (item == NULL)
 		return;
 	g_free(self->cursor_id);
-	self->cursor_id = g_strdup(lattice_tui_cursor_key(item));
-	for (i = (guint)position + 1; last && i < g_list_model_get_n_items(list); i++)
-	{
-		g_autoptr(LatticeTimelineItem) after = g_list_model_get_item(list, i);
-
-		last = !lattice_tui_cursor_selectable(after);
-	}
+	self->cursor_id = g_strdup(lattice_timeline_cursor_key(item));
 	/* the newest: the bottom, where new messages are followed again */
 	if (last)
 		lattice_tui_timeline_bottom(self);
@@ -150,46 +73,14 @@ lattice_tui_cursor_move(
 	LatticeTuiBackend *self,
 	gint               count
 ){
-	GListModel *list;
-	gint n;
 	gint position;
-	gint left = ABS(count);
-	gint step = count >= 0 ? 1 : -1;
 
 	if (self->timeline == NULL)
 		return;
-	list = G_LIST_MODEL(self->timeline);
-	n = (gint)g_list_model_get_n_items(list);
-	if (n == 0)
-		return;
-	position = position_of(self, self->cursor_id);
-	if (position < 0)
-	{
-		gint start = position_of(self, self->cursor_start);
-
-		position = nearest(list, n, start >= 0 ? start : n - 1, step);
-		if (position < 0)
-			return;
-		left = MAX(left - 1, 0);
-	}
-	while (left > 0)
-	{
-		gint at = position + step;
-
-		while (at >= 0 && at < n)
-		{
-			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)at);
-
-			if (lattice_tui_cursor_selectable(item))
-				break;
-			at += step;
-		}
-		if (at < 0 || at >= n)
-			break;
-		position = at;
-		left--;
-	}
-	select_position(self, position);
+	position = lattice_timeline_cursor_step(G_LIST_MODEL(self->timeline), position_of(self, self->cursor_id),
+	                                        position_of(self, self->cursor_start), count);
+	if (position >= 0)
+		select_position(self, position);
 }
 
 /* g g (@newest FALSE) and G */
@@ -198,15 +89,11 @@ lattice_tui_cursor_ends(
 	LatticeTuiBackend *self,
 	gboolean           newest
 ){
-	GListModel *list;
-	gint n;
 	gint at;
 
 	if (self->timeline == NULL)
 		return;
-	list = G_LIST_MODEL(self->timeline);
-	n = (gint)g_list_model_get_n_items(list);
-	at = nearest(list, n, newest ? n - 1 : 0, newest ? -1 : 1);
+	at = lattice_timeline_cursor_end(G_LIST_MODEL(self->timeline), newest);
 	if (at >= 0)
 		select_position(self, at);
 	if (newest)

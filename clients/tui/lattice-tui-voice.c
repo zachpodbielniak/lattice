@@ -81,6 +81,15 @@ play_cleanup(void)
 	g_clear_pointer(&play_dir, g_free);
 }
 
+/* played to its end: the decrypted file goes at once */
+static void
+on_play_ended(
+	gpointer user_data
+){
+	(void)user_data;
+	play_cleanup();
+}
+
 typedef struct
 {
 	LatticeTuiBackend *self;
@@ -101,7 +110,7 @@ on_play_written(
 	if (play_dir == NULL)
 		return;
 	path = g_build_filename(play_dir, "voice.ogg", NULL);
-	if (!lattice_file_write_finish(result, &error) || !lattice_voice_play_file(path, &error))
+	if (!lattice_file_write_finish(result, &error) || !lattice_voice_play_file_full(path, on_play_ended, NULL, &error))
 	{
 		lattice_tui_set_status(self, error->message);
 		play_cleanup();

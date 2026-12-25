@@ -257,6 +257,112 @@ lattice_lrg_span_run(
 	guint       *index
 );
 
+/* ── pictures (lattice-lrg-picture-model.c) ──────────────────────────── */
+
+guint
+lattice_lrg_animation_step(
+	LatticeAnimation *animation,
+	guint             frame,
+	guint64           elapsed,
+	guint64          *left
+);
+
+gboolean
+lattice_lrg_animation_wanted(
+	LatticeGifAutoplay mode,
+	gboolean           hovered,
+	gboolean           clicked
+);
+
+/* A picture in a window: x and y move its middle from the window's. */
+typedef struct
+{
+	gdouble picture_width;
+	gdouble picture_height;
+	gdouble width;
+	gdouble height;
+	gdouble fit;            /* the zoom that shows all of it */
+	gdouble zoom;
+	gdouble x;
+	gdouble y;
+} LatticeLrgViewport;
+
+void
+lattice_lrg_viewport_fit(
+	LatticeLrgViewport *self,
+	gdouble             picture_width,
+	gdouble             picture_height,
+	gdouble             width,
+	gdouble             height
+);
+
+void
+lattice_lrg_viewport_resize(
+	LatticeLrgViewport *self,
+	gdouble             width,
+	gdouble             height
+);
+
+void
+lattice_lrg_viewport_zoom(
+	LatticeLrgViewport *self,
+	gdouble             factor,
+	gdouble             at_x,
+	gdouble             at_y
+);
+
+void
+lattice_lrg_viewport_pan(
+	LatticeLrgViewport *self,
+	gdouble             dx,
+	gdouble             dy
+);
+
+gboolean
+lattice_lrg_is_picture(
+	LatticeTimelineItem *item
+);
+
+gint
+lattice_lrg_next_picture(
+	GListModel  *timeline,
+	const gchar *key,
+	gint         step
+);
+
+/* ── the picker (lattice-lrg-picker-model.c) ─────────────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_PICK_EMOJI,
+	LATTICE_LRG_PICK_STICKER,
+	LATTICE_LRG_PICK_REACTION
+} LatticeLrgPickKind;
+
+typedef struct
+{
+	gchar          *text;      /* the emoji, or :shortcode: */
+	gchar          *name;
+	LatticeSticker *sticker;   /* a picture from a pack, else NULL */
+} LatticeLrgPick;
+
+GPtrArray *
+lattice_lrg_picks(
+	LatticeApp        *app,
+	const gchar       *room_id,
+	LatticeLrgPickKind kind,
+	const gchar       *query
+);
+
+gint
+lattice_lrg_grid_move(
+	LatticePickerAction action,
+	gint                selected,
+	gint                n,
+	gint                columns,
+	gint                rows
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_LRG_MODELS_H */

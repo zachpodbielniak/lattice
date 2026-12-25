@@ -25,7 +25,21 @@ With =ui.keymap: none=, the default, it behaves like any desktop program. The ke
 
 =Escape= leaves the composer for the normal state, =i= goes back. There =J= and =K= change rooms, =/= filters them, =Ctrl+D= and =Ctrl+U= scroll half a page. A number before a command repeats it: =3 J=.
 
-The keys for the message cursor (=j=, =k=, =r=, =y= and the others) are bound, but this frontend has no message cursor yet; they say so.
+=j= and =k= select messages. One more key acts on the selected one, the same as in GTK and the terminal:
+
+| Key | Does |
+|-----+------|
+| =j=, =k=, =5k= | the next, the previous, five up |
+| =g g=, =G= | the oldest loaded; the newest, and the end |
+| =l=, =h= | into its thread; back to the room |
+| =r=, =t=, =e= | reply; reply in its thread; edit (yours) |
+| =+=, =p=, =f=, =s= | react; pin or unpin; forward; share |
+| =y=, =Y=, =v= | copy as Markdown; copy its link; its source |
+| =d d= | remove, with a reason |
+| =RET= | the menu with every action |
+| =Escape= | nothing selected |
+
+With nothing selected the first =j= or =k= takes the lowest message on screen, =r= answers the newest and =e= corrects your last one.
 
 * The minibuffer
 
@@ -60,10 +74,23 @@ A command another frontend has and this one does not yet is listed with "(not in
 
 * The mouse
 
-- Click a room, a space, a heading, a reaction (yours is added or taken back), a reply (goes to the message), a thread, a link preview.
+- Click a room, a space, a heading, a reaction (yours is added or taken back), a reply (goes to the message, however old), a thread, a link preview, a picture, an answer of a poll.
+- Rest on a message for its toolbar: react, reply, thread, everything else. A right click opens the menu.
+- Drop files on the window to send them.
 - Drag over a message to copy that part of it. Click a hidden part (a spoiler) to show it.
 - Links open in the desktop's program for them; only =http=, =https= and =mailto= do.
 - The wheel scrolls what it is over; the button above the composer goes back to the newest message.
+
+* Menus, pickers and pictures
+
+What is open over the room takes the keys until it closes, so nothing typed there reaches the room.
+
+| Where | Keys |
+|-------+------|
+| a message's menu | =Up=, =Down= (or =j=, =k=), =Enter=, =Escape= |
+| emoji and stickers | your profile's picker keys ([[file:../../keys/index.org][keys]]): typing filters at once; with doom and vim =h j k l= move and =/= searches |
+| a picture | =+=, =-=, =0= (all of it), =1= (its own size), the arrows, =Left= and =Right= (the picture before, after), =s= (save), =Escape= |
+| a recording | =Enter= (stop, then send), =Space= (listen), =Escape= (throw away) |
 
 * Pages
 

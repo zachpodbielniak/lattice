@@ -524,16 +524,6 @@ lattice_tui_threads_draw(
 );
 
 /* lattice-tui-cursor.c */
-const gchar *
-lattice_tui_cursor_key(
-	LatticeTimelineItem *item
-);
-
-gboolean
-lattice_tui_cursor_selectable(
-	LatticeTimelineItem *item
-);
-
 void
 lattice_tui_cursor_move(
 	LatticeTuiBackend *self,

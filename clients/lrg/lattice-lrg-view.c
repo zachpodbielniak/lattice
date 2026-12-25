@@ -444,3 +444,68 @@ lattice_lrg_paint_button(
 		lattice_lrg_paint_label(self, list, label, at, y + (height - 16.0f) * 0.5f, 0.0f, 13.0f, LRG_FACE_BOLD, &fg);
 	return over;
 }
+
+/*
+ * lattice_lrg_paint_tool:
+ *
+ * A round button with a sign of our own, and its hit.  Returns whether the
+ * pointer is over it.
+ */
+gboolean
+lattice_lrg_paint_tool(
+	LatticeLrgView  *view,
+	LrgPaintList    *list,
+	LatticeLrgGlyph  glyph,
+	gfloat           x,
+	gfloat           y,
+	gfloat           size,
+	gint             id
+){
+	LatticeLrgBackend *self = view->lattice;
+	const LatticeLrgPalette *p = &self->palette;
+	gboolean over = lattice_lrg_paint_button(view, list, LRG_ICON_NONE, NULL, x, y, size, size, FALSE, id);
+	GrlColor fg = lattice_lrg_color(over ? p->text : p->dim, 1.0);
+	gfloat cx = x + size * 0.5f;
+	gfloat cy = y + size * 0.5f;
+	guint i;
+
+	switch (glyph)
+	{
+	case LATTICE_LRG_GLYPH_MICROPHONE:
+		lrg_paint_list_rect(list, cx - 3.0f, cy - 9.0f, 6.0f, 11.0f, 3.0f, &fg);
+		for (i = 0; i < 8; i++)
+		{
+			gfloat a = (gfloat)i * (gfloat)G_PI / 8.0f;
+			gfloat b = (gfloat)(i + 1) * (gfloat)G_PI / 8.0f;
+
+			lrg_paint_list_line(list, cx + 6.0f * cosf(a), cy - 1.0f + 6.0f * sinf(a), cx + 6.0f * cosf(b),
+			                    cy - 1.0f + 6.0f * sinf(b), 1.6f, &fg);
+		}
+		lrg_paint_list_line(list, cx, cy + 5.0f, cx, cy + 9.0f, 1.6f, &fg);
+		lrg_paint_list_line(list, cx - 4.0f, cy + 9.0f, cx + 4.0f, cy + 9.0f, 1.6f, &fg);
+		break;
+	case LATTICE_LRG_GLYPH_SMILE:
+		lrg_paint_list_border(list, cx - 8.5f, cy - 8.5f, 17.0f, 17.0f, 8.5f, 1.6f, &fg);
+		lrg_paint_list_circle(list, cx - 3.0f, cy - 2.5f, 1.3f, &fg);
+		lrg_paint_list_circle(list, cx + 3.0f, cy - 2.5f, 1.3f, &fg);
+		for (i = 0; i < 6; i++)
+		{
+			gfloat a = 0.45f + (gfloat)i * 0.374f;
+			gfloat b = a + 0.374f;
+
+			lrg_paint_list_line(list, cx + 4.6f * cosf(a), cy + 4.6f * sinf(a), cx + 4.6f * cosf(b), cy + 4.6f * sinf(b), 1.5f,
+			                    &fg);
+		}
+		break;
+	case LATTICE_LRG_GLYPH_STICKER:
+	default:
+		/* a sheet with its corner turned up */
+		lrg_paint_list_line(list, cx - 8.0f, cy - 8.0f, cx + 8.0f, cy - 8.0f, 1.6f, &fg);
+		lrg_paint_list_line(list, cx - 8.0f, cy - 8.0f, cx - 8.0f, cy + 8.0f, 1.6f, &fg);
+		lrg_paint_list_line(list, cx + 8.0f, cy - 8.0f, cx + 8.0f, cy + 1.0f, 1.6f, &fg);
+		lrg_paint_list_line(list, cx - 8.0f, cy + 8.0f, cx + 1.0f, cy + 8.0f, 1.6f, &fg);
+		lrg_paint_list_triangle(list, cx + 1.0f, cy + 8.0f, cx + 8.0f, cy + 1.0f, cx + 1.0f, cy + 1.0f, &fg);
+		break;
+	}
+	return over;
+}

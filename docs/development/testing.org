@@ -399,16 +399,16 @@ Not part of =make tests=: they need tmux, a headless compositor, or podman.
 ** In every build
 
 - =test-scene=: the four shipped scenes set every key and have no warnings; =extends= changes only what is named; reserved names, cycles, missing parents; wrong values, unknown keys, malformed, oversized, binary and non-UTF-8 files; shaders outside the folder, through links, too large; =/scene/documented= compares [[file:../frontends/lrg/scenes.org][scenes.org]] with the key table.
-- =test-lrg-models= includes =clients/lrg/*-model.c=: contrast of every theme with every scene, effects levels, room list sections, message runs, key names, counts.
+- =test-lrg-models= includes =clients/lrg/*-model.c=: contrast of every theme with every scene, effects levels, room list sections, message runs, key names, counts, a moving picture's frames, the viewer's zoom, the picker's grid.
 - =/backend/libregnum=, =/config/lrg-options=, =/keys/messages=.
 
 ** With LRG_BACKEND=1
 
-- =test-lrgui= builds the real client on a canvas with no window, on the demo: rooms and sizes, sending, the unverified question, drafts, completion, the minibuffer in each profile, that every bound key has a command, the lock, the sign-in and PIN pages, reduced motion, hostile text, every theme in every scene, a scene of one's own saved again. It skips where no font is installed.
-- =test-lrgui-live= signs the real client in to the mock homeserver through its own page: messages both ways, Back out of a browser sign-in, reading marks and notifications (on a private bus) by focus, the lock. =make test-through-daemon= runs it again behind a daemon, with the cases that need one: a restart, a sign-in elsewhere, the passphrase store.
+- =test-lrgui= builds the real client on a canvas with no window, on the demo: rooms and sizes, sending, the unverified question, drafts, completion, the minibuffer in each profile, that every bound key has a command, the lock, the sign-in and PIN pages, reduced motion, hostile text, every theme in every scene, a scene of one's own saved again; the message cursor, menu and removal, the viewer, a GIF that stands still off screen, the picker, files, a recording of a generated tone, polls, places, pins and threads. It skips where no font is installed.
+- =test-lrgui-live= signs the real client in to the mock homeserver through its own page: messages both ways, a reaction, a reply, an edit, a file with its caption, a poll and a vote, Back out of a browser sign-in, reading marks and notifications (on a private bus) by focus, the lock. =make test-through-daemon= runs it again behind a daemon, with the cases that need one: a restart, a sign-in elsewhere, the passphrase store.
 
 ** Headless, opt-in
 
 - =make LRG_BACKEND=1 lrg-smoke= (=tools/lattice-lrg-smoke.sh=): two accounts against =lattice-mock-hs=, first =--standalone= in memory, then each behind a daemon of its own with a passphrase store. A wrong password is refused, history fills the view and more comes on scrolling, the question about an unverified session is answered, the encrypted message arrives and is read; then no file and no log holds a password or token.
-- =make LRG_BACKEND=1 lrg-drive= (=tools/lattice-lrg-drive.sh=): the demo by mouse, by typing, by keys, and a scene whose shader is saved, broken and mended while it shows.
+- =make LRG_BACKEND=1 lrg-drive= (=tools/lattice-lrg-drive.sh=): the demo by mouse, by typing, by keys, with a GIF, the viewer, the menu and the pickers in a real window, and a scene whose shader is saved, broken and mended while it shows.
 - =make lrg-cli-check= (=tools/lattice-lrg-cli-check.sh=): the command line in either kind of build.

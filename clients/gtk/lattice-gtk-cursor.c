@@ -34,34 +34,6 @@
 
 #include <string.h>
 
-/* the message's key: its event id, or the transaction id of a local echo */
-static const gchar *
-item_key(
-	LatticeTimelineItem *item
-){
-	return lattice_timeline_item_get_event_id(item) != NULL ? lattice_timeline_item_get_event_id(item)
-	                                                        : lattice_timeline_item_get_txn_id(item);
-}
-
-/* whether the cursor stops on @item */
-static gboolean
-selectable(
-	LatticeTimelineItem *item
-){
-	if (lattice_timeline_item_is_virtual(item) || item_key(item) == NULL)
-		return FALSE;
-	switch (lattice_timeline_item_get_kind(item))
-	{
-	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
-	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
-	case LATTICE_TIMELINE_ITEM_KIND_STATE:
-	case LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING:
-		return FALSE;
-	default:
-		return TRUE;
-	}
-}
-
 /*
  * lattice_gtk_cursor_pane:
  *
@@ -85,23 +57,7 @@ static gint
 cursor_position(
 	LatticeGtkChat *chat
 ){
-	GListModel *list = chat->timeline != NULL ? G_LIST_MODEL(chat->timeline) : NULL;
-	guint n;
-	guint i;
-
-	if (list == NULL || chat->cursor_id == NULL)
-		return -1;
-	n = g_list_model_get_n_items(list);
-	/* the newest first: the selection is usually near the bottom */
-	for (i = n; i > 0; i--)
-	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i - 1);
-
-		if (g_strcmp0(item_key(item), chat->cursor_id) == 0 ||
-		    g_strcmp0(lattice_timeline_item_get_txn_id(item), chat->cursor_id) == 0)
-			return (gint)(i - 1);
-	}
-	return -1;
+	return chat->timeline != NULL ? lattice_timeline_cursor_find(G_LIST_MODEL(chat->timeline), chat->cursor_id) : -1;
 }
 
 /* the rows on screen (bound, with a message) */
@@ -142,7 +98,7 @@ lattice_gtk_cursor_row(
 		GtkWidget *row = g_ptr_array_index(rows, i);
 		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(row), "lattice-item");
 
-		if (g_strcmp0(item_key(item), chat->cursor_id) == 0)
+		if (g_strcmp0(lattice_timeline_cursor_key(item), chat->cursor_id) == 0)
 			return row;
 	}
 	return NULL;
@@ -195,7 +151,7 @@ start_position(
 		graphene_rect_t r;
 		guint position;
 
-		if (!selectable(item) || !gtk_widget_get_mapped(row) ||
+		if (!lattice_timeline_cursor_accepts(item) || !gtk_widget_get_mapped(row) ||
 		    !gtk_widget_compute_bounds(row, chat->scroller, &r) ||
 		    r.origin.y < 0.0f || r.origin.y + r.size.height > height + 1.0f ||
 		    !position_of(chat, item, &position))
@@ -247,7 +203,7 @@ lattice_gtk_cursor_refresh(
 		GtkWidget *row = g_ptr_array_index(rows, i);
 		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(row), "lattice-item");
 
-		if (chat->cursor_id != NULL && g_strcmp0(item_key(item), chat->cursor_id) == 0)
+		if (chat->cursor_id != NULL && g_strcmp0(lattice_timeline_cursor_key(item), chat->cursor_id) == 0)
 			gtk_widget_add_css_class(row, "lattice-row-cursor");
 		else
 			gtk_widget_remove_css_class(row, "lattice-row-cursor");
@@ -270,7 +226,7 @@ lattice_gtk_cursor_bind(
 	GtkWidget           *row,
 	LatticeTimelineItem *item
 ){
-	if (chat->cursor_id != NULL && item != NULL && g_strcmp0(item_key(item), chat->cursor_id) == 0)
+	if (chat->cursor_id != NULL && item != NULL && g_strcmp0(lattice_timeline_cursor_key(item), chat->cursor_id) == 0)
 		gtk_widget_add_css_class(row, "lattice-row-cursor");
 	else
 		gtk_widget_remove_css_class(row, "lattice-row-cursor");
@@ -284,50 +240,18 @@ select_position(
 ){
 	GListModel *list = G_LIST_MODEL(chat->timeline);
 	g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, position);
-	guint i;
-	gboolean last = TRUE;
+	gboolean last = lattice_timeline_cursor_end(list, TRUE) == (gint)position;
 
 	if (item == NULL)
 		return;
 	g_free(chat->cursor_id);
-	chat->cursor_id = g_strdup(item_key(item));
-	for (i = position + 1; last && i < g_list_model_get_n_items(list); i++)
-	{
-		g_autoptr(LatticeTimelineItem) after = g_list_model_get_item(list, i);
-
-		last = !selectable(after);
-	}
+	chat->cursor_id = g_strdup(lattice_timeline_cursor_key(item));
 	/* the newest: the bottom, where new messages are followed again */
 	if (last)
 		lattice_gtk_chat_scroll_to_bottom(chat);
 	else
 		gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_NONE, NULL);
 	lattice_gtk_cursor_refresh(chat);
-}
-
-/* the selectable position nearest @from, looking toward @dir first, or -1 */
-static gint
-nearest(
-	GListModel *list,
-	gint        n,
-	gint        from,
-	gint        dir
-){
-	gint pass;
-
-	for (pass = 0; pass < 2; pass++, dir = -dir)
-	{
-		gint at;
-
-		for (at = from; at >= 0 && at < n; at += dir)
-		{
-			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)at);
-
-			if (selectable(item))
-				return at;
-		}
-	}
-	return -1;
 }
 
 /*
@@ -345,52 +269,15 @@ lattice_gtk_cursor_move(
 	gint               count
 ){
 	LatticeGtkChat *chat = lattice_gtk_cursor_pane(self);
-	GListModel *list;
 	gint position;
-	gint n;
-	gint step;
-	gint left;
 
 	if (chat == NULL || chat->timeline == NULL)
 		return FALSE;
-	list = G_LIST_MODEL(chat->timeline);
-	n = (gint)g_list_model_get_n_items(list);
-	if (n == 0)
-		return FALSE;
 	position = cursor_position(chat);
-	left = ABS(count);
+	position = lattice_timeline_cursor_step(G_LIST_MODEL(chat->timeline), position,
+	                                        position < 0 ? start_position(chat) : -1, count);
 	if (position < 0)
-	{
-		/* the first step selects the message being read */
-		position = nearest(list, n, CLAMP(start_position(chat), 0, n - 1), count >= 0 ? 1 : -1);
-		if (position < 0)
-			return FALSE;
-		left = MAX(left - 1, 0);
-	}
-	step = count >= 0 ? 1 : -1;
-	while (left > 0)
-	{
-		gint at = position + step;
-
-		while (at >= 0 && at < n)
-		{
-			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)at);
-
-			if (selectable(item))
-				break;
-			at += step;
-		}
-		if (at < 0 || at >= n)
-			break;
-		position = at;
-		left--;
-	}
-	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)position);
-
-		if (!selectable(item))
-			return FALSE;
-	}
+		return FALSE;
 	select_position(chat, (guint)position);
 	return TRUE;
 }
@@ -407,27 +294,13 @@ lattice_gtk_cursor_ends(
 	gboolean           newest
 ){
 	LatticeGtkChat *chat = lattice_gtk_cursor_pane(self);
-	GListModel *list;
-	guint n;
-	guint i;
+	gint position;
 
 	if (chat == NULL || chat->timeline == NULL)
 		return;
-	list = G_LIST_MODEL(chat->timeline);
-	n = g_list_model_get_n_items(list);
-	for (i = 0; i < n; i++)
-	{
-		guint at = newest ? n - 1 - i : i;
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, at);
-
-		if (selectable(item))
-		{
-			select_position(chat, at);
-			if (newest)
-				lattice_gtk_chat_scroll_to_bottom(chat);
-			return;
-		}
-	}
+	position = lattice_timeline_cursor_end(G_LIST_MODEL(chat->timeline), newest);
+	if (position >= 0)
+		select_position(chat, (guint)position);
 	if (newest)
 		lattice_gtk_chat_scroll_to_bottom(chat);
 }

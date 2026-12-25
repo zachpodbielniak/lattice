@@ -632,6 +632,970 @@ test_sign_in_after_lock(void)
 	client_down(&c);
 }
 
+static LatticeTimelineItem *
+first_of(
+	Client                  *c,
+	LatticeTimelineItemKind  kind
+){
+	GListModel *list = G_LIST_MODEL(c->self->timeline);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i);
+
+		if (lattice_timeline_item_get_kind(item) == kind)
+			return item;
+	}
+	return NULL;
+}
+
+/* Closes the app lock over the client. */
+static void
+lock_it(
+	Client *c
+){
+	LatticeAppLock *lock = lattice_app_get_app_lock(c->app);
+	gboolean set = FALSE;
+
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(c->app));
+	lattice_app_lock_set_secret_async(lock, "1234-secret", NULL, on_secret_set, &set);
+	while (!set)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(c, LRG_PAGE_LOCK, 1);
+	frames(c, 1280, 800, 2);
+}
+
+/* The pointer goes to @x, @y and @button is pressed and let go there. */
+static void
+click(
+	Client         *c,
+	gfloat          x,
+	gfloat          y,
+	GrlMouseButton  button
+){
+	LrgCanvasInput input;
+	guint mask = LRG_CANVAS_BUTTON_MASK(button);
+	guint i;
+
+	for (i = 0; i < 3; i++)
+	{
+		lrg_canvas_input_init(&input);
+		input.pointer_x = x;
+		input.pointer_y = y;
+		input.buttons_pressed = i == 1 ? mask : 0;
+		input.buttons_down = i == 1 ? mask : 0;
+		input.buttons_released = i == 2 ? mask : 0;
+		lrg_canvas_process_input(c->self->canvas, &input);
+		frames(c, 1280, 800, 1);
+	}
+	frames(c, 1280, 800, 2);
+}
+
+/* The row that shows @event_id, scrolled to. */
+static LatticeLrgView *
+row_of(
+	Client      *c,
+	const gchar *event_id
+){
+	gint at = lattice_timeline_cursor_find(G_LIST_MODEL(c->self->timeline), event_id);
+
+	g_assert_cmpint(at, >=, 0);
+	lrg_flow_list_scroll_to(c->self->timeline_list, (guint)at, 0.5f, FALSE);
+	frames(c, 1280, 800, 3);
+	return LATTICE_LRG_VIEW(lrg_flow_list_get_row(c->self->timeline_list, (guint)at));
+}
+
+/* The place on @view with @data, as last drawn. */
+static const LatticeLrgHit *
+hit_with(
+	LatticeLrgView *view,
+	const gchar    *data
+){
+	guint i;
+
+	for (i = 0; i < view->hits->len; i++)
+		if (g_strcmp0(g_array_index(view->hits, LatticeLrgHit, i).data, data) == 0)
+			return &g_array_index(view->hits, LatticeLrgHit, i);
+	g_error("nothing on the view carries %s", data);
+}
+
+/* j, k, counts, g g and G: the message, kept across changes of the list. */
+static void
+test_cursor(void)
+{
+	Client c;
+	GListModel *list;
+	g_autofree gchar *last = NULL;
+	g_autofree gchar *before = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "vim", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 3);
+	press(&c, "ESC ESC");
+	list = G_LIST_MODEL(c.self->timeline);
+	g_assert_null(c.self->cursor_id);
+
+	/* nothing selected: actions that need a message say so */
+	press(&c, "p");
+	g_assert_nonnull(strstr(lattice_minibuffer_get_message(c.self->minibuffer), "Select a message first"));
+
+	press(&c, "G");
+	last = g_strdup(c.self->cursor_id);
+	g_assert_cmpint(lattice_timeline_cursor_find(list, last), ==, lattice_timeline_cursor_end(list, TRUE));
+	g_assert_true(lrg_flow_list_get_at_end(c.self->timeline_list));
+	press(&c, "k");
+	before = g_strdup(c.self->cursor_id);
+	g_assert_cmpstr(before, !=, last);
+	press(&c, "j j j");
+	g_assert_cmpstr(c.self->cursor_id, ==, last);
+	press(&c, "3 k");
+	g_assert_cmpint(lattice_timeline_cursor_find(list, c.self->cursor_id), <,
+	                lattice_timeline_cursor_find(list, before));
+	press(&c, "g g");
+	g_assert_cmpint(lattice_timeline_cursor_find(list, c.self->cursor_id), ==, lattice_timeline_cursor_end(list, FALSE));
+
+	/* the selected message is brought on screen */
+	{
+		LrgWidget *row = lrg_flow_list_get_row(c.self->timeline_list,
+		                                       (guint)lattice_timeline_cursor_find(list, c.self->cursor_id));
+
+		frames(&c, 1280, 800, 3);
+		g_assert_nonnull(row);
+		g_assert_cmpfloat(lrg_widget_get_world_y(row) + 1.0f, >=, lrg_widget_get_world_y(LRG_WIDGET(c.self->timeline_list)));
+	}
+	press(&c, "ESC");
+	press(&c, "G");
+	press(&c, "ESC");
+	(void)lattice_commands_run(c.self->commands, "select-none");
+	g_assert_null(c.self->cursor_id);
+
+	/* another room starts without one */
+	press(&c, "G");
+	g_assert_nonnull(c.self->cursor_id);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_null(c.self->cursor_id);
+	client_down(&c);
+}
+
+/* One key on the selected message does what the library offers, no more. */
+static void
+test_message_keys(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "vim", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 3);
+	press(&c, "ESC ESC");
+
+	/* somebody else's message: a reply, no edit */
+	g_free(c.self->cursor_id);
+	c.self->cursor_id = g_strdup("$dev-02");
+	press(&c, "e");
+	g_assert_cmpstr(lattice_minibuffer_get_message(c.self->minibuffer), ==, "Only your own messages can be edited");
+	g_assert_null(lattice_chat_controller_get_editing(c.self->controller));
+	press(&c, "r");
+	g_assert_cmpstr(lattice_chat_controller_get_reply_to(c.self->controller), ==, "$dev-02");
+	g_assert_true(lrg_canvas_get_focused_widget(c.self->canvas) == LRG_WIDGET(c.self->entry));
+	(void)lattice_commands_run(c.self->commands, "clear-message");
+	press(&c, "ESC");
+
+	/* its source is a page of plain text */
+	press(&c, "v");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_TEXT);
+	press(&c, "ESC");
+
+	/* a reaction, chosen in the picker */
+	{
+		LatticeTimelineItem *item = lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL);
+		guint n = g_list_model_get_n_items(lattice_timeline_item_get_reactions(item));
+
+		press(&c, "+");
+		g_assert_true(lattice_lrg_picker_is_open(c.self));
+		press(&c, "RET");
+		item = lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL);
+		g_assert_cmpuint(g_list_model_get_n_items(lattice_timeline_item_get_reactions(item)), ==, n + 1);
+	}
+	client_down(&c);
+}
+
+/* Removing asks for a reason, then whether to; no keeps the message. */
+static void
+test_remove(void)
+{
+	Client c;
+	guint i;
+	gint at;
+	g_autoptr(LatticeTimelineItem) item = NULL;
+	g_autofree gchar *id = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "vim", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	lrg_text_area_set_text(c.self->entry, "said too much");
+	lattice_lrg_composer_send(c.self);
+	for (i = 0; i < 2000; i++)
+	{
+		g_clear_object(&item);
+		at = lattice_timeline_cursor_end(G_LIST_MODEL(c.self->timeline), TRUE);
+		item = g_list_model_get_item(G_LIST_MODEL(c.self->timeline), (guint)at);
+		if (g_strcmp0(lattice_timeline_item_get_body(item), "said too much") == 0 &&
+		    lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	id = g_strdup(lattice_timeline_item_get_event_id(item));
+	g_assert_nonnull(id);
+	press(&c, "ESC ESC G");
+	g_assert_cmpstr(c.self->cursor_id, ==, id);
+	press(&c, "d d RET n");
+	if (lattice_minibuffer_get_state(c.self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		press(&c, "RET");
+	g_assert_cmpint(lattice_timeline_item_get_kind(lattice_timeline_model_lookup(c.self->timeline, id, NULL)), ==,
+	                LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	press(&c, "d d RET y");
+	if (lattice_minibuffer_get_state(c.self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		press(&c, "RET");
+	for (i = 0; i < 1000; i++)
+	{
+		LatticeTimelineItem *now = lattice_timeline_model_lookup(c.self->timeline, id, NULL);
+
+		if (now == NULL || lattice_timeline_item_get_kind(now) == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(i, <, 1000);
+	client_down(&c);
+}
+
+/* A right click: the actions the library lists; keys and clicks choose. */
+static void
+test_message_menu(void)
+{
+	Client c;
+	LatticeLrgView *row;
+	const LatticeLrgHit *hit;
+	g_autoptr(GPtrArray) actions = NULL;
+	gfloat x;
+	gfloat y;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	row = row_of(&c, "$dev-02");
+	x = lrg_widget_get_world_x(LRG_WIDGET(row)) + 120.0f;
+	y = lrg_widget_get_world_y(LRG_WIDGET(row)) + lrg_widget_get_height(LRG_WIDGET(row)) * 0.5f;
+
+	/* the pointer on a message brings its toolbar */
+	click(&c, x, y, GRL_MOUSE_BUTTON_RIGHT);
+	g_assert_true(lattice_lrg_menu_is_open(c.self));
+	actions = lattice_commands_message_actions(c.self->commands, DEV,
+	                                           lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL));
+	g_assert_cmpuint(c.self->menu_view->hits->len, ==, actions->len);
+
+	/* the menu has all the keys, and beside it a click only closes it */
+	press(&c, "j k ESC");
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+	click(&c, x, y, GRL_MOUSE_BUTTON_RIGHT);
+	click(&c, 1270.0f, 790.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+
+	/* the toolbar: reply */
+	row = row_of(&c, "$dev-02");
+	click(&c, x, lrg_widget_get_world_y(LRG_WIDGET(row)) + lrg_widget_get_height(LRG_WIDGET(row)) * 0.5f,
+	      GRL_MOUSE_BUTTON_MIDDLE);
+	hit = hit_with(row, "reply");
+	click(&c, hit->x + 4.0f, hit->y + 4.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_cmpstr(lattice_chat_controller_get_reply_to(c.self->controller), ==, "$dev-02");
+	(void)lattice_commands_run(c.self->commands, "clear-message");
+
+	/* a message removed while its menu is open: nothing is done to another */
+	lattice_lrg_open_menu(c.self, lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL), x, y);
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lattice_timeline_model_remove_event(c.self->timeline, "$dev-02"));
+	press(&c, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(c.self->minibuffer), ==, "That message is gone");
+
+	/* another room, or the lock, takes the menu away */
+	lattice_lrg_open_menu(c.self, lattice_timeline_model_lookup(c.self->timeline, "$dev-03", NULL), x, y);
+	g_assert_true(lattice_lrg_menu_is_open(c.self));
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+
+	/* every size of window shows the entry the keys are on */
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 640, 300, 3);
+	lattice_lrg_open_menu(c.self, lattice_timeline_model_lookup(c.self->timeline, "$dev-03", NULL), 600.0f, 280.0f);
+	frames(&c, 640, 300, 2);
+	(void)lattice_lrg_keys_feed(c.self, "k");
+	frames(&c, 640, 300, 2);
+	{
+		guint i;
+		gint lowest = 0;
+
+		for (i = 0; i < c.self->menu_view->hits->len; i++)
+		{
+			const LatticeLrgHit *h = &g_array_index(c.self->menu_view->hits, LatticeLrgHit, i);
+
+			g_assert_cmpfloat(h->y, >=, 0.0f);
+			g_assert_cmpfloat(h->y + h->height, <=, 300.0f);
+			g_assert_cmpfloat(h->x + h->width, <=, 640.0f);
+			lowest = MAX(lowest, h->id);
+		}
+		actions = (g_ptr_array_unref(actions),
+		           lattice_commands_message_actions(c.self->commands, DEV,
+		                                            lattice_timeline_model_lookup(c.self->timeline, "$dev-03", NULL)));
+		g_assert_cmpint(lowest, ==, (gint)actions->len - 1);
+	}
+	lock_it(&c);
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+	lattice_lrg_open_menu(c.self, lattice_timeline_model_lookup(c.self->timeline, "$dev-03", NULL), 10.0f, 10.0f);
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+	client_down(&c);
+}
+
+/* A picture opens as large as the window, and goes with the room and lock. */
+static void
+test_viewer(void)
+{
+	Client c;
+	LatticeTimelineItem *gif;
+	LatticeLrgView *row;
+	GHashTableIter iter;
+	gpointer key;
+	gboolean original = FALSE;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, ALICE);
+	row = row_of(&c, "$a-4g");
+	click(&c, lrg_widget_get_world_x(LRG_WIDGET(row)) + 140.0f,
+	      lrg_widget_get_world_y(LRG_WIDGET(row)) + lrg_widget_get_height(LRG_WIDGET(row)) * 0.5f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_true(lattice_lrg_viewer_is_open(c.self));
+
+	/* it asked for the original, and everything asked for is mxc:// */
+	frames(&c, 1280, 800, 3);
+	g_hash_table_iter_init(&iter, c.self->textures);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+	{
+		g_assert_true(g_str_has_prefix(key, "mxc://") || g_str_has_prefix(key, "blurhash "));
+		original |= g_str_has_prefix(key, "mxc://lattice.demo/lattice-drift original ");
+	}
+	g_assert_true(original);
+
+	/* it has the keys: none reaches the composer */
+	lrg_text_area_set_text(c.self->entry, "");
+	press(&c, "+ - 0 1 Up Down x");
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "");
+	press(&c, "Left");
+	g_assert_true(lattice_lrg_viewer_is_open(c.self));
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+
+	/* saving asks for a place, with a safe name */
+	gif = lattice_timeline_model_lookup(c.self->timeline, "$a-4g", NULL);
+	lattice_lrg_view_message(c.self, gif);
+	press(&c, "s");
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+	g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(c.self->minibuffer), "/lattice-drift.gif"));
+	press(&c, "ESC");
+
+	/* never anything but mxc:// */
+	lattice_lrg_view_picture(c.self, "https://example.org/x.png", "image/png", "x");
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+
+	lattice_lrg_view_message(c.self, gif);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+	lattice_lrg_open_room(c.self, ALICE);
+	lattice_lrg_view_message(c.self, lattice_timeline_model_lookup(c.self->timeline, "$a-4g", NULL));
+	g_assert_true(lattice_lrg_viewer_is_open(c.self));
+	lock_it(&c);
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+	g_assert_cmpuint(g_hash_table_size(c.self->textures), ==, 0);
+	g_assert_cmpuint(g_hash_table_size(c.self->animations), ==, 0);
+	client_down(&c);
+}
+
+/* A moving picture asks for frames only while its row is on screen. */
+static void
+test_gif_on_screen(void)
+{
+	Client c;
+	guint spins = 0;
+
+	if (no_font())
+		return;
+	if (!lattice_media_can_decode_animation())
+	{
+		g_test_skip("built without glycin");
+		return;
+	}
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, ALICE);
+	(void)row_of(&c, "$a-4g");
+	while (c.self->frame_due == 0 && spins++ < 5000)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	if (c.self->frame_due == 0)
+	{
+		g_test_skip("glycin cannot decode here");
+		client_down(&c);
+		return;
+	}
+	/* the pointer away: with "hover" and "click" it stands still */
+	g_assert_true(lattice_config_set_string(c.config, "ui.gif_autoplay", "hover", NULL));
+	c.self->frame_due = 0;
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpint(c.self->frame_due, ==, 0);
+	g_assert_true(lattice_config_set_string(c.config, "ui.gif_autoplay", "always", NULL));
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpint(c.self->frame_due, >, 0);
+
+	/* scrolled out of sight: not one frame more */
+	c.self->frame_due = 0;
+	lrg_flow_list_scroll_to(c.self->timeline_list, 0, 0.0f, FALSE);
+	c.self->frame_due = 0;
+	frames(&c, 1280, 300, 1);
+	c.self->frame_due = 0;
+	frames(&c, 1280, 300, 3);
+	g_assert_cmpint(c.self->frame_due, ==, 0);
+	client_down(&c);
+}
+
+/* Emoji into the text, stickers into the room; typing filters. */
+static void
+test_picker(void)
+{
+	Client c;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 2);
+	lrg_text_area_set_text(c.self->entry, "ship it ");
+	lrg_text_area_set_cursor(c.self->entry, 8);
+	lattice_lrg_open_picker(c.self, LATTICE_LRG_PICK_EMOJI, NULL);
+	g_assert_true(lrg_canvas_get_focused_widget(c.self->canvas) == LRG_WIDGET(c.self->picker_entry));
+	lrg_text_input_set_text(c.self->picker_entry, "rocket");
+	frames(&c, 1280, 800, 2);
+	press(&c, "RET");
+	g_assert_false(lattice_lrg_picker_is_open(c.self));
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "ship it \xf0\x9f\x9a\x80");
+
+	/* a sticker is sent at once, and what is written stays */
+	before = g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline));
+	lattice_lrg_open_picker(c.self, LATTICE_LRG_PICK_STICKER, NULL);
+	frames(&c, 1280, 800, 3);
+	press(&c, "Right RET");
+	g_assert_false(lattice_lrg_picker_is_open(c.self));
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline)), >, before);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "ship it \xf0\x9f\x9a\x80");
+
+	/* every size of window holds the sheet; Escape, a room and a click
+	 * beside it close it */
+	lattice_lrg_open_picker(c.self, LATTICE_LRG_PICK_EMOJI, NULL);
+	{
+		static const gint sizes[][2] = { { LRG_MIN_WIDTH, LRG_MIN_HEIGHT }, { 640, 300 }, { 3000, 2000 } };
+		guint i;
+		guint k;
+
+		for (i = 0; i < G_N_ELEMENTS(sizes); i++)
+		{
+			frames(&c, sizes[i][0], sizes[i][1], 2);
+			g_assert_cmpuint(c.self->picker_view->hits->len, >, 0);
+			for (k = 0; k < c.self->picker_view->hits->len; k++)
+			{
+				const LatticeLrgHit *h = &g_array_index(c.self->picker_view->hits, LatticeLrgHit, k);
+
+				g_assert_cmpfloat(h->x, >=, 0.0f);
+				g_assert_cmpfloat(h->y, >=, 0.0f);
+				g_assert_cmpfloat(h->x + h->width, <=, (gfloat)sizes[i][0]);
+				g_assert_cmpfloat(h->y + h->height, <=, (gfloat)sizes[i][1]);
+			}
+		}
+	}
+	frames(&c, 1280, 800, 2);
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_picker_is_open(c.self));
+	lattice_lrg_open_picker(c.self, LATTICE_LRG_PICK_EMOJI, NULL);
+	frames(&c, 1280, 800, 2);
+	click(&c, 20.0f, 20.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_false(lattice_lrg_picker_is_open(c.self));
+	lattice_lrg_open_picker(c.self, LATTICE_LRG_PICK_EMOJI, NULL);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_false(lattice_lrg_picker_is_open(c.self));
+	client_down(&c);
+
+	/* doom and vim start on the grid; / searches */
+	client_up(&c, "vim", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	lattice_lrg_open_picker(c.self, LATTICE_LRG_PICK_EMOJI, NULL);
+	frames(&c, 1280, 800, 2);
+	g_assert_null(lrg_canvas_get_focused_widget(c.self->canvas));
+	press(&c, "j l /");
+	g_assert_true(lrg_canvas_get_focused_widget(c.self->canvas) == LRG_WIDGET(c.self->picker_entry));
+	press(&c, "ESC q");
+	g_assert_false(lattice_lrg_picker_is_open(c.self));
+	client_down(&c);
+}
+
+/* Waits until @n files stand above the entry. */
+static void
+until_files(
+	Client *c,
+	guint   n
+){
+	guint spins = 0;
+
+	while (lattice_lrg_attach_count(c->self) != n && spins++ < 3000)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(lattice_lrg_attach_count(c->self), ==, n);
+}
+
+/* A private directory of this run with that prefix, or NULL. */
+static gchar *
+private_dir(
+	const gchar *prefix
+){
+	const gchar *base = g_get_user_runtime_dir();
+	g_autoptr(GDir) dir = g_dir_open(base, 0, NULL);
+	const gchar *name;
+
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL)
+		if (g_str_has_prefix(name, prefix))
+			return g_build_filename(base, name, NULL);
+	return NULL;
+}
+
+/*
+ * A file that arrives while a page asks for a secret leaves the focus where
+ * it is: what is typed next must not land in the message, nor be sent.
+ */
+static void
+test_file_under_page(void)
+{
+	Client c;
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-lrg-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "notes.txt", NULL);
+	LrgWidget *field;
+	guint before;
+
+	if (no_font())
+		return;
+	g_assert_true(g_file_set_contents(path, "hello", -1, NULL));
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	before = g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline));
+	lattice_lrg_open_page(c.self, LRG_PAGE_PIN);
+	field = lrg_canvas_get_focused_widget(c.self->canvas);
+	g_assert_true(LRG_IS_TEXT_INPUT(field));
+	lattice_lrg_attach_path(c.self, path);
+	until_files(&c, 1);
+	g_assert_true(lrg_canvas_get_focused_widget(c.self->canvas) == field);
+	/* and nothing is sent from under it */
+	lrg_text_area_set_text(c.self->entry, "1234");
+	lattice_lrg_composer_send(c.self);
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(lattice_lrg_attach_count(c.self), ==, 1);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline)), ==, before);
+	client_down(&c);
+	(void)g_remove(path);
+	(void)g_rmdir(dir);
+}
+
+/* "Send anyway" for a sticker sends the sticker; the draft stays. */
+static void
+test_sticker_unverified(void)
+{
+	Client c;
+	GListModel *list;
+	guint before;
+	g_autoptr(LatticeTimelineItem) last = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, "!dm-bob:lattice.demo");
+	lrg_text_area_set_text(c.self->entry, "half a thought");
+	list = G_LIST_MODEL(c.self->timeline);
+	before = g_list_model_get_n_items(list);
+	lattice_lrg_open_picker(c.self, LATTICE_LRG_PICK_STICKER, NULL);
+	frames(&c, 1280, 800, 2);
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, before);
+	press(&c, "y");
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(g_list_model_get_n_items(list), >, before);
+	last = g_list_model_get_item(list, (guint)lattice_timeline_cursor_end(list, TRUE));
+	g_assert_cmpint(lattice_timeline_item_get_kind(last), ==, LATTICE_TIMELINE_ITEM_KIND_STICKER);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "half a thought");
+	client_down(&c);
+}
+
+/* Files wait with their conversation, are sent in order, one with its
+ * caption, and a pasted picture is wiped at the end. */
+static void
+test_attachments(void)
+{
+	Client c;
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-lrg-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "notes.txt", NULL);
+	g_autofree gchar *other = g_build_filename(dir, "more.txt", NULL);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *pasted = NULL;
+	g_autoptr(LatticeTimelineItem) last = NULL;
+	GListModel *list;
+	guint before;
+
+	if (no_font())
+		return;
+	g_assert_true(g_file_set_contents(path, "hello", -1, NULL));
+	g_assert_true(g_file_set_contents(other, "again", -1, NULL));
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+
+	/* a folder and a file that is not there are refused */
+	lattice_lrg_attach_path(c.self, dir);
+	lattice_lrg_attach_path(c.self, "/nonexistent/file");
+	lattice_lrg_attach_path(c.self, path);
+	until_files(&c, 1);
+	frames(&c, 1280, 800, 2);
+	text = lattice_lrg_attach_describe(c.self, 0);
+	g_assert_true(g_str_has_prefix(text, "notes.txt"));
+
+	/* they do not follow into another room, and are there on the way back */
+	lattice_lrg_open_room(c.self, DEV);
+	g_assert_cmpuint(lattice_lrg_attach_count(c.self), ==, 0);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpuint(lattice_lrg_attach_count(c.self), ==, 1);
+
+	/* one file: the text is its caption, and both leave */
+	list = G_LIST_MODEL(c.self->timeline);
+	before = g_list_model_get_n_items(list);
+	lrg_text_area_set_text(c.self->entry, "as promised");
+	lattice_lrg_composer_send(c.self);
+	until_files(&c, 0);
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "");
+	g_assert_cmpuint(g_list_model_get_n_items(list), >, before);
+	last = g_list_model_get_item(list, g_list_model_get_n_items(list) - 1);
+	g_assert_cmpstr(lattice_timeline_item_get_caption(last), ==, "as promised");
+
+	/* a slash command is no caption: the file stays */
+	lattice_lrg_attach_path(c.self, path);
+	until_files(&c, 1);
+	lattice_lrg_attach_path(c.self, other);
+	until_files(&c, 2);
+	lrg_text_area_set_text(c.self->entry, "/help");
+	lattice_lrg_composer_send(c.self);
+	g_assert_cmpuint(lattice_lrg_attach_count(c.self), ==, 2);
+	if (c.self->page != LRG_PAGE_NONE)
+		lattice_lrg_close_page(c.self);
+	lattice_lrg_attach_remove(c.self, 0);
+	g_assert_cmpuint(lattice_lrg_attach_count(c.self), ==, 1);
+	lattice_lrg_attach_remove(c.self, 7);
+	lattice_lrg_attach_remove(c.self, 0);
+
+	/* a pasted picture: a private file, wiped when the frontend closes */
+	{
+		g_autoptr(GBytes) png = g_bytes_new_static("\x89PNG\r\n\x1a\n not really", 19);
+
+		lattice_lrg_attach_bytes(c.self, png, "text/html");
+		lattice_lrg_attach_bytes(c.self, png, "image/png");
+		until_files(&c, 1);
+		pasted = private_dir("lattice-paste-");
+		g_assert_nonnull(pasted);
+	}
+	client_down(&c);
+	g_assert_false(g_file_test(pasted, G_FILE_TEST_EXISTS));
+	(void)g_remove(path);
+	(void)g_remove(other);
+	(void)g_rmdir(dir);
+}
+
+#ifdef LATTICE_HAVE_GST
+/* Recording from a generated tone: it stops with the room and the lock, and
+ * nothing is sent that was not asked for. */
+static void
+test_recording(void)
+{
+	static const gchar tone[] = "audiotestsrc is-live=true";
+	Client c;
+	guint before;
+	guint spins = 0;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	before = g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline));
+	g_assert_false(lattice_lrg_voice_is_recording(c.self));
+	lattice_lrg_voice_record(c.self, tone);
+	if (!lattice_lrg_voice_is_recording(c.self))
+	{
+		g_test_skip("no Opus encoder in GStreamer here");
+		client_down(&c);
+		return;
+	}
+	frames(&c, 1280, 800, 2);
+	g_assert_true(drew(&c, "Recording"));
+	g_assert_cmpint(c.self->frame_due, >, 0);
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_voice_is_recording(c.self));
+
+	/* leaving the room closes the microphone */
+	lattice_lrg_voice_record(c.self, tone);
+	g_assert_true(lattice_lrg_voice_is_recording(c.self));
+	lattice_lrg_open_room(c.self, DEV);
+	g_assert_false(lattice_lrg_voice_is_recording(c.self));
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline)), ==, before);
+
+	/* the lock closes it as well */
+	lattice_lrg_voice_record(c.self, tone);
+	g_assert_true(lattice_lrg_voice_is_recording(c.self));
+
+	/* a field with the focus keeps its keys */
+	lrg_canvas_set_focused_widget(c.self->canvas, LRG_WIDGET(c.self->room_filter));
+	g_assert_false(lattice_lrg_voice_key(c.self, "ESC"));
+	g_assert_false(lattice_lrg_voice_key(c.self, "RET"));
+	g_assert_true(lattice_lrg_voice_is_recording(c.self));
+	lrg_canvas_set_focused_widget(c.self->canvas, NULL);
+
+	/* thrown away in the middle of stopping: it ends by itself */
+	for (spins = 0; spins < 300; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	press(&c, "RET");
+	lattice_lrg_open_room(c.self, DEV);
+	g_assert_false(lattice_lrg_voice_is_recording(c.self));
+	lattice_lrg_open_room(c.self, PLAIN);
+	for (spins = 0; lattice_lrg_voice_is_busy(c.self) && spins < 7000; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_false(lattice_lrg_voice_is_busy(c.self));
+	g_assert_null(private_dir("lattice-voice-"));
+	spins = 0;
+
+	/* recorded, stopped, sent */
+	lattice_lrg_voice_record(c.self, tone);
+	while (spins++ < 700)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	press(&c, "RET");
+	for (spins = 0; !drew(&c, "0:0") && spins < 300; spins++)
+		frames(&c, 1280, 800, 1);
+	for (spins = 0; lattice_lrg_voice_is_recording(c.self) && spins < 3000; spins++)
+	{
+		(void)lattice_lrg_voice_send(c.self);
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_false(lattice_lrg_voice_is_recording(c.self));
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(c.self->timeline)), >, before);
+
+	/* closed by the lock, and at the end nothing is left on the disk */
+	lattice_lrg_voice_record(c.self, tone);
+	g_assert_true(lattice_lrg_voice_is_recording(c.self));
+	lock_it(&c);
+	g_assert_false(lattice_lrg_voice_is_recording(c.self));
+	lattice_lrg_voice_record(c.self, tone);
+	g_assert_false(lattice_lrg_voice_is_recording(c.self));
+	client_down(&c);
+	lattice_io_flush();
+	g_assert_null(private_dir("lattice-voice-"));
+}
+
+/* A sound that played to its end leaves no decrypted file behind. */
+static void
+test_sound_wiped(void)
+{
+	Client c;
+	LatticeTimelineItem *item;
+	guint spins;
+	gboolean played = FALSE;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, ALICE);
+	frames(&c, 1280, 800, 2);
+	item = first_of(&c, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	g_assert_nonnull(item);
+	lattice_lrg_voice_toggle(c.self, item);
+	for (spins = 0; spins < 3000 && !played; spins++)
+	{
+		g_autofree gchar *dir = private_dir("lattice-play-");
+
+		played = dir != NULL;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_true(played);
+	/* near its end; without a sound card it breaks off at once instead */
+	for (spins = 0; spins < 1000; spins++)
+	{
+		if (spins == 500)
+			(void)lattice_lrg_voice_seek(c.self, item, 0.99);
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	for (spins = 0; spins < 3000; spins++)
+	{
+		g_autofree gchar *dir = private_dir("lattice-play-");
+
+		if (dir == NULL)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(spins, <, 3000);
+	client_down(&c);
+}
+#endif
+
+/* A click on an answer votes; a place opens nothing by itself. */
+static void
+test_cards(void)
+{
+	Client c;
+	LatticeTimelineItem *item;
+	LatticePoll *poll;
+	LatticeLrgView *row;
+	g_autoptr(LatticePollAnswer) answer = NULL;
+	const LatticeLrgHit *hit;
+	g_autofree gchar *id = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 2);
+	item = first_of(&c, LATTICE_TIMELINE_ITEM_KIND_POLL);
+	g_assert_nonnull(item);
+	id = g_strdup(lattice_timeline_item_get_event_id(item));
+	poll = g_object_ref(lattice_timeline_item_get_poll(item));
+	answer = g_list_model_get_item(lattice_poll_get_answers(poll), 1);
+	row = row_of(&c, id);
+	hit = hit_with(row, lattice_poll_answer_get_id(answer));
+	g_assert_cmpint(hit->id, ==, LATTICE_LRG_HIT_VOTE);
+	if (!lattice_poll_answer_get_selected(answer))
+		click(&c, hit->x + 20.0f, hit->y + 10.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_true(lattice_poll_answer_get_selected(answer));
+	g_object_unref(poll);
+
+	/* a place: its coordinates as text, and the link in a button */
+	item = first_of(&c, LATTICE_TIMELINE_ITEM_KIND_LOCATION);
+	g_assert_nonnull(item);
+	(void)row_of(&c, lattice_timeline_item_get_event_id(item));
+	g_assert_true(drew(&c, "Open map"));
+
+	/* every width */
+	frames(&c, LRG_MIN_WIDTH, 700, 3);
+	frames(&c, 1280, 800, 2);
+	client_down(&c);
+}
+
+/* Pins under the header, threads from it, back to the room. */
+static void
+test_banner_and_threads(void)
+{
+	Client c;
+	g_autofree gchar *shown = NULL;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	/* a room with pins, whichever the demo gives them */
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(c.self->rooms)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(c.self->rooms), i);
+		g_autofree gchar *id = g_strdup(lattice_room_list_item_get_room_id(room));
+
+		lattice_lrg_open_room(c.self, id);
+		frames(&c, 1280, 800, 3);
+		if (c.self->pinned != NULL && g_list_model_get_n_items(lattice_pinned_messages_get_items(c.self->pinned)) > 0)
+			break;
+	}
+	g_assert_nonnull(c.self->pinned);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_pinned_messages_get_items(c.self->pinned)), >, 0);
+	g_assert_cmpfloat(lrg_widget_get_height(LRG_WIDGET(c.self->banner)), >, 0.0f);
+	{
+		guint n = g_list_model_get_n_items(lattice_pinned_messages_get_items(c.self->pinned));
+		g_autoptr(LatticeTimelineItem) pin = g_list_model_get_item(lattice_pinned_messages_get_items(c.self->pinned), 0);
+		gint at = lattice_timeline_cursor_find(G_LIST_MODEL(c.self->timeline), lattice_timeline_item_get_event_id(pin));
+
+		click(&c, lrg_widget_get_world_x(LRG_WIDGET(c.self->banner)) + 100.0f,
+		      lrg_widget_get_world_y(LRG_WIDGET(c.self->banner)) + 15.0f, GRL_MOUSE_BUTTON_LEFT);
+		/* the message is on screen, lit, and the next pin is shown */
+		g_assert_cmpint(at, >=, 0);
+		g_assert_cmpuint(c.self->pinned_index, ==, 1 % n);
+		frames(&c, 1280, 800, 3);
+		g_assert_nonnull(lrg_flow_list_get_row(c.self->timeline_list, (guint)at));
+		g_assert_true(lrg_widget_get_visible(lrg_flow_list_get_row(c.self->timeline_list, (guint)at)));
+		g_assert_null(c.self->reveal_id);
+	}
+	/* a window too low for it gives the room to the messages */
+	frames(&c, 900, 260, 3);
+	g_assert_cmpfloat(lrg_widget_get_height(LRG_WIDGET(c.self->banner)), ==, 0.0f);
+	frames(&c, 1280, 800, 3);
+
+	lattice_lrg_open_room(c.self, DEV);
+	lattice_lrg_show_threads(c.self);
+	g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(c.self->minibuffer), >, 0);
+	press(&c, "RET");
+	g_assert_nonnull(c.self->thread_root);
+	/* a thread has no banner of its own */
+	g_assert_cmpfloat(lrg_widget_get_height(LRG_WIDGET(c.self->banner)), ==, 0.0f);
+	g_assert_true(lattice_lrg_leave_thread(c.self));
+	g_assert_null(c.self->thread_root);
+	g_assert_cmpstr(c.self->room_id, ==, DEV);
+	g_assert_false(lattice_lrg_leave_thread(c.self));
+
+	/* a message nobody has ends in words, not in silence */
+	lattice_lrg_reveal_event(c.self, DEV, "$no-such-message");
+	for (i = 0; i < 500 && (c.self->status == NULL || strstr(c.self->status, "Loading") != NULL); i++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_null(strstr(c.self->status, "Loading"));
+	client_down(&c);
+}
+
 /* Reduced motion: once laid out, nothing moves and nothing flies. */
 static void
 test_still(void)
@@ -810,6 +1774,22 @@ main(
 	g_test_add_func("/lrgui/thread-keeps-draft", test_thread_keeps_draft);
 	g_test_add_func("/lrgui/edit-cancelled", test_edit_cancelled);
 	g_test_add_func("/lrgui/pictures-on-request", test_pictures_on_request);
+	g_test_add_func("/lrgui/cursor", test_cursor);
+	g_test_add_func("/lrgui/message-keys", test_message_keys);
+	g_test_add_func("/lrgui/message-menu", test_message_menu);
+	g_test_add_func("/lrgui/remove", test_remove);
+	g_test_add_func("/lrgui/viewer", test_viewer);
+	g_test_add_func("/lrgui/gif-on-screen", test_gif_on_screen);
+	g_test_add_func("/lrgui/picker", test_picker);
+	g_test_add_func("/lrgui/attachments", test_attachments);
+	g_test_add_func("/lrgui/file-under-page", test_file_under_page);
+	g_test_add_func("/lrgui/sticker-unverified", test_sticker_unverified);
+#ifdef LATTICE_HAVE_GST
+	g_test_add_func("/lrgui/recording", test_recording);
+	g_test_add_func("/lrgui/sound-wiped", test_sound_wiped);
+#endif
+	g_test_add_func("/lrgui/cards", test_cards);
+	g_test_add_func("/lrgui/banner-and-threads", test_banner_and_threads);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

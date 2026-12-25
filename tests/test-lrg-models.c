@@ -15,6 +15,8 @@
 #include "lattice-lrg-sidebar-model.c"
 #include "lattice-lrg-keys-model.c"
 #include "lattice-lrg-timeline-model.c"
+#include "lattice-lrg-picture-model.c"
+#include "lattice-lrg-picker-model.c"
 
 /* ── colours ──────────────────────────────────────────────────────────── */
 
@@ -489,6 +491,206 @@ test_auto_load(void)
 	g_assert_false(lattice_lrg_auto_load(config, 1));
 }
 
+/* ── pictures ─────────────────────────────────────────────────────────── */
+
+static void
+on_media(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	*(GBytes **)user_data = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, NULL);
+}
+
+/* Frames follow their delays; a long pause goes on where it was. */
+static void
+test_animation(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GBytes) data = NULL;
+	g_autoptr(LatticeAnimation) a = NULL;
+	g_autoptr(GError) error = NULL;
+	guint64 left = 0;
+	guint n;
+	guint delay;
+	guint spins = 0;
+
+	/* what plays when: the setting, the pointer, a click */
+	g_assert_true(lattice_lrg_animation_wanted(LATTICE_GIF_AUTOPLAY_ALWAYS, FALSE, FALSE));
+	g_assert_false(lattice_lrg_animation_wanted(LATTICE_GIF_AUTOPLAY_HOVER, FALSE, TRUE));
+	g_assert_true(lattice_lrg_animation_wanted(LATTICE_GIF_AUTOPLAY_HOVER, TRUE, FALSE));
+	g_assert_false(lattice_lrg_animation_wanted(LATTICE_GIF_AUTOPLAY_CLICK, TRUE, FALSE));
+	g_assert_true(lattice_lrg_animation_wanted(LATTICE_GIF_AUTOPLAY_CLICK, FALSE, TRUE));
+	g_assert_false(lattice_lrg_animation_wanted(LATTICE_GIF_AUTOPLAY_NEVER, TRUE, TRUE));
+
+	if (!lattice_media_can_decode_animation())
+	{
+		g_test_skip("built without glycin");
+		return;
+	}
+	lattice_app_activate_demo(app);
+	lattice_app_download_media_async(app, "mxc://lattice.demo/lattice-drift", 0, 0, NULL, on_media, &data);
+	while (data == NULL && spins++ < 5000)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_nonnull(data);
+	a = lattice_media_decode_animation(data, 64, 64, &error);
+	if (a == NULL)
+	{
+		g_test_skip(error->message);
+		return;
+	}
+	n = lattice_animation_get_n_frames(a);
+	delay = lattice_animation_get_delay_ms(a, 0);
+	g_assert_cmpuint(n, >, 2);
+	g_assert_cmpuint(lattice_lrg_animation_step(a, 0, 0, &left), ==, 0);
+	g_assert_cmpuint(left, ==, delay);
+	g_assert_cmpuint(lattice_lrg_animation_step(a, 0, delay - 1, &left), ==, 0);
+	g_assert_cmpuint(left, ==, 1);
+	g_assert_cmpuint(lattice_lrg_animation_step(a, 0, delay, &left), ==, 1);
+	g_assert_cmpuint(lattice_lrg_animation_step(a, n - 1, lattice_animation_get_delay_ms(a, n - 1), &left), ==, 0);
+	/* an hour out of sight, or a frame number that cannot be */
+	g_assert_cmpuint(lattice_lrg_animation_step(a, 1, 3600 * 1000, &left), ==, 2);
+	g_assert_cmpuint(left, >, 0);
+	g_assert_cmpuint(lattice_lrg_animation_step(a, n * 5, 0, &left), ==, 0);
+}
+
+/* The viewer's picture: fitted, zoomed at a point, never lost. */
+static void
+test_viewport(void)
+{
+	LatticeLrgViewport v;
+	guint i;
+
+	/* never enlarged by itself */
+	lattice_lrg_viewport_fit(&v, 100, 50, 1000, 800);
+	g_assert_cmpfloat_with_epsilon(v.zoom, 1.0, 1e-9);
+	lattice_lrg_viewport_pan(&v, 500, 500);
+	g_assert_cmpfloat_with_epsilon(v.x, 0.0, 1e-9);
+
+	lattice_lrg_viewport_fit(&v, 4000, 1000, 1000, 800);
+	g_assert_cmpfloat_with_epsilon(v.zoom, 0.25, 1e-9);
+
+	/* the point under the pointer stays under it, where there is room to */
+	lattice_lrg_viewport_zoom(&v, 8.0, 100.0, 0.0);
+	g_assert_cmpfloat_with_epsilon(v.zoom, 2.0, 1e-9);
+	g_assert_cmpfloat_with_epsilon((100.0 - v.x) / v.zoom, 100.0 / 0.25, 1e-6);
+
+	/* the window is covered however far it is dragged */
+	lattice_lrg_viewport_pan(&v, 1e9, -1e9);
+	g_assert_cmpfloat_with_epsilon(v.x, (4000 * 2.0 - 1000) / 2, 1e-6);
+	g_assert_cmpfloat_with_epsilon(v.y, -(1000 * 2.0 - 800) / 2, 1e-6);
+	for (i = 0; i < 100; i++)
+		lattice_lrg_viewport_zoom(&v, 2.0, 10.0, 10.0);
+	g_assert_cmpfloat_with_epsilon(v.zoom, 16.0, 1e-9);
+	for (i = 0; i < 100; i++)
+		lattice_lrg_viewport_zoom(&v, 0.5, 10.0, 10.0);
+	g_assert_cmpfloat(v.zoom, >, 0.0);
+	g_assert_cmpfloat_with_epsilon(v.x, 0.0, 1e-9);
+
+	/* a window made smaller: what was fitted still is */
+	lattice_lrg_viewport_fit(&v, 4000, 1000, 1000, 800);
+	lattice_lrg_viewport_resize(&v, 400, 300);
+	g_assert_cmpfloat_with_epsilon(v.zoom, 0.1, 1e-9);
+
+	/* sizes that cannot be */
+	lattice_lrg_viewport_fit(&v, 0, 0, 0, 0);
+	g_assert_cmpfloat(v.zoom, >, 0.0);
+}
+
+/* Left and Right in the viewer: pictures only, and only mxc:// ones. */
+static void
+test_next_picture(void)
+{
+	g_autoptr(LatticeTimelineModel) m = lattice_timeline_model_new("@me:example.org");
+	static const struct { const gchar *id; LatticeTimelineItemKind kind; const gchar *mxc; } all[] = {
+		{ "$a", LATTICE_TIMELINE_ITEM_KIND_IMAGE, "mxc://example.org/a" },
+		{ "$b", LATTICE_TIMELINE_ITEM_KIND_TEXT, NULL },
+		{ "$c", LATTICE_TIMELINE_ITEM_KIND_IMAGE, "https://example.org/track.png" },
+		{ "$d", LATTICE_TIMELINE_ITEM_KIND_FILE, "mxc://example.org/d" },
+		{ "$e", LATTICE_TIMELINE_ITEM_KIND_STICKER, "mxc://example.org/e" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(all); i++)
+	{
+		g_autoptr(LatticeEventData) d = lattice_event_data_new(all[i].id, "@bob:example.org", 1000 + i, all[i].kind);
+
+		lattice_event_data_set_body(d, "x", NULL);
+		if (all[i].mxc != NULL)
+			lattice_event_data_set_media(d, all[i].mxc, "image/png", 10, 10, 10, NULL);
+		lattice_timeline_model_append_event(m, d);
+	}
+	g_assert_cmpint(lattice_lrg_next_picture(G_LIST_MODEL(m), "$a", 1), ==,
+	                lattice_timeline_cursor_find(G_LIST_MODEL(m), "$e"));
+	g_assert_cmpint(lattice_lrg_next_picture(G_LIST_MODEL(m), "$e", -1), ==,
+	                lattice_timeline_cursor_find(G_LIST_MODEL(m), "$a"));
+	g_assert_cmpint(lattice_lrg_next_picture(G_LIST_MODEL(m), "$a", -1), ==, -1);
+	g_assert_cmpint(lattice_lrg_next_picture(G_LIST_MODEL(m), "$gone", 1), ==, -1);
+}
+
+/* ── the picker ───────────────────────────────────────────────────────── */
+
+/* Up and down keep the column; nothing leaves the grid. */
+static void
+test_grid(void)
+{
+	gint action;
+	gint n;
+	gint at;
+
+	/* 0 1 2 / 3 4 5 / 6 7 */
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 1, 8, 3, 2), ==, 4);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 5, 8, 3, 2), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 7, 8, 3, 2), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_UP, 1, 8, 3, 2), ==, 1);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_PAGE_DOWN, 1, 8, 3, 9), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_PAGE_UP, 7, 8, 3, 9), ==, 1);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_LEFT, 0, 8, 3, 2), ==, 0);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_RIGHT, 2, 8, 3, 2), ==, 3);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_LAST, 0, 8, 3, 2), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 0, 0, 3, 2), ==, -1);
+	for (action = LATTICE_PICKER_PASS; action <= LATTICE_PICKER_CLOSE; action++)
+		for (n = 1; n < 12; n++)
+			for (at = -2; at < n + 2; at++)
+			{
+				gint to = lattice_lrg_grid_move((LatticePickerAction)action, at, n, 3, 2);
+
+				g_assert_cmpint(to, >=, 0);
+				g_assert_cmpint(to, <, n);
+			}
+}
+
+static void
+test_picks(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GPtrArray) all = NULL;
+	g_autoptr(GPtrArray) some = NULL;
+	g_autoptr(GPtrArray) react = NULL;
+	g_autoptr(GPtrArray) none = NULL;
+	guint i;
+
+	lattice_app_activate_demo(app);
+	all = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_EMOJI, "");
+	g_assert_cmpuint(all->len, >=, lattice_emoji_get_n_emoji());
+	some = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_EMOJI, " :Rocket: ");
+	g_assert_cmpuint(some->len, >, 0);
+	g_assert_cmpuint(some->len, <, 10);
+	g_assert_nonnull(strstr(((LatticeLrgPick *)g_ptr_array_index(some, some->len - 1))->name, "rocket"));
+
+	/* a reaction is an emoji every client can show */
+	react = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_REACTION, "");
+	for (i = 0; i < react->len; i++)
+		g_assert_null(((LatticeLrgPick *)g_ptr_array_index(react, i))->sticker);
+	none = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_STICKER, "no such thing at all");
+	g_assert_cmpuint(none->len, ==, 0);
+}
+
 int
 main(
 	int   argc,
@@ -509,5 +711,10 @@ main(
 	g_test_add_func("/lrg/span-runs", test_span_runs);
 	g_test_add_func("/lrg/copied-text", test_copied_text);
 	g_test_add_func("/lrg/auto-load", test_auto_load);
+	g_test_add_func("/lrg/pictures/animation", test_animation);
+	g_test_add_func("/lrg/pictures/viewport", test_viewport);
+	g_test_add_func("/lrg/pictures/next", test_next_picture);
+	g_test_add_func("/lrg/picker/grid", test_grid);
+	g_test_add_func("/lrg/picker/items", test_picks);
 	return g_test_run();
 }

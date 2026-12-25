@@ -49,14 +49,20 @@ Like every frontend, =lattice --lrg= shows accounts that =lattice daemon= has, a
 
 - *The rail* on the left: all rooms, then your spaces. The button at its foot opens the command list.
 - *The room list*: a filter at the top, then invitations, favourites, people, rooms, low priority. A click on a heading folds it.
-- *The conversation*: messages in runs, yours on the right in the accent colour; replies, edits, reactions, link previews, pictures, read receipts, the line above what is new.
-- *The composer*: grows with what you write; completes commands, people, rooms and emoji.
+- *The conversation*: messages in runs, yours on the right in the accent colour; replies, edits, reactions, link previews, pictures, custom emoji, sound, polls, places, read receipts, the line above what is new. Under the header, the pinned messages and who shares where they are.
+- *The composer*: grows with what you write; completes commands, people, rooms and emoji. Beside it: a file, an emoji, a sticker, the microphone.
 - *The minibuffer* over the bottom of the window: every command by name, rooms, search ([[file:keys-and-minibuffer.org][keys]]).
 - *A narrow window* (below 820 units) shows the room list or the conversation; the arrow in the header goes back.
 
 [[file:../../screenshots/lrg-minibuffer.png]]
 
 [[file:../../screenshots/lrg-narrow.png]]
+
+[[file:conversation.org][The conversation]] has a page of its own: acting on a message, pictures, stickers, files, voice messages, polls.
+
+[[file:../../screenshots/lrg-menu.png]]
+
+[[file:../../screenshots/lrg-cards.png]]
 
 Sending, receiving, reactions and mentions each have their particles; here the underwater scene lets a sent message rise as bubbles:
 
@@ -71,6 +77,7 @@ Sending, receiving, reactions and mentions each have their particles; here the u
 
 * The other pages
 
+- [[file:conversation.org][conversation.org]]: messages and everything that can be done with them.
 - [[file:building.org][building.org]]: the build, its packages, how it ends up in one binary.
 - [[file:keys-and-minibuffer.org][keys-and-minibuffer.org]]: keys, mouse, commands.
 - [[file:architecture.org][architecture.org]]: the code, for who changes it.
@@ -92,22 +99,22 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-chat.c= | the conversation and its header | yes |
 | =lattice-gtk-timeline.c= | messages | yes |
 | =lattice-gtk-markup.c= | message text | yes |
-| =lattice-gtk-composer.c= | writing, replies, edits, completion | text, replies and edits; attachments not yet |
+| =lattice-gtk-composer.c= | writing, replies, edits, completion | yes, with files by the desktop's chooser, a drop or a paste; dialogs for a new poll or place not yet, =/poll= and =/location= work |
 | =lattice-gtk-keys.c= | key sequences, minibuffer, commands | yes |
-| =lattice-gtk-cursor.c= | the message cursor | not yet |
-| =lattice-gtk-message-actions.c= | the message menu and toolbar | not yet; =/react=, =/reply= and =/edit= work |
-| =lattice-gtk-media.c= | pictures and avatars | yes, larger ones on a click (=media.auto_download_max_mb=); animated ones show their first frame |
-| =lattice-gtk-animation.c= | GIFs that play | not yet |
-| =lattice-gtk-viewer.c= | the picture viewer | not yet |
-| =lattice-gtk-emote.c= | custom emoji as pictures | as =:shortcode:= |
-| =lattice-gtk-stickers.c= | the sticker picker | not yet |
+| =lattice-gtk-cursor.c= | the message cursor | yes |
+| =lattice-gtk-message-actions.c= | the message menu and toolbar | yes; copying a picture (not its text) not yet, saving it works |
+| =lattice-gtk-media.c= | pictures and avatars | yes, larger ones on a click (=media.auto_download_max_mb=) |
+| =lattice-gtk-animation.c= | GIFs that play | yes, by =ui.gif_autoplay=, only while on screen |
+| =lattice-gtk-viewer.c= | the picture viewer | yes |
+| =lattice-gtk-emote.c= | custom emoji as pictures | yes; turning a room's pack on or off not yet |
+| =lattice-gtk-stickers.c= | the sticker picker | yes, and one for emoji and reactions |
 | =lattice-gtk-media-picker.c= | plugins' picture pickers | not yet |
-| =lattice-gtk-threads.c= | threads | a thread opens in place of the room; the list of threads not yet |
-| =lattice-gtk-poll.c= | polls | shown as a card; voting not yet |
-| =lattice-gtk-pinned.c= | pinned messages | not yet |
-| =lattice-gtk-audio.c= | playing sound | shown as a card |
-| =lattice-gtk-voice.c= | voice messages | shown as a card |
-| =lattice-gtk-video.c=, =lattice-gtk-player.c= | video | shown as a card |
+| =lattice-gtk-threads.c= | threads | a thread opens in place of the room; their list is in the minibuffer |
+| =lattice-gtk-poll.c= | polls, places | yes; the dialogs that make one not yet |
+| =lattice-gtk-pinned.c= | pinned messages | yes |
+| =lattice-gtk-audio.c= | playing sound | yes |
+| =lattice-gtk-voice.c= | voice messages | yes |
+| =lattice-gtk-video.c=, =lattice-gtk-player.c= | video | shown as a card; its menu saves it |
 | =lattice-gtk-accounts.c= | accounts, notifications, the passphrase prompt | yes; behind the daemon the notifications are its; switching accounts not yet |
 | =lattice-gtk-login.c= | signing in | password, single sign-on, account page; by QR code not yet |
 | =lattice-gtk-lock.c= | the app lock | yes |
@@ -136,7 +143,8 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 * Known gaps
 
 - *Screen readers.* libregnum gives nothing to assistive technology, so this frontend cannot be used with a screen reader. Use GTK, or the terminal frontend in a terminal that is read aloud.
-- *Input methods.* What a keyboard types directly works, dead keys and compose included; an input method with a window of its own (Chinese, Japanese, Korean) does not yet.
+- *Input methods outside Wayland.* On Wayland an input method (Chinese, Japanese, Korean) composes in the entry, underlined, where the compositor has =zwp_text_input_manager_v3=. On X11 only the finished text arrives.
+- *Copying a picture* to the clipboard: only text can be copied yet. "Save…" writes the file.
 - *Joined scripts.* Right-to-left text is ordered correctly, but letters are not joined or stacked: Arabic, Hebrew with points and the Indic scripts look wrong. GTK draws them.
 - *GNOME's title bar* is a plain one, see [[file:troubleshooting.org::*The title bar is plain][troubleshooting]].
 - *Linux only.* The build refuses on macOS.

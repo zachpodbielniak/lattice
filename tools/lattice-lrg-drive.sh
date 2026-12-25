@@ -35,6 +35,8 @@ readonly FIRST_SPACE='click:43,98'
 readonly FILTER='click:230,43'
 readonly ENTRY='click:700,725'
 readonly SEND_BUTTON='click:1226,725'
+readonly EMOJI_BUTTON='click:1116,725'
+readonly STICKER_BUTTON='click:1150,725'
 
 cleanup () {
 	if [[ -n "${home:-}" && -d "${home}" ]]
@@ -143,6 +145,13 @@ main () {
 	pids+=($!)
 	drive "${build}" keys doom \
 		"${DEV} wait:200 ESC M-x await:prompt=M-x n e x t - s c e n e RET await:scene=holographic M-x s w i t c h - s c e n e RET await:matches=4 a u r o r a RET await:scene=aurora C-x b await:prompt=Switch_to_room: a l i c e await:matches=1 RET wait:300 ${room}" &
+	pids+=($!)
+	# pictures that move, the viewer, the menu and the pickers, in a real window
+	drive "${build}" pictures none \
+		"${ALICE} wait:600 ${room} await:playing=yes click:560,430 await:open=viewer wait:400 wheel:640,420,3 wait:200 press:Escape await:open=none rclick:560,430 await:open=menu Down Up press:Escape await:open=none ${EMOJI_BUTTON} await:open=picker type:rocket wait:300 press:Return await:open=none ${STICKER_BUTTON} await:open=picker wait:300 press:Return await:open=none await:rows=9 expect:page=none" &
+	pids+=($!)
+	drive "${build}" cursor vim \
+		"${DEV} wait:300 ESC ESC G k k RET await:open=menu ESC await:open=none + await:open=picker q await:open=none r type:answered wait:100 press:Return await:message=answered ESC g g wait:300 G l h" &
 	pids+=($!)
 	write_scene "${home}/scenes" 1 'fx.uv.x'
 	rm -f -- "${build}/lrg-drive-scenes.log"

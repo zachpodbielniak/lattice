@@ -162,9 +162,27 @@ header_paint(
 	}
 	if (self->thread_root == NULL)
 	{
+		GListModel *threads = lattice_app_get_threads(self->app, self->room_id);
+		guint unread = 0;
+		guint i;
+
 		lattice_lrg_paint_button(view, list, LRG_ICON_LOCK, NULL, right - 32.0f, y + 13.0f, 32.0f, 32.0f, FALSE,
 		                         HIT_LOCK);
-		right -= 40.0f;
+		right -= 36.0f;
+		for (i = 0; threads != NULL && i < g_list_model_get_n_items(threads); i++)
+		{
+			g_autoptr(LatticeThread) thread = g_list_model_get_item(threads, i);
+
+			unread += lattice_thread_get_unread_count(thread);
+		}
+		if (threads != NULL && g_list_model_get_n_items(threads) > 0)
+		{
+			lattice_lrg_paint_button(view, list, LRG_ICON_MENU, NULL, right - 32.0f, y + 13.0f, 32.0f, 32.0f, FALSE,
+			                         HIT_THREADS);
+			lattice_lrg_paint_badge(self, list, unread, FALSE, right + 2.0f, y + 15.0f);
+			right -= 36.0f;
+		}
+		right -= 4.0f;
 	}
 	lattice_lrg_paint_avatar(self, list, self->room_id, lattice_room_list_item_get_name(room),
 	                         lattice_room_list_item_get_avatar_mxc(room), left, y + 11.0f, 36.0f);
@@ -213,15 +231,11 @@ header_event(
 	switch (hit->id)
 	{
 	case HIT_BACK:
-		if (self->thread_root != NULL)
-		{
-			g_autofree gchar *room = g_strdup(self->room_id);
-
+		if (!lattice_lrg_leave_thread(self))
 			lattice_lrg_open_room(self, NULL);
-			lattice_lrg_open_room(self, room);
-		}
-		else
-			lattice_lrg_open_room(self, NULL);
+		return TRUE;
+	case HIT_THREADS:
+		lattice_lrg_show_threads(self);
 		return TRUE;
 	case HIT_LOCK:
 	{
@@ -249,8 +263,9 @@ chat_layout(
 	LatticeLrgBackend *self = view->lattice;
 	gboolean open = self->controller != NULL;
 	gfloat bar = 0.0f;
+	gfloat banner = 0.0f;
 
-	if (self->header == NULL || self->bar == NULL || self->timeline_list == NULL)
+	if (self->header == NULL || self->banner == NULL || self->bar == NULL || self->timeline_list == NULL)
 		return;
 	lrg_widget_allocate(LRG_WIDGET(self->header), 0.0f, 0.0f, width, HEADER_HEIGHT);
 	lrg_widget_set_visible(LRG_WIDGET(self->bar), open);
@@ -261,8 +276,14 @@ chat_layout(
 			lrg_widget_set_width(LRG_WIDGET(self->bar), width);
 		lrg_widget_get_preferred_size(LRG_WIDGET(self->bar), NULL, &bar);
 		lrg_widget_allocate(LRG_WIDGET(self->bar), 0.0f, height - bar, width, bar);
-		lrg_widget_allocate(LRG_WIDGET(self->timeline_list), 0.0f, HEADER_HEIGHT, width,
-		                    MAX(0.0f, height - HEADER_HEIGHT - bar));
+		lrg_widget_set_width(LRG_WIDGET(self->banner), width);
+		lrg_widget_get_preferred_size(LRG_WIDGET(self->banner), NULL, &banner);
+		/* a window too low for it does without */
+		if (height - HEADER_HEIGHT - bar - banner < 120.0f)
+			banner = 0.0f;
+		lrg_widget_allocate(LRG_WIDGET(self->banner), 0.0f, HEADER_HEIGHT, width, banner);
+		lrg_widget_allocate(LRG_WIDGET(self->timeline_list), 0.0f, HEADER_HEIGHT + banner, width,
+		                    MAX(0.0f, height - HEADER_HEIGHT - banner - bar));
 	}
 	if (self->popup != NULL)
 	{
@@ -353,6 +374,12 @@ shell_layout(
 	}
 	lrg_widget_allocate(LRG_WIDGET(self->chat), x, gap, MAX(0.0f, width - x - gap), inner);
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->picker_view), 0.0f, 0.0f, width, height);
+	lrg_widget_set_visible(LRG_WIDGET(self->picker_view), !locked && lattice_lrg_picker_is_open(self));
+	lrg_widget_set_visible(LRG_WIDGET(self->viewer_view), !locked && lattice_lrg_viewer_is_open(self));
+	lrg_widget_set_visible(LRG_WIDGET(self->menu_view), !locked && lattice_lrg_menu_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->veil), 0.0f, 0.0f, width, height);
 	if (self->page != LRG_PAGE_NONE)
 	{
@@ -441,8 +468,12 @@ lattice_lrg_shell_build(
 	lattice_lrg_sidebar_build(self);
 	self->chat = add(self, self->shell, &chat_funcs);
 	self->header = add(self, self->chat, &header_funcs);
+	lattice_lrg_banner_build(self);
 	lattice_lrg_timeline_build(self);
 	lattice_lrg_composer_build(self);
+	lattice_lrg_viewer_build(self);
+	lattice_lrg_picker_build(self);
+	lattice_lrg_actions_build(self);
 	/* the minibuffer's view is added by lattice_lrg_keys_init() */
 }
 

@@ -164,7 +164,7 @@ Library side done; the frontend presentations remain.
 
 - [X] The first usable client (0.52.0): build, =--lrg=, scenes and effects, sign-in, the app lock, spaces and rooms, messages, the composer, the minibuffer and key profiles, notifications.
 - [X] A client of the daemon: focus and open room reported, restarts survived, the passphrase in the middle of signing in, tested both ways (0.53.1).
-- [ ] Conversation: the picture viewer, GIFs that play, stickers, emoji pictures, the message cursor and its menu, voting, pins, sound and voice, sending files, input methods.
+- [X] Conversation (0.54.0): the message cursor, toolbar and menu; the picture viewer, GIFs that play, emoji pictures; emoji, stickers and reactions to choose from; voting, places, pins, live locations, the list of threads; sound and voice messages; files by chooser, drop and paste; input methods on Wayland.
 - [ ] Management: preferences with a live scene editor, verification and recovery, devices, accounts, room info and settings, the directory, moderation, plugins, push, export, room groups, the tray.
 - [ ] Workspace: several panes, the search pane, the dashboard, widgets, charts, the media picker, the AI pane.
 - [ ] Live: calls, screen sharing, video, scanning QR codes, games.

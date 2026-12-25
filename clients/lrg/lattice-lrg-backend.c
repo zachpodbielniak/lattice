@@ -119,8 +119,8 @@ on_room_command(
 	gpointer               user_data
 ){
 	static const gchar *later[] = {
-		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare", "threads", "thread", "voice",
-		"plugins", "acl", "restricted", "upgrade", "pushers", "export", "sticker", "directory", "preview"
+		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare",
+		"plugins", "acl", "restricted", "upgrade", "pushers", "export", "directory", "preview"
 	};
 	LatticeLrgBackend *self = user_data;
 	guint i;
@@ -137,6 +137,21 @@ on_room_command(
 	if (strcmp(command, "lockpin") == 0)
 	{
 		lattice_lrg_open_page(self, LRG_PAGE_PIN);
+		return TRUE;
+	}
+	if (strcmp(command, "threads") == 0)
+	{
+		lattice_lrg_show_threads(self);
+		return TRUE;
+	}
+	if (strcmp(command, "voice") == 0)
+	{
+		lattice_lrg_voice_record(self, NULL);
+		return TRUE;
+	}
+	if (strcmp(command, "sticker") == 0 && (argument == NULL || *argument == '\0'))
+	{
+		lattice_lrg_open_picker(self, LATTICE_LRG_PICK_STICKER, NULL);
 		return TRUE;
 	}
 	if (lattice_commands_run_slash(self->commands, command, argument))
@@ -164,10 +179,15 @@ leave_room(
 		g_clear_signal_handler(&self->timeline_changed_id, self->timeline);
 	if (self->controller != NULL)
 		g_signal_handlers_disconnect_by_func(self->controller, on_room_command, self);
+	lattice_lrg_voice_leave(self);
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->controller);
 	g_clear_pointer(&self->room_id, g_free);
 	g_clear_pointer(&self->thread_root, g_free);
+	g_clear_pointer(&self->cursor_id, g_free);
+	lattice_lrg_close_menu(self);
+	lattice_lrg_close_viewer(self);
+	lattice_lrg_close_picker(self);
 }
 
 static void
@@ -199,6 +219,7 @@ open_view(
 		self->controller = g_object_ref(controller);
 		g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), self);
 	}
+	lattice_lrg_banner_room_changed(self);
 	lattice_lrg_timeline_rebind(self);
 	lattice_lrg_composer_room_changed(self);
 	lattice_lrg_media_trim(self);
@@ -272,7 +293,55 @@ lattice_lrg_open_thread(
 	open_view(self, room_id, root_id);
 }
 
-/* Goes to a message, when it is among those loaded. */
+/* A message is loaded now: to its row, which lights up. */
+static void
+show_row(
+	LatticeLrgBackend *self,
+	const gchar       *event_id,
+	guint              position
+){
+	/* one that is made on the way there lights up when it is */
+	g_clear_pointer(&self->reveal_id, g_free);
+	if (!lattice_lrg_timeline_light(self, position))
+		self->reveal_id = g_strdup(event_id);
+	lrg_flow_list_scroll_to(self->timeline_list, position, 0.4f, TRUE);
+	lattice_lrg_wake(self);
+}
+
+typedef struct
+{
+	LatticeLrgBackend *self;
+	gchar             *room_id;
+	gchar             *event_id;
+} Reveal;
+
+static void
+on_revealed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Reveal *r = user_data;
+	LatticeLrgBackend *self = r->self;
+	g_autoptr(GError) error = NULL;
+	guint position = 0;
+	gboolean loaded = lattice_app_reveal_event_finish(LATTICE_APP(source), result, &error) >= 0;
+
+	/* closed, or somewhere else by now: nobody waits for it */
+	if (self->app != NULL && self->thread_root == NULL && g_strcmp0(self->room_id, r->room_id) == 0)
+	{
+		if (loaded && lattice_timeline_model_lookup(self->timeline, r->event_id, &position) != NULL)
+			show_row(self, r->event_id, position);
+		else
+			lattice_lrg_set_status(self, error != NULL ? error->message : "That message could not be found");
+	}
+	g_object_unref(r->self);
+	g_free(r->room_id);
+	g_free(r->event_id);
+	g_free(r);
+}
+
+/* Goes to a message, loading the history it is in when that is needed. */
 void
 lattice_lrg_reveal_event(
 	LatticeLrgBackend *self,
@@ -280,22 +349,28 @@ lattice_lrg_reveal_event(
 	const gchar       *event_id
 ){
 	guint position = 0;
+	Reveal *r;
 
 	if (room_id != NULL && g_strcmp0(room_id, self->room_id) != 0)
 		lattice_lrg_open_room(self, room_id);
 	if (self->timeline == NULL || event_id == NULL)
 		return;
-	if (lattice_timeline_model_lookup(self->timeline, event_id, &position) == NULL)
+	if (lattice_timeline_model_lookup(self->timeline, event_id, &position) != NULL)
 	{
-		lattice_lrg_set_status(self, "That message is further back than what is loaded");
+		show_row(self, event_id, position);
 		return;
 	}
-	g_free(self->reveal_id);
-	self->reveal_id = g_strdup(event_id);
-	/* a row that exists already is lit by being made again */
-	g_list_model_items_changed(G_LIST_MODEL(self->timeline), position, 0, 0);
-	lrg_flow_list_scroll_to(self->timeline_list, position, 0.4f, TRUE);
-	lattice_lrg_wake(self);
+	if (self->thread_root != NULL)
+	{
+		lattice_lrg_set_status(self, "That message is not in this thread");
+		return;
+	}
+	lattice_lrg_set_status(self, "Loading older messages\xe2\x80\xa6");
+	r = g_new0(Reveal, 1);
+	r->self = g_object_ref(self);
+	r->room_id = g_strdup(self->room_id);
+	r->event_id = g_strdup(event_id);
+	lattice_app_reveal_event_async(self->app, self->room_id, event_id, 0, NULL, on_revealed, r);
 }
 
 static void apply_start_page(LatticeLrgBackend *self);
@@ -439,6 +514,7 @@ lattice_lrg_setup(
 	self->config = lattice_app_get_config(app);
 	self->scale = 1.0f;
 	self->seen_reactions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	lattice_lrg_attach_init(self);
 	lattice_lrg_media_clear(self);
 	self->canvas = lrg_canvas_new();
 	lrg_canvas_set_paint_background(self->canvas, FALSE);
@@ -479,7 +555,9 @@ lattice_lrg_teardown(
 	LatticeLrgBackend *self
 ){
 	leave_room(self);
+	lattice_lrg_banner_room_changed(self);
 	lattice_lrg_dialog_clear(self);
+	lattice_lrg_voice_clear(self);
 	lattice_lrg_accounts_stop(self);
 	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(self->app), self);
 	if (self->rooms != NULL)
@@ -488,21 +566,26 @@ lattice_lrg_teardown(
 	if (self->canvas != NULL)
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
 	lattice_lrg_keys_clear(self);
+	lattice_lrg_close_menu(self);
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
-	self->rail = self->side = self->chat = self->header = self->bar = self->popup = NULL;
-	self->minibuffer_view = self->veil = self->page_view = NULL;
+	self->rail = self->side = self->chat = self->banner = self->header = self->bar = self->popup = NULL;
+	self->menu_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
 	self->room_list = self->timeline_list = NULL;
 	self->room_filter = NULL;
+	self->picker_entry = NULL;
 	self->entry = NULL;
 	self->page = LRG_PAGE_NONE;
 	g_clear_object(&self->sidebar);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->unverified_for);
+	g_clear_object(&self->unverified_sticker);
+	g_clear_pointer(&self->ending_poll, g_free);
 	g_clear_object(&self->completion);
 	g_clear_object(&self->matches);
 	g_clear_object(&self->media_cancel);
 	g_clear_pointer(&self->textures, g_hash_table_unref);
+	g_clear_pointer(&self->animations, g_hash_table_unref);
 	g_clear_pointer(&self->seen_reactions, g_hash_table_unref);
 	g_clear_pointer(&self->pending_room, g_free);
 	g_clear_pointer(&self->reveal_id, g_free);
@@ -511,6 +594,28 @@ lattice_lrg_teardown(
 	lattice_lrg_look_clear(self);
 	self->app = NULL;
 	self->config = NULL;
+}
+
+/*
+ * lattice_lrg_finish:
+ *
+ * After the window closed: what still writes or reads private files comes
+ * to its end (a recording being stopped, a sound being written, a pasted
+ * picture being uploaded), so that they can be wiped.  Six seconds at most.
+ */
+void
+lattice_lrg_finish(
+	LatticeLrgBackend *self
+){
+	gint64 until = g_get_monotonic_time() + 6 * G_USEC_PER_SEC;
+
+	while ((self->cleanups > 0 || lattice_lrg_attach_is_busy(self) || lattice_lrg_voice_is_busy(self)) &&
+	       g_get_monotonic_time() < until)
+	{
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(2000);
+	}
+	lattice_lrg_attach_clear(self);
 }
 
 /* ── the backend's face to the library ────────────────────────────────── */

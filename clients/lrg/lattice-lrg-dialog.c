@@ -827,6 +827,7 @@ lattice_lrg_lock_changed(
 	{
 		if (self->page == LRG_PAGE_LOCK)
 			lattice_lrg_close_page(self);
+		lattice_lrg_timeline_redraw(self);
 		/* a room opened behind the lock was kept from the account */
 		if (self->room_untold && self->room_id != NULL)
 			lattice_app_open_room(self->app, self->room_id);
@@ -835,7 +836,14 @@ lattice_lrg_lock_changed(
 		return;
 	}
 	lattice_minibuffer_cancel(self->minibuffer);
+	/* nobody is recorded behind a lock */
+	lattice_lrg_voice_leave(self);
+	lattice_lrg_close_picker(self);
+	lattice_lrg_close_menu(self);
+	lattice_lrg_close_viewer(self);
 	lattice_lrg_media_clear(self);
+	/* the rows hold custom emoji of their own */
+	lattice_lrg_timeline_redraw(self);
 	g_hash_table_remove_all(self->labels);
 	g_clear_pointer(&self->status, g_free);
 	for (i = LRG_BURST_SEND; i < LRG_N_BURSTS; i++)
