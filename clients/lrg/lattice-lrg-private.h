@@ -36,10 +36,11 @@
 #include "lattice-lrg-models.h"
 
 /* 0.35.1: the text layout, the text area, the flow list, checked effects;
- * 0.35.2: a password entry that wipes the texts it held */
-#if LRG_CHECK_VERSION(0, 35, 2)
+ * 0.35.2: a password entry that wipes the texts it held
+ * 0.35.4: input methods and clipboard pictures */
+#if LRG_CHECK_VERSION(0, 35, 4)
 #else
-#error "clients/lrg needs libregnum 0.35.2 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.35.4 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
@@ -170,6 +171,7 @@ struct _LatticeLrgBackend
 	/* surface */
 	LrgCanvas                 *canvas;
 	gboolean                   has_window;
+	LrgClipboardReader        *clipboard;      /* NULL without a window */
 	gboolean                   login_nobody;   /* nobody was signed in: see leave_sign_in() */
 	gboolean                   quit;
 	gboolean                   dirty;
@@ -214,6 +216,7 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *bar;            /* the composer with its bar */
 	LrgTextArea               *entry;
 	LatticeLrgView            *popup;          /* completion */
+	LatticeLrgView            *menu_view;      /* a message's menu, over the panels */
 	LatticeLrgView            *minibuffer_view;
 	LatticeLrgView            *veil;           /* behind a page */
 	LatticeLrgView            *page_view;
@@ -235,6 +238,7 @@ struct _LatticeLrgBackend
 	guint                      unseen;
 	gint64                     opened_at;      /* rows older than this do not fly in */
 	gchar                     *reveal_id;
+	gchar                     *cursor_id;      /* key of the selected message */
 	GHashTable                *seen_reactions; /* event id -> count drawn */
 
 	/* composer */
@@ -557,6 +561,76 @@ lattice_lrg_timeline_seen(
 void
 lattice_lrg_timeline_redraw(
 	LatticeLrgBackend *self
+);
+
+/* ── one message (lattice-lrg-actions.c) ─────────────────────────────── */
+
+LatticeTimelineItem *
+lattice_lrg_cursor_item(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_cursor_move(
+	LatticeLrgBackend *self,
+	gint               count
+);
+
+void
+lattice_lrg_cursor_end(
+	LatticeLrgBackend *self,
+	gboolean           newest
+);
+
+void
+lattice_lrg_cursor_clear(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_leave_thread(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_message_action(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	const gchar         *action
+);
+
+void
+lattice_lrg_actions_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_actions_register(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_menu_is_open(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_menu(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	gfloat               x,
+	gfloat               y
+);
+
+void
+lattice_lrg_close_menu(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_menu_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
 );
 
 void

@@ -168,6 +168,8 @@ leave_room(
 	g_clear_object(&self->controller);
 	g_clear_pointer(&self->room_id, g_free);
 	g_clear_pointer(&self->thread_root, g_free);
+	g_clear_pointer(&self->cursor_id, g_free);
+	lattice_lrg_close_menu(self);
 }
 
 static void
@@ -488,10 +490,11 @@ lattice_lrg_teardown(
 	if (self->canvas != NULL)
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
 	lattice_lrg_keys_clear(self);
+	lattice_lrg_close_menu(self);
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
 	self->rail = self->side = self->chat = self->header = self->bar = self->popup = NULL;
-	self->minibuffer_view = self->veil = self->page_view = NULL;
+	self->menu_view = self->minibuffer_view = self->veil = self->page_view = NULL;
 	self->room_list = self->timeline_list = NULL;
 	self->room_filter = NULL;
 	self->entry = NULL;

@@ -835,6 +835,7 @@ lattice_lrg_lock_changed(
 		return;
 	}
 	lattice_minibuffer_cancel(self->minibuffer);
+	lattice_lrg_close_menu(self);
 	lattice_lrg_media_clear(self);
 	g_hash_table_remove_all(self->labels);
 	g_clear_pointer(&self->status, g_free);

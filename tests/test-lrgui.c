@@ -632,6 +632,247 @@ test_sign_in_after_lock(void)
 	client_down(&c);
 }
 
+/* The pointer goes to @x, @y and @button is pressed and let go there. */
+static void
+click(
+	Client         *c,
+	gfloat          x,
+	gfloat          y,
+	GrlMouseButton  button
+){
+	LrgCanvasInput input;
+	guint mask = LRG_CANVAS_BUTTON_MASK(button);
+	guint i;
+
+	for (i = 0; i < 3; i++)
+	{
+		lrg_canvas_input_init(&input);
+		input.pointer_x = x;
+		input.pointer_y = y;
+		input.buttons_pressed = i == 1 ? mask : 0;
+		input.buttons_down = i == 1 ? mask : 0;
+		input.buttons_released = i == 2 ? mask : 0;
+		lrg_canvas_process_input(c->self->canvas, &input);
+		frames(c, 1280, 800, 1);
+	}
+	frames(c, 1280, 800, 2);
+}
+
+/* The row that shows @event_id, scrolled to. */
+static LatticeLrgView *
+row_of(
+	Client      *c,
+	const gchar *event_id
+){
+	gint at = lattice_timeline_cursor_find(G_LIST_MODEL(c->self->timeline), event_id);
+
+	g_assert_cmpint(at, >=, 0);
+	lrg_flow_list_scroll_to(c->self->timeline_list, (guint)at, 0.5f, FALSE);
+	frames(c, 1280, 800, 3);
+	return LATTICE_LRG_VIEW(lrg_flow_list_get_row(c->self->timeline_list, (guint)at));
+}
+
+/* The place on @view with @data, as last drawn. */
+static const LatticeLrgHit *
+hit_with(
+	LatticeLrgView *view,
+	const gchar    *data
+){
+	guint i;
+
+	for (i = 0; i < view->hits->len; i++)
+		if (g_strcmp0(g_array_index(view->hits, LatticeLrgHit, i).data, data) == 0)
+			return &g_array_index(view->hits, LatticeLrgHit, i);
+	g_error("nothing on the view carries %s", data);
+}
+
+/* j, k, counts, g g and G: the message, kept across changes of the list. */
+static void
+test_cursor(void)
+{
+	Client c;
+	GListModel *list;
+	g_autofree gchar *last = NULL;
+	g_autofree gchar *before = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "vim", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 3);
+	press(&c, "ESC ESC");
+	list = G_LIST_MODEL(c.self->timeline);
+	g_assert_null(c.self->cursor_id);
+
+	/* nothing selected: actions that need a message say so */
+	press(&c, "p");
+	g_assert_nonnull(strstr(lattice_minibuffer_get_message(c.self->minibuffer), "Select a message first"));
+
+	press(&c, "G");
+	last = g_strdup(c.self->cursor_id);
+	g_assert_cmpint(lattice_timeline_cursor_find(list, last), ==, lattice_timeline_cursor_end(list, TRUE));
+	g_assert_true(lrg_flow_list_get_at_end(c.self->timeline_list));
+	press(&c, "k");
+	before = g_strdup(c.self->cursor_id);
+	g_assert_cmpstr(before, !=, last);
+	press(&c, "j j j");
+	g_assert_cmpstr(c.self->cursor_id, ==, last);
+	press(&c, "3 k");
+	g_assert_cmpint(lattice_timeline_cursor_find(list, c.self->cursor_id), <,
+	                lattice_timeline_cursor_find(list, before));
+	press(&c, "g g");
+	g_assert_cmpint(lattice_timeline_cursor_find(list, c.self->cursor_id), ==, lattice_timeline_cursor_end(list, FALSE));
+
+	/* the selected message is brought on screen */
+	{
+		LrgWidget *row = lrg_flow_list_get_row(c.self->timeline_list,
+		                                       (guint)lattice_timeline_cursor_find(list, c.self->cursor_id));
+
+		frames(&c, 1280, 800, 3);
+		g_assert_nonnull(row);
+		g_assert_cmpfloat(lrg_widget_get_world_y(row) + 1.0f, >=, lrg_widget_get_world_y(LRG_WIDGET(c.self->timeline_list)));
+	}
+	press(&c, "ESC");
+	press(&c, "G");
+	press(&c, "ESC");
+	(void)lattice_commands_run(c.self->commands, "select-none");
+	g_assert_null(c.self->cursor_id);
+
+	/* another room starts without one */
+	press(&c, "G");
+	g_assert_nonnull(c.self->cursor_id);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_null(c.self->cursor_id);
+	client_down(&c);
+}
+
+/* One key on the selected message does what the library offers, no more. */
+static void
+test_message_keys(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "vim", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 3);
+	press(&c, "ESC ESC");
+
+	/* somebody else's message: a reply, no edit */
+	g_free(c.self->cursor_id);
+	c.self->cursor_id = g_strdup("$dev-02");
+	press(&c, "e");
+	g_assert_cmpstr(lattice_minibuffer_get_message(c.self->minibuffer), ==, "Only your own messages can be edited");
+	g_assert_null(lattice_chat_controller_get_editing(c.self->controller));
+	press(&c, "r");
+	g_assert_cmpstr(lattice_chat_controller_get_reply_to(c.self->controller), ==, "$dev-02");
+	g_assert_true(lrg_canvas_get_focused_widget(c.self->canvas) == LRG_WIDGET(c.self->entry));
+	(void)lattice_commands_run(c.self->commands, "clear-message");
+	press(&c, "ESC");
+
+	/* its source is a page of plain text */
+	press(&c, "v");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_TEXT);
+	press(&c, "ESC");
+
+	/* a reaction, chosen in the minibuffer */
+	{
+		LatticeTimelineItem *item = lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL);
+		guint n = g_list_model_get_n_items(lattice_timeline_item_get_reactions(item));
+
+		press(&c, "+");
+		g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), ==, LATTICE_MINIBUFFER_PROMPT);
+		press(&c, ": r o c k e t : RET");
+		item = lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL);
+		g_assert_cmpuint(g_list_model_get_n_items(lattice_timeline_item_get_reactions(item)), ==, n + 1);
+	}
+	client_down(&c);
+}
+
+/* A right click: the actions the library lists; keys and clicks choose. */
+static void
+test_message_menu(void)
+{
+	Client c;
+	LatticeLrgView *row;
+	const LatticeLrgHit *hit;
+	g_autoptr(GPtrArray) actions = NULL;
+	gfloat x;
+	gfloat y;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	row = row_of(&c, "$dev-02");
+	x = lrg_widget_get_world_x(LRG_WIDGET(row)) + 120.0f;
+	y = lrg_widget_get_world_y(LRG_WIDGET(row)) + lrg_widget_get_height(LRG_WIDGET(row)) * 0.5f;
+
+	/* the pointer on a message brings its toolbar */
+	click(&c, x, y, GRL_MOUSE_BUTTON_RIGHT);
+	g_assert_true(lattice_lrg_menu_is_open(c.self));
+	actions = lattice_commands_message_actions(c.self->commands, DEV,
+	                                           lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL));
+	g_assert_cmpuint(c.self->menu_view->hits->len, ==, actions->len);
+
+	/* the menu has all the keys, and beside it a click only closes it */
+	press(&c, "j k ESC");
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+	click(&c, x, y, GRL_MOUSE_BUTTON_RIGHT);
+	click(&c, 1270.0f, 790.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+
+	/* the toolbar: reply */
+	row = row_of(&c, "$dev-02");
+	click(&c, x, lrg_widget_get_world_y(LRG_WIDGET(row)) + lrg_widget_get_height(LRG_WIDGET(row)) * 0.5f,
+	      GRL_MOUSE_BUTTON_MIDDLE);
+	hit = hit_with(row, "reply");
+	click(&c, hit->x + 4.0f, hit->y + 4.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_cmpstr(lattice_chat_controller_get_reply_to(c.self->controller), ==, "$dev-02");
+	(void)lattice_commands_run(c.self->commands, "clear-message");
+
+	/* a message removed while its menu is open: nothing is done to another */
+	lattice_lrg_open_menu(c.self, lattice_timeline_model_lookup(c.self->timeline, "$dev-02", NULL), x, y);
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lattice_timeline_model_remove_event(c.self->timeline, "$dev-02"));
+	press(&c, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(c.self->minibuffer), ==, "That message is gone");
+
+	/* another room, or the lock, takes the menu away */
+	lattice_lrg_open_menu(c.self, lattice_timeline_model_lookup(c.self->timeline, "$dev-03", NULL), x, y);
+	g_assert_true(lattice_lrg_menu_is_open(c.self));
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_false(lattice_lrg_menu_is_open(c.self));
+
+	/* every size of window shows the entry the keys are on */
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 640, 300, 3);
+	lattice_lrg_open_menu(c.self, lattice_timeline_model_lookup(c.self->timeline, "$dev-03", NULL), 600.0f, 280.0f);
+	frames(&c, 640, 300, 2);
+	(void)lattice_lrg_keys_feed(c.self, "k");
+	frames(&c, 640, 300, 2);
+	{
+		guint i;
+		gint lowest = 0;
+
+		for (i = 0; i < c.self->menu_view->hits->len; i++)
+		{
+			const LatticeLrgHit *h = &g_array_index(c.self->menu_view->hits, LatticeLrgHit, i);
+
+			g_assert_cmpfloat(h->y, >=, 0.0f);
+			g_assert_cmpfloat(h->y + h->height, <=, 300.0f);
+			g_assert_cmpfloat(h->x + h->width, <=, 640.0f);
+			lowest = MAX(lowest, h->id);
+		}
+		actions = (g_ptr_array_unref(actions),
+		           lattice_commands_message_actions(c.self->commands, DEV,
+		                                            lattice_timeline_model_lookup(c.self->timeline, "$dev-03", NULL)));
+		g_assert_cmpint(lowest, ==, (gint)actions->len - 1);
+	}
+	client_down(&c);
+}
+
 /* Reduced motion: once laid out, nothing moves and nothing flies. */
 static void
 test_still(void)
@@ -810,6 +1051,9 @@ main(
 	g_test_add_func("/lrgui/thread-keeps-draft", test_thread_keeps_draft);
 	g_test_add_func("/lrgui/edit-cancelled", test_edit_cancelled);
 	g_test_add_func("/lrgui/pictures-on-request", test_pictures_on_request);
+	g_test_add_func("/lrgui/cursor", test_cursor);
+	g_test_add_func("/lrgui/message-keys", test_message_keys);
+	g_test_add_func("/lrgui/message-menu", test_message_menu);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

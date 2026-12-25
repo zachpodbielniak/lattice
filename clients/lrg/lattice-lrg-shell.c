@@ -213,14 +213,7 @@ header_event(
 	switch (hit->id)
 	{
 	case HIT_BACK:
-		if (self->thread_root != NULL)
-		{
-			g_autofree gchar *room = g_strdup(self->room_id);
-
-			lattice_lrg_open_room(self, NULL);
-			lattice_lrg_open_room(self, room);
-		}
-		else
+		if (!lattice_lrg_leave_thread(self))
 			lattice_lrg_open_room(self, NULL);
 		return TRUE;
 	case HIT_LOCK:
@@ -353,6 +346,8 @@ shell_layout(
 	}
 	lrg_widget_allocate(LRG_WIDGET(self->chat), x, gap, MAX(0.0f, width - x - gap), inner);
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
+	lrg_widget_set_visible(LRG_WIDGET(self->menu_view), !locked && lattice_lrg_menu_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->veil), 0.0f, 0.0f, width, height);
 	if (self->page != LRG_PAGE_NONE)
 	{
@@ -443,6 +438,7 @@ lattice_lrg_shell_build(
 	self->header = add(self, self->chat, &header_funcs);
 	lattice_lrg_timeline_build(self);
 	lattice_lrg_composer_build(self);
+	lattice_lrg_actions_build(self);
 	/* the minibuffer's view is added by lattice_lrg_keys_init() */
 }
 

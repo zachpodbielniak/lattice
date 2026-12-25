@@ -59,6 +59,7 @@ typedef struct
 	gfloat             last_y;
 	gint               last_w;
 	gint               last_h;
+	LrgInputMethod    *method;
 } Loop;
 
 /* Something changed: draw soon. */
@@ -268,7 +269,13 @@ draw_frame(
 	lrg_widget_set_size(LRG_WIDGET(self->canvas), (gfloat)self->width, (gfloat)self->height);
 	lrg_widget_set_size(LRG_WIDGET(self->shell), (gfloat)self->width, (gfloat)self->height);
 	take_dropped_files(self);
-	feed_keys(self, input);
+	if (self->clipboard != NULL)
+		lrg_clipboard_reader_update(self->clipboard);
+	if (loop->method != NULL)
+		lrg_input_method_update(loop->method, self->canvas, self->scale);
+	/* Escape and Return are the input method's while it composes */
+	if (loop->method == NULL || !lrg_input_method_get_composing(loop->method))
+		feed_keys(self, input);
 	lrg_canvas_process_input(self->canvas, input);
 
 	busy = lattice_lrg_scene_step(self, dt);
@@ -398,6 +405,9 @@ lattice_lrg_surface_run(
 	rate = GetMonitorRefreshRate(GetCurrentMonitor());
 	loop.frame_time = 1.0 / CLAMP(rate, 30, 360);
 	watch_window_system(&loop);
+	/* on the window's connection: both go before it closes */
+	loop.method = lrg_input_method_new();
+	self->clipboard = lrg_clipboard_reader_new();
 	loop.signals[0] = g_unix_signal_add(SIGINT, on_signal, &loop);
 	loop.signals[1] = g_unix_signal_add(SIGTERM, on_signal, &loop);
 
@@ -455,6 +465,8 @@ lattice_lrg_surface_run(
 	g_source_remove(loop.signals[0]);
 	g_source_remove(loop.signals[1]);
 	self->has_window = FALSE;
+	g_clear_object(&loop.method);
+	g_clear_object(&self->clipboard);
 	CloseWindow();
 	SetTraceLogCallback(NULL);
 	lattice_lrg_script_stop(self);
