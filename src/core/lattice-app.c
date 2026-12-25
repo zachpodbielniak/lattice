@@ -1841,6 +1841,31 @@ lattice_app_get_active_call(
 }
 
 /**
+ * lattice_app_leave_calls:
+ * @self: a #LatticeApp
+ *
+ * A frontend calls this as its window (or terminal) goes for good.  The
+ * call of an app that has the accounts itself is hung up: nothing would
+ * show it any more.  With a lattice daemon
+ * (lattice_app_get_daemon_client()) the call is the daemon's, and another
+ * client may show it; the daemon hangs up by itself when the last one that
+ * does disconnects.
+ */
+void
+lattice_app_leave_calls(
+	LatticeApp *self
+){
+	LatticeCall *call;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	if (lattice_app_get_daemon_client(self) != NULL)
+		return;
+	call = lattice_app_get_active_call(self);
+	if (call != NULL)
+		lattice_call_hang_up(call);
+}
+
+/**
  * lattice_app_demo_ring:
  * @self: a #LatticeApp
  * @room_id: a demo room

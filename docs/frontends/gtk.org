@@ -273,7 +273,7 @@ Everything a call does is liblattice's ([[file:../calls/index.org][calls]]); =la
 - *Incoming*: =LatticeApp::incoming-call= shows a card over the window (an overlay above the split view): the caller's avatar and name, "Incoming video call" (and the room for a group), decline (red) and accept (green; a camera icon for a video call). Accepting opens the room and calls =lattice_call_accept_async()=; the card goes when the call stops ringing (answered elsewhere, declined, missed, hung up).
 - *Room list*: a phone icon on rooms with =LATTICE_ROOM_FLAGS_CALL=.
 - *Composer*: =/call=, =/videocall=, =/hangup=, =/mute=, =/camera=, =/screenshare=, =/answer=, =/decline= (=lattice_call_run_command()=; joins go through the same question as the buttons, =/screenshare= through the share button's path).
-- Leaving the window hangs up.
+- Leaving the window hangs up, unless another client of the daemon shows the call (=lattice_app_leave_calls()=).
 - Screenshots: [[file:../screenshots/gtk-call-video.png][gtk-call-video.png]] (the demo's call with test-pattern video; Carol Diaz presents her screen on the stage), [[file:../screenshots/gtk-call-screen-share.png][gtk-call-screen-share.png]] (we share too: the share button lit, "Carol Diaz and 1 other are sharing their screens"), [[file:../screenshots/gtk-call-incoming.png][gtk-call-incoming.png]], [[file:../screenshots/gtk-call-join-banner.png][gtk-call-join-banner.png]].
 
 ** Threads (=LatticeThread=, =lattice-gtk-threads.c=)
