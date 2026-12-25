@@ -56,7 +56,7 @@ readonly LOG_DIR="ci-logs"
 
 # The libregnum the `lrg` job builds against; clients/lrg needs at least
 # this one.  LATTICE_CI_LRG_DIR names a checkout to use instead.
-readonly LRG_TAG="v0.37.2"
+readonly LRG_TAG="v0.37.3"
 readonly LRG_URL="https://gitlab.com/copyleft-games/libregnum.git"
 
 usage () {

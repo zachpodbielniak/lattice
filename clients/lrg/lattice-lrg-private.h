@@ -41,10 +41,10 @@
  * 0.36.1: joined scripts, tab width, copying pictures
  * 0.37.0: keys and characters in their order, input methods for a prompt
  * 0.37.1: the frame of the window, text by the clipboard's reader
- * 0.37.2: the window's application id */
-#if LRG_CHECK_VERSION(0, 37, 2)
+ * 0.37.3: the window's application id */
+#if LRG_CHECK_VERSION(0, 37, 3)
 #else
-#error "clients/lrg needs libregnum 0.37.2 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.37.3 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
