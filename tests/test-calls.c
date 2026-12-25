@@ -29,7 +29,12 @@
  *
  * The media path (webrtcbin, frame encryption) is matrix-glib's and is
  * tested there (test-rtc-frame's webrtcbin loopback); MatrixRtcCall has
- * no loopback mode a lattice test could drive end to end.
+ * no loopback mode a lattice test could drive end to end.  What lattice
+ * does with the pictures is tested with test patterns: a remote track's
+ * sink handed over as the media connection would, before its device is a
+ * member of the call, and the preview of a camera with an absurd pixel
+ * shape.  For these the test is linked with liblattice's objects, not its
+ * library.
  */
 
 #define _GNU_SOURCE
@@ -37,6 +42,15 @@
 
 #include <glib/gstdio.h>
 #include <string.h>
+
+#include "call/lattice-call-private.h"
+
+#ifdef LATTICE_HAVE_CALLS
+#include <gst/app/gstappsink.h>
+#include <gst/base/gstpushsrc.h>
+#include <gst/video/video.h>
+#include <matrix-glib-rtc.h>
+#endif
 
 #define DM_ROOM    "!dm:mock.test"
 #define GROUP_ROOM "!group:mock.test"
@@ -753,6 +767,36 @@ pb_update_bob(
 	return top;
 }
 
+#ifdef LATTICE_HAVE_CALLS
+/* Bob with his microphone, his camera and his screen. */
+static GByteArray *
+pb_update_bob_video(void)
+{
+	GByteArray *bob;
+	GByteArray *camera;
+	GByteArray *screen;
+	GByteArray *update;
+	GByteArray *top;
+
+	bob = pb_participant("PA_bob", TH_BOB ":" BOB_DEVICE, 2, TRUE);
+	camera = g_byte_array_new();
+	pb_string(camera, 1, "TR_bob_camera");
+	pb_uint(camera, 2, 1);    /* VIDEO */
+	pb_uint(camera, 9, 1);    /* CAMERA */
+	pb_message(bob, 4, camera);
+	screen = g_byte_array_new();
+	pb_string(screen, 1, "TR_bob_screen");
+	pb_uint(screen, 2, 1);    /* VIDEO */
+	pb_uint(screen, 9, 3);    /* SCREEN_SHARE */
+	pb_message(bob, 4, screen);
+	update = g_byte_array_new();
+	pb_message(update, 1, bob);
+	top = g_byte_array_new();
+	pb_message(top, 5, update);
+	return top;
+}
+#endif
+
 typedef struct
 {
 	SoupServer              *server;
@@ -1173,6 +1217,346 @@ test_rtc_screen_share(void)
 	lattice_call_hang_up(call);
 	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
 	fixture_clear(&f);
+}
+
+/* ── pictures (CALLS=1) ──────────────────────────────────────────────── */
+
+#ifdef LATTICE_HAVE_CALLS
+
+/*
+ * OddCamera: a camera that leaves its pixels' shape open, as PipeWire's
+ * V4L2 cameras do.  Nobody asking for one, GStreamer settles on the
+ * smallest: 1/2147483647.  With @fixed it has one shape only, 2/1.
+ */
+typedef struct
+{
+	GstPushSrc parent;
+	gboolean   fixed;
+} OddCamera;
+
+typedef struct
+{
+	GstPushSrcClass parent_class;
+} OddCameraClass;
+
+GType odd_camera_get_type(void);
+G_DEFINE_TYPE(OddCamera, odd_camera, GST_TYPE_PUSH_SRC)
+
+#define ODD_CAPS "video/x-raw, format=(string)I420, width=(int)640, height=(int)480, framerate=(fraction)30/1, " \
+                 "pixel-aspect-ratio=(fraction)"
+
+static GstCaps *
+odd_camera_get_caps(
+	GstBaseSrc *src,
+	GstCaps    *filter
+){
+	g_autoptr(GstCaps) caps = NULL;
+
+	caps = gst_caps_from_string(((OddCamera *)src)->fixed ? ODD_CAPS "2/1" : ODD_CAPS "[ 1/2147483647, 2147483647/1 ]");
+	return filter != NULL ? gst_caps_intersect_full(filter, caps, GST_CAPS_INTERSECT_FIRST) : gst_caps_ref(caps);
+}
+
+static GstFlowReturn
+odd_camera_create(
+	GstPushSrc  *src,
+	GstBuffer  **buffer
+){
+	(void)src;
+	*buffer = gst_buffer_new_allocate(NULL, 640 * 480 * 3 / 2, NULL);
+	gst_buffer_memset(*buffer, 0, 128, 640 * 480 * 3 / 2);
+	return GST_FLOW_OK;
+}
+
+static void
+odd_camera_class_init(
+	OddCameraClass *klass
+){
+	g_autoptr(GstCaps) caps = gst_caps_from_string("video/x-raw");
+
+	gst_element_class_add_pad_template(GST_ELEMENT_CLASS(klass),
+	                                   gst_pad_template_new("src", GST_PAD_SRC, GST_PAD_ALWAYS, caps));
+	gst_element_class_set_static_metadata(GST_ELEMENT_CLASS(klass), "Odd camera", "Source/Video",
+	                                      "A camera with any pixel shape", "lattice");
+	GST_BASE_SRC_CLASS(klass)->get_caps = odd_camera_get_caps;
+	GST_PUSH_SRC_CLASS(klass)->create = odd_camera_create;
+}
+
+static void
+odd_camera_init(
+	OddCamera *self
+){
+	gst_base_src_set_format(GST_BASE_SRC(self), GST_FORMAT_TIME);
+}
+
+/* The preview's size, from its streaming thread. */
+static gint preview_width;    /* atomic */
+static gint preview_height;   /* atomic */
+
+static GstFlowReturn
+on_odd_preview(
+	GstAppSink *sink,
+	gpointer    user_data
+){
+	g_autoptr(GstSample) sample = NULL;
+	GstVideoInfo info;
+
+	(void)user_data;
+	sample = gst_app_sink_pull_sample(sink);
+	if (sample == NULL)
+		return GST_FLOW_EOS;
+	if (gst_video_info_from_caps(&info, gst_sample_get_caps(sample)))
+	{
+		g_atomic_int_set(&preview_width, GST_VIDEO_INFO_WIDTH(&info));
+		g_atomic_int_set(&preview_height, GST_VIDEO_INFO_HEIGHT(&info));
+	}
+	return GST_FLOW_OK;
+}
+
+/* The height of the 480 wide preview of an OddCamera. */
+static gint
+odd_preview_height(
+	LatticeCall *call,
+	gboolean     fixed
+){
+	OddCamera *camera;
+	GstElement *bin;
+	GstElement *out;
+	GstElement *pipeline;
+
+	g_atomic_int_set(&preview_width, 0);
+	g_atomic_int_set(&preview_height, 0);
+	camera = g_object_new(odd_camera_get_type(), NULL);
+	camera->fixed = fixed;
+	bin = lattice_call_preview_bin_new_internal(call, GST_ELEMENT(camera), "odd", 480, on_odd_preview);
+	g_assert_nonnull(bin);
+	/* in the encoder's place */
+	out = gst_element_factory_make("fakesink", NULL);
+	g_assert_nonnull(out);
+	pipeline = gst_pipeline_new(NULL);
+	gst_bin_add_many(GST_BIN(pipeline), bin, out, NULL);
+	g_assert_true(gst_element_link(bin, out));
+	gst_element_set_state(pipeline, GST_STATE_PLAYING);
+	TH_WAIT_UNTIL(g_atomic_int_get(&preview_height) != 0);
+	gst_element_set_state(pipeline, GST_STATE_NULL);
+	gst_object_unref(pipeline);
+	g_assert_cmpint(g_atomic_int_get(&preview_width), ==, 480);
+	return g_atomic_int_get(&preview_height);
+}
+
+/* @description's pipeline, playing into an appsink like matrix-glib's
+ * (transfer full), which is in @sink. */
+static GstElement *
+pattern_pipeline(
+	const gchar  *description,
+	GstElement  **sink
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *line = NULL;
+	GstElement *pipeline;
+
+	line = g_strdup_printf("%s ! appsink name=sink drop=true max-buffers=2 sync=false wait-on-eos=false", description);
+	pipeline = gst_parse_launch(line, &error);
+	g_assert_no_error(error);
+	*sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
+	gst_object_unref(*sink);   /* the pipeline keeps it */
+	gst_element_set_state(pipeline, GST_STATE_PLAYING);
+	return pipeline;
+}
+
+/* The MatrixRtcCall behind @call: the daemon's, when the test is its client. */
+static MatrixRtcCall *
+joined_rtc(
+	Fixture     *f,
+	LatticeCall *call
+){
+	if (f->th->daemons != NULL && f->th->daemons->len > 0)
+	{
+		ThDaemon *d = g_ptr_array_index(f->th->daemons, 0);
+
+		call = lattice_app_get_call(d->app, lattice_call_get_room_id(call));
+	}
+	return MATRIX_RTC_CALL(lattice_call_rtc_get_joined_internal(lattice_call_get_rtc_internal(call)));
+}
+
+/* The one device in @rtc that is not ours. */
+static MatrixRtcParticipant *
+remote_participant(
+	MatrixRtcCall *rtc
+){
+	GListModel *list = matrix_rtc_call_get_participants(rtc);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(MatrixRtcParticipant) p = g_list_model_get_item(list, i);
+
+		if (!matrix_rtc_participant_is_local(p))
+			return p;   /* the call keeps it */
+	}
+	g_assert_not_reached();
+}
+
+static void
+count_frame(
+	LatticeCallParticipant *p,
+	gpointer                user_data
+){
+	(void)p;
+	(*(guint *)user_data)++;
+}
+
+static gboolean
+bob_is_member(
+	LatticeCall *call
+){
+	return two_participants(call) &&
+	       g_strcmp0(lattice_call_participant_get_user_id(nth_participant(call, 1)), TH_BOB) == 0;
+}
+
+static gboolean
+bob_has_video(
+	LatticeCall *call
+){
+	return two_participants(call) && lattice_call_participant_get_has_video(nth_participant(call, 1)) &&
+	       lattice_call_participant_get_has_screen_share(nth_participant(call, 1));
+}
+
+static gboolean
+alone(
+	LatticeCall *call
+){
+	return g_list_model_get_n_items(lattice_call_get_participants(call)) == 1;
+}
+#endif
+
+/* A camera that would take any pixel shape is asked for square ones; one
+ * that has another still gives a picture. */
+static void
+test_preview_pixels(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	LatticeCall *call;
+
+	gst_init(NULL, NULL);
+	lattice_app_activate_demo(app);
+	call = lattice_app_get_call(app, LATTICE_DEMO_CALL_ROOM_ID);
+	/* 640x480: 480x360, never 480x1 */
+	g_assert_cmpint(odd_preview_height(call, FALSE), ==, 360);
+	/* pixels twice as wide as high: 1280x480 on the screen */
+	g_assert_cmpint(odd_preview_height(call, TRUE), ==, 180);
+#else
+	g_test_skip("built without calls (CALLS=0)");
+#endif
+}
+
+/*
+ * The SFU announces Bob's device and its tracks before his membership is
+ * in the room: no picture for the unknown participant, and both his
+ * camera and his (still) screen on his tile once he is a member.  The
+ * sinks go with the device.
+ */
+static void
+test_rtc_late_member_video(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	Fixture f;
+	LatticeCall *call;
+	LatticeCallParticipant *bob;
+	MatrixRtcCall *rtc;
+	MatrixRtcParticipant *device;
+	GstElement *camera;
+	GstElement *camera_sink;
+	GstElement *screen;
+	GstElement *screen_sink;
+	GstMessage *eos;
+	GstBus *bus;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *sync = NULL;
+	GAsyncResult *result;
+	GByteArray *update;
+	GByteArray *top;
+	guint frames;
+	gint64 now;
+
+	gst_init(NULL, NULL);
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, DM_ROOM);
+	lattice_call_set_media_enabled(call, FALSE);
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	sfu_send(f.sfu, pb_update_bob_video());
+	TH_WAIT_UNTIL(bob_has_video(call));
+	g_assert_false(bob_is_member(call));
+
+	/* the tracks: a camera that runs, a screen that sent one picture and
+	 * stands still */
+	camera = pattern_pipeline("videotestsrc is-live=true ! video/x-raw,format=RGBA,width=64,height=48,framerate=30/1",
+	                          &camera_sink);
+	screen = pattern_pipeline("videotestsrc num-buffers=1 ! video/x-raw,format=RGBA,width=96,height=54", &screen_sink);
+	bus = gst_element_get_bus(screen);
+	eos = gst_bus_timed_pop_filtered(bus, 10 * GST_SECOND, GST_MESSAGE_EOS);
+	g_assert_nonnull(eos);
+	gst_message_unref(eos);
+	gst_object_unref(bus);
+	rtc = joined_rtc(&f, call);
+	device = remote_participant(rtc);
+	g_signal_emit_by_name(rtc, "remote-track-added", device, MATRIX_RTC_MEDIA_KIND_VIDEO, camera_sink);
+	g_signal_emit_by_name(rtc, "remote-screen-share-added", device, screen_sink);
+	th_spin(200);
+	bob = nth_participant(call, 1);
+	g_assert_false(lattice_call_participant_get_has_frame(bob));
+	g_assert_false(lattice_call_participant_get_has_screen_frame(bob));
+
+	/* the membership comes down the sync */
+	now = g_get_real_time() / 1000;
+	sync = g_strdup_printf(
+		"{\"next_batch\":\"s2\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_" TH_BOB "_" BOB_DEVICE "_m.call\","
+		"\"sender\":\"" TH_BOB "\",\"event_id\":\"$member\",\"origin_server_ts\":%" G_GINT64_FORMAT ","
+		"\"content\":{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"" BOB_DEVICE
+		"\",\"created_ts\":%" G_GINT64_FORMAT ",\"expires\":14400000,\"m.call.intent\":\"video\","
+		"\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},"
+		"\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"%s/jwt\",\"livekit_alias\":\""
+		DM_ROOM "\"}]}}],\"limited\":false}}}}}",
+		now, now, th_url(f.th));
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(bob_is_member(call));
+	bob = nth_participant(call, 1);
+	TH_WAIT_UNTIL(lattice_call_participant_get_has_frame(bob));
+	TH_WAIT_UNTIL(lattice_call_participant_get_has_screen_frame(bob));
+	/* and the camera goes on */
+	frames = 0;
+	g_signal_connect(bob, "frame", G_CALLBACK(count_frame), &frames);
+	TH_WAIT_UNTIL(frames >= 3);
+	g_signal_handlers_disconnect_by_func(bob, count_frame, &frames);
+
+	/* the device leaves the SFU: its sinks are let go */
+	g_object_add_weak_pointer(G_OBJECT(camera_sink), (gpointer *)&camera_sink);
+	g_object_add_weak_pointer(G_OBJECT(screen_sink), (gpointer *)&screen_sink);
+	update = g_byte_array_new();
+	pb_message(update, 1, pb_participant("PA_bob", TH_BOB ":" BOB_DEVICE, 3 /* DISCONNECTED */, FALSE));
+	top = g_byte_array_new();
+	pb_message(top, 5, update);
+	sfu_send(f.sfu, top);
+	TH_WAIT_UNTIL(alone(call));
+	gst_element_set_state(camera, GST_STATE_NULL);
+	gst_element_set_state(screen, GST_STATE_NULL);
+	gst_object_unref(camera);
+	gst_object_unref(screen);
+	TH_WAIT_UNTIL(camera_sink == NULL && screen_sink == NULL);
+
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+	fixture_clear(&f);
+#else
+	g_test_skip("built without calls (CALLS=0)");
+#endif
 }
 
 static gboolean
@@ -1955,5 +2339,7 @@ main(
 	g_test_add_func("/calls/rtc/devices-async", test_rtc_devices_async);
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
 	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
+	g_test_add_func("/calls/rtc/late-member-video", test_rtc_late_member_video);
+	g_test_add_func("/calls/preview-pixels", test_preview_pixels);
 	return g_test_run();
 }

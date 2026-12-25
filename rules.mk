@@ -59,9 +59,11 @@ $(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
 # a call's pictures: the library's objects, for what only GStreamer calls
 # (matrix-glib first: its SQLCipher has to be loaded before anything that
 # brings plain SQLite)
-$(OUTDIR)/tests/test-daemon-calls: $(LIB_STATIC)
-$(OUTDIR)/tests/test-daemon-calls: TEST_EXTRA_CFLAGS = -DLATTICE_COMPILATION -Isrc
-$(OUTDIR)/tests/test-daemon-calls: LINK_LATTICE = $(LIB_STATIC) $(LIB_PRIVATE_ARCHIVES) $(LINK_MATRIX) $(call link_libs,$(LIB_LDFLAGS))
+CALL_TESTS = $(OUTDIR)/tests/test-daemon-calls $(OUTDIR)/tests/test-calls
+$(CALL_TESTS): $(LIB_STATIC)
+$(CALL_TESTS): TEST_EXTRA_CFLAGS = -DLATTICE_COMPILATION -Isrc $(OPT_CFLAGS)
+$(CALL_TESTS): LINK_LATTICE = $(LIB_STATIC) $(LIB_PRIVATE_ARCHIVES) $(LINK_MATRIX) $(call link_libs,$(LIB_LDFLAGS))
+$(OUTDIR)/tests/test-calls: TEST_EXTRA_LIBS = $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs gstreamer-base-1.0 2>/dev/null))
 
 # the terminal client's text helper, built into the test from its source
 $(OUTDIR)/tests/test-tui-text: clients/tui/lattice-tui-text.c clients/tui/lattice-tui-private.h
