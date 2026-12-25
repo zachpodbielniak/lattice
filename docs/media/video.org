@@ -53,7 +53,8 @@ A video message (=m.video=: a file someone sent, not a link) gets the same card 
 - "Open in mpv" writes a private copy to a =0700= directory in =$XDG_RUNTIME_DIR= on lattice's I/O thread and wipes it when the player exits (=lattice_gtk_player_open_external()=), as audio files do.
 - "Download" saves the file as the message menu's Save does (a file chooser).
 - Stop lets go of the downloaded file; Play fetches it again. Scrolled away while playing in the chat, it pauses (as a link does) and keeps the file until it is stopped, the account signs out or lattice quits.
-- Every frame of a stranger's file larger than 3840 pixels on a side is scaled down (keeping its shape) before it becomes a texture.
+- Every frame larger than 3840 pixels on a side is scaled down (keeping its shape) before it becomes a texture: of a stranger's file, and of a link's stream (8K), which no frontend would draw.
+- A film that says it was taken with the camera turned (the =image-orientation= tag of a phone held upright) is turned before it is scaled and shown, by GStreamer's =videoflip= (=gstreamer1-plugins-good=); without that element it lies on its side.
 - A file with no sound (or no picture) plays: the branch nothing feeds is taken out of the pipeline once the file's streams are known, so the pipeline neither waits for it nor refuses a seek.
 - The card's shape is the file's (=info.w= / =info.h= from the event, clamped to between 0.4 and 3 wide per high: a stranger's numbers), at most 640 wide and 480 high; a link's is 16:9.
 - A build without GStreamer in lattice (=GST=0=) keeps the older behaviour: a still picture that opens a dialog of GTK's own =GtkVideo= (with fullscreen, pop-out and "Open in" in its header).
