@@ -44,6 +44,8 @@ If even =off= is slow, OpenGL is probably computed by the processor: =glxinfo -B
 
 * The window has no title bar, or two
 
+[[file:../../screenshots/lrg-titlebar.png]]
+
 Where the desktop leaves the frame to the program, as GNOME does, lattice draws a bar of its own, with the buttons where the desktop's settings have them (=org.gnome.desktop.wm.preferences button-layout=, read at the start). Drag it to move the window, double-click it to maximize, right-click it for the desktop's menu; the edges of the window resize it. Under a tiling window manager there is none; =ui.window_buttons: show= brings it back, =hide= leaves lattice's bar out everywhere. Desktops that draw frames themselves (KDE, gowl, everything on X11) go on doing so, whatever the option says. A tiling window manager that lattice does not know by name is treated as a desktop: =ui.window_buttons: hide=.
 
 * Wayland and X11
