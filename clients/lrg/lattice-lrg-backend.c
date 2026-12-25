@@ -508,7 +508,7 @@ drop_gone(
 ){
 	guint i;
 
-	if (g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) == 0)
+	if (lattice_room_list_model_get_n_rooms(self->rooms) == 0)
 		return;
 	for (i = self->panes->len; i > 0; i--)
 	{

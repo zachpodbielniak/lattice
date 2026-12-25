@@ -319,6 +319,9 @@ lattice_lrg_message_action(
 	/* on the composer shown: a thread's has its own controller */
 	if (strcmp(action, "reply") == 0)
 	{
+		/* from an edit to a reply: the edited text is not the answer */
+		if (lattice_chat_controller_get_editing(self->pane->controller) != NULL)
+			lattice_lrg_composer_leave_mode(self->pane);
 		lattice_chat_controller_set_reply_to(self->pane->controller, id);
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 		lattice_lrg_composer_mode_changed(self->pane);
@@ -713,6 +716,8 @@ cmd_reply_last(
 
 		if (lattice_timeline_item_get_is_own(item) || !lattice_chat_controller_can_reply(pane->controller, item))
 			continue;
+		if (lattice_chat_controller_get_editing(pane->controller) != NULL)
+			lattice_lrg_composer_leave_mode(pane);
 		lattice_chat_controller_set_reply_to(pane->controller, lattice_timeline_item_get_event_id(item));
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(pane->entry));
 		lattice_lrg_composer_mode_changed(pane);

@@ -2214,6 +2214,18 @@ lattice_lrg_composer_settings(
 );
 
 void
+lattice_lrg_composer_leave_mode(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_composer_keep_written(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
+);
+
+void
 lattice_lrg_composer_begin_edit(
 	LatticeLrgPane *pane,
 	const gchar    *text

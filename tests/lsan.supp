@@ -8,3 +8,9 @@
 # leaks its pa_context when no PulseAudio server answers, as in the test
 # sandbox; /calls/rtc/devices-async probes devices there.
 leak:libpulse.so
+
+# GStreamer's GstBaseSrc keeps an end-of-stream event it was sent until its
+# next buffer, and forgets it when the pipeline is taken down at that very
+# moment (it is cleared on the way down only, not when the source is freed).
+# A recording that is stopped while its device breaks does that now and then.
+leak:eos_thread

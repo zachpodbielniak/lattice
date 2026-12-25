@@ -573,6 +573,11 @@ new_page(
 	Page *old = page_of(self);
 	Page *page = NULL;
 
+	/* a prompt behind a page would go on taking what an input method writes,
+	 * a passphrase too */
+	if (which != LRG_PAGE_NONE && self->minibuffer != NULL &&
+	    lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		lattice_minibuffer_cancel(self->minibuffer);
 	if (old != NULL)
 		drop_fields(self, old);
 	/* A sign-in goes on under the lock, and under the question for the

@@ -363,8 +363,8 @@ end_edit(
 
 /* Leaves a reply or an edit; the text of a message being edited goes too,
  * or the next Enter would send it again. */
-static void
-cancel_mode(
+void
+lattice_lrg_composer_leave_mode(
 	LatticeLrgPane    *pane
 ){
 	gboolean editing = lattice_chat_controller_get_editing(pane->controller) != NULL;
@@ -421,7 +421,7 @@ bar_event(
 	switch (hit->id)
 	{
 	case HIT_CANCEL:
-		cancel_mode(pane);
+		lattice_lrg_composer_leave_mode(pane);
 		break;
 	case HIT_SEND:
 		lattice_lrg_composer_send(pane);
@@ -720,7 +720,7 @@ lattice_lrg_composer_key(
 
 		if (mode == NULL)
 			return FALSE;
-		cancel_mode(pane);
+		lattice_lrg_composer_leave_mode(pane);
 		return TRUE;
 	}
 	/* Up in an empty entry: the last message, to correct it */
@@ -780,6 +780,20 @@ lattice_lrg_composer_keep_draft(
 	}
 	(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), lattice_chat_controller_get_room_id(controller), text, NULL);
 	lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
+}
+
+/* As lattice_lrg_composer_keep_draft(), for what an editor gives back after
+ * its room was closed: of a message being edited it is the edit. */
+void
+lattice_lrg_composer_keep_written(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
+){
+	if (lattice_chat_controller_get_editing(controller) != NULL)
+		g_object_set_data_full(G_OBJECT(controller), EDIT_TEXT, g_strdup(text), g_free);
+	else
+		lattice_lrg_composer_keep_draft(self, controller, text);
 }
 
 /* The reply or edit started or ended. */

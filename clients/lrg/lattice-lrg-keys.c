@@ -432,6 +432,12 @@ cmd_clear(
 
 	(void)argument;
 	(void)user_data;
+	/* an edit is what is cleared then; what was being written before is back */
+	if (self->pane->controller != NULL && lattice_chat_controller_get_editing(self->pane->controller) != NULL)
+	{
+		lattice_lrg_composer_leave_mode(self->pane);
+		return;
+	}
 	if (self->pane->controller != NULL)
 		lattice_chat_controller_cancel(self->pane->controller);
 	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, "");
@@ -841,7 +847,7 @@ on_edited(
 	}
 	/* closed meanwhile: it is that conversation's draft */
 	else if (text != NULL && self->app != NULL)
-		lattice_lrg_composer_keep_draft(self, e->controller, text);
+		lattice_lrg_composer_keep_written(self, e->controller, text);
 	if (error != NULL && self->app != NULL)
 		lattice_lrg_set_status(self, error->message);
 	g_object_unref(e->controller);

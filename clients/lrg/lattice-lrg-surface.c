@@ -364,6 +364,11 @@ draw_frame(
 	/* Escape and Return are the input method's while it composes */
 	if (loop->method == NULL || !lrg_input_method_get_composing(loop->method))
 		feed_keys(self, input);
+	/* for the prompt it composes in: not for the composer behind it, which
+	 * still has the focus */
+	else if (self->method_in_prompt)
+		while (lrg_canvas_input_get_n_events(input) > 0)
+			lrg_canvas_input_remove_event(input, 0);
 	lrg_canvas_process_input(self->canvas, input);
 
 	busy = lattice_lrg_scene_step(self, dt);

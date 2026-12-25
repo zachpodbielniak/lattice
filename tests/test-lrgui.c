@@ -5199,6 +5199,17 @@ test_edit_keeps_draft(void)
 	g_assert_null(lattice_chat_controller_get_editing(pane->controller));
 	g_assert_cmpstr(lrg_text_area_get_text(pane->entry), ==, "a long draft");
 
+	/* cleared, or answered instead: the draft is back, and not lost later */
+	(void)lattice_commands_run(c.self->commands, "edit-last");
+	(void)lattice_commands_run(c.self->commands, "clear-message");
+	g_assert_null(lattice_chat_controller_get_editing(pane->controller));
+	g_assert_cmpstr(lrg_text_area_get_text(pane->entry), ==, "a long draft");
+	(void)lattice_commands_run(c.self->commands, "edit-last");
+	(void)lattice_commands_run(c.self->commands, "reply-last");
+	g_assert_null(lattice_chat_controller_get_editing(pane->controller));
+	g_assert_cmpstr(lrg_text_area_get_text(pane->entry), ==, "a long draft");
+	lattice_chat_controller_cancel(pane->controller);
+
 	/* another room and back: the edit goes on, with its text */
 	(void)lattice_commands_run(c.self->commands, "edit-last");
 	lrg_text_area_set_text(pane->entry, "the first");
@@ -5381,7 +5392,9 @@ test_prompt_keeps_keys(void)
 	g_assert_true(lattice_lrg_keys_feed(c.self, "C-y"));
 	g_assert_true(lattice_lrg_keys_feed(c.self, "C-v"));
 	g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), ==, LATTICE_MINIBUFFER_PROMPT);
-	press(&c, "C-g");
+	/* a page that asks for something closes the prompt */
+	lattice_lrg_open_page(c.self, LRG_PAGE_PIN);
+	g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), !=, LATTICE_MINIBUFFER_PROMPT);
 	client_down(&c);
 }
 

@@ -25,6 +25,9 @@ lattice_lrg_pane_clear(
 	g_clear_pointer(&pane->seen_reactions, g_hash_table_unref);
 	lattice_lrg_timeline_forget_members(pane);
 	g_clear_pointer(&pane->reveal_id, g_free);
+	if (pane->older_cancel != NULL)
+		(void)g_cancellable_cancel(pane->older_cancel);
+	g_clear_object(&pane->older_cancel);
 }
 
 static void
