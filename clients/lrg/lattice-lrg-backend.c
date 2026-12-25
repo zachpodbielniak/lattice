@@ -461,6 +461,26 @@ lattice_lrg_reveal_event(
 
 static void apply_start_page(LatticeLrgBackend *self);
 
+/* Closes the conversations of rooms one is not in any more: left here or
+ * elsewhere, or thrown out.  A list with no room at all is an account that is
+ * not there yet (the daemon starting again), not one that left them all. */
+static void
+drop_gone(
+	LatticeLrgBackend *self
+){
+	guint i;
+
+	if (g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) == 0)
+		return;
+	for (i = self->panes->len; i > 0; i--)
+	{
+		LatticeLrgPane *pane = g_ptr_array_index(self->panes, i - 1);
+
+		if (pane->room_id != NULL && lattice_room_list_model_lookup(self->rooms, pane->room_id) == NULL)
+			lattice_lrg_pane_close(pane);
+	}
+}
+
 /* Rooms came, went or changed: open the one waited for, or the first. */
 static void
 on_rooms_changed(
@@ -484,6 +504,7 @@ on_rooms_changed(
 
 		lattice_lrg_open_room(self, room);
 	}
+	drop_gone(self);
 	/* after signing in the rooms come with the first sync */
 	apply_start_page(self);
 	lattice_lrg_wake(self);
@@ -532,7 +553,6 @@ rebind_rooms(
 	LatticeLrgBackend *self
 ){
 	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
-	guint i;
 
 	if (rooms != self->rooms)
 	{
@@ -549,14 +569,7 @@ rebind_rooms(
 		g_signal_connect_after(rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
 		lattice_lrg_sidebar_rebind(self);
 	}
-	/* rooms one is not in any more */
-	for (i = self->panes->len; i > 0; i--)
-	{
-		LatticeLrgPane *pane = g_ptr_array_index(self->panes, i - 1);
-
-		if (pane->room_id != NULL && lattice_room_list_model_lookup(self->rooms, pane->room_id) == NULL)
-			lattice_lrg_pane_close(pane);
-	}
+	drop_gone(self);
 	lattice_lrg_security_follow(self);
 	apply_start_page(self);
 	lattice_lrg_wake(self);
@@ -573,6 +586,8 @@ on_locked(
 	(void)object;
 	(void)pspec;
 	lattice_lrg_lock_changed(user_data);
+	/* it was locked from the start: the first room waits for this */
+	apply_start_page(user_data);
 	lattice_lrg_shell_relayout(user_data);
 }
 
@@ -606,6 +621,15 @@ on_plugin_media_picker(
 ){
 	(void)app;
 	lattice_lrg_open_media_picker(user_data, picker);
+}
+
+/* What was written in an earlier run is known now. */
+static void
+on_drafts_loaded(
+	LatticeLrgBackend *self
+){
+	if (self->canvas != NULL)
+		lattice_lrg_panes_foreach(self, lattice_lrg_composer_drafts_loaded);
 }
 
 /*
@@ -662,6 +686,7 @@ lattice_lrg_setup(
 	lattice_lrg_look_load_scenes(self);
 	lattice_lrg_look_watch_scenes(self);
 	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
+	g_signal_connect_object(lattice_app_get_drafts(app), "notify::loaded", G_CALLBACK(on_drafts_loaded), self, G_CONNECT_SWAPPED);
 	lattice_app_preload(app);
 }
 

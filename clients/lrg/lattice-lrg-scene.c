@@ -91,8 +91,18 @@ load_fonts(
 	static const gchar *const mono[] = { "JetBrains Mono", "Adwaita Mono", "Noto Sans Mono", "monospace", NULL };
 	g_autofree gchar *family = font_family(self, "ui.font");
 	g_autofree gchar *mono_family = font_family(self, "ui.monospace_font");
+	gchar *names = g_strdup_printf("%s\n%s", family != NULL ? family : "", mono_family != NULL ? mono_family : "");
 	guint i;
 
+	if (g_strcmp0(names, self->font_names) == 0)
+	{
+		g_free(names);
+		return;
+	}
+
+	/* looking them up reads the disk: only when the names are others */
+	g_free(self->font_names);
+	self->font_names = names;
 	for (i = 0; i < LRG_N_FACES; i++)
 		g_clear_object(&self->faces[i]);
 	self->faces[LRG_FACE_REGULAR] = find_face(family, sans);
@@ -671,6 +681,7 @@ lattice_lrg_look_refresh(
 	self->look_radius = (gfloat)lattice_scene_get_number(self->scene, "panel.radius");
 	self->look_gap = (gfloat)lattice_scene_get_number(self->scene, "panel.gap");
 	self->text_size = lattice_lrg_font_size(font);
+	load_fonts(self);
 	self->background = effect_for(self);
 	setup_particles(self);
 	apply_theme(self);
@@ -822,6 +833,7 @@ lattice_lrg_look_clear(
 	g_clear_pointer(&self->labels, g_hash_table_unref);
 	for (i = 0; i < LRG_N_FACES; i++)
 		g_clear_object(&self->faces[i]);
+	g_clear_pointer(&self->font_names, g_free);
 	g_clear_object(&self->theme);
 	g_clear_object(&self->scene);
 	g_clear_object(&self->scenes);

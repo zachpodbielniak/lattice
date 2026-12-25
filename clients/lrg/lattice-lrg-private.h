@@ -302,9 +302,13 @@ struct _LatticeLrgPane
 	LatticeTimelineModel      *timeline;
 	gulong                     timeline_changed_id;
 	LatticeChatController     *controller;
-	gboolean                   loading_older;
+	GCancellable              *older_cancel;   /* a page being loaded to fill the view */
+	guint                      older_before;   /* rows there were before it */
+	guint                      older_empty;    /* pages in a row that brought none */
+	gint64                     older_retry_at; /* when to try again after too many of them */
 	guint                      unseen;
 	gint64                     opened_at;      /* rows older than this do not fly in */
+	gint64                     flown_to;       /* the newest message that flew in */
 	gchar                     *reveal_id;
 	LatticePinnedMessages     *pinned;
 	guint                      pinned_index;   /* the pin the banner shows */
@@ -375,6 +379,7 @@ struct _LatticeLrgBackend
 	gint64                     tip_since;
 	gboolean                   tip_shown;      /* it is on the screen */
 
+	gchar                     *font_names;     /* the fonts that are loaded */
 	gboolean                   side_at_top;    /* the room list shows its first row whole */
 
 	/* what is dragged: the room list's edge, a divider, a room */
@@ -821,6 +826,11 @@ gboolean
 lattice_lrg_timeline_light(
 	LatticeLrgPane    *pane,
 	guint              position
+);
+
+void
+lattice_lrg_timeline_fill(
+	LatticeLrgPane *pane
 );
 
 void
@@ -2177,6 +2187,17 @@ lattice_lrg_composer_look(
 void
 lattice_lrg_composer_settings(
 	LatticeLrgPane    *pane
+);
+
+void
+lattice_lrg_composer_begin_edit(
+	LatticeLrgPane *pane,
+	const gchar    *text
+);
+
+void
+lattice_lrg_composer_drafts_loaded(
+	LatticeLrgPane *pane
 );
 
 void

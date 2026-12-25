@@ -333,9 +333,7 @@ lattice_lrg_message_action(
 			lattice_minibuffer_message(self->minibuffer, "That message cannot be edited");
 			return;
 		}
-		lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text != NULL ? text : "");
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
-		lattice_lrg_composer_mode_changed(self->pane);
+		lattice_lrg_composer_begin_edit(self->pane, text != NULL ? text : "");
 		return;
 	}
 	if (strcmp(action, "thread") == 0 && self->pane->thread_root != NULL)
@@ -695,6 +693,53 @@ cmd_on_message(
 		lattice_minibuffer_message(self->minibuffer, "Select a message first (j / k)");
 }
 
+/* reply-last and edit-last of the conversation that is open: the library's
+ * own know the room, and a thread has a composer of its own. */
+static void
+cmd_reply_last(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	LatticeLrgPane *pane = self->pane;
+	guint n;
+
+	(void)argument;
+	(void)user_data;
+	for (n = pane->controller != NULL && pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(pane->timeline)) : 0; n > 0; n--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(pane->timeline), n - 1);
+
+		if (lattice_timeline_item_get_is_own(item) || !lattice_chat_controller_can_reply(pane->controller, item))
+			continue;
+		lattice_chat_controller_set_reply_to(pane->controller, lattice_timeline_item_get_event_id(item));
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(pane->entry));
+		lattice_lrg_composer_mode_changed(pane);
+		return;
+	}
+	lattice_minibuffer_message(self->minibuffer, pane->controller != NULL ? "Nothing to reply to" : "Open a room first");
+}
+
+static void
+cmd_edit_last(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autofree gchar *text = NULL;
+
+	(void)argument;
+	(void)user_data;
+	if (self->pane->controller == NULL || !lattice_chat_controller_start_edit_last(self->pane->controller, &text))
+	{
+		lattice_minibuffer_message(self->minibuffer, "No message of yours to edit");
+		return;
+	}
+	lattice_lrg_composer_begin_edit(self->pane, text != NULL ? text : "");
+}
+
 void
 lattice_lrg_actions_register(
 	LatticeLrgBackend *self
@@ -722,6 +767,8 @@ lattice_lrg_actions_register(
 	lattice_commands_register(c, "select-previous", "Select the previous message", cmd_select, GINT_TO_POINTER(-1), NULL);
 	lattice_commands_register(c, "select-first", "Select the oldest message loaded", cmd_select_end, NULL, NULL);
 	lattice_commands_register(c, "select-last", "Select the newest message", cmd_select_end, GINT_TO_POINTER(1), NULL);
+	lattice_commands_register(c, "reply-last", "Reply to the newest message from someone else", cmd_reply_last, NULL, NULL);
+	lattice_commands_register(c, "edit-last", "Edit your newest message", cmd_edit_last, NULL, NULL);
 	lattice_commands_register(c, "thread-enter", "Open the selected message's thread", cmd_enter_thread, NULL, NULL);
 	lattice_commands_register(c, "thread-leave", "Back from the thread to the room", cmd_leave_thread, NULL, NULL);
 	for (i = 0; i < G_N_ELEMENTS(on_message); i++)

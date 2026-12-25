@@ -101,6 +101,15 @@ on_timeout(
 	return G_SOURCE_REMOVE;
 }
 
+/* Whether something changed that somebody could see.  A call's pictures ask
+ * for frames in the tray too; there the slow beat is enough. */
+static gboolean
+wants_frame(
+	LatticeLrgBackend *self
+){
+	return self->dirty && !self->hidden && !IsWindowMinimized();
+}
+
 /* Sleeps in the main context for @ms, or until anything happens. */
 static void
 sleep_in_context(
@@ -110,7 +119,7 @@ sleep_in_context(
 	gboolean done = FALSE;
 	guint id = g_timeout_add_full(G_PRIORITY_HIGH, ms, on_timeout, &done, NULL);
 
-	while (!done && !loop->event && !loop->self->dirty && !loop->self->quit)
+	while (!done && !loop->event && !wants_frame(loop->self) && !loop->self->quit)
 		g_main_context_iteration(loop->context, TRUE);
 	if (!done)
 		g_source_remove(id);
@@ -157,6 +166,7 @@ feed_keys(
 	gboolean ctrl = modifier(input, LRG_INPUT_MODIFIER_CTRL);
 	gboolean alt = modifier(input, LRG_INPUT_MODIFIER_ALT);
 	gboolean altgr = ctrl && alt && input->n_chars > 0;
+	guint32 repeats = 0;
 	guint kept = 0;
 	guint i;
 
@@ -172,8 +182,10 @@ feed_keys(
 			                            modifier(input, LRG_INPUT_MODIFIER_SUPER));
 		if (name != NULL && lattice_lrg_keys_feed(self, name))
 			continue;
+		repeats |= ((input->keys_repeat >> i) & 1u) << kept;
 		input->keys[kept++] = input->keys[i];
 	}
+	input->keys_repeat = repeats;
 	if (kept < input->n_keys)
 	{
 		/* what the canvas made of the key is used up with it */
@@ -304,7 +316,8 @@ draw_frame(
 	self->height = (gint)lroundf(GetScreenHeight() / self->scale);
 	input->pointer_x /= self->scale;
 	input->pointer_y /= self->scale;
-	input->delta_time = dt;
+	/* the canvas takes its step below, once */
+	input->delta_time = 0.0f;
 	self->pointer_x = input->pointer_x;
 	self->pointer_y = input->pointer_y;
 
@@ -374,7 +387,9 @@ wait_for_next(
 	gdouble period;
 	gdouble left;
 
-	if (busy || now < loop->settle_until || self->shot_path != NULL)
+	if (self->hidden || IsWindowMinimized())
+		period = IDLE_MS / 1000.0;
+	else if (busy || now < loop->settle_until || self->shot_path != NULL)
 		period = loop->frame_time;
 	else if (self->effects.moving && (self->background != LRG_PAINT_EFFECT_NONE || self->effects.particles > 0.0))
 	{
@@ -534,7 +549,7 @@ lattice_lrg_surface_run(
 		}
 		while (dispatched < DISPATCH_LIMIT && g_main_context_iteration(loop.context, FALSE))
 			dispatched++;
-		wait = self->dirty || loop.polled ? 0 : wait_for_next(&loop, busy);
+		wait = wants_frame(self) || loop.polled ? 0 : wait_for_next(&loop, busy);
 		if (wait > 0 && !loop.event)
 			sleep_in_context(&loop, wait);
 
@@ -553,6 +568,10 @@ lattice_lrg_surface_run(
 		/* ui.scroll_speed: how far a notch of the wheel goes, everywhere */
 		input.wheel_y *= (gfloat)lattice_config_get_int(self->config, "ui.scroll_speed") / 100.0f;
 
+		/* the pointer left the window: nothing is under it any more */
+		if (!IsCursorOnScreen() && input.buttons_down == 0 && loop.held == 0 && input.n_touches == 0)
+			input.pointer_x = input.pointer_y = -10000.0f;
+
 		/* whatever happens to an event: a button that is up is let go,
 		 * or what it held (a scrollbar, a room) sticks to the pointer */
 		input.buttons_released |= loop.held & ~input.buttons_down;
@@ -564,7 +583,7 @@ lattice_lrg_surface_run(
 			loop.settle_until = now + 0.5;
 			lattice_app_lock_report_activity(lattice_app_get_app_lock(self->app));
 		}
-		if (!active && !self->dirty && wait_for_next(&loop, busy) > 0)
+		if (!active && !wants_frame(self) && wait_for_next(&loop, busy) > 0)
 			continue;
 
 		/* never faster than the display, whatever asks for it */

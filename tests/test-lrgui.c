@@ -4508,6 +4508,7 @@ test_add(void)
 	g_object_unref(item);
 
 	/* later: only with something written, only with a time */
+	lrg_text_area_set_text(self->pane->entry, "");
 	(void)lattice_commands_run(c.self->commands, "send-later");
 	g_assert_false(lattice_lrg_form_is_open(self));
 	lrg_text_area_set_text(self->pane->entry, "good morning");
@@ -4757,6 +4758,255 @@ test_readers_follow(void)
 	client_down(&c);
 }
 
+/* ── what real hands do ──────────────────────────────────────────────── */
+
+/* A file named at the prompt goes to the conversation that has the focus. */
+static void
+test_attach_command(void)
+{
+	Client c;
+	g_autofree gchar *dir = g_dir_make_tmp("lrg-attach-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "notes.txt", NULL);
+
+	if (no_font())
+		return;
+	g_assert_true(g_file_set_contents(path, "hello", -1, NULL));
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	g_signal_emit_by_name(c.self->commands, "attach-file", path);
+	until_files(&c, 1);
+	client_down(&c);
+	(void)g_unlink(path);
+	(void)g_rmdir(dir);
+}
+
+/* An edit takes the place of what is being written, and gives it back: when
+ * it is left, when it is sent, and when another room was open meanwhile. */
+static void
+test_edit_keeps_draft(void)
+{
+	Client c;
+	LatticeLrgPane *pane;
+	g_autofree gchar *id = NULL;
+	guint spins;
+	guint n;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	pane = c.self->pane;
+	frames(&c, 1280, 800, 2);
+	lrg_text_area_set_text(pane->entry, "");
+	lrg_text_area_insert(pane->entry, "the frst");
+	lattice_lrg_composer_send(pane);
+	frames(&c, 1280, 800, 2);
+	n = g_list_model_get_n_items(G_LIST_MODEL(pane->timeline));
+	/* the demo's server takes a moment to say that it has it */
+	for (spins = 0; spins < 3000; spins++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(pane->timeline), n - 1);
+
+		if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+
+	lrg_text_area_insert(pane->entry, "a long draft");
+	(void)lattice_commands_run(c.self->commands, "edit-last");
+	g_assert_cmpstr(lrg_text_area_get_text(pane->entry), ==, "the frst");
+	press(&c, "ESC");
+	g_assert_null(lattice_chat_controller_get_editing(pane->controller));
+	g_assert_cmpstr(lrg_text_area_get_text(pane->entry), ==, "a long draft");
+
+	/* another room and back: the edit goes on, with its text */
+	(void)lattice_commands_run(c.self->commands, "edit-last");
+	lrg_text_area_set_text(pane->entry, "the first");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 2);
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	id = g_strdup(lattice_chat_controller_get_editing(pane->controller));
+	g_assert_nonnull(id);
+	g_assert_cmpstr(lrg_text_area_get_text(pane->entry), ==, "the first");
+	lattice_lrg_composer_send(pane);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(pane->timeline)), ==, n);
+	g_assert_null(lattice_chat_controller_get_editing(pane->controller));
+	g_assert_cmpstr(lrg_text_area_get_text(pane->entry), ==, "a long draft");
+	lrg_text_area_set_text(pane->entry, "");
+	client_down(&c);
+}
+
+/* A click where the list was scrolled to, without a move in between, and a
+ * press let go somewhere else. */
+static void
+test_pointer_at_rest(void)
+{
+	Client c;
+	LrgWidget *row;
+	LrgCanvasInput input;
+	guint mask = LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT);
+	gfloat x;
+	gfloat y;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 420, 3);
+	row = side_row(&c, DEV, NULL);
+	x = lrg_widget_get_world_x(row) + 60.0f;
+	y = lrg_widget_get_world_y(row) + 20.0f;
+
+	/* the row goes away from under the pointer, and comes back to it */
+	lrg_flow_list_scroll_to(c.self->room_list, g_list_model_get_n_items(G_LIST_MODEL(c.self->sidebar)) - 1, 1.0f, FALSE);
+	for (i = 0; i < 6; i++)
+	{
+		if (i == 3)
+			(void)side_row(&c, DEV, NULL);
+		lrg_canvas_input_init(&input);
+		input.pointer_x = x;
+		input.pointer_y = y;
+		input.buttons_pressed = input.buttons_down = i == 4 ? mask : 0;
+		input.buttons_released = i == 5 ? mask : 0;
+		c.self->pointer_x = x;
+		c.self->pointer_y = y;
+		lrg_canvas_process_input(c.self->canvas, &input);
+		lrg_canvas_update(c.self->canvas, 0.016f);
+	}
+	g_assert_cmpstr(c.self->pane->room_id, ==, DEV);
+
+	/* pressed on it, let go far away: nothing is under the pointer any more */
+	row = side_row(&c, DEV, NULL);
+	drag(&c, lrg_widget_get_world_x(row) + 60.0f, lrg_widget_get_world_y(row) + 20.0f, 900.0f, 300.0f, TRUE);
+	g_assert_false(LATTICE_LRG_VIEW(side_row(&c, DEV, NULL))->inside);
+	client_down(&c);
+}
+
+/* A favourite whose last message is @age_ms newer than now. */
+static void
+add_room(
+	Client      *c,
+	const gchar *id,
+	gint64       age_ms
+){
+	static const gchar *const tags[] = { "m.favourite", NULL };
+	g_autoptr(LatticeRoomData) data = lattice_room_data_new(id, id);
+
+	lattice_room_data_set_activity(data, g_get_real_time() / 1000 + age_ms, NULL);
+	lattice_room_data_set_flags(data, LATTICE_ROOM_FLAGS_FAVOURITE);
+	lattice_room_data_set_tags(data, tags);
+	lattice_room_list_model_update_room(c->self->rooms, data);
+}
+
+/* Rooms that arrive above the ones on screen leave somebody at the top there. */
+static void
+test_rooms_from_top(void)
+{
+	Client c;
+	guint first = 9;
+	guint last = 0;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	frames(&c, 1280, 300, 3);
+	for (i = 0; i < 40; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("!new%u:lattice.demo", i);
+
+		add_room(&c, id, 1000 * (gint64)i);
+		if (i % 7 == 0)
+			frames(&c, 1280, 300, 1);
+	}
+	frames(&c, 1280, 300, 2);
+	g_assert_true(lrg_flow_list_get_visible_range(c.self->room_list, &first, &last));
+	g_assert_cmpuint(first, ==, 0);
+
+	/* who scrolled down stays with what is there */
+	lrg_flow_list_scroll_to(c.self->room_list, 20, 0.0f, FALSE);
+	frames(&c, 1280, 300, 2);
+	add_room(&c, "!late:lattice.demo", 900000);
+	frames(&c, 1280, 300, 2);
+	g_assert_true(lrg_flow_list_get_visible_range(c.self->room_list, &first, &last));
+	g_assert_cmpuint(first, >=, 19);
+	client_down(&c);
+}
+
+/* A room left elsewhere is no conversation any more, and a list that is
+ * empty for a moment closes none. */
+static void
+test_room_gone(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lattice_room_list_model_remove_room(c.self->rooms, PLAIN));
+	frames(&c, 1280, 800, 2);
+	g_assert_null(c.self->pane->room_id);
+	client_down(&c);
+}
+
+/* A picture that was made narrow has its size again where there is room. */
+static void
+test_wide_again(void)
+{
+	Client c;
+	LrgWidget *row = NULL;
+	gfloat before;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, "!dm-alice:lattice.demo");
+	frames(&c, 1280, 800, 3);
+	for (i = 0; row == NULL && i < g_list_model_get_n_items(G_LIST_MODEL(c.self->pane->timeline)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(c.self->pane->timeline), i);
+
+		if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE)
+			row = LRG_WIDGET(row_of(&c, lattice_timeline_item_get_event_id(item)));
+	}
+	g_assert_nonnull(row);
+	(void)g_object_ref(row);
+	before = lrg_widget_get_height(row);
+	frames(&c, 420, 800, 4);
+	g_assert_cmpfloat(lrg_widget_get_height(row), <, before);
+	frames(&c, 1280, 800, 4);
+	g_assert_cmpfloat_with_epsilon(lrg_widget_get_height(row), before, 1.0f);
+	g_object_unref(row);
+	client_down(&c);
+}
+
+/* A prompt takes what is typed: nothing goes to the composer behind it. */
+static void
+test_prompt_keeps_keys(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "emacs", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	lrg_canvas_set_focused_widget(c.self->canvas, LRG_WIDGET(c.self->pane->entry));
+	press(&c, "M-x");
+	g_assert_true(lattice_lrg_keys_feed(c.self, "C-y"));
+	g_assert_true(lattice_lrg_keys_feed(c.self, "C-v"));
+	g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), ==, LATTICE_MINIBUFFER_PROMPT);
+	press(&c, "C-g");
+	client_down(&c);
+}
+
 int
 main(
 	int   argc,
@@ -4841,5 +5091,12 @@ main(
 	g_test_add_func("/lrgui/looks", test_looks);
 	g_test_add_func("/lrgui/own-scene", test_own_scene);
 	g_test_add_func("/lrgui/pin-page", test_pin_page);
+	g_test_add_func("/lrgui/hands/attach-command", test_attach_command);
+	g_test_add_func("/lrgui/hands/edit-keeps-draft", test_edit_keeps_draft);
+	g_test_add_func("/lrgui/hands/pointer-at-rest", test_pointer_at_rest);
+	g_test_add_func("/lrgui/hands/rooms-from-top", test_rooms_from_top);
+	g_test_add_func("/lrgui/hands/room-gone", test_room_gone);
+	g_test_add_func("/lrgui/hands/wide-again", test_wide_again);
+	g_test_add_func("/lrgui/hands/prompt-keeps-keys", test_prompt_keeps_keys);
 	return g_test_run();
 }

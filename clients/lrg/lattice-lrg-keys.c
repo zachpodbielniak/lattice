@@ -83,7 +83,23 @@ lattice_lrg_keys_feed(
 	                                        lattice_lrg_viewer_key(self, key)))
 		return TRUE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
-		return lattice_minibuffer_handle_key(self->minibuffer, key);
+	{
+		if (strcmp(key, "C-y") == 0 || strcmp(key, "S-Insert") == 0)
+		{
+			const gchar *text = GetClipboardText();
+
+			if (text != NULL && g_utf8_validate(text, -1, NULL))
+				lattice_minibuffer_insert(self->minibuffer, text);
+			return TRUE;
+		}
+		/* what the prompt has no use for is not the composer's behind it */
+		(void)lattice_minibuffer_handle_key(self->minibuffer, key);
+		return TRUE;
+	}
+	/* a click on a message took the focus: pasting is still for the entry */
+	if ((strcmp(key, "C-v") == 0 || strcmp(key, "S-Insert") == 0) && !lattice_keymap_is_modal(self->keymap) &&
+	    self->pane->controller != NULL && lrg_canvas_get_focused_widget(self->canvas) == NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	if (lattice_keymap_get_pending(self->keymap) == NULL &&
 	    (lattice_lrg_composer_key(self->pane, key) || lattice_lrg_dashboard_key(self, key)))
 		return TRUE;
@@ -137,6 +153,8 @@ lattice_lrg_keys_feed(
 	}
 	case LATTICE_KEY_RESULT_PASS:
 	default:
+		if (self->key_count > 0)
+			lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
 		self->key_count = 0;
 		break;
 	}
@@ -1042,6 +1060,11 @@ on_composer_text(
 	LatticeLrgBackend *self = user_data;
 
 	(void)commands;
+	if (self->pane->controller != NULL && lattice_chat_controller_get_editing(self->pane->controller) != NULL)
+	{
+		lattice_lrg_composer_begin_edit(self->pane, text);
+		return;
+	}
 	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text);
 	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	lattice_lrg_composer_mode_changed(self->pane);
@@ -1076,7 +1099,7 @@ on_attach_file(
 	gpointer         user_data
 ){
 	(void)commands;
-	lattice_lrg_attach_path(user_data, path);
+	lattice_lrg_attach_path(LATTICE_LRG_BACKEND(user_data)->pane, path);
 }
 
 /* A model wrote it: in place of the page that waited for an answer, and not run. */
@@ -1401,7 +1424,7 @@ apply_profile(
 	LatticeLrgBackend *self
 ){
 	static const struct { const gchar *key; const gchar *command; } desktop[] = {
-		{ "M-Up", "previous-room" }, { "M-Down", "next-room" }, { "M-End", "scroll-bottom" }, { "C-S-w", "close-pane" },
+		{ "M-Up", "previous-room" }, { "M-Down", "next-room" }, { "M-End", "scroll-bottom" }, { "C-W", "close-pane" },
 		{ "C-M-Right", "other-pane" }, { "C-M-Left", "previous-pane" }, { "C-M-l", "next-layout" }, { "M-$", "spell-suggest" }
 	};
 	g_autofree gchar *profile = lattice_config_get_string(self->config, "ui.keymap");

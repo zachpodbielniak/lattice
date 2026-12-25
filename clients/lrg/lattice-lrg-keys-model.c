@@ -36,7 +36,10 @@ lattice_lrg_key_name(
 	gboolean     shift,
 	gboolean     super
 ){
+	static const gchar plain[] = "`1234567890-=[]\\;',./";
+	static const gchar shifted[] = "~!@#$%^&*()_+{}|:\"<>?";
 	LatticeKeyModifiers mods = LATTICE_KEY_NONE;
+	const gchar *at;
 	gunichar c;
 	guint i;
 
@@ -64,7 +67,12 @@ lattice_lrg_key_name(
 		c = (gunichar)g_ascii_tolower(code);
 	if (!g_unichar_isgraph(c))
 		return NULL;
-	c = shift ? g_unichar_toupper(c) : g_unichar_tolower(c);
+	/* what Shift makes of a sign or a digit is the layout's secret: the
+	 * usual one is a better guess than leaving the Shift out */
+	if (shift && c < 0x80 && (at = strchr(plain, (gint)c)) != NULL)
+		c = (gunichar)shifted[at - plain];
+	else
+		c = shift ? g_unichar_toupper(c) : g_unichar_tolower(c);
 	return lattice_key_name(c, NULL, mods);
 }
 

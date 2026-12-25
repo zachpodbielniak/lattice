@@ -563,10 +563,10 @@ on_file_sent(
 	/* the text: gone with a single file, on its own after several */
 	if (ok && here)
 	{
-		if (!s->single)
+		if (!s->single && strcmp(lrg_text_area_get_text(pane->entry), s->text) == 0)
 			lattice_lrg_composer_send_text(pane);
 		/* something else was written meanwhile: that stays */
-		else if (strcmp(lrg_text_area_get_text(pane->entry), s->text) == 0)
+		else if (s->single && strcmp(lrg_text_area_get_text(pane->entry), s->text) == 0)
 			lattice_lrg_composer_sent(pane);
 	}
 	if (here)
