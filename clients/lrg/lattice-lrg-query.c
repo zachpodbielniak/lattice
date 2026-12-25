@@ -359,11 +359,11 @@ static const LatticeLrgFormFuncs query_funcs = {
 	.name = "query", .fill = query_fill, .set = query_set, .act = query_act, .draw = query_draw, .key = query_key, .style = query_style
 };
 
-/* @query: run at once, or NULL for an empty one to type into */
-void
-lattice_lrg_open_query(
+static void
+open_query(
 	LatticeLrgBackend *self,
-	const gchar       *query
+	const gchar       *query,
+	gboolean           run
 ){
 	Query *q = g_new0(Query, 1);
 	LatticeLrgForm *form;
@@ -376,8 +376,26 @@ lattice_lrg_open_query(
 		return;
 	q->form = form;
 	q->changed_id = g_signal_connect(q->pane, "changed", G_CALLBACK(on_changed), q);
-	if (query != NULL && *query != '\0')
+	if (run)
 		lattice_query_pane_run(q->pane);
 	else
 		lattice_lrg_form_edit(form, "query");
+}
+
+/* @query: run at once, or NULL for an empty one to type into */
+void
+lattice_lrg_open_query(
+	LatticeLrgBackend *self,
+	const gchar       *query
+){
+	open_query(self, query, query != NULL && *query != '\0');
+}
+
+/* One that a model wrote: the user reads it first, and runs it with Enter. */
+void
+lattice_lrg_show_query(
+	LatticeLrgBackend *self,
+	const gchar       *query
+){
+	open_query(self, query, FALSE);
 }

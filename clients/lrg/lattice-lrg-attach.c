@@ -756,3 +756,26 @@ lattice_lrg_attach_clear(
 		lattice_file_wipe_dir(((Pasted *)g_ptr_array_index(self->pasted, i))->dir);
 	g_clear_pointer(&self->pasted, g_ptr_array_unref);
 }
+
+/* The first picture that waits in @pane: its path, for a caption; or NULL. */
+gchar *
+lattice_lrg_attach_first_picture(
+	LatticeLrgPane  *pane,
+	gchar          **mime
+){
+	guint i;
+
+	for (i = 0; i < lattice_lrg_attach_count(pane); i++)
+	{
+		const File *f = g_ptr_array_index(strip_of(pane->controller)->files, i);
+		g_autofree gchar *type = g_content_type_guess(f->path, NULL, 0, NULL);
+		g_autofree gchar *name = type != NULL ? g_content_type_get_mime_type(type) : NULL;
+
+		if (name != NULL && g_str_has_prefix(name, "image/"))
+		{
+			*mime = g_steal_pointer(&name);
+			return g_strdup(f->path);
+		}
+	}
+	return NULL;
+}

@@ -663,6 +663,8 @@ lattice_lrg_composer_room_changed(
 	const gchar *draft = NULL;
 
 	close_matches(pane);
+	/* an editor may have the text of the conversation before */
+	lrg_text_area_set_editable(pane->entry, TRUE);
 	pane->loading_draft = TRUE;
 	if (pane->controller != NULL)
 	{

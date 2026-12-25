@@ -245,6 +245,25 @@ lattice_lrg_form_update(
 	refresh_visible(form);
 }
 
+static gboolean
+on_update_later(
+	gpointer user_data
+){
+	LatticeLrgForm *form = user_data;
+
+	lattice_lrg_form_update(form);
+	lattice_lrg_form_unref(form);
+	return G_SOURCE_REMOVE;
+}
+
+/* For who is just being drawn: the rows are made anew after it. */
+void
+lattice_lrg_form_update_later(
+	LatticeLrgForm *form
+){
+	g_idle_add(on_update_later, lattice_lrg_form_ref(form));
+}
+
 /* A line at the bottom of the form: an error, or what was done. */
 void
 lattice_lrg_form_say(
@@ -1304,7 +1323,7 @@ paint_rows(
 		if (row->kind == LATTICE_LRG_FORM_TEXT)
 		{
 			if (layout != NULL)
-				lrg_text_layout_paint(layout, list, x, at + 8.0f, &dim);
+				lrg_text_layout_paint(layout, list, x, at + 8.0f, row->strong ? &fg : &dim);
 			at += h;
 			continue;
 		}
@@ -1582,6 +1601,11 @@ form_event(
 	(void)lattice_lrg_form_ref(form);
 	if (id == HIT_BACK)
 		leave(form);
+	else if (id >= LATTICE_LRG_FORM_HIT)
+	{
+		if (form->funcs->hit != NULL)
+			form->funcs->hit(form, id - LATTICE_LRG_FORM_HIT);
+	}
 	else if (id == HIT_CLOSE && (form->funcs->may_close == NULL || form->funcs->may_close(form)))
 		lattice_lrg_close_forms(self);
 	else if (id == HIT_NAV + 10000 || id == HIT_NAV + 10001)

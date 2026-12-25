@@ -2853,6 +2853,155 @@ test_room_widgets(void)
 	client_down(&c);
 }
 
+/*
+ * What a model answers: text that stays text, put into the draft only by the
+ * user's button and only where it came from; and the questions before one is
+ * asked, every step of them.
+ */
+static void
+test_ai_answer(void)
+{
+	static const gchar hostile[] = "[color=red]<b>bold</b>[/color] https://example.org";
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_SUMMARIZE);
+	g_autoptr(LatticeAiConfirmation) agreement = NULL;
+	Client c;
+	LatticeLrgForm *form;
+	gboolean handled = FALSE;
+	guint steps;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lattice_ai_request_set_room_id(request, PLAIN);
+	g_signal_emit_by_name(c.self->commands, "ai-started", request, "a model on this computer");
+	form = lattice_lrg_form_top(c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "ai");
+	g_signal_emit_by_name(c.self->commands, "ai-delta", "[color=red]<b>bo");
+	g_signal_emit_by_name(c.self->commands, "ai-delta", "ld</b>[/color] https://example.org");
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpstr(lattice_lrg_form_find(form->rows, "answer")->title, ==, hostile);
+	/* nothing to copy or to take over before it is done */
+	g_assert_null(lattice_lrg_form_find(form->rows, "copy"));
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "stop"));
+	g_signal_emit_by_name(c.self->commands, "ai-failed", "it went away");
+	g_assert_null(lattice_lrg_form_find(form->rows, "stop"));
+	g_assert_cmpstr(lattice_lrg_form_find(form->rows, "answer")->title, ==, hostile);
+	/* another question takes its page; what comes after the page was closed is dropped */
+	g_signal_emit_by_name(c.self->commands, "ai-started", request, "a model on this computer");
+	g_assert_cmpuint(c.self->forms->len, ==, 1);
+	lattice_lrg_close_forms(c.self);
+	g_signal_emit_by_name(c.self->commands, "ai-delta", "late");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+
+	/* a destination elsewhere is agreed to in as many steps as it has; one no ends it */
+	g_assert_true(lattice_config_set_boolean(c.config, "ai.enabled", TRUE, NULL));
+	g_assert_true(lattice_config_set_string(c.config, "ai.encrypted.provider", "claude", NULL));
+	agreement = lattice_ai_confirmation_for_change(c.config, "ai.features.summarize.encrypted", "true");
+	if (agreement != NULL)
+	{
+		steps = lattice_ai_confirmation_get_n_steps(agreement);
+		g_signal_emit_by_name(c.self->commands, "ai-confirm", agreement, &handled);
+		g_assert_true(handled);
+		for (i = 0; i < steps; i++)
+		{
+			until_page(&c, LRG_PAGE_CONFIRM, 0);
+			g_assert_cmpstr(lattice_lrg_dialog_get_text(c.self), ==, lattice_ai_confirmation_get_body(agreement, i));
+			press(&c, i + 1 < steps ? "y" : "ESC");
+		}
+		until_page(&c, LRG_PAGE_NONE, 0);
+	}
+	client_down(&c);
+}
+
+/* A plugin's wall of pictures: chosen by key, sent once, and gone with the page. */
+static void
+test_gif_wall(void)
+{
+	Client c;
+	g_autoptr(LatticeMediaPicker) picker = lattice_media_picker_new_demo();
+	LatticeLrgForm *form;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_signal_emit_by_name(c.app, "plugin-media-picker", picker);
+	form = lattice_lrg_form_top(c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "gif");
+	until_row(&c, "wall");
+	frames(&c, 1280, 800, 6);
+	/* the previews come and are decoded without a window too */
+	for (i = 0; i < 40; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(2000);
+	}
+	press(&c, "Right");
+	press(&c, "Down");
+	press(&c, "Left");
+	frames(&c, 640, 400, 3);
+	press(&c, "RET");
+	press(&c, "RET");
+	frames(&c, 1280, 800, 10);
+	lattice_lrg_close_forms(c.self);
+	g_assert_true(lattice_media_picker_get_closed(picker));
+	/* one that comes while the lock is closed is closed, not kept waiting */
+	{
+		g_autoptr(LatticeMediaPicker) late = lattice_media_picker_new_demo();
+
+		lock_it(&c);
+		g_signal_emit_by_name(c.app, "plugin-media-picker", late);
+		g_assert_false(lattice_lrg_form_is_open(c.self));
+		g_assert_true(lattice_media_picker_get_closed(late));
+	}
+	client_down(&c);
+}
+
+/* The draft in the user's editor: back into the conversation it came from. */
+static void
+test_editor(void)
+{
+	Client c;
+	g_autofree gchar *script = g_build_filename(g_get_tmp_dir(), "lattice-lrg-editor.sh", NULL);
+	guint i;
+
+	if (no_font())
+		return;
+	g_assert_true(g_file_set_contents(script, "#!/bin/sh\nsleep 0.2\nprintf ' and more' >> \"$1\"\n", -1, NULL));
+	g_assert_cmpint(g_chmod(script, 0700), ==, 0);
+	client_up(&c, "none", "off");
+	g_assert_true(lattice_config_set_string(c.config, "composer.editor", script, NULL));
+	lattice_lrg_open_room(c.self, PLAIN);
+	lrg_text_area_set_text(c.self->pane->entry, "some");
+	g_assert_true(lattice_commands_run(c.self->commands, "edit-in-editor"));
+	g_assert_false(lrg_text_area_get_editable(c.self->pane->entry));
+	for (i = 0; i < 4000 && !lrg_text_area_get_editable(c.self->pane->entry); i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, "some and more");
+
+	/* another room opened meanwhile: that one can be written in, and the text is the other's draft */
+	g_assert_true(lattice_commands_run(c.self->commands, "edit-in-editor"));
+	lattice_lrg_open_room(c.self, "!lattice-dev:lattice.demo");
+	g_assert_true(lrg_text_area_get_editable(c.self->pane->entry));
+	for (i = 0; i < 600; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), !=, "some and more and more");
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, "some and more and more");
+	lrg_text_area_set_text(c.self->pane->entry, "");
+	client_down(&c);
+	(void)g_unlink(script);
+}
+
 int
 main(
 	int   argc,
@@ -2907,6 +3056,9 @@ main(
 	g_test_add_func("/lrgui/query", test_query);
 	g_test_add_func("/lrgui/dashboard", test_dashboard);
 	g_test_add_func("/lrgui/room-widgets", test_room_widgets);
+	g_test_add_func("/lrgui/ai-answer", test_ai_answer);
+	g_test_add_func("/lrgui/gif-wall", test_gif_wall);
+	g_test_add_func("/lrgui/editor", test_editor);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

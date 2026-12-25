@@ -759,14 +759,80 @@ cmd_threads(
 	lattice_lrg_show_threads(owner(commands));
 }
 
+typedef struct
+{
+	LatticeLrgBackend     *self;
+	LatticeChatController *controller;   /* whose draft it is */
+	gchar                 *room_id;
+	gboolean               thread;
+} Editing;
+
 static void
-cmd_not_yet(
+on_edited(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Editing *e = user_data;
+	LatticeLrgBackend *self = e->self;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = lattice_editor_edit_finish(result, &error);
+	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, e->controller) : NULL;
+
+	(void)source;
+	if (pane != NULL)
+	{
+		lrg_text_area_set_editable(pane->entry, TRUE);
+		if (text != NULL)
+		{
+			lrg_text_area_set_text(pane->entry, text);
+			lrg_text_area_set_cursor(pane->entry, strlen(text));
+		}
+	}
+	/* closed meanwhile: what was written becomes the room's draft */
+	else if (text != NULL && self->app != NULL && !e->thread)
+	{
+		(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), e->room_id, text, NULL);
+		lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
+	}
+	/* a thread's text has no draft of its own to go to: it is shown, not lost */
+	else if (text != NULL && self->app != NULL)
+		lattice_lrg_show_text(self, "What you wrote", text);
+	if (error != NULL && self->app != NULL)
+		lattice_lrg_set_status(self, error->message);
+	g_object_unref(e->controller);
+	g_object_unref(e->self);
+	g_free(e->room_id);
+	g_free(e);
+}
+
+static void
+cmd_edit_in_editor(
 	LatticeCommands *commands,
 	const gchar     *argument,
 	gpointer         user_data
 ){
+	LatticeLrgBackend *self = owner(commands);
+	LatticeLrgPane *pane = self->pane;
+	Editing *e;
+
 	(void)argument;
-	lattice_lrg_not_yet(owner(commands), user_data);
+	(void)user_data;
+	if (pane->controller == NULL)
+	{
+		lattice_lrg_set_status(self, "Open a room first");
+		return;
+	}
+	if (!lrg_text_area_get_editable(pane->entry))
+		return;
+	e = g_new0(Editing, 1);
+	e->self = g_object_ref(self);
+	e->controller = g_object_ref(pane->controller);
+	e->room_id = g_strdup(pane->room_id);
+	e->thread = pane->thread_root != NULL;
+	/* one place at a time to write it in */
+	lrg_text_area_set_editable(pane->entry, FALSE);
+	lattice_editor_edit_async(self->config, lrg_text_area_get_text(pane->entry), NULL, on_edited, e);
 }
 
 static void
@@ -774,11 +840,7 @@ register_commands(
 	LatticeLrgBackend *self
 ){
 	/* said openly instead of being missing: another frontend has them */
-	static const struct { const gchar *name; const gchar *what; } later[] = {
-		{ "edit-in-editor", "Writing in your editor" }
-	};
 	LatticeCommands *c = self->commands;
-	guint i;
 
 	g_object_set_data(G_OBJECT(c), "lattice-lrg-backend", self);
 	lattice_lrg_actions_register(self);
@@ -848,12 +910,9 @@ register_commands(
 	lattice_commands_register(c, "reload-scenes", "Read your scene files again", cmd_reload_scenes, NULL, NULL);
 	lattice_commands_register(c, "effects-level", "How much moves and glows", cmd_effects, NULL, NULL);
 	lattice_commands_register(c, "quit", "Quit lattice", cmd_quit, NULL, NULL);
-	for (i = 0; i < G_N_ELEMENTS(later); i++)
-	{
-		g_autofree gchar *description = g_strdup_printf("%s (not in this frontend yet)", later[i].what);
-
-		lattice_commands_register(c, later[i].name, description, cmd_not_yet, (gpointer)later[i].what, NULL);
-	}
+	lattice_commands_register(c, "edit-in-editor", "Write the message in your editor (composer.editor)", cmd_edit_in_editor, NULL,
+	                          NULL);
+	lattice_lrg_ai_connect(self);
 }
 
 /* ── what the commands ask for ────────────────────────────────────────── */

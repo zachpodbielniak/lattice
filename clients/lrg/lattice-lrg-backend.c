@@ -606,6 +606,16 @@ on_plugin_show(
 	lattice_lrg_show_text(user_data, title, text);
 }
 
+static void
+on_plugin_media_picker(
+	LatticeApp         *app,
+	LatticeMediaPicker *picker,
+	gpointer            user_data
+){
+	(void)app;
+	lattice_lrg_open_media_picker(user_data, picker);
+}
+
 /*
  * lattice_lrg_setup:
  *
@@ -641,6 +651,7 @@ lattice_lrg_setup(
 	g_signal_connect_swapped(app, "rooms-changed", G_CALLBACK(rebind_rooms), self);
 	g_signal_connect(app, "notify::theme", G_CALLBACK(on_theme), self);
 	g_signal_connect(app, "plugin-show", G_CALLBACK(on_plugin_show), self);
+	g_signal_connect(app, "plugin-media-picker", G_CALLBACK(on_plugin_media_picker), self);
 	g_signal_connect(lattice_app_get_app_lock(app), "notify::locked", G_CALLBACK(on_locked), self);
 	rebind_rooms(self);
 	lattice_lrg_accounts_start(self);

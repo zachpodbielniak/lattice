@@ -178,6 +178,9 @@ typedef enum
 typedef struct _LatticeLrgForm LatticeLrgForm;
 typedef struct _LatticeLrgDashboard LatticeLrgDashboard;
 
+/* What a drawn row may give its clicks as ids, and up. */
+#define LATTICE_LRG_FORM_HIT (100000000)
+
 /* What a form is made of; closed may be NULL, and so may set and act. */
 typedef struct
 {
@@ -191,6 +194,7 @@ typedef struct
 	                   gfloat width);                                   /* a drawn row */
 	gboolean     live;                                                  /* a slider gives every value on its way */
 	gboolean   (*key)(LatticeLrgForm *form, const gchar *key);          /* before the form's own; TRUE when used */
+	void       (*hit)(LatticeLrgForm *form, gint index);                 /* a click on LATTICE_LRG_FORM_HIT + index, of a drawn row */
 	void       (*style)(LatticeLrgForm *form, const gchar *id, LrgTextLayout *layout);   /* colours an entry of several lines */
 } LatticeLrgFormFuncs;
 
@@ -1018,6 +1022,11 @@ lattice_lrg_form_update(
 );
 
 void
+lattice_lrg_form_update_later(
+	LatticeLrgForm *form
+);
+
+void
 lattice_lrg_form_edit(
 	LatticeLrgForm *form,
 	const gchar    *id
@@ -1225,6 +1234,56 @@ lattice_lrg_paint_chart(
 	gfloat             y,
 	gfloat             width,
 	gfloat             height
+);
+
+/* An answer's query: put into the pane, not run. */
+void
+lattice_lrg_show_query(
+	LatticeLrgBackend *self,
+	const gchar       *query
+);
+
+void
+lattice_lrg_open_media_picker(
+	LatticeLrgBackend  *self,
+	LatticeMediaPicker *picker
+);
+
+void
+lattice_lrg_ai_connect(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_ai_caption(
+	LatticeLrgBackend *self
+);
+
+gchar *
+lattice_lrg_attach_first_picture(
+	LatticeLrgPane  *pane,
+	gchar          **mime
+);
+
+void
+lattice_lrg_media_adopt(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	GBytes            *bytes,
+	guint              size
+);
+
+GrlTexture *
+lattice_lrg_media_adopted(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	gboolean           play
+);
+
+void
+lattice_lrg_media_forget(
+	LatticeLrgBackend *self,
+	const gchar       *prefix
 );
 
 void
