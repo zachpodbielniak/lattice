@@ -9,6 +9,7 @@
  * layouts the frontend made.
  */
 
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include "lattice-test-lrg.h"
 
 #include <glib/gstdio.h>
@@ -3589,6 +3590,23 @@ game_of(
 	g_assert_not_reached();
 }
 
+/* Until something was done in @game: what is sent comes back in a moment. */
+static void
+until_actions(
+	Client      *c,
+	LatticeGame *game,
+	guint        before
+){
+	guint i;
+
+	for (i = 0; i < 4000 && lattice_game_get_n_actions(game) <= before; i++)
+	{
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+}
+
 /* Games: played by keys and by clicks, what is not allowed said, giving up asked about. */
 static void
 test_games(void)
@@ -3620,8 +3638,7 @@ test_games(void)
 	press(&c, "RET");
 	press(&c, "Up");
 	press(&c, "RET");
-	frames(&c, 1280, 800, 3);
-	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+	until_actions(&c, game, before);
 	/* under the board are the buttons; giving up is asked about, and no is no */
 	for (i = 0; i < 9; i++)
 		press(&c, "Down");
@@ -3637,6 +3654,11 @@ test_games(void)
 
 	/* Battleship: a shot by a click on the other's sea */
 	game = game_of(&c, LATTICE_GAME_KIND_BATTLESHIP);
+	for (i = 0; i < 8000 && (!lattice_game_is_own_turn(game) || lattice_game_get_busy(game)); i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
 	g_assert_true(lattice_game_is_own_turn(game));
 	before = lattice_game_get_n_actions(game);
 	lattice_lrg_open_game(c.self, game, LATTICE_DEMO_GAMES_ROOM_ID);
@@ -3657,7 +3679,7 @@ test_games(void)
 			}
 		}
 	}
-	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+	until_actions(&c, game, before);
 	lattice_lrg_close_forms(c.self);
 
 	/* cards: the buttons are what the library allows now */
@@ -3676,7 +3698,7 @@ test_games(void)
 	before = lattice_game_get_n_actions(game);
 	(void)form_row(&c, "fold");
 	press(&c, "RET");
-	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+	until_actions(&c, game, before);
 	/* the lock closes the page */
 	lock_it(&c);
 	g_assert_false(lattice_lrg_form_is_open(c.self));
@@ -3712,6 +3734,273 @@ test_new_game(void)
 	g_assert_false(lattice_lrg_form_is_open(c.self));
 	g_assert_cmpuint(g_list_model_get_n_items(list), >, before);
 	client_down(&c);
+}
+
+/* Until @item's video says @word of itself. */
+static void
+until_film(
+	Client              *c,
+	LatticeTimelineItem *item,
+	const gchar         *word
+){
+	guint i;
+
+	for (i = 0; i < 10000; i++)
+	{
+		g_autofree gchar *now = lattice_lrg_video_describe(c->self, item);
+
+		if (now != NULL && strstr(now, word) != NULL)
+			return;
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	{
+		g_autofree gchar *now = lattice_lrg_video_describe(c->self, item);
+
+		g_error("the video is never \"%s\" but \"%s\"", word, now);
+	}
+}
+
+/* A press on what the row of the video has as @id. */
+static gboolean
+film_click(
+	Client              *c,
+	LatticeTimelineItem *item,
+	gint                 id
+){
+	LatticeLrgHit hit = { 0 };
+
+	hit.id = id;
+	return lattice_lrg_video_clicked(c->self, item, &hit);
+}
+
+/*
+ * A video file: fetched when Play is pressed and not before, plays, pauses
+ * when it is not on screen, large with keys of its own, and nothing of it
+ * is kept after the stop or behind the lock.
+ */
+static void
+test_video(void)
+{
+	Client c;
+	GListModel *list;
+	g_autoptr(LatticeTimelineItem) item = NULL;
+	g_autofree gchar *state = NULL;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, "!dm-alice:lattice.demo");
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_clear_object(&item);
+		item = g_list_model_get_item(list, i);
+		if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+			break;
+	}
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_VIDEO);
+	frames(&c, 1280, 800, 5);
+	state = lattice_lrg_video_describe(c.self, item);
+	g_assert_cmpstr(state, ==, "idle");
+
+	/* large from the start: it is on screen wherever the row is */
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_LARGE));
+	g_assert_true(lattice_lrg_theatre_is_open(c.self));
+	press(&c, "SPC");
+	until_film(&c, item, "playing picture bytes");
+	frames(&c, 1280, 800, 3);
+	frames(&c, 400, 240, 3);
+	press(&c, "Left");
+	press(&c, "m");
+	press(&c, "Up");
+	press(&c, "SPC");
+	until_film(&c, item, "paused");
+	press(&c, "SPC");
+	until_film(&c, item, "playing");
+	/* no key of its reaches the room */
+	press(&c, "x");
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, "");
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_theatre_is_open(c.self));
+	/* another room: nobody sees it, so it does not go on */
+	lattice_lrg_open_room(c.self, PLAIN);
+	until_film(&c, item, "paused");
+	/* stopped: the decrypted file is let go of */
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_STOP));
+	g_free(state);
+	state = lattice_lrg_video_describe(c.self, item);
+	g_assert_cmpstr(state, ==, "idle");
+
+	/* the lock stops it, wherever it was */
+	lattice_lrg_open_room(c.self, "!dm-alice:lattice.demo");
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_PLAY));
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_LARGE));
+	until_film(&c, item, "playing");
+	lock_it(&c);
+	g_assert_false(lattice_lrg_theatre_is_open(c.self));
+	/* nor does one begin there */
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_PLAY));
+	g_free(state);
+	state = lattice_lrg_video_describe(c.self, item);
+	g_assert_cmpstr(state, ==, "idle");
+	client_down(&c);
+}
+
+/* A link: only of the sites that are asked for, looked up on Play, another quality in the same place. */
+static void
+test_video_link(void)
+{
+	Client c;
+	GListModel *list;
+	g_autoptr(LatticeTimelineItem) item = NULL;
+	guint i;
+	guint found = 0;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	/* nothing is asked of anybody before Play */
+	g_assert_true(lattice_config_set_string(c.config, "media.video.thumbnails", "never", NULL));
+	lattice_lrg_open_room(c.self, PLAIN);
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeTimelineItem) one = g_list_model_get_item(list, i);
+
+		if (lattice_lrg_video_height(c.self, one, 300.0f) > 0.0f)
+		{
+			found++;
+			g_set_object(&item, one);
+		}
+	}
+	g_assert_cmpuint(found, ==, 1);
+	frames(&c, 1280, 800, 5);
+	{
+		g_autofree gchar *state = lattice_lrg_video_describe(c.self, item);
+
+		g_assert_cmpstr(state, ==, "idle");
+	}
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_PLAY));
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_LARGE));
+	until_film(&c, item, "playing picture");
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_QUALITY));
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "video-quality");
+	press(&c, "Down");
+	press(&c, "RET");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	until_film(&c, item, "playing picture");
+	/* the client goes while it plays */
+	client_down(&c);
+}
+
+static GBytes *scanned;
+
+static void
+on_test_scanned(
+	LatticeLrgForm *form,
+	GBytes         *payload
+){
+	(void)form;
+	g_clear_pointer(&scanned, g_bytes_unref);
+	scanned = g_bytes_ref(payload);
+}
+
+/* A picture of @login's code, as a camera would see it: dark on light, with a margin. */
+static gchar *
+picture_of_code(
+	LatticeQrLogin *login
+){
+	guint side = 0;
+	g_autoptr(GBytes) modules = lattice_qr_login_get_qr_modules(login, &side);
+	g_autoptr(GdkPixbuf) picture = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, 640, 480);
+	const guint8 *module = g_bytes_get_data(modules, NULL);
+	gchar *path = g_build_filename(g_get_tmp_dir(), "lattice-lrg-code.png", NULL);
+	guint cell = 400 / side;
+	guint i;
+	guint x;
+	guint y;
+
+	gdk_pixbuf_fill(picture, 0xffffffff);
+	for (i = 0; i < side * side; i++)
+		if (module[i] != 0)
+			for (y = 0; y < cell; y++)
+				for (x = 0; x < cell; x++)
+					memset(gdk_pixbuf_get_pixels(picture) + (40 + (i / side) * cell + y) * (guint)gdk_pixbuf_get_rowstride(picture) +
+					       (120 + (i % side) * cell + x) * 3, 0, 3);
+	g_assert_true(gdk_pixbuf_save(picture, path, "png", NULL, NULL));
+	return path;
+}
+
+/* The camera's page, with a generated picture for one: shown, read, and closed with the page and the lock. */
+static void
+test_scan(void)
+{
+	Client c;
+	LatticeLrgForm *about;
+	g_autoptr(LatticeQrLogin) login = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *source = NULL;
+	guint i;
+
+	if (no_font())
+		return;
+	if (!lattice_lrg_scan_is_available())
+	{
+		g_test_skip("no camera or no zbar in this build");
+		return;
+	}
+	client_up(&c, "none", "off");
+	lattice_lrg_open_preferences(c.self, NULL);
+	about = lattice_lrg_form_top(c.self);
+	/* nothing in it: it is shown until it is closed */
+	lattice_lrg_open_scan(about, "videotestsrc is-live=true", on_test_scanned);
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "scan");
+	for (i = 0; i < 400; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_null(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "why"));
+	g_assert_null(scanned);
+	press(&c, "ESC");
+	g_assert_true(lattice_lrg_form_top(c.self) == about);
+	/* no such camera: the reason, and the page stays to be read */
+	lattice_lrg_open_scan(about, "no-such-camera", on_test_scanned);
+	until_row(&c, "why");
+	press(&c, "ESC");
+
+	/* a code: what it holds goes to the page that asked */
+	login = lattice_qr_login_new_demo(FALSE);
+	lattice_qr_login_start_async(login, NULL, NULL, NULL, NULL);
+	for (i = 0; i < 2000 && lattice_qr_login_get_state(login) != LATTICE_QR_LOGIN_STATE_SHOWING; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	if (lattice_qr_login_get_state(login) == LATTICE_QR_LOGIN_STATE_SHOWING)
+	{
+		path = picture_of_code(login);
+		source = g_strdup_printf("filesrc location=%s ! pngdec ! imagefreeze is-live=true", path);
+		lattice_lrg_open_scan(about, source, on_test_scanned);
+		for (i = 0; i < 8000 && scanned == NULL; i++)
+		{
+			frames(&c, 1280, 800, 1);
+			g_usleep(1000);
+		}
+		g_assert_nonnull(scanned);
+		g_assert_true(lattice_lrg_form_top(c.self) == about);
+		g_clear_pointer(&scanned, g_bytes_unref);
+		(void)g_unlink(path);
+	}
+	/* the lock closes the camera */
+	lattice_lrg_open_scan(about, "videotestsrc is-live=true", on_test_scanned);
+	frames(&c, 1280, 800, 3);
+	lock_it(&c);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	client_down(&c);
+	g_assert_null(scanned);
 }
 
 int
@@ -3776,6 +4065,9 @@ main(
 	g_test_add_func("/lrgui/pane-goes", test_pane_goes_under_the_pointer);
 	g_test_add_func("/lrgui/call", test_call);
 	g_test_add_func("/lrgui/games", test_games);
+	g_test_add_func("/lrgui/video", test_video);
+	g_test_add_func("/lrgui/scan", test_scan);
+	g_test_add_func("/lrgui/video/link", test_video_link);
 	g_test_add_func("/lrgui/new-game", test_new_game);
 	g_test_add_func("/lrgui/call/video", test_call_video);
 	g_test_add_func("/lrgui/call/rings", test_call_rings);

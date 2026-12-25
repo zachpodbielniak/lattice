@@ -1300,6 +1300,19 @@ lattice_lrg_paint_chart(
 	gfloat             height
 );
 
+/* a code by the camera: lattice-lrg-scan.c */
+typedef void (*LatticeLrgScanned)(LatticeLrgForm *about, GBytes *payload);
+
+gboolean
+lattice_lrg_scan_is_available(void);
+
+void
+lattice_lrg_open_scan(
+	LatticeLrgForm    *about,
+	const gchar       *source,
+	LatticeLrgScanned  scanned
+);
+
 /* video: lattice-lrg-video.c */
 void
 lattice_lrg_video_build(

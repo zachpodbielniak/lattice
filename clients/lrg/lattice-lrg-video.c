@@ -370,6 +370,8 @@ begin(
 	}
 	/* one at a time: two sounds are none */
 	lattice_lrg_video_pause(self);
+	/* the next frame shows it; the last one could not */
+	f->seen = TRUE;
 	f->playback = lattice_video_playback_new(f->format, f->bytes, volume, muted, proxy, at, play, on_playback_changed,
 	                                         on_playback_frame, f);
 }
@@ -534,6 +536,7 @@ toggle(
 
 		if (play)
 			lattice_lrg_video_pause(f->self);
+		f->seen = TRUE;
 		lattice_video_playback_set_playing(f->playback, play);
 		return;
 	}
