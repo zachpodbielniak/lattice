@@ -315,6 +315,28 @@ test_roundtrip_files(void)
 	assert_payload(got, binary_payload, sizeof binary_payload);
 	g_clear_pointer(&got, g_bytes_unref);
 
+	/* a camera's frame: P6, and a truncated one */
+	{
+		g_autoptr(GByteArray) ppm = g_byte_array_new();
+		g_autofree gchar *hdr = g_strdup_printf("P6\n%u %u\n255\n", n, n);
+		guint i;
+
+		g_byte_array_append(ppm, (const guint8 *)hdr, (guint)strlen(hdr));
+		for (i = 0; i < n * n; i++)
+		{
+			const guint8 rgb[3] = { px[i], px[i], px[i] };
+
+			g_byte_array_append(ppm, rgb, 3);
+		}
+		got = lattice_qr_decode_image(ppm->data, ppm->len, &error);
+		g_assert_no_error(error);
+		assert_payload(got, binary_payload, sizeof binary_payload);
+		g_clear_pointer(&got, g_bytes_unref);
+		g_assert_null(lattice_qr_decode_image(ppm->data, ppm->len - 1, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+		g_clear_error(&error);
+	}
+
 	png = make_png(px, n);
 	d = g_bytes_get_data(png, &len);
 	got = lattice_qr_decode_image(d, len, &error);
