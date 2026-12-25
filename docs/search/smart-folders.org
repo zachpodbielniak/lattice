@@ -38,6 +38,7 @@ Keep =event_id= and =room_id= in the rows (do not end the query with =fields= th
 | Where     | How                                                                                     |
 |-----------+-----------------------------------------------------------------------------------------|
 | GTK       | click a folder in the room list; right click (or long press) for Open, Watch, Edit, Delete |
+| libregnum | click a folder in the room list; =M-x smart-folder-edit=, =-watch= and =-delete= for the rest |
 | terminal  | move to a folder and press Enter (moving onto it does not open it)                      |
 | any       | =C-c F= (doom =SPC s o=, vim =g F=, =M-x smart-folder=, =/folder [NAME]=) picks one by name |
 | web       | folders are listed with their counts; a click opens one in the query pane (=GET /query?folder=ID=), and the query pane's *Save as smart folder* makes one (=POST /query/folder=) |

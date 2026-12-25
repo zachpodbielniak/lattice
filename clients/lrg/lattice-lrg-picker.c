@@ -73,7 +73,7 @@ place(
 	gfloat            *w,
 	gfloat            *h
 ){
-	LrgWidget *bar = LRG_WIDGET(self->bar);
+	LrgWidget *bar = LRG_WIDGET(self->pane->bar);
 	gfloat bottom = lrg_widget_get_world_y(bar) - lrg_widget_get_world_y(LRG_WIDGET(self->shell));
 	gfloat right = lrg_widget_get_world_x(bar) - lrg_widget_get_world_x(LRG_WIDGET(self->shell)) + lrg_widget_get_width(bar);
 
@@ -122,7 +122,7 @@ fill(
 	Picker *p = picker_of(self);
 
 	g_clear_pointer(&p->picks, g_ptr_array_unref);
-	p->picks = lattice_lrg_picks(self->app, self->room_id, p->kind, lrg_text_input_get_text(self->picker_entry));
+	p->picks = lattice_lrg_picks(self->app, self->pane->room_id, p->kind, lrg_text_input_get_text(self->picker_entry));
 	p->selected = p->picks->len > 0 ? 0 : -1;
 	p->scroll = 0.0f;
 	lattice_lrg_wake(self);
@@ -180,7 +180,7 @@ lattice_lrg_open_picker(
 	Picker *p;
 
 	lattice_lrg_close_picker(self);
-	if (self->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
+	if (self->pane->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
 	lattice_lrg_close_menu(self);
 	p = g_new0(Picker, 1);
@@ -232,15 +232,15 @@ choose(
 	switch (kind)
 	{
 	case LATTICE_LRG_PICK_STICKER:
-		lattice_lrg_send_sticker(self, sticker);
+		lattice_lrg_send_sticker(self->pane, sticker);
 		break;
 	case LATTICE_LRG_PICK_REACTION:
-		(void)lattice_chat_controller_toggle_reaction(self->controller, event_id, text, &error);
+		(void)lattice_chat_controller_toggle_reaction(self->pane->controller, event_id, text, &error);
 		break;
 	case LATTICE_LRG_PICK_EMOJI:
 	default:
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
-		lrg_text_area_insert(self->entry, text);
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
+		lrg_text_area_insert(self->pane->entry, text);
 		break;
 	}
 	if (error != NULL)

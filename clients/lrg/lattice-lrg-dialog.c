@@ -677,11 +677,11 @@ lattice_lrg_close_page(
 			set_error(self, late);
 		return;
 	}
-	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap) && !lattice_lrg_form_is_open(self))
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	if (self->pane->controller != NULL && !lattice_keymap_is_modal(self->keymap) && !lattice_lrg_form_is_open(self))
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	else
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
-	lattice_lrg_timeline_seen(self);
+	lattice_lrg_timeline_seen(self->pane);
 }
 
 static void
@@ -766,6 +766,19 @@ lattice_lrg_ask(
 	gpointer           user_data
 ){
 	open_question(self, NULL, title, text, yes, answer, user_data, NULL);
+}
+
+void
+lattice_lrg_ask_text(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data,
+	GDestroyNotify     destroy
+){
+	open_question(self, NULL, title, text, yes, answer, user_data, destroy);
 }
 
 /*
@@ -907,11 +920,10 @@ lattice_lrg_lock_changed(
 	{
 		if (self->page == LRG_PAGE_LOCK)
 			lattice_lrg_close_page(self);
-		lattice_lrg_timeline_redraw(self);
+		lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 		/* a room opened behind the lock was kept from the account */
-		if (self->room_untold && self->room_id != NULL)
-			lattice_app_open_room(self->app, self->room_id);
-		self->room_untold = FALSE;
+		if (self->room_untold)
+			lattice_lrg_tell_shown(self);
 		lattice_lrg_accounts_check(self);
 		return;
 	}
@@ -922,9 +934,11 @@ lattice_lrg_lock_changed(
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
+	/* widgets may show what people wrote */
+	lattice_lrg_dashboard_settle(self);
 	lattice_lrg_media_clear(self);
 	/* the rows hold custom emoji of their own */
-	lattice_lrg_timeline_redraw(self);
+	lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 	g_hash_table_remove_all(self->labels);
 	g_clear_pointer(&self->status, g_free);
 	for (i = LRG_BURST_SEND; i < LRG_N_BURSTS; i++)

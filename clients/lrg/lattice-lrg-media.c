@@ -152,7 +152,7 @@ on_decoded(
 		t->texture = upload(pixels, w, h);
 		/* texts hold their emoji: they are made again with it */
 		if (r->size == LATTICE_LRG_EMOTE_PIXELS)
-			lattice_lrg_timeline_redraw(r->self);
+			lattice_lrg_panes_foreach(r->self, lattice_lrg_timeline_redraw);
 		lattice_lrg_wake(r->self);
 	}
 	else if (t != NULL && t->texture == NULL)
@@ -379,45 +379,18 @@ on_animation_downloaded(
 	lattice_media_decode_animation_async(data, r->size, r->size, r->self->media_cancel, on_frames, r);
 }
 
-/*
- * lattice_lrg_media_animate:
- *
- * The frame of a moving picture to draw now, or NULL while it is on its way
- * and for one that does not move (the still picture is drawn then).  With
- * @play the frames go on; @moves says whether there is anything to play.
- */
-GrlTexture *
-lattice_lrg_media_animate(
-	LatticeLrgBackend *self,
-	const gchar       *mxc,
-	guint              size,
-	gboolean           play,
-	gboolean          *moves
+/* The frame of @a to draw now, NULL for one that does not move or is not there yet. */
+static GrlTexture *
+frame_of(
+	LatticeLrgBackend   *self,
+	LatticeLrgAnimation *a,
+	gboolean             play,
+	gboolean            *moves
 ){
-	g_autofree gchar *key = NULL;
-	LatticeLrgAnimation *a;
 	gint64 now = g_get_monotonic_time();
 	guint64 left = 0;
 	guint frame;
 
-	*moves = FALSE;
-	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || self->animations == NULL || lattice_lrg_is_locked(self) ||
-	    !lattice_media_can_decode_animation())
-		return NULL;
-	key = g_strdup_printf("%s %u", mxc, size);
-	a = g_hash_table_lookup(self->animations, key);
-	if (a == NULL)
-	{
-		Request *r = g_new0(Request, 1);
-
-		a = g_new0(LatticeLrgAnimation, 1);
-		g_hash_table_insert(self->animations, g_strdup(key), a);
-		r->self = g_object_ref(self);
-		r->key = g_steal_pointer(&key);
-		r->size = size;
-		lattice_app_download_media_async(self->app, mxc, 0, 0, self->media_cancel, on_animation_downloaded, r);
-		return NULL;
-	}
 	a->used = ++self->texture_clock;
 	if (a->frames == NULL)
 		return NULL;
@@ -447,6 +420,45 @@ lattice_lrg_media_animate(
 	now += (gint64)left * 1000;
 	self->frame_due = self->frame_due == 0 ? now : MIN(self->frame_due, now);
 	return a->texture;
+}
+
+/*
+ * lattice_lrg_media_animate:
+ *
+ * The frame of a moving picture to draw now, or NULL while it is on its way
+ * and for one that does not move (the still picture is drawn then).  With
+ * @play the frames go on; @moves says whether there is anything to play.
+ */
+GrlTexture *
+lattice_lrg_media_animate(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	guint              size,
+	gboolean           play,
+	gboolean          *moves
+){
+	g_autofree gchar *key = NULL;
+	LatticeLrgAnimation *a;
+
+	*moves = FALSE;
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || self->animations == NULL || lattice_lrg_is_locked(self) ||
+	    !lattice_media_can_decode_animation())
+		return NULL;
+	key = g_strdup_printf("%s %u", mxc, size);
+	a = g_hash_table_lookup(self->animations, key);
+	if (a == NULL)
+	{
+		Request *r = g_new0(Request, 1);
+
+		a = g_new0(LatticeLrgAnimation, 1);
+		g_hash_table_insert(self->animations, g_strdup(key), a);
+		r->self = g_object_ref(self);
+		r->key = g_steal_pointer(&key);
+		r->size = size;
+		lattice_app_download_media_async(self->app, mxc, 0, 0, self->media_cancel, on_animation_downloaded, r);
+		return NULL;
+	}
+	return frame_of(self, a, play, moves);
 }
 
 /*
@@ -525,4 +537,82 @@ lattice_lrg_media_clear(
 	g_clear_pointer(&self->animations, g_hash_table_unref);
 	self->animations = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, animation_free);
 	self->frame_due = 0;
+}
+
+/* ── pictures that are somebody else's to fetch ───────────────────────── */
+
+/*
+ * lattice_lrg_media_adopt:
+ *
+ * Decodes @bytes, which the library fetched and checked, to be drawn under
+ * @key with lattice_lrg_media_adopted() until it is forgotten.
+ */
+void
+lattice_lrg_media_adopt(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	GBytes            *bytes,
+	guint              size
+){
+	LatticeLrgTexture *t;
+	Request *r;
+
+	if (self->textures == NULL || lattice_lrg_is_locked(self) || g_hash_table_contains(self->textures, key))
+		return;
+	t = g_new0(LatticeLrgTexture, 1);
+	t->used = ++self->texture_clock;
+	g_hash_table_insert(self->textures, g_strdup(key), t);
+	r = g_new0(Request, 1);
+	r->self = g_object_ref(self);
+	r->key = g_strdup(key);
+	r->size = size;
+	lattice_media_decode_image_async(bytes, size, size, self->media_cancel, on_decoded, r);
+	if (!lattice_media_can_decode_animation())
+		return;
+	g_hash_table_insert(self->animations, g_strdup(key), g_new0(LatticeLrgAnimation, 1));
+	r = g_new0(Request, 1);
+	r->self = g_object_ref(self);
+	r->key = g_strdup(key);
+	r->size = size;
+	lattice_media_decode_animation_async(bytes, size, size, self->media_cancel, on_frames, r);
+}
+
+/* What to draw of it now: a frame, or the still picture, or NULL. */
+GrlTexture *
+lattice_lrg_media_adopted(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	gboolean           play
+){
+	LatticeLrgAnimation *a = self->animations != NULL ? g_hash_table_lookup(self->animations, key) : NULL;
+	LatticeLrgTexture *t = self->textures != NULL ? g_hash_table_lookup(self->textures, key) : NULL;
+	gboolean moves = FALSE;
+	GrlTexture *frame = a != NULL ? frame_of(self, a, play, &moves) : NULL;
+
+	if (t != NULL)
+		t->used = ++self->texture_clock;
+	return moves && frame != NULL ? frame : t != NULL ? t->texture : NULL;
+}
+
+/* Gives back everything adopted whose key begins with @prefix. */
+void
+lattice_lrg_media_forget(
+	LatticeLrgBackend *self,
+	const gchar       *prefix
+){
+	GHashTable *tables[] = { self->textures, self->animations };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(tables); i++)
+	{
+		GHashTableIter iter;
+		gpointer key;
+
+		if (tables[i] == NULL)
+			continue;
+		g_hash_table_iter_init(&iter, tables[i]);
+		while (g_hash_table_iter_next(&iter, &key, NULL))
+			if (g_str_has_prefix(key, prefix))
+				g_hash_table_iter_remove(&iter);
+	}
 }

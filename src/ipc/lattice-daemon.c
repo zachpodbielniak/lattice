@@ -367,6 +367,8 @@ peer_free(
 	LatticePeer *peer
 ){
 	g_signal_handlers_disconnect_by_data(peer->link, peer);
+	/* a call that is still being worked on keeps the link, not the daemon */
+	lattice_ipc_link_set_before_answer(peer->link, NULL, NULL);
 	lattice_ipc_link_close(peer->link);
 	g_object_unref(peer->link);
 	lattice_daemon_host_free(peer->host);

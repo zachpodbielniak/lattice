@@ -58,7 +58,7 @@ Like every frontend, =lattice --lrg= shows accounts that =lattice daemon= has, a
 
 [[file:../../screenshots/lrg-narrow.png]]
 
-[[file:conversation.org][The conversation]] has a page of its own: acting on a message, pictures, stickers, files, voice messages, polls.
+[[file:conversation.org][The conversation]] has a page of its own: acting on a message, pictures, stickers, files, voice messages, polls. So have [[file:workspace.org][several rooms at once, the query pane, the dashboard and the AI page]].
 
 [[file:../../screenshots/lrg-menu.png]]
 
@@ -110,7 +110,7 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-viewer.c= | the picture viewer | yes |
 | =lattice-gtk-emote.c= | custom emoji as pictures | yes; turning a room's pack on or off not yet |
 | =lattice-gtk-stickers.c= | the sticker picker | yes, and one for emoji and reactions |
-| =lattice-gtk-media-picker.c= | plugins' picture pickers | not yet |
+| =lattice-gtk-media-picker.c= | plugins' picture pickers | [[file:workspace.org::*A plugin's pictures][yes]] |
 | =lattice-gtk-threads.c= | threads | a thread opens in place of the room; their list is in the minibuffer |
 | =lattice-gtk-poll.c= | polls, places | yes; the dialogs that make one not yet |
 | =lattice-gtk-pinned.c= | pinned messages | yes |
@@ -128,16 +128,16 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-account-admin.c= | password, devices, deactivation | yes |
 | =lattice-gtk-notifications.c= | notification settings | yes |
 | =lattice-gtk-pushers.c= | push gateways | yes |
-| =lattice-gtk-room-info.c=, =lattice-gtk-room-settings.c= | yes; the lists of files, polls and extensions, and widgets, not yet |
+| =lattice-gtk-room-info.c=, =lattice-gtk-room-settings.c= | a room's pages | yes, with its files, polls, extensions and widgets |
 | =lattice-gtk-moderation.c= | moderation | yes |
-| =lattice-gtk-directory.c= | yes |
+| =lattice-gtk-directory.c= | finding rooms | yes |
 | =lattice-gtk-export.c= | exporting a chat | yes; the path is typed |
 | =lattice-gtk-plugins.c= | plugins | yes |
 | =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; a =--standalone= window its own |
-| =lattice-gtk-tiles.c= | several panes | not yet |
-| =lattice-gtk-query.c= | the search pane | searching from the minibuffer only |
-| =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | not yet |
-| =lattice-gtk-ai.c= | the AI pane | not yet |
+| =lattice-gtk-tiles.c= | several panes | [[file:workspace.org::*Several rooms at once][yes]]; their borders cannot be dragged |
+| =lattice-gtk-query.c= | the search pane | [[file:workspace.org::*The query pane][yes]] |
+| =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | [[file:workspace.org::*The dashboard][yes]] |
+| =lattice-gtk-ai.c= | the AI pane | [[file:workspace.org::*The AI page][yes]] |
 | =lattice-gtk-call.c= | calls | not yet |
 | =lattice-gtk-game.c= | games | not yet |
 | =lattice-gtk-zoom.c=, =lattice-gtk-wheel.c=, =lattice-gtk-size-bin.c= | zoom, wheel, sizes | yes |

@@ -62,13 +62,13 @@ LatticeTimelineItem *
 lattice_lrg_cursor_item(
 	LatticeLrgBackend *self
 ){
-	gint position = self->timeline != NULL
-	                ? lattice_timeline_cursor_find(G_LIST_MODEL(self->timeline), self->cursor_id) : -1;
+	gint position = self->pane->timeline != NULL
+	                ? lattice_timeline_cursor_find(G_LIST_MODEL(self->pane->timeline), self->pane->cursor_id) : -1;
 	LatticeTimelineItem *item;
 
 	if (position < 0)
 		return NULL;
-	item = g_list_model_get_item(G_LIST_MODEL(self->timeline), (guint)position);
+	item = g_list_model_get_item(G_LIST_MODEL(self->pane->timeline), (guint)position);
 	g_object_unref(item);
 	return item;
 }
@@ -79,8 +79,8 @@ row_on_screen(
 	LatticeLrgBackend *self,
 	guint              position
 ){
-	LrgWidget *list = LRG_WIDGET(self->timeline_list);
-	LrgWidget *row = lrg_flow_list_get_row(self->timeline_list, position);
+	LrgWidget *list = LRG_WIDGET(self->pane->timeline_list);
+	LrgWidget *row = lrg_flow_list_get_row(self->pane->timeline_list, position);
 	gfloat top;
 	gfloat bottom;
 
@@ -100,11 +100,11 @@ reading(
 	guint last;
 	guint i;
 
-	if (!lrg_flow_list_get_visible_range(self->timeline_list, &first, &last))
+	if (!lrg_flow_list_get_visible_range(self->pane->timeline_list, &first, &last))
 		return -1;
 	for (i = last + 1; i > first; i--)
 	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->timeline), i - 1);
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->pane->timeline), i - 1);
 
 		if (item != NULL && lattice_timeline_cursor_accepts(item) && row_on_screen(self, i - 1))
 			return (gint)(i - 1);
@@ -117,19 +117,19 @@ select_position(
 	LatticeLrgBackend *self,
 	gint               position
 ){
-	GListModel *list = G_LIST_MODEL(self->timeline);
+	GListModel *list = G_LIST_MODEL(self->pane->timeline);
 	g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)position);
-	gint before = lattice_timeline_cursor_find(list, self->cursor_id);
+	gint before = lattice_timeline_cursor_find(list, self->pane->cursor_id);
 
 	if (item == NULL)
 		return;
-	g_free(self->cursor_id);
-	self->cursor_id = g_strdup(lattice_timeline_cursor_key(item));
+	g_free(self->pane->cursor_id);
+	self->pane->cursor_id = g_strdup(lattice_timeline_cursor_key(item));
 	/* the newest: the bottom, where new messages are followed again */
 	if (position == lattice_timeline_cursor_end(list, TRUE))
-		lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
+		lrg_flow_list_scroll_to_end(self->pane->timeline_list, TRUE);
 	else if (!row_on_screen(self, (guint)position))
-		lrg_flow_list_scroll_to(self->timeline_list, (guint)position,
+		lrg_flow_list_scroll_to(self->pane->timeline_list, (guint)position,
 		                        before >= 0 && position < before ? 0.15f : 0.85f, TRUE);
 	lattice_lrg_wake(self);
 }
@@ -141,10 +141,10 @@ lattice_lrg_cursor_move(
 ){
 	gint position;
 
-	if (self->timeline == NULL)
+	if (self->pane->timeline == NULL)
 		return;
-	position = lattice_timeline_cursor_find(G_LIST_MODEL(self->timeline), self->cursor_id);
-	position = lattice_timeline_cursor_step(G_LIST_MODEL(self->timeline), position,
+	position = lattice_timeline_cursor_find(G_LIST_MODEL(self->pane->timeline), self->pane->cursor_id);
+	position = lattice_timeline_cursor_step(G_LIST_MODEL(self->pane->timeline), position,
 	                                        position < 0 ? reading(self) : -1, count);
 	if (position >= 0)
 		select_position(self, position);
@@ -157,9 +157,9 @@ lattice_lrg_cursor_end(
 ){
 	gint position;
 
-	if (self->timeline == NULL)
+	if (self->pane->timeline == NULL)
 		return;
-	position = lattice_timeline_cursor_end(G_LIST_MODEL(self->timeline), newest);
+	position = lattice_timeline_cursor_end(G_LIST_MODEL(self->pane->timeline), newest);
 	if (position >= 0)
 		select_position(self, position);
 }
@@ -168,7 +168,7 @@ void
 lattice_lrg_cursor_clear(
 	LatticeLrgBackend *self
 ){
-	g_clear_pointer(&self->cursor_id, g_free);
+	g_clear_pointer(&self->pane->cursor_id, g_free);
 	lattice_lrg_wake(self);
 }
 
@@ -178,10 +178,10 @@ enter_thread(
 	LatticeLrgBackend *self
 ){
 	LatticeTimelineItem *item = lattice_lrg_cursor_item(self);
-	g_autofree gchar *room = g_strdup(self->room_id);
+	g_autofree gchar *room = g_strdup(self->pane->room_id);
 	g_autofree gchar *root = NULL;
 
-	if (self->thread_root != NULL)
+	if (self->pane->thread_root != NULL)
 		return;
 	if (item == NULL)
 	{
@@ -198,7 +198,7 @@ enter_thread(
 		return;
 	}
 	lattice_lrg_open_thread(self, room, root);
-	if (self->thread_root == NULL)
+	if (self->pane->thread_root == NULL)
 		return;
 	lrg_canvas_set_focused_widget(self->canvas, NULL);
 	lattice_lrg_cursor_end(self, FALSE);
@@ -214,16 +214,25 @@ gboolean
 lattice_lrg_leave_thread(
 	LatticeLrgBackend *self
 ){
-	g_autofree gchar *room = g_strdup(self->room_id);
-	g_autofree gchar *root = g_strdup(self->thread_root);
-	gboolean selecting = self->cursor_id != NULL;
+	g_autofree gchar *room = g_strdup(self->pane->room_id);
+	g_autofree gchar *root = g_strdup(self->pane->thread_root);
+	gboolean selecting = self->pane->cursor_id != NULL;
 	gint position;
 
 	if (root == NULL)
 		return FALSE;
-	lattice_lrg_open_room(self, room);
-	position = selecting && self->timeline != NULL
-	           ? lattice_timeline_cursor_find(G_LIST_MODEL(self->timeline), root) : -1;
+	/* the room is beside it already: this pane has done its part */
+	if (lattice_lrg_pane_showing(self, room, NULL) != NULL)
+	{
+		LatticeLrgPane *thread = self->pane;
+
+		lattice_lrg_pane_focus(lattice_lrg_pane_showing(self, room, NULL));
+		lattice_lrg_pane_close_later(thread);
+	}
+	else
+		lattice_lrg_open_room(self, room);
+	position = selecting && self->pane->timeline != NULL
+	           ? lattice_timeline_cursor_find(G_LIST_MODEL(self->pane->timeline), root) : -1;
 	if (position >= 0)
 	{
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
@@ -286,9 +295,9 @@ lattice_lrg_message_action(
 	g_autofree gchar *id = g_strdup(lattice_timeline_item_get_event_id(item));
 	g_autofree gchar *line = NULL;
 
-	if (self->controller == NULL || lattice_lrg_is_locked(self))
+	if (self->pane->controller == NULL || lattice_lrg_is_locked(self))
 		return;
-	actions = lattice_commands_message_actions(self->commands, self->room_id, item);
+	actions = lattice_commands_message_actions(self->commands, self->pane->room_id, item);
 	if (strcmp(action, "toggle-pin") == 0)
 		action = offered(actions, "unpin") ? "unpin" : "pin";
 	if (!offered(actions, action))
@@ -304,26 +313,26 @@ lattice_lrg_message_action(
 	/* on the composer shown: a thread's has its own controller */
 	if (strcmp(action, "reply") == 0)
 	{
-		lattice_chat_controller_set_reply_to(self->controller, id);
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
-		lattice_lrg_composer_mode_changed(self);
+		lattice_chat_controller_set_reply_to(self->pane->controller, id);
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
+		lattice_lrg_composer_mode_changed(self->pane);
 		return;
 	}
 	if (strcmp(action, "edit") == 0)
 	{
 		g_autofree gchar *text = NULL;
 
-		if (!lattice_chat_controller_start_edit(self->controller, id, &text))
+		if (!lattice_chat_controller_start_edit(self->pane->controller, id, &text))
 		{
 			lattice_minibuffer_message(self->minibuffer, "That message cannot be edited");
 			return;
 		}
-		lrg_text_area_replace_range(self->entry, 0, G_MAXSIZE, text != NULL ? text : "");
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
-		lattice_lrg_composer_mode_changed(self);
+		lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text != NULL ? text : "");
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
+		lattice_lrg_composer_mode_changed(self->pane);
 		return;
 	}
-	if (strcmp(action, "thread") == 0 && self->thread_root != NULL)
+	if (strcmp(action, "thread") == 0 && self->pane->thread_root != NULL)
 	{
 		lattice_minibuffer_message(self->minibuffer, "You are in its thread");
 		return;
@@ -445,10 +454,10 @@ menu_choose(
 	if (m == NULL || index < 0 || (guint)index >= m->actions->len)
 		return;
 	action = g_strdup(lattice_candidate_get_value(g_ptr_array_index(m->actions, index)));
-	position = self->timeline != NULL && g_strcmp0(m->room_id, self->room_id) == 0
-	           ? lattice_timeline_cursor_find(G_LIST_MODEL(self->timeline), m->key) : -1;
+	position = self->pane->timeline != NULL && g_strcmp0(m->room_id, self->pane->room_id) == 0
+	           ? lattice_timeline_cursor_find(G_LIST_MODEL(self->pane->timeline), m->key) : -1;
 	if (position >= 0)
-		item = g_list_model_get_item(G_LIST_MODEL(self->timeline), (guint)position);
+		item = g_list_model_get_item(G_LIST_MODEL(self->pane->timeline), (guint)position);
 	lattice_lrg_close_menu(self);
 	if (item == NULL)
 		lattice_minibuffer_message(self->minibuffer, "That message is gone");
@@ -522,13 +531,13 @@ lattice_lrg_open_menu(
 	Menu *m;
 
 	lattice_lrg_close_menu(self);
-	if (self->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
+	if (self->pane->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
-	actions = lattice_commands_message_actions(self->commands, self->room_id, item);
+	actions = lattice_commands_message_actions(self->commands, self->pane->room_id, item);
 	if (actions->len == 0)
 		return;
 	m = g_new0(Menu, 1);
-	m->room_id = g_strdup(self->room_id);
+	m->room_id = g_strdup(self->pane->room_id);
 	m->key = g_strdup(lattice_timeline_cursor_key(item));
 	m->actions = g_steal_pointer(&actions);
 	m->x = x;
@@ -546,9 +555,9 @@ open_menu_at_cursor(
 	LatticeLrgBackend   *self,
 	LatticeTimelineItem *item
 ){
-	gint position = lattice_timeline_cursor_find(G_LIST_MODEL(self->timeline), self->cursor_id);
-	LrgWidget *row = position >= 0 ? lrg_flow_list_get_row(self->timeline_list, (guint)position) : NULL;
-	LrgWidget *near = row != NULL ? row : LRG_WIDGET(self->timeline_list);
+	gint position = lattice_timeline_cursor_find(G_LIST_MODEL(self->pane->timeline), self->pane->cursor_id);
+	LrgWidget *row = position >= 0 ? lrg_flow_list_get_row(self->pane->timeline_list, (guint)position) : NULL;
+	LrgWidget *near = row != NULL ? row : LRG_WIDGET(self->pane->timeline_list);
 
 	lattice_lrg_open_menu(self, item, lrg_widget_get_world_x(near) + 70.0f, lrg_widget_get_world_y(near) + 24.0f);
 }

@@ -634,16 +634,17 @@ on_table_key(
 }
 
 /**
- * lattice_gtk_query_open:
+ * open_query:
  * @self: the backend
  * @query: (nullable): the query to show; run at once when not empty
  *
  * Opens the query pane (C-c q, a saved or past query, RET on a summary).
  */
-void
-lattice_gtk_query_open(
+static void
+open_query(
 	LatticeGtkBackend *self,
-	const gchar       *query
+	const gchar       *query,
+	gboolean           at_once
 ){
 	QueryView *view;
 	GtkWidget *toolbar;
@@ -768,9 +769,27 @@ lattice_gtk_query_open(
 	view->changed_id = g_signal_connect(view->pane, "changed", G_CALLBACK(on_pane_changed), view);
 	lattice_query_pane_set_text(view->pane, query);
 	on_pane_changed(view->pane, view);
-	if (query != NULL && *query != '\0')
+	if (at_once && query != NULL && *query != '\0')
 		lattice_query_pane_run(view->pane);
 	adw_dialog_present(view->dialog, self->window);
+}
+
+/* @query is run at once; NULL or "" opens an empty pane. */
+void
+lattice_gtk_query_open(
+	LatticeGtkBackend *self,
+	const gchar       *query
+){
+	open_query(self, query, TRUE);
+}
+
+/* One that a model wrote: the user reads it first, and runs it. */
+void
+lattice_gtk_query_propose(
+	LatticeGtkBackend *self,
+	const gchar       *query
+){
+	open_query(self, query, FALSE);
 }
 
 /*

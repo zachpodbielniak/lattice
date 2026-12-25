@@ -1991,6 +1991,12 @@ lattice_gtk_query_open(
 	const gchar       *query
 );
 
+void
+lattice_gtk_query_propose(
+	LatticeGtkBackend *self,
+	const gchar       *query
+);
+
 gboolean
 lattice_gtk_query_running(
 	LatticeGtkBackend *self

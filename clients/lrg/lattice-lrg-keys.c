@@ -31,7 +31,7 @@ run(
 	LatticeLrgBackend *self,
 	const gchar       *command
 ){
-	lattice_commands_set_room_id(self->commands, self->room_id);
+	lattice_commands_set_room_id(self->commands, self->pane->room_id);
 	(void)lattice_commands_run(self->commands, command);
 }
 
@@ -82,7 +82,8 @@ lattice_lrg_keys_feed(
 		return TRUE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 		return lattice_minibuffer_handle_key(self->minibuffer, key);
-	if (lattice_keymap_get_pending(self->keymap) == NULL && lattice_lrg_composer_key(self, key))
+	if (lattice_keymap_get_pending(self->keymap) == NULL &&
+	    (lattice_lrg_composer_key(self->pane, key) || lattice_lrg_dashboard_key(self, key)))
 		return TRUE;
 
 	typing = !lattice_keymap_is_modal(self->keymap) || lattice_lrg_keys_typing(self);
@@ -145,8 +146,8 @@ lattice_lrg_keys_feed(
 	}
 	/* nothing has the focus and the profile has no modes: just type */
 	if (!lattice_keymap_is_modal(self->keymap) && lrg_canvas_get_focused_widget(self->canvas) == NULL &&
-	    self->controller != NULL && g_utf8_strlen(key, -1) == 1)
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	    self->pane->controller != NULL && g_utf8_strlen(key, -1) == 1)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	return FALSE;
 }
 
@@ -175,20 +176,20 @@ scroll(
 ){
 	LatticeLrgBackend *self = owner(commands);
 	const gchar *how = user_data;
-	gfloat page = lrg_widget_get_height(LRG_WIDGET(self->timeline_list));
+	gfloat page = lrg_widget_get_height(LRG_WIDGET(self->pane->timeline_list));
 	gfloat n = (gfloat)count_of(argument);
 	gfloat distance = 0.0f;
 
-	if (self->controller == NULL)
+	if (self->pane->controller == NULL)
 		return;
 	if (strcmp(how, "top") == 0)
 	{
-		lrg_flow_list_scroll_to(self->timeline_list, 0, 0.0f, TRUE);
+		lrg_flow_list_scroll_to(self->pane->timeline_list, 0, 0.0f, TRUE);
 		return;
 	}
 	if (strcmp(how, "bottom") == 0)
 	{
-		lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
+		lrg_flow_list_scroll_to_end(self->pane->timeline_list, TRUE);
 		return;
 	}
 	if (g_str_has_prefix(how, "half"))
@@ -197,7 +198,7 @@ scroll(
 		distance = 48.0f;
 	else
 		distance = page * 0.9f;
-	lrg_flow_list_scroll_by(self->timeline_list, g_str_has_suffix(how, "up") ? -distance * n : distance * n, TRUE);
+	lrg_flow_list_scroll_by(self->pane->timeline_list, g_str_has_suffix(how, "up") ? -distance * n : distance * n, TRUE);
 }
 
 static void
@@ -208,7 +209,7 @@ cmd_room(
 ){
 	LatticeLrgBackend *self = owner(commands);
 	gint n = (gint)count_of(argument);
-	g_autofree gchar *room = g_strdup(lattice_lrg_sidebar_model_step(self->sidebar, self->room_id,
+	g_autofree gchar *room = g_strdup(lattice_lrg_sidebar_model_step(self->sidebar, self->pane->room_id,
 	                                                                 GPOINTER_TO_INT(user_data) * n));
 
 	if (room != NULL)
@@ -237,7 +238,7 @@ cmd_send(
 ){
 	(void)argument;
 	(void)user_data;
-	lattice_lrg_composer_send(owner(commands));
+	lattice_lrg_composer_send(owner(commands)->pane);
 }
 
 static void
@@ -250,8 +251,8 @@ cmd_focus_composer(
 
 	(void)argument;
 	(void)user_data;
-	if (self->controller != NULL)
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	if (self->pane->controller != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 }
 
 /* Out of every field: normal mode, and nothing marked. */
@@ -296,7 +297,102 @@ cmd_close_pane(
 ){
 	(void)argument;
 	(void)user_data;
-	lattice_lrg_open_room(owner(commands), NULL);
+	/* the last one only closes its room */
+	lattice_lrg_pane_close(owner(commands)->pane);
+}
+
+void
+lattice_lrg_set_layout(
+	LatticeLrgBackend *self,
+	const gchar       *layout
+){
+	g_autoptr(GError) error = NULL;
+
+	/* the panes follow the option (LatticeConfig::changed) */
+	if (!lattice_config_set_string(self->config, "ui.tile_layout", layout, &error))
+		lattice_lrg_set_status(self, error->message);
+	else
+		lattice_config_save_in_background(self->config);
+}
+
+typedef struct
+{
+	LatticeLrgBackend *self;
+	const gchar       *layout;
+} Split;
+
+static void
+split_free(
+	gpointer data
+){
+	g_object_unref(((Split *)data)->self);
+	g_free(data);
+}
+
+static void
+on_split_room(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Split *s = user_data;
+
+	if (value == NULL || candidate == NULL)
+		return;
+	lattice_lrg_open_beside(s->self, value, s->layout);
+}
+
+static void
+cmd_split(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autoptr(GPtrArray) rooms = lattice_commands_room_candidates(commands);
+	Split *s = g_new0(Split, 1);
+
+	(void)argument;
+	s->self = g_object_ref(self);
+	s->layout = user_data;
+	lattice_minibuffer_read(self->minibuffer, strcmp(s->layout, "rows") == 0 ? "Room below: " : "Room beside: ", NULL, rooms, NULL,
+	                        NULL, NULL, TRUE, on_split_room, s, split_free);
+}
+
+static void
+cmd_other_pane(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	lattice_lrg_panes_step(owner(commands), GPOINTER_TO_INT(user_data));
+}
+
+static void
+cmd_close_others(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_panes_close_others(owner(commands));
+}
+
+static void
+cmd_next_layout(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autofree gchar *now = lattice_config_get_string(self->config, "ui.tile_layout");
+	const gchar *next = argument != NULL && *argument != '\0' ? argument : lattice_lrg_tiles_next(now);
+
+	(void)user_data;
+	lattice_lrg_set_layout(self, next);
+	lattice_lrg_set_status(self, next);
 }
 
 static void
@@ -309,10 +405,10 @@ cmd_clear(
 
 	(void)argument;
 	(void)user_data;
-	if (self->controller != NULL)
-		lattice_chat_controller_cancel(self->controller);
-	lrg_text_area_replace_range(self->entry, 0, G_MAXSIZE, "");
-	lattice_lrg_composer_mode_changed(self);
+	if (self->pane->controller != NULL)
+		lattice_chat_controller_cancel(self->pane->controller);
+	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, "");
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -543,7 +639,7 @@ cmd_page(
 	else if (strcmp(which, "plugins") == 0)
 		lattice_lrg_open_plugins(self);
 	else if (strcmp(which, "export") == 0)
-		lattice_lrg_open_export(self, self->room_id, argument);
+		lattice_lrg_open_export(self, self->pane->room_id, argument);
 	else if (strcmp(which, "groups") == 0)
 		lattice_lrg_open_groups(self);
 	else if (strcmp(which, "explore") == 0)
@@ -555,13 +651,56 @@ cmd_page(
 	}
 	else if (strcmp(which, "room-menu") == 0)
 	{
-		if (self->room_id != NULL)
-			lattice_lrg_open_room_menu(self, self->room_id);
+		if (self->pane->room_id != NULL)
+			lattice_lrg_open_room_menu(self, self->pane->room_id);
 		else
 			lattice_lrg_set_status(self, "Open a room first");
 	}
 	else
 		lattice_lrg_open_notifications(self, which);
+}
+
+/* What the library lists of the open room, on a page. */
+static void
+cmd_room_list(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *which = user_data;
+
+	(void)argument;
+	if (self->pane->room_id == NULL)
+		lattice_lrg_set_status(self, "Open a room first");
+	else
+		lattice_lrg_open_room_list(self, self->pane->room_id, strcmp(which, "files") == 0 ? LATTICE_ROOM_SIDEBAR_ENTRY_FILES
+		                           : strcmp(which, "polls") == 0 ? LATTICE_ROOM_SIDEBAR_ENTRY_POLLS
+		                           : LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS);
+}
+
+static void
+cmd_dashboard(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *what = user_data;
+
+	(void)argument;
+	if (strcmp(what, "home") == 0)
+		lattice_lrg_open_room(self, NULL);
+	else if (strcmp(what, "next") == 0)
+		lattice_lrg_dashboard_next(self);
+	else if (strcmp(what, "edit") == 0)
+		lattice_lrg_dashboard_edit(self);
+	else if (strcmp(what, "menu") == 0)
+		lattice_lrg_open_dashboard_menu(self);
+	else if (strcmp(what, "refresh") == 0)
+		lattice_lrg_dashboard_refresh(self);
+	else
+		lattice_lrg_open_widget_add(self, self->pane->room_id);
 }
 
 static void
@@ -576,9 +715,9 @@ cmd_copy_room_link(
 
 	(void)argument;
 	(void)user_data;
-	if (self->room_id != NULL)
+	if (self->pane->room_id != NULL)
 	{
-		info = lattice_room_sidebar_new(self->app, self->room_id);
+		info = lattice_room_sidebar_new(self->app, self->pane->room_id);
 		link = lattice_room_sidebar_get_permalink(info);
 	}
 	if (link != NULL)
@@ -619,14 +758,77 @@ cmd_threads(
 	lattice_lrg_show_threads(owner(commands));
 }
 
+typedef struct
+{
+	LatticeLrgBackend     *self;
+	LatticeChatController *controller;   /* whose draft it is */
+	gchar                 *before;       /* what was given to the editor */
+} Editing;
+
 static void
-cmd_not_yet(
+on_edited(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Editing *e = user_data;
+	LatticeLrgBackend *self = e->self;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = lattice_editor_edit_finish(result, &error);
+	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, e->controller) : NULL;
+
+	(void)source;
+	if (pane != NULL)
+	{
+		const gchar *now = lrg_text_area_get_text(pane->entry);
+
+		lrg_text_area_set_editable(pane->entry, TRUE);
+		if (text != NULL)
+		{
+			/* left and opened again, and written in meanwhile: both are kept */
+			g_autofree gchar *both = *now != '\0' && strcmp(now, e->before) != 0 ? g_strconcat(text, "\n", now, NULL) : g_strdup(text);
+
+			lrg_text_area_set_text(pane->entry, both);
+			lrg_text_area_set_cursor(pane->entry, strlen(both));
+		}
+	}
+	/* closed meanwhile: it is that conversation's draft */
+	else if (text != NULL && self->app != NULL)
+		lattice_lrg_composer_keep_draft(self, e->controller, text);
+	if (error != NULL && self->app != NULL)
+		lattice_lrg_set_status(self, error->message);
+	g_object_unref(e->controller);
+	g_object_unref(e->self);
+	g_free(e->before);
+	g_free(e);
+}
+
+static void
+cmd_edit_in_editor(
 	LatticeCommands *commands,
 	const gchar     *argument,
 	gpointer         user_data
 ){
+	LatticeLrgBackend *self = owner(commands);
+	LatticeLrgPane *pane = self->pane;
+	Editing *e;
+
 	(void)argument;
-	lattice_lrg_not_yet(owner(commands), user_data);
+	(void)user_data;
+	if (pane->controller == NULL)
+	{
+		lattice_lrg_set_status(self, "Open a room first");
+		return;
+	}
+	if (!lrg_text_area_get_editable(pane->entry))
+		return;
+	e = g_new0(Editing, 1);
+	e->self = g_object_ref(self);
+	e->controller = g_object_ref(pane->controller);
+	e->before = g_strdup(lrg_text_area_get_text(pane->entry));
+	/* one place at a time to write it in */
+	lrg_text_area_set_editable(pane->entry, FALSE);
+	lattice_editor_edit_async(self->config, lrg_text_area_get_text(pane->entry), NULL, on_edited, e);
 }
 
 static void
@@ -634,17 +836,7 @@ register_commands(
 	LatticeLrgBackend *self
 ){
 	/* said openly instead of being missing: another frontend has them */
-	static const struct { const gchar *name; const gchar *what; } later[] = {
-		{ "dashboard", "The dashboard" },
-		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
-		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
-		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
-		{ "edit-in-editor", "Writing in your editor" }, { "room-files", "Room info" },
-		{ "room-polls", "Room info" }, { "room-extensions", "Room info" },
-		{ "split-right", "Split panes" }, { "split-below", "Split panes" }
-	};
 	LatticeCommands *c = self->commands;
-	guint i;
 
 	g_object_set_data(G_OBJECT(c), "lattice-lrg-backend", self);
 	lattice_lrg_actions_register(self);
@@ -653,7 +845,14 @@ register_commands(
 	lattice_commands_register(c, "focus-composer", "Write a message", cmd_focus_composer, NULL, NULL);
 	lattice_commands_register(c, "select-none", "Leave the field that has the focus", cmd_select_none, NULL, NULL);
 	lattice_commands_register(c, "copy-selection", "Copy the marked text", cmd_copy_selection, NULL, NULL);
-	lattice_commands_register(c, "close-pane", "Close the open room", cmd_close_pane, NULL, NULL);
+	lattice_commands_register(c, "close-pane", "Close this pane, or the open room", cmd_close_pane, NULL, NULL);
+	lattice_commands_register(c, "split-right", "Open a room beside this one", cmd_split, "columns", NULL);
+	lattice_commands_register(c, "split-below", "Open a room below this one", cmd_split, "rows", NULL);
+	lattice_commands_register(c, "other-pane", "The next pane", cmd_other_pane, GINT_TO_POINTER(1), NULL);
+	lattice_commands_register(c, "previous-pane", "The pane before", cmd_other_pane, GINT_TO_POINTER(-1), NULL);
+	lattice_commands_register(c, "close-other-panes", "Close every other pane", cmd_close_others, NULL, NULL);
+	lattice_commands_register(c, "next-layout", "Arrange the panes another way: columns, rows, grid, main", cmd_next_layout, NULL,
+	                          NULL);
 	lattice_commands_register(c, "clear-message", "Clear the composer", cmd_clear, NULL, NULL);
 	lattice_commands_register(c, "scroll-down", "Scroll down a page", scroll, "page-down", NULL);
 	lattice_commands_register(c, "scroll-up", "Scroll up a page", scroll, "page-up", NULL);
@@ -689,6 +888,17 @@ register_commands(
 	lattice_commands_register(c, "ignored-people", "Whom you do not hear", cmd_page, "ignored", NULL);
 	lattice_commands_register(c, "plugins", "Plugins, and what they may do", cmd_page, "plugins", NULL);
 	lattice_commands_register(c, "export-room", "Write the room's messages to a file", cmd_page, "export", NULL);
+	lattice_commands_register(c, "room-files", "The files, pictures and sounds of the room", cmd_room_list, "files", NULL);
+	lattice_commands_register(c, "room-polls", "The room's polls", cmd_room_list, "polls", NULL);
+	lattice_commands_register(c, "room-extensions", "The widgets other clients put into the room", cmd_room_list, "extensions", NULL);
+	lattice_commands_register(c, "dashboard", "Home: the dashboard", cmd_dashboard, "home", NULL);
+	lattice_commands_register(c, "dashboard-next", "The next dashboard", cmd_dashboard, "next", NULL);
+	lattice_commands_register(c, "dashboard-edit", "Arrange the dashboard: drag the cards", cmd_dashboard, "edit", NULL);
+	lattice_commands_register(c, "dashboard-menu", "Dashboards: another one, its name, columns, a widget's size", cmd_dashboard, "menu",
+	                          NULL);
+	lattice_commands_register(c, "dashboard-reset", "Go back to the dashboards lattice came with", cmd_dashboard, "menu", NULL);
+	lattice_commands_register(c, "widget-add", "Add a widget, to this room or to the dashboard", cmd_dashboard, "add", NULL);
+	lattice_commands_register(c, "widget-refresh", "Refresh every widget of the dashboard", cmd_dashboard, "refresh", NULL);
 	lattice_commands_register(c, "copy-room-link", "Copy a matrix.to link to the room", cmd_copy_room_link, NULL, NULL);
 	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);
@@ -696,12 +906,9 @@ register_commands(
 	lattice_commands_register(c, "reload-scenes", "Read your scene files again", cmd_reload_scenes, NULL, NULL);
 	lattice_commands_register(c, "effects-level", "How much moves and glows", cmd_effects, NULL, NULL);
 	lattice_commands_register(c, "quit", "Quit lattice", cmd_quit, NULL, NULL);
-	for (i = 0; i < G_N_ELEMENTS(later); i++)
-	{
-		g_autofree gchar *description = g_strdup_printf("%s (not in this frontend yet)", later[i].what);
-
-		lattice_commands_register(c, later[i].name, description, cmd_not_yet, (gpointer)later[i].what, NULL);
-	}
+	lattice_commands_register(c, "edit-in-editor", "Write the message in your editor (composer.editor)", cmd_edit_in_editor, NULL,
+	                          NULL);
+	lattice_lrg_ai_connect(self);
 }
 
 /* ── what the commands ask for ────────────────────────────────────────── */
@@ -748,9 +955,9 @@ on_focus_composer(
 	LatticeLrgBackend *self = user_data;
 
 	(void)commands;
-	if (self->controller != NULL)
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
-	lattice_lrg_composer_mode_changed(self);
+	if (self->pane->controller != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -762,9 +969,9 @@ on_composer_text(
 	LatticeLrgBackend *self = user_data;
 
 	(void)commands;
-	lrg_text_area_replace_range(self->entry, 0, G_MAXSIZE, text);
-	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
-	lattice_lrg_composer_mode_changed(self);
+	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text);
+	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -799,6 +1006,19 @@ on_attach_file(
 	lattice_lrg_attach_path(user_data, path);
 }
 
+/* A model wrote it: in place of the page that waited for an answer, and not run. */
+static gboolean
+on_propose_query(
+	LatticeCommands *commands,
+	const gchar     *query,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_lrg_ai_close(user_data);
+	lattice_lrg_show_query(user_data, query);
+	return TRUE;
+}
+
 static void
 on_open_query(
 	LatticeCommands *commands,
@@ -806,8 +1026,7 @@ on_open_query(
 	gpointer         user_data
 ){
 	(void)commands;
-	(void)query;
-	lattice_lrg_not_yet(user_data, "The query pane");
+	lattice_lrg_open_query(user_data, query);
 }
 
 /* ── drawing the minibuffer ───────────────────────────────────────────── */
@@ -1159,6 +1378,7 @@ lattice_lrg_keys_init(
 	g_signal_connect(self->commands, "open-event", G_CALLBACK(on_open_event), self);
 	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);
 	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
+	g_signal_connect(self->commands, "propose-query", G_CALLBACK(on_propose_query), self);
 	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);
 	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
 	g_signal_connect(self->commands, "copy-text", G_CALLBACK(on_copy_text), self);

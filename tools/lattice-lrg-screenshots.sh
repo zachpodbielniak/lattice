@@ -10,12 +10,14 @@
 # its own private headless display (tools/lattice-headless.sh), four at a
 # time.  Writes <output dir>/lrg-<name>.png.
 #
+# LRG_SHOTS="query ai" takes only those.
+#
 # Example (what `make LRG_BACKEND=1 lrg-screenshots` runs):
 #   tools/lattice-lrg-screenshots.sh build/release docs/screenshots
 
 set -euo pipefail
 
-# name | scene | theme | keymap | size | script | more variables
+# name | scene | theme | keymap | size | script (% types a |) | more variables
 readonly -a SHOTS=(
 	'deep-space|deep-space|catppuccin-mocha|doom|1360x860||'
 	'holographic|holographic|tokyo-night|doom|1360x860||'
@@ -33,6 +35,10 @@ readonly -a SHOTS=(
 	'preferences|deep-space|catppuccin-mocha|emacs|1360x860|wait:600 M-x p r e f e r e n c e s RET await:form=preferences wait:400|'
 	'scene-editor|aurora|tokyo-night|emacs|1360x860|wait:600 M-x e d i t - s c e n e RET await:form=scene wait:400|'
 	'room|underwater|catppuccin-mocha|emacs|1360x860|wait:600 M-x r o o m - s e t t i n g s RET await:form=room wait:400|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
+	'panes|deep-space|catppuccin-mocha|emacs|1600x900|wait:600 M-x s p l i t - r i g h t RET wait:200 a l i c e await:matches=1 RET wait:600|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
+	'dashboard|aurora|dracula|emacs|1360x860|wait:900 M-x d a s h b o a r d RET wait:900|'
+	'query|holographic|tokyo-night|emacs|1360x860|wait:600 M-x q u e r y RET await:form=query type:messages_%_summarize_n=count(),_by:{sender}_%_sort_n_DESC_%_chart_hbar,_x:sender,_y:n wait:300 press:Return await:row=chart wait:300|'
+	'ai|underwater|catppuccin-mocha|emacs|1360x860|wait:900 click:700,790 type:lets_ship_it_on_friday wait:200 M-x a i - r e p h r a s e RET wait:300 RET await:form=ai wait:900|LATTICE_AI_SMOKE_ECHO=1 LATTICE_SCREENSHOT_ROOM=!releases:lattice.demo'
 	'narrow|holographic|catppuccin-mocha|none|560x760||'
 	'login|deep-space|catppuccin-mocha|none|1100x760||LATTICE_SCREENSHOT_LOGIN=1'
 )
@@ -59,6 +65,7 @@ shoot () {
 	local -a vars=()
 
 	IFS='|' read -r name scene theme keymap size keys more <<< "${3}"
+	keys="${keys//%/|}"
 	mine="${home}/${name}"
 	mkdir -p "${mine}/.config/lattice"
 	"${1}/lattice" --generate-yaml-config \
@@ -70,7 +77,12 @@ shoot () {
 	fi
 	if [[ -n "${more}" ]]
 	then
-		vars+=("${more}")
+		read -r -a vars <<< "${more}"
+	fi
+	# a stand-in model that only echoes; it asks nobody
+	if [[ "${name}" == ai ]]
+	then
+		sed -i '/^ai:/,/^[a-z]/s/^  enabled: false/  enabled: true/' "${mine}/.config/lattice/config.yaml"
 	fi
 	if [[ -n "${keys}" ]]
 	then
@@ -107,6 +119,10 @@ main () {
 	mkdir -p "${home}" "${2}"
 	for shot in "${SHOTS[@]}"
 	do
+		if [[ -n "${LRG_SHOTS:-}" && ! " ${LRG_SHOTS} " == *" ${shot%%|*} "* ]]
+		then
+			continue
+		fi
 		if (( running >= 4 ))
 		then
 			wait -n || failed=1

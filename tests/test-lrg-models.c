@@ -19,6 +19,7 @@
 #include "lattice-lrg-picker-model.c"
 #include "lattice-lrg-form-model.c"
 #include "lattice-lrg-room-model.c"
+#include "lattice-lrg-pane-model.c"
 
 /* ── colours ──────────────────────────────────────────────────────────── */
 
@@ -938,6 +939,53 @@ test_room_choices(void)
 	g_assert_null(lattice_lrg_role_label(49));
 }
 
+/* In every layout and number the panes fill the area, inside it, without lying over each other. */
+static void
+test_tiles(void)
+{
+	static const gchar *names[] = { "columns", "rows", "grid", "main", "no-such-layout" };
+	const gdouble w = 1200.0;
+	const gdouble h = 800.0;
+	const gdouble gap = 10.0;
+	guint l;
+	guint n;
+	guint i;
+	guint k;
+
+	for (l = 0; l < G_N_ELEMENTS(names); l++)
+		for (n = 1; n <= LATTICE_LRG_MAX_PANES; n++)
+		{
+			gdouble right = 0.0;
+			gdouble bottom = 0.0;
+
+			for (i = 0; i < n; i++)
+			{
+				LatticeLrgTile a = lattice_lrg_tiles_place(names[l], n, i, w, h, gap);
+
+				g_assert_cmpfloat(a.width, >, 0.0);
+				g_assert_cmpfloat(a.height, >, 0.0);
+				g_assert_cmpfloat(a.x, >=, 0.0);
+				g_assert_cmpfloat(a.y, >=, 0.0);
+				right = MAX(right, a.x + a.width);
+				bottom = MAX(bottom, a.y + a.height);
+				for (k = 0; k < i; k++)
+				{
+					LatticeLrgTile b = lattice_lrg_tiles_place(names[l], n, k, w, h, gap);
+
+					g_assert_true(a.x >= b.x + b.width + gap - 0.01 || b.x >= a.x + a.width + gap - 0.01 ||
+					              a.y >= b.y + b.height + gap - 0.01 || b.y >= a.y + a.height + gap - 0.01);
+				}
+			}
+			g_assert_cmpfloat_with_epsilon(right, w, 0.01);
+			g_assert_cmpfloat_with_epsilon(bottom, h, 0.01);
+		}
+	/* less space than the gaps alone: nothing is negative */
+	g_assert_cmpfloat(lattice_lrg_tiles_place("columns", 6, 5, 20.0, 20.0, gap).width, >=, 0.0);
+	g_assert_cmpstr(lattice_lrg_tiles_next("columns"), ==, "rows");
+	g_assert_cmpstr(lattice_lrg_tiles_next("main"), ==, "columns");
+	g_assert_cmpstr(lattice_lrg_tiles_next("?"), ==, "columns");
+}
+
 int
 main(
 	int   argc,
@@ -968,5 +1016,6 @@ main(
 	g_test_add_func("/lrg/form/scene", test_scene_yaml);
 	g_test_add_func("/lrg/room/rows", test_room_rows);
 	g_test_add_func("/lrg/room/choices", test_room_choices);
+	g_test_add_func("/lrg/panes/tiles", test_tiles);
 	return g_test_run();
 }

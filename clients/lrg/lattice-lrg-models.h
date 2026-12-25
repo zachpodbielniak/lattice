@@ -397,6 +397,10 @@ typedef struct
 	gdouble                step;
 	gdouble                height;    /* of a drawn row */
 	gboolean               typed;     /* a choice that may be typed, too */
+	guint                  lines;     /* an entry of several lines, across the whole width */
+	GStrv                  cells;     /* an item that is a row of a table: form->weights has the columns */
+	gboolean               strong;    /* a paragraph that is what the page is about, not a word beside it */
+	gboolean               mono;      /* its columns mean something: an error with a caret under the place */
 	gboolean               picks;     /* always chosen from the list: no step to the next one takes effect */
 	gboolean               enabled;
 	gboolean               protects;  /* loosening it is asked about */
@@ -517,6 +521,35 @@ lattice_lrg_scene_nick(
 );
 
 G_END_DECLS
+
+/* ── panes (lattice-lrg-pane-model.c) ────────────────────────────────── */
+
+#define LATTICE_LRG_MAX_PANES       (6)
+#define LATTICE_LRG_PANE_MIN_WIDTH  (300.0)
+#define LATTICE_LRG_PANE_MIN_HEIGHT (260.0)
+
+typedef struct
+{
+	gdouble x;
+	gdouble y;
+	gdouble width;
+	gdouble height;
+} LatticeLrgTile;
+
+const gchar *
+lattice_lrg_tiles_next(
+	const gchar *layout
+);
+
+LatticeLrgTile
+lattice_lrg_tiles_place(
+	const gchar *layout,
+	guint        n,
+	guint        i,
+	gdouble      width,
+	gdouble      height,
+	gdouble      gap
+);
 
 /* ── rooms (lattice-lrg-room-model.c) ────────────────────────────────── */
 

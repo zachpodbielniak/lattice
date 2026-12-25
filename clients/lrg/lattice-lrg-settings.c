@@ -348,7 +348,7 @@ on_setting(
 	else if (g_str_has_prefix(key, "ui.") || g_str_has_prefix(key, "lrg.") || g_str_has_prefix(key, "media."))
 		lattice_lrg_look_refresh(self);
 	else if (g_str_has_prefix(key, "composer."))
-		lattice_lrg_composer_settings(self);
+		lattice_lrg_panes_foreach(self, lattice_lrg_composer_settings);
 }
 
 void

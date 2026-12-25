@@ -66,6 +66,9 @@ It rises over the bottom of the window: the matches, then the line you type in. 
 | =room-directory=, =new-room=, =new-space=, =new-chat=, =explore-space=, =room-groups= | finding and making rooms |
 | =notification-rules=, =push-gateways=, =ignored-people= | what notifies, and whom you do not hear |
 | =export-room=, =copy-room-link= | the room as a file; its link |
+| =split-right=, =split-below=, =other-pane=, =next-layout=, =close-other-panes= | [[file:workspace.org::*Several rooms at once][several rooms at once]] |
+| =room-files=, =room-polls=, =room-extensions= | what is in the open room |
+| =dashboard-menu=, =ai-caption= | dashboards, their columns and sizes; a caption for a picture that waits |
 
 Bind them like any other:
 
@@ -76,7 +79,7 @@ keys:
     - "C-c V = effects-level"
 #+end_src
 
-A command another frontend has and this one does not yet is listed with "(not in this frontend yet)" and says the same when run.
+Panes, the query pane, the dashboard and the AI page have theirs in [[file:workspace.org][workspace]].
 
 * The mouse
 

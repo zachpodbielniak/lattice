@@ -27,6 +27,8 @@ typedef struct
 	gulong                       room_id;
 	gulong                       members_id;
 	gulong                       info_id;
+	LatticeDashboard            *dashboard;
+	gulong                       widgets_id;
 	gulong                       notifications_id;
 	guint                        soon;
 	LatticeLrgRoomDraft          draft;
@@ -358,6 +360,9 @@ room_page_free(
 	g_clear_signal_handler(&p->members_id, lattice_room_get_members(p->room));
 	g_clear_signal_handler(&p->room_id, p->room);
 	g_clear_signal_handler(&p->info_id, p->info);
+	if (p->dashboard != NULL)
+		g_clear_signal_handler(&p->widgets_id, p->dashboard);
+	g_clear_object(&p->dashboard);
 	if (p->notifications != NULL)
 		g_clear_signal_handler(&p->notifications_id, p->notifications);
 	g_clear_object(&p->notifications);
@@ -393,6 +398,17 @@ on_changed(
 	gpointer user_data
 ){
 	(void)source;
+	soon(user_data);
+}
+
+static void
+on_widgets_changed(
+	LatticeDashboard *dashboard,
+	const gchar      *room_id,
+	gpointer          user_data
+){
+	(void)dashboard;
+	(void)room_id;
 	soon(user_data);
 }
 
@@ -451,6 +467,31 @@ about_rows(
 	}
 }
 
+/* The widgets the user put into this room's sidebar, or into every room's. */
+static void
+widget_rows(
+	LatticeLrgForm *form
+){
+	RoomPage *p = form->data;
+	GListModel *widgets = lattice_room_sidebar_get_widgets(p->info);
+	LatticeDashboard *dashboard = lattice_app_get_dashboard(form->self->app);
+	guint i;
+
+	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, "widgets", "widget-add", "Add a widget",
+	                           "Only you see them; they follow you to your other devices.", "Add\xe2\x80\xa6");
+	for (i = 0; widgets != NULL && i < g_list_model_get_n_items(widgets); i++)
+	{
+		g_autoptr(LatticeWidgetInstance) widget = g_list_model_get_item(widgets, i);
+		g_autofree gchar *id = g_strconcat("widget:", lattice_widget_instance_get_id(widget), NULL);
+		g_autofree gchar *set = g_strconcat("widget-set:", lattice_widget_instance_get_id(widget), NULL);
+
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, "widgets", NULL, lattice_widget_instance_get_title(widget),
+		                           lattice_dashboard_is_every_room_widget(dashboard, widget) ? "In every room." : NULL);
+		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, "widgets", id, "Show it", NULL, NULL);
+		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, "widgets", set, "Settings, or take it away", NULL, NULL);
+	}
+}
+
 static void
 room_fill(
 	LatticeLrgForm *form
@@ -466,10 +507,12 @@ room_fill(
 	lattice_lrg_form_section(form, "people", "People");
 	lattice_lrg_form_section(form, "settings", "Settings");
 	lattice_lrg_form_section(form, "moderation", "Moderation");
+	lattice_lrg_form_section(form, "widgets", "Widgets");
 	about_rows(form);
 	lattice_lrg_room_people_rows(form->rows, p->room);
 	lattice_lrg_room_settings_rows(form->rows, p->room, p->notifications);
 	lattice_lrg_room_moderation_rows(form->rows, p->room, &p->draft);
+	widget_rows(form);
 }
 
 static void
@@ -790,13 +833,12 @@ run_entry(
 		command = "pinned-messages";
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_FILES:
-		command = "room-files";
-		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_POLLS:
-		command = "room-polls";
-		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS:
-		command = "room-extensions";
+		lattice_lrg_open_room_list(self, lattice_room_get_room_id(p->room), kind);
+		return;
+	case LATTICE_ROOM_SIDEBAR_ENTRY_SEARCH:
+		command = "search-room";
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_EXPORT:
 		lattice_lrg_open_export(self, lattice_room_get_room_id(p->room), NULL);
@@ -805,7 +847,7 @@ run_entry(
 		break;
 	}
 	/* these are about the room that is open */
-	if (command != NULL && g_strcmp0(self->room_id, lattice_room_get_room_id(p->room)) != 0)
+	if (command != NULL && g_strcmp0(self->pane->room_id, lattice_room_get_room_id(p->room)) != 0)
 	{
 		g_autofree gchar *id = g_strdup(lattice_room_get_room_id(p->room));
 
@@ -830,7 +872,28 @@ room_act(
 ){
 	RoomPage *p = form->data;
 
-	if (strcmp(id, "who") == 0)
+	if (strcmp(id, "widget-add") == 0)
+		lattice_lrg_open_widget_add(form->self, lattice_room_get_room_id(p->room));
+	else if (g_str_has_prefix(id, "widget"))
+	{
+		gboolean set = g_str_has_prefix(id, "widget-set:");
+		GListModel *widgets = lattice_room_sidebar_get_widgets(p->info);
+		guint i;
+
+		for (i = 0; widgets != NULL && i < g_list_model_get_n_items(widgets); i++)
+		{
+			g_autoptr(LatticeWidgetInstance) widget = g_list_model_get_item(widgets, i);
+
+			if (strcmp(lattice_widget_instance_get_id(widget), strchr(id, ':') + 1) != 0)
+				continue;
+			if (set)
+				lattice_lrg_open_widget_settings(form->self, widget, lattice_room_get_room_id(p->room));
+			else
+				lattice_lrg_open_widget(form->self, widget);
+			break;
+		}
+	}
+	else if (strcmp(id, "who") == 0)
 		run_entry(form, LATTICE_ROOM_SIDEBAR_ENTRY_COPY_LINK);
 	else if (g_str_has_prefix(id, "member:"))
 		open_member(form->self, p->room, id + 7);
@@ -880,7 +943,7 @@ lattice_lrg_open_room_page(
 	const gchar       *room_id,
 	const gchar       *section
 ){
-	const gchar *id = room_id != NULL ? room_id : self->room_id;
+	const gchar *id = room_id != NULL ? room_id : self->pane->room_id;
 	LatticeRoom *room = id != NULL ? lattice_app_get_room(self->app, id) : NULL;
 	LatticeNotificationSettings *notifications = lattice_app_get_notification_settings(self->app);
 	LatticeLrgForm *form;
@@ -904,7 +967,25 @@ lattice_lrg_open_room_page(
 	p->room_id = g_signal_connect(room, "changed", G_CALLBACK(on_changed), p);
 	p->members_id = g_signal_connect(lattice_room_get_members(room), "items-changed", G_CALLBACK(on_members_changed), p);
 	p->info_id = g_signal_connect(p->info, "changed", G_CALLBACK(on_changed), p);
+	p->widgets_id = g_signal_connect(lattice_app_get_dashboard(self->app), "room-widgets-changed", G_CALLBACK(on_widgets_changed), p);
+	p->dashboard = g_object_ref(lattice_app_get_dashboard(self->app));
 	if (p->notifications != NULL)
 		p->notifications_id = g_signal_connect(p->notifications, "changed", G_CALLBACK(on_changed), p);
 	show_section(form, section, NULL);
+}
+
+/* The files, polls or extensions of a room, on a page of their own. */
+void
+lattice_lrg_open_room_list(
+	LatticeLrgBackend           *self,
+	const gchar                 *room_id,
+	LatticeRoomSidebarEntryKind  kind
+){
+	g_autoptr(LatticeRoomSidebar) info = lattice_room_sidebar_new(self->app, room_id);
+	g_autoptr(LatticeWidgetInstance) widget = lattice_room_sidebar_create_page_widget(info, kind);
+
+	if (widget != NULL)
+		lattice_lrg_open_widget(self, widget);
+	else
+		lattice_lrg_set_status(self, "There is no such list of this room");
 }

@@ -19,6 +19,7 @@ gboolean    lattice_commands_emit_ai_confirm_internal(LatticeCommands *self, Lat
 gboolean    lattice_commands_emit_ai_result_internal(LatticeCommands *self, LatticeAiResult *result);
 void        lattice_commands_emit_show_text_internal(LatticeCommands *self, const gchar *title, const gchar *text);
 void        lattice_commands_emit_open_query_internal(LatticeCommands *self, const gchar *query);
+gboolean    lattice_commands_emit_propose_query_internal(LatticeCommands *self, const gchar *query);
 GPtrArray  *lattice_commands_recent_messages_internal(LatticeCommands *self, guint max);
 void        lattice_commands_emit_ai_started_internal(LatticeCommands *self, LatticeAiRequest *request,
                                                       const gchar *destination);

@@ -1,0 +1,76 @@
+#+title: Several rooms, the query pane, the dashboard and the AI page
+#+description: The workspace of the libregnum frontend: panes beside each other, searching with LQL, widgets and the dashboard, a plugin's pictures, what a model answers, writing in your editor
+#+authors: Zach Podbielniak
+#+created: 2026-12-25
+
+* Several rooms at once
+
+=M-x split-right= or =split-below= asks for a room and opens it beside the one you are in; so does "Open beside this one" in a room's menu (right click). Up to six panes fit, each with its own draft, selected message, thread and place in the history. A room that is open already gets the focus instead of a second pane.
+
+[[file:../../screenshots/lrg-panes.png]]
+
+| Command | Does |
+|---------+------|
+| =split-right=, =split-below= | a room beside, below |
+| =other-pane=, =previous-pane= | the next pane, the one before; a click does it too |
+| =next-layout= | columns, rows, grid, main (one large, the others at its side); saved as =ui.tile_layout=, which GTK follows too |
+| =close-pane=, =close-other-panes= | closes this one; all but this one |
+
+One pane has the focus, with a bright edge: keys, commands and the room list act on it. Only its room counts as looked at. A message in another pane is on your screen, but it stays unread and notifies, because nothing says that you saw it. In a narrow window only the focused pane is drawn, and =other-pane= still goes through them. Panes share the space evenly; their borders cannot be dragged.
+
+* The query pane
+
+=M-x query=, =/query=, a saved query, or a search whose rows are not messages open it: an entry that colours and completes LQL, and below it the answer, or what is wrong with a mark under the place. The language is in [[file:../../search/index.org][search]]; words alone are a quick search.
+
+[[file:../../screenshots/lrg-query.png]]
+
+| Key | Does |
+|-----+------|
+| =Enter=, =Shift+Enter= | runs it; a new line |
+| =Tab= | completes the command, column or function at the cursor |
+| =Alt+P=, =Alt+N= | the query before, the next, from the history |
+| =Escape= | leaves the entry, then the page |
+| =Up=, =Down= in the answer | a row |
+| =Enter= on a row | goes to its message |
+| =y= on a row | copies it |
+
+A query that ends in =chart= draws one above the table. "Keep it" saves the query, makes it a smart folder, pins it to the dashboard, or copies the answer as CSV. The table shows the first 1000 rows; the CSV has all of them.
+
+* The dashboard
+
+Without a room open the window shows the [[file:../../widgets/dashboard.org][dashboard]]: =M-x dashboard= goes there, and =ui.start_page= decides about the start. It is the same dashboard as in GTK, kept with your account.
+
+[[file:../../screenshots/lrg-dashboard.png]]
+
+| Key | Does |
+|-----+------|
+| the arrows (=h j k l=) | the card beside, above, below |
+| =Enter= | the card as a page, with all its rows |
+| =e=, =r=, =a= | its settings; refresh it; add a widget |
+| =d= | takes the card away, after a question |
+
+=dashboard-edit= lets the mouse drag cards to another place. =dashboard-menu= has the rest: another dashboard, its name and columns, the size of a card, removing one, starting over (asked about first). A widget refreshes only while it can be seen. What a widget opens (a room, a link, a command) it opens on your click; a web address is shown before.
+
+A room's own widgets, files, polls and what other clients put into it are sections of its page (=M-x room-info=, =room-files=, =room-polls=, =room-extensions=). An extension is a web page somebody chose: it is never shown here, only its address, which opens in the browser when you say so.
+
+* A plugin's pictures
+
+A plugin like [[file:../../plugins/gif-search.org][gif-search]] opens a wall of pictures, a section per provider. A click, or the arrows and =Enter=, sends one to the room the command was typed in, even when another one has the focus by then. =ui.gif_autoplay= decides which of them move.
+
+* The AI page
+
+In a build with =AI=1= the =M-x ai-…= commands ([[file:../../ai/index.org][what each does]]) answer on a page at the right edge, beside the room: where the request goes, the text as it comes, and "Stop". Closing the page stops it too.
+
+[[file:../../screenshots/lrg-ai.png]]
+
+- What has to be agreed to first is asked in the library's words, every step of it; Enter does not answer, =y= or a click does.
+- =ai-rephrase= takes what is in the composer. "Replace" puts the answer there, in the room or thread it was written for, and sends nothing.
+- =ai-ask= writes a query. It opens in the query pane and is not run: read it, then press =Enter=, or not.
+- =ai-caption= describes the first picture that waits to be sent, into an empty composer.
+- "Capture" is there for to-dos and call notes when the org-capture plugin is on.
+
+An answer is text: never markup, no link in it can be clicked, and nothing in it is sent, run or opened.
+
+* Your editor
+
+=M-x edit-in-editor= opens the draft in =composer.editor=. The entry waits meanwhile, and gets the text when the editor closes. If you went to another room in between, the text becomes the draft of the room or thread it was for. (A thread keeps its draft while lattice runs; a room's is on disk.) What you wrote there meanwhile is kept under it.

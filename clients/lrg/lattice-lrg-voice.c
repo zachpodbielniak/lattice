@@ -299,6 +299,7 @@ drop_recording(
 	LatticeLrgBackend *self
 ){
 	LatticeLrgVoice *v = voice_of(self);
+	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, v->controller) : NULL;
 
 	if (v->recorder == NULL)
 		return;
@@ -312,8 +313,9 @@ drop_recording(
 	g_clear_pointer(&v->recorder, lattice_voice_recorder_free);
 	g_clear_object(&v->controller);
 	v->stopped = v->drop = FALSE;
-	if (self->app != NULL)
-		lattice_lrg_composer_mode_changed(self);
+	/* its entry is back, whichever has the focus */
+	if (pane != NULL)
+		lattice_lrg_composer_mode_changed(pane);
 }
 
 static void
@@ -377,9 +379,9 @@ lattice_lrg_voice_record(
 	LatticeLrgVoice *v = voice_of(self);
 	g_autoptr(GError) error = NULL;
 
-	if (v->recorder != NULL || self->controller == NULL || lattice_lrg_is_locked(self))
+	if (v->recorder != NULL || self->pane->controller == NULL || lattice_lrg_is_locked(self))
 		return;
-	if (self->thread_root != NULL)
+	if (self->pane->thread_root != NULL)
 	{
 		lattice_lrg_set_status(self, "Send voice messages from the room, not from a thread");
 		return;
@@ -391,10 +393,10 @@ lattice_lrg_voice_record(
 		lattice_lrg_set_status(self, error->message);
 		return;
 	}
-	v->controller = g_object_ref(self->controller);
+	v->controller = g_object_ref(self->pane->controller);
 	v->stopped = FALSE;
 	lrg_canvas_set_focused_widget(self->canvas, NULL);
-	lattice_lrg_composer_mode_changed(self);
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -410,7 +412,8 @@ on_sent(
 	v->busy = FALSE;
 	if (error == NULL || v->drop || self->app == NULL)
 	{
-		gboolean here = self->app != NULL && v->controller == self->controller;
+		LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, v->controller) : NULL;
+		gboolean here = pane != NULL;
 
 		/* sent off and left behind: say so when it did not go */
 		if (error != NULL && self->app != NULL)
@@ -421,12 +424,12 @@ on_sent(
 		}
 		drop_recording(self);
 		if (error == NULL && here)
-			lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
+			lrg_flow_list_scroll_to_end(pane->timeline_list, TRUE);
 		return;
 	}
 	/* kept: it can be sent again */
-	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-		lattice_lrg_composer_ask_unverified(self, error->message);
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) && lattice_lrg_pane_with(self, v->controller) != NULL)
+		lattice_lrg_composer_ask_unverified(lattice_lrg_pane_with(self, v->controller), error->message);
 	else
 		lattice_lrg_set_status(self, error->message);
 	lattice_lrg_wake(self);
@@ -434,12 +437,13 @@ on_sent(
 
 gboolean
 lattice_lrg_voice_send(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 ){
+	LatticeLrgBackend *self = pane->self;
 	LatticeLrgVoice *v = voice_of(self);
 
 	/* one left behind in another room is not this room's to send */
-	if (v->recorder == NULL || v->controller != self->controller)
+	if (v->recorder == NULL || v->controller != pane->controller)
 		return FALSE;
 	if (v->stopped && !v->busy)
 	{
@@ -452,10 +456,26 @@ lattice_lrg_voice_send(
 
 gboolean
 lattice_lrg_voice_is_recording(
+	LatticeLrgPane *pane
+){
+	LatticeLrgVoice *v = pane->self->voice;
+
+	return v != NULL && v->recorder != NULL && !v->drop && v->controller == pane->controller;
+}
+
+/*
+ * lattice_lrg_voice_in_sight:
+ *
+ * A narrow window shows one pane.  A recording that belongs to another one
+ * is stopped, so that no microphone is open with nothing that says so; what
+ * was said is kept there, to be sent or thrown away.
+ */
+void
+lattice_lrg_voice_in_sight(
 	LatticeLrgBackend *self
 ){
-	return self->voice != NULL && self->voice->recorder != NULL && !self->voice->drop &&
-	       self->voice->controller == self->controller;
+	if (self->voice != NULL && self->voice->recorder != NULL && !lattice_lrg_voice_is_recording(self->pane))
+		stop_recording(self);
 }
 
 /* Another conversation, the lock or the end: silence, microphone closed. */
@@ -500,7 +520,7 @@ lattice_lrg_voice_key(
 	LrgWidget *focus = lrg_canvas_get_focused_widget(self->canvas);
 
 	/* a field that has the focus keeps its keys (the room filter) */
-	if (!lattice_lrg_voice_is_recording(self) || (focus != NULL && focus != LRG_WIDGET(self->entry)))
+	if (!lattice_lrg_voice_is_recording(self->pane) || (focus != NULL && focus != LRG_WIDGET(self->pane->entry)))
 		return FALSE;
 	if (strcmp(key, "ESC") == 0)
 	{
@@ -511,7 +531,7 @@ lattice_lrg_voice_key(
 	else if (strcmp(key, "RET") == 0 && !v->stopped)
 		stop_recording(self);
 	else if (strcmp(key, "RET") == 0)
-		(void)lattice_lrg_voice_send(self);
+		(void)lattice_lrg_voice_send(self->pane);
 	else if (strcmp(key, "SPC") == 0 && v->stopped)
 		(void)lattice_lrg_voice_bar_clicked(self, HIT_LISTEN);
 	else
@@ -527,7 +547,7 @@ lattice_lrg_voice_bar_clicked(
 	LatticeLrgVoice *v = voice_of(self);
 	g_autoptr(GError) error = NULL;
 
-	if (!lattice_lrg_voice_is_recording(self))
+	if (!lattice_lrg_voice_is_recording(self->pane))
 		return FALSE;
 	switch (id)
 	{
@@ -537,7 +557,7 @@ lattice_lrg_voice_bar_clicked(
 		stop_recording(self);
 		return TRUE;
 	case HIT_SEND:
-		return lattice_lrg_voice_send(self);
+		return lattice_lrg_voice_send(self->pane);
 	case HIT_LISTEN:
 		if (lattice_voice_is_playing())
 			stop_playing(self);
@@ -685,17 +705,24 @@ lattice_lrg_voice_record(
 
 gboolean
 lattice_lrg_voice_send(
+	LatticeLrgPane *pane
+){
+	(void)pane;
+	return FALSE;
+}
+
+void
+lattice_lrg_voice_in_sight(
 	LatticeLrgBackend *self
 ){
 	(void)self;
-	return FALSE;
 }
 
 gboolean
 lattice_lrg_voice_is_recording(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 ){
-	(void)self;
+	(void)pane;
 	return FALSE;
 }
 

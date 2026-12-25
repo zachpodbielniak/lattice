@@ -10,7 +10,7 @@
 
 The query pane is where queries are written, run and read. It opens with =C-c q= (=SPC s q=, =g q= in vim, =M-x query=, =/query [LQL]=), with a saved query (=SPC s h=, =M-x saved-queries=), with a past one (=SPC s p=, =M-x query-history=), or when RET is pressed on a search whose rows are not messages.
 
-Both frontends draw the same state (=LatticeQueryPane= in liblattice). That state holds the text, whether a query runs, the result or the error, the selected row and the history. Typing words instead of LQL works too: they are a quick search ([[file:quick-search.org][quick search]]).
+The frontends draw the same state (=LatticeQueryPane= in liblattice). That state holds the text, whether a query runs, the result or the error, the selected row and the history. Typing words instead of LQL works too: they are a quick search ([[file:quick-search.org][quick search]]).
 
 * GTK
 
@@ -37,6 +37,10 @@ From top to bottom:
 | RET, double click     | table    | jumps to the message (closes the pane)                       |
 | Ctrl+C, y             | table    | copies the row, tab-separated                                |
 | Esc                   | anywhere | closes the pane                                              |
+
+* libregnum
+
+=lattice --lrg= has the same pane as a page: the entry, the status, the chart, the rows, and under "Keep it" saving, a smart folder, pinning to the dashboard and CSV ([[file:../frontends/lrg/workspace.org::*The query pane][its keys]]).
 
 * The terminal
 

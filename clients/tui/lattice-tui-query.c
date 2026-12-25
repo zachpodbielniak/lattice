@@ -108,16 +108,17 @@ on_pane_changed(
 }
 
 /**
- * lattice_tui_query_open:
+ * open_query:
  * @self: the backend
  * @query: (nullable): the query to show; run at once when not empty
  *
  * Opens the query pane (C-c q, a saved or past query, RET on a summary).
  */
-void
-lattice_tui_query_open(
+static void
+open_query(
 	LatticeTuiBackend *self,
-	const gchar       *query
+	const gchar       *query,
+	gboolean           run
 ){
 	if (self->query == NULL)
 	{
@@ -128,13 +129,31 @@ lattice_tui_query_open(
 	lattice_tui_overlay_open(self, TUI_OVERLAY_QUERY);
 	g_string_assign(self->ov_edit, query != NULL ? query : "");
 	lattice_query_pane_set_text(self->query, self->ov_edit->str);
-	if (self->ov_edit->len > 0)
+	g_clear_pointer(&self->query_ran, g_free);
+	if (run && self->ov_edit->len > 0)
 	{
-		g_free(self->query_ran);
 		self->query_ran = g_strdup(self->ov_edit->str);
 		lattice_query_pane_run(self->query);
 	}
 	lattice_tui_queue_redraw(self);
+}
+
+/* @query is run at once; NULL or "" opens an empty pane. */
+void
+lattice_tui_query_open(
+	LatticeTuiBackend *self,
+	const gchar       *query
+){
+	open_query(self, query, TRUE);
+}
+
+/* One that a model wrote: the user reads it first, and runs it with Enter. */
+void
+lattice_tui_query_propose(
+	LatticeTuiBackend *self,
+	const gchar       *query
+){
+	open_query(self, query, FALSE);
 }
 
 void

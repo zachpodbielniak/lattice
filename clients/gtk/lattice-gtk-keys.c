@@ -1287,6 +1287,17 @@ on_open_thread(
 	lattice_gtk_threads_open(user_data, room_id, root_id);
 }
 
+static gboolean
+on_propose_query(
+	LatticeCommands *commands,
+	const gchar     *query,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_gtk_query_propose(user_data, query);
+	return TRUE;
+}
+
 static void
 on_open_query(
 	LatticeCommands *commands,
@@ -1592,6 +1603,7 @@ lattice_gtk_keys_init(
 	g_signal_connect(self->commands, "show-text", G_CALLBACK(on_show_text), self);
 	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);
 	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
+	g_signal_connect(self->commands, "propose-query", G_CALLBACK(on_propose_query), self);
 	return self->mb_root;
 }
 

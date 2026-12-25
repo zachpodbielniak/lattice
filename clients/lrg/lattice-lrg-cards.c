@@ -238,17 +238,18 @@ on_end_answer(
 	g_autoptr(GError) error = NULL;
 
 	(void)user_data;
-	if (yes && id != NULL && self->controller != NULL && !lattice_chat_controller_end_poll(self->controller, id, &error))
+	if (yes && id != NULL && self->pane->controller != NULL && !lattice_chat_controller_end_poll(self->pane->controller, id, &error))
 		lattice_lrg_set_status(self, error->message);
 }
 
 /* A click on a card.  TRUE when the hit was one of a card's. */
 gboolean
 lattice_lrg_card_clicked(
-	LatticeLrgBackend   *self,
+	LatticeLrgPane      *pane,
 	LatticeTimelineItem *item,
 	const LatticeLrgHit *hit
 ){
+	LatticeLrgBackend *self = pane->self;
 	LatticePoll *poll = lattice_timeline_item_get_poll(item);
 	LatticeLocation *place = lattice_timeline_item_get_location(item);
 	g_autoptr(GError) error = NULL;
@@ -256,7 +257,7 @@ lattice_lrg_card_clicked(
 	switch (hit->id)
 	{
 	case LATTICE_LRG_HIT_VOTE:
-		if (poll != NULL && !lattice_chat_controller_vote_poll(self->controller, lattice_poll_get_event_id(poll), hit->data, &error))
+		if (poll != NULL && !lattice_chat_controller_vote_poll(pane->controller, lattice_poll_get_event_id(poll), hit->data, &error))
 			lattice_lrg_set_status(self, error->message);
 		return TRUE;
 	case LATTICE_LRG_HIT_END_POLL:
@@ -285,20 +286,21 @@ lattice_lrg_card_clicked(
 
 static guint
 n_pinned(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 ){
-	return self->pinned != NULL && self->thread_root == NULL
-	       ? g_list_model_get_n_items(lattice_pinned_messages_get_items(self->pinned)) : 0;
+	return pane->pinned != NULL && pane->thread_root == NULL
+	       ? g_list_model_get_n_items(lattice_pinned_messages_get_items(pane->pinned)) : 0;
 }
 
 /* The live locations that still run. */
 static GPtrArray *
 running(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 ){
+	LatticeLrgBackend *self = pane->self;
 	GPtrArray *out = g_ptr_array_new_with_free_func(g_object_unref);
-	GListModel *all = self->room_id != NULL && self->thread_root == NULL
-	                  ? lattice_app_get_live_locations(self->app, self->room_id) : NULL;
+	GListModel *all = pane->room_id != NULL && pane->thread_root == NULL
+	                  ? lattice_app_get_live_locations(self->app, pane->room_id) : NULL;
 	gint64 now = g_get_real_time() / 1000;
 	guint i;
 
@@ -318,10 +320,11 @@ running(
  */
 static const gchar *
 moved(
-	LatticeLrgBackend  *self,
+	LatticeLrgPane     *pane,
 	const gchar       **target
 ){
-	LatticeRoom *room = self->room_id != NULL && self->thread_root == NULL ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	LatticeLrgBackend *self = pane->self;
+	LatticeRoom *room = pane->room_id != NULL && pane->thread_root == NULL ? lattice_app_get_room(self->app, pane->room_id) : NULL;
 	const gchar *other;
 
 	if (target != NULL)
@@ -347,12 +350,13 @@ banner_measure(
 	LatticeLrgView *view,
 	gfloat          width
 ){
-	g_autoptr(GPtrArray) live = running(view->lattice);
-	guint lines = live->len + (n_pinned(view->lattice) > 0 ? 1 : 0) +
-	              (lattice_lrg_security_hint(view->lattice) != NULL ? 1 : 0) + (moved(view->lattice, NULL) != NULL ? 1 : 0);
+	LatticeLrgPane *pane = view->pane;
+	g_autoptr(GPtrArray) live = running(pane);
+	guint lines = live->len + (n_pinned(pane) > 0 ? 1 : 0) +
+	              (lattice_lrg_security_hint(view->lattice) != NULL ? 1 : 0) + (moved(pane, NULL) != NULL ? 1 : 0);
 
 	(void)width;
-	view->lattice->banner_lines = lines;
+	pane->banner_lines = lines;
 	return lines > 0 ? (gfloat)lines * LINE_HEIGHT + 6.0f : 0.0f;
 }
 
@@ -365,10 +369,11 @@ banner_paint(
 	gfloat          width,
 	gfloat          height
 ){
+	LatticeLrgPane *pane = view->pane;
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgPalette *p = &self->palette;
-	g_autoptr(GPtrArray) live = running(self);
-	guint n = n_pinned(self);
+	g_autoptr(GPtrArray) live = running(pane);
+	guint n = n_pinned(pane);
 	GrlColor fg = lattice_lrg_color(p->text, 1.0);
 	GrlColor hot = lattice_lrg_color(p->highlight, 1.0);
 	GrlColor bg = lattice_lrg_color(p->highlight, 0.10);
@@ -391,10 +396,10 @@ banner_paint(
 		                        LRG_FACE_REGULAR, &fg);
 		y += LINE_HEIGHT;
 	}
-	if (moved(self, NULL) != NULL)
+	if (moved(pane, NULL) != NULL)
 	{
 		const gchar *target;
-		const gchar *text = moved(self, &target);
+		const gchar *text = moved(pane, &target);
 
 		lrg_paint_list_rect(list, left, y, w, LINE_HEIGHT - 4.0f, 9.0f, &bg);
 		if (target != NULL && lattice_lrg_view_hit(view, left, y, w, LINE_HEIGHT - 4.0f, HIT_MOVED, target))
@@ -405,8 +410,8 @@ banner_paint(
 	}
 	if (n > 0)
 	{
-		guint index = self->pinned_index % n;
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(lattice_pinned_messages_get_items(self->pinned), index);
+		guint index = pane->pinned_index % n;
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(lattice_pinned_messages_get_items(pane->pinned), index);
 		g_autofree gchar *text = lattice_pinned_messages_describe(item);
 		g_autofree gchar *count = n > 1 ? g_strdup_printf("%u/%u", index + 1, n) : NULL;
 		gfloat right = left + w - 34.0f;
@@ -453,11 +458,12 @@ banner_step(
 	LatticeLrgView *view,
 	gfloat          delta
 ){
-	guint before = view->lattice->banner_lines;
+	LatticeLrgPane *pane = view->pane;
+	guint before = pane->banner_lines;
 
 	(void)delta;
 	(void)banner_measure(view, 0.0f);
-	if (view->lattice->banner_lines != before)
+	if (pane->banner_lines != before)
 		lattice_lrg_shell_relayout(view->lattice);
 	return FALSE;
 }
@@ -467,10 +473,11 @@ banner_event(
 	LatticeLrgView   *view,
 	const LrgUIEvent *event
 ){
+	LatticeLrgPane *pane = view->pane;
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgHit *hit;
 	g_autoptr(GError) error = NULL;
-	guint n = n_pinned(self);
+	guint n = n_pinned(pane);
 
 	hit = lattice_lrg_view_clicked(view, event);
 	if (hit == NULL)
@@ -494,11 +501,11 @@ banner_event(
 		if (n > 0)
 		{
 			/* to the message, then the next pin */
-			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(lattice_pinned_messages_get_items(self->pinned),
-			                                                            self->pinned_index % n);
-			g_autofree gchar *room = g_strdup(self->room_id);
+			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(lattice_pinned_messages_get_items(pane->pinned),
+			                                                            pane->pinned_index % n);
+			g_autofree gchar *room = g_strdup(pane->room_id);
 
-			self->pinned_index = (self->pinned_index + 1) % n;
+			pane->pinned_index = (pane->pinned_index + 1) % n;
 			lattice_lrg_reveal_event(self, room, lattice_timeline_item_get_event_id(item));
 		}
 		break;
@@ -506,12 +513,12 @@ banner_event(
 		(void)lattice_commands_run(self->commands, "pinned-messages");
 		break;
 	case HIT_STOP_LIVE:
-		if (!lattice_chat_controller_stop_live_location(self->controller, &error))
+		if (!lattice_chat_controller_stop_live_location(pane->controller, &error))
 			lattice_lrg_set_status(self, error->message);
 		break;
 	default:
 	{
-		g_autoptr(GPtrArray) live = running(self);
+		g_autoptr(GPtrArray) live = running(pane);
 		guint at = (guint)(hit->id - HIT_LIVE_MAP);
 
 		if (at < live->len && lattice_live_location_get_location(g_ptr_array_index(live, at)) != NULL)
@@ -536,25 +543,28 @@ on_pinned_changed(
 /* Another room, or none: its pins. */
 void
 lattice_lrg_banner_room_changed(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 ){
-	if (self->pinned != NULL)
-		g_signal_handlers_disconnect_by_func(self->pinned, on_pinned_changed, self);
-	g_clear_object(&self->pinned);
-	self->pinned_index = 0;
-	if (self->room_id == NULL)
+	LatticeLrgBackend *self = pane->self;
+	if (pane->pinned != NULL)
+		g_signal_handlers_disconnect_by_func(pane->pinned, on_pinned_changed, self);
+	g_clear_object(&pane->pinned);
+	pane->pinned_index = 0;
+	if (pane->room_id == NULL)
 		return;
-	self->pinned = lattice_pinned_messages_new(self->app, self->room_id);
-	g_signal_connect(self->pinned, "changed", G_CALLBACK(on_pinned_changed), self);
+	pane->pinned = lattice_pinned_messages_new(self->app, pane->room_id);
+	g_signal_connect(pane->pinned, "changed", G_CALLBACK(on_pinned_changed), self);
 }
 
 void
 lattice_lrg_banner_build(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 ){
-	self->banner = lattice_lrg_view_new(self, &banner_funcs, NULL, NULL);
-	lrg_container_add_child(LRG_CONTAINER(self->chat), LRG_WIDGET(self->banner));
-	g_object_unref(self->banner);
+	LatticeLrgBackend *self = pane->self;
+	pane->banner = lattice_lrg_view_new(self, &banner_funcs, NULL, NULL);
+	pane->banner->pane = pane;
+	lrg_container_add_child(LRG_CONTAINER(pane->chat), LRG_WIDGET(pane->banner));
+	g_object_unref(pane->banner);
 }
 
 /* ── the list of threads ──────────────────────────────────────────────── */
@@ -595,15 +605,15 @@ void
 lattice_lrg_show_threads(
 	LatticeLrgBackend *self
 ){
-	GListModel *threads = self->room_id != NULL ? lattice_app_get_threads(self->app, self->room_id) : NULL;
+	GListModel *threads = self->pane->room_id != NULL ? lattice_app_get_threads(self->app, self->pane->room_id) : NULL;
 	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
 	ThreadList *list;
 	guint i;
 
-	if (self->room_id == NULL)
+	if (self->pane->room_id == NULL)
 		return;
 	/* those the loaded history does not show come with the answer */
-	lattice_app_refresh_threads(self->app, self->room_id);
+	lattice_app_refresh_threads(self->app, self->pane->room_id);
 	for (i = 0; threads != NULL && i < g_list_model_get_n_items(threads); i++)
 	{
 		g_autoptr(LatticeThread) thread = g_list_model_get_item(threads, i);
@@ -623,7 +633,7 @@ lattice_lrg_show_threads(
 	}
 	list = g_new0(ThreadList, 1);
 	list->self = g_object_ref(self);
-	list->room_id = g_strdup(self->room_id);
+	list->room_id = g_strdup(self->pane->room_id);
 	lattice_minibuffer_read(self->minibuffer, "Thread:", NULL, all, NULL, NULL, NULL, TRUE, on_thread_chosen, list,
 	                        thread_list_free);
 }

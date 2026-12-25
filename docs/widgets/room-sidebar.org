@@ -83,6 +83,10 @@ Under the entries the sidebar shows the room's widgets: those for every room, th
 
 [[file:../screenshots/gtk-room-info.png]]
 
+* In the libregnum frontend
+
+=lattice --lrg= has the entries as the page of a room (=M-x room-info=) instead of a pane at the side, with the widgets as a section of it ([[file:../frontends/lrg/pages.org::*A room][a room]]).
+
 * In the terminal
 
 =lattice-tui-dashboard.c= draws the sidebar as a column at the right edge, =ui.tui.room_info_width= columns wide (36; 24 to 80), when the terminal has at least 100 columns, else as a box over everything. =I= (vi), Alt+i (emacs) and =room-info= show it with the keys, give the keys back to it, or hide it. Each entry shows its key (=lattice_room_sidebar_entry_get_key()=) and acts on it while the column has the keys; =F= toggles Favourite, =a= adds a widget. Invite, Export and Leave fill the composer (=/invite=, =/export org=, =/leave=), so nothing destructive happens on one key. Files, Polls and Extensions open the page widget (=lattice_room_sidebar_create_page_widget()=) in the widget overlay. Details: [[file:../frontends/tui.org][tui.org]].

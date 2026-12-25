@@ -52,8 +52,8 @@ row_step(
 ){
 	Row *row = view->data;
 	LatticeRoomListItem *room = lattice_lrg_sidebar_entry_get_room(row->entry);
-	gboolean selected = room != NULL && view->lattice->room_id != NULL &&
-	                    g_strcmp0(lattice_room_list_item_get_room_id(room), view->lattice->room_id) == 0;
+	gboolean selected = room != NULL && view->lattice->pane->room_id != NULL &&
+	                    g_strcmp0(lattice_room_list_item_get_room_id(room), view->lattice->pane->room_id) == 0;
 	gboolean busy;
 
 	lrg_spring_set_target(&row->selected, selected ? 1.0f : 0.0f);
@@ -324,7 +324,7 @@ on_filter_submitted(
 	lrg_text_input_set_text(input, "");
 	lattice_room_list_model_set_filter_text(self->rooms, "");
 	lattice_lrg_open_room(self, room);
-	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 }
 
 void
@@ -364,7 +364,7 @@ void
 lattice_lrg_sidebar_reveal(
 	LatticeLrgBackend *self
 ){
-	gint row = lattice_lrg_sidebar_model_find_room(self->sidebar, self->room_id);
+	gint row = lattice_lrg_sidebar_model_find_room(self->sidebar, self->pane->room_id);
 	guint first;
 	guint last;
 

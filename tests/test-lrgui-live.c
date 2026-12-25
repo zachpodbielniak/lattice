@@ -288,12 +288,12 @@ find(
 	Live        *l,
 	const gchar *text
 ){
-	guint n = l->c.self->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(l->c.self->timeline)) : 0;
+	guint n = l->c.self->pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(l->c.self->pane->timeline)) : 0;
 	guint i;
 
 	for (i = 0; i < n; i++)
 	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(l->c.self->timeline), i);
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(l->c.self->pane->timeline), i);
 
 		if (g_strcmp0(lattice_timeline_item_get_body(item), text) == 0)
 			return item;
@@ -372,10 +372,10 @@ test_sign_in(void)
 	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
 	lattice_lrg_open_room(l.c.self, ROOM);
 	LIVE_UNTIL(&l, find(&l, "soup is on") != NULL);
-	lrg_text_area_set_text(l.c.self->entry, "coming");
-	lattice_lrg_composer_send(l.c.self);
+	lrg_text_area_set_text(l.c.self->pane->entry, "coming");
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, is_state(&l, "coming", LATTICE_SEND_STATE_SENT));
-	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->entry), ==, "");
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->pane->entry), ==, "");
 	say(&l, ROOM, "bring bread");
 	LIVE_UNTIL(&l, find(&l, "bring bread") != NULL);
 	live_clear(&l);
@@ -522,14 +522,14 @@ test_looking(void)
 	shown = 0;
 	say(&l, ROOM, "seen");
 	LIVE_UNTIL(&l, find(&l, "seen") != NULL && unread(&l, ROOM) == 0);
-	g_assert_true(lattice_lrg_shows_room(l.c.self, ROOM));
-	g_assert_false(lattice_lrg_shows_room(l.c.self, OTHER));
+	g_assert_true(lattice_lrg_shows_room(l.c.self->pane, ROOM));
+	g_assert_false(lattice_lrg_shows_room(l.c.self->pane, OTHER));
 	th_spin(100);
 	g_assert_cmpuint(shown, ==, 0);
 
 	/* the window behind another one */
 	lattice_lrg_set_focused(l.c.self, FALSE);
-	g_assert_false(lattice_lrg_shows_room(l.c.self, ROOM));
+	g_assert_false(lattice_lrg_shows_room(l.c.self->pane, ROOM));
 	th_spin(50);
 	say(&l, ROOM, "behind");
 	LIVE_UNTIL(&l, find(&l, "behind") != NULL && unread(&l, ROOM) > 0);
@@ -542,12 +542,44 @@ test_looking(void)
 	LIVE_UNTIL(&l, unread(&l, ROOM) == 0);
 	th_spin(50);
 
+	/* beside another one it is on the screen, not read: it counts, and is told of */
+	lattice_lrg_open_beside(l.c.self, OTHER, NULL);
+	g_assert_cmpuint(l.c.self->panes->len, ==, 2);
+	th_spin(50);
+	say(&l, ROOM, "beside");
+	LIVE_UNTIL(&l, unread(&l, ROOM) > 0);
+	if (test_bus != NULL)
+		LIVE_UNTIL(&l, shown == 2);
+	/* looked at, it is read, and the other one is the one that is told of */
+	lattice_lrg_panes_step(l.c.self, 1);
+	LIVE_UNTIL(&l, unread(&l, ROOM) == 0);
+	th_spin(50);
+	say(&l, ROOM, "looked at");
+	LIVE_UNTIL(&l, find(&l, "looked at") != NULL && unread(&l, ROOM) == 0);
+	th_spin(100);
+	if (test_bus != NULL)
+		g_assert_cmpuint(shown, ==, 2);
+	/* it comes to the front while nobody looks (the other one was left elsewhere): read when somebody does */
+	lattice_lrg_set_focused(l.c.self, FALSE);
+	th_spin(50);
+	say(&l, OTHER, "nobody looks");
+	LIVE_UNTIL(&l, unread(&l, OTHER) > 0);
+	if (test_bus != NULL)
+		LIVE_UNTIL(&l, shown == 3);
+	lattice_lrg_panes_step(l.c.self, 1);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, OTHER);
+	th_spin(200);
+	g_assert_cmpuint(unread(&l, OTHER), >, 0);
+	lattice_lrg_set_focused(l.c.self, TRUE);
+	LIVE_UNTIL(&l, unread(&l, OTHER) == 0);
+	lattice_lrg_panes_close_others(l.c.self);
+
 	/* the room closed: it is on nobody's screen any more */
 	lattice_lrg_open_room(l.c.self, NULL);
 	th_spin(50);
 	say(&l, ROOM, "closed");
 	if (test_bus != NULL)
-		LIVE_UNTIL(&l, shown == 2);
+		LIVE_UNTIL(&l, shown == 4);
 	live_clear(&l);
 }
 
@@ -631,15 +663,15 @@ test_conversation(void)
 	LIVE_UNTIL(&l, n_reactions(&l, "soup is on") == 1);
 
 	lattice_lrg_message_action(l.c.self, find(&l, "soup is on"), "reply");
-	lrg_text_area_set_text(l.c.self->entry, "smells good");
-	lattice_lrg_composer_send(l.c.self);
+	lrg_text_area_set_text(l.c.self->pane->entry, "smells good");
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, is_state(&l, "smells good", LATTICE_SEND_STATE_SENT));
 	g_assert_nonnull(lattice_timeline_item_get_reply_to(find(&l, "smells good")));
 
 	lattice_lrg_message_action(l.c.self, find(&l, "smells good"), "edit");
-	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->entry), ==, "smells good");
-	lrg_text_area_set_text(l.c.self->entry, "smells great");
-	lattice_lrg_composer_send(l.c.self);
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->pane->entry), ==, "smells good");
+	lrg_text_area_set_text(l.c.self->pane->entry, "smells great");
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, find(&l, "smells great") != NULL && lattice_timeline_item_get_edited(find(&l, "smells great")));
 
 	/* a file by its path, as the chooser, a drop and a paste end up */
@@ -647,17 +679,17 @@ test_conversation(void)
 	g_assert_true(g_file_set_contents(path, "onions, stock, patience", -1, NULL));
 	uploads = l.server->th->uploads;
 	lattice_lrg_attach_path(l.c.self, path);
-	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
-	lrg_text_area_set_text(l.c.self->entry, "how it is made");
-	lattice_lrg_composer_send(l.c.self);
-	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 0);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 1);
+	lrg_text_area_set_text(l.c.self->pane->entry, "how it is made");
+	lattice_lrg_composer_send(l.c.self->pane);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 0);
 	LIVE_UNTIL(&l, is_state(&l, "how it is made", LATTICE_SEND_STATE_SENT));
 	g_assert_cmpuint(l.server->th->uploads, ==, uploads + 1);
 	g_assert_cmpstr(lattice_timeline_item_get_media_filename(find(&l, "how it is made")), ==, "recipe.txt");
 
 	/* a poll, and a click on its second answer */
-	lrg_text_area_set_text(l.c.self->entry, "/poll Seconds? | Yes | No");
-	lattice_lrg_composer_send(l.c.self);
+	lrg_text_area_set_text(l.c.self->pane->entry, "/poll Seconds? | Yes | No");
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, find(&l, "Seconds?") != NULL && lattice_timeline_item_get_poll(find(&l, "Seconds?")) != NULL &&
 	               lattice_poll_can_vote(lattice_timeline_item_get_poll(find(&l, "Seconds?"))));
 	item = find(&l, "Seconds?");
@@ -665,7 +697,7 @@ test_conversation(void)
 	memset(&vote, 0, sizeof(vote));
 	vote.id = LATTICE_LRG_HIT_VOTE;
 	vote.data = g_strdup(lattice_poll_answer_get_id(answer));
-	g_assert_true(lattice_lrg_card_clicked(l.c.self, item, &vote));
+	g_assert_true(lattice_lrg_card_clicked(l.c.self->pane, item, &vote));
 	LIVE_UNTIL(&l, lattice_poll_get_n_voters(lattice_timeline_item_get_poll(find(&l, "Seconds?"))) == 1);
 	g_free(vote.data);
 	live_clear(&l);
@@ -718,7 +750,7 @@ test_accounts(void)
 	until_page(&l.c, LRG_PAGE_LOGIN, 1);
 	lattice_lrg_dialog_back(l.c.self);
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
-	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, ROOM);
 
 	/* signed out: the room is gone, and the page is there without a way out */
 	lattice_lrg_open_accounts(l.c.self);
@@ -729,7 +761,7 @@ test_accounts(void)
 	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_CONFIRM);
 	press(&l.c, "y");
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_LOGIN);
-	g_assert_null(l.c.self->room_id);
+	g_assert_null(l.c.self->pane->room_id);
 	live_clear(&l);
 }
 
@@ -754,8 +786,8 @@ test_file_waits_for_daemon(void)
 	daemon_down(&l);
 	LIVE_UNTIL(&l, !lattice_daemon_client_get_connected(l.link));
 	lattice_lrg_attach_path(l.c.self, path);
-	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
-	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 1);
+	lattice_lrg_composer_send(l.c.self->pane);
 	/* a message marked "Not sent", with the file kept for later */
 	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
 	daemon_up(&l);
@@ -768,7 +800,7 @@ test_file_waits_for_daemon(void)
 	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
 	uploads = l.server->th->uploads;
 	txn_id = g_strdup(lattice_timeline_item_get_txn_id(find(&l, "recipe.txt")));
-	g_assert_true(lattice_chat_controller_retry(l.c.self->controller, txn_id, &error));
+	g_assert_true(lattice_chat_controller_retry(l.c.self->pane->controller, txn_id, &error));
 	g_assert_no_error(error);
 	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_SENT));
 	g_assert_cmpuint(l.server->th->uploads, ==, uploads + 1);
@@ -792,13 +824,13 @@ test_daemon_restarts(void)
 	daemon_down(&l);
 	LIVE_UNTIL(&l, !lattice_daemon_client_get_connected(l.link));
 	LIVE_UNTIL(&l, drew(&l.c, "The lattice daemon is not running"));
-	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, ROOM);
 	g_assert_nonnull(find(&l, "soup is on"));
 	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_NONE);
-	lrg_text_area_set_text(l.c.self->entry, "into the void");
-	lattice_lrg_composer_send(l.c.self);
+	lrg_text_area_set_text(l.c.self->pane->entry, "into the void");
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, is_state(&l, "into the void", LATTICE_SEND_STATE_FAILED));
-	lrg_text_area_set_text(l.c.self->entry, "half a thought");
+	lrg_text_area_set_text(l.c.self->pane->entry, "half a thought");
 
 	daemon_up(&l);
 	lattice_account_manager_load_async(lattice_app_get_accounts(l.app), NULL, mock_store_result, &result);
@@ -808,13 +840,13 @@ test_daemon_restarts(void)
 	LIVE_UNTIL(&l, lattice_daemon_client_get_connected(l.link));
 	LIVE_UNTIL(&l, lattice_app_get_sync_state(l.c.app) == LATTICE_SYNC_STATE_ONLINE);
 	th_spin(200);
-	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
-	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->entry), ==, "half a thought");
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, ROOM);
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->pane->entry), ==, "half a thought");
 	LIVE_UNTIL(&l, find(&l, "soup is on") != NULL);
 	g_assert_true(is_state(&l, "into the void", LATTICE_SEND_STATE_FAILED));
 	item = find(&l, "into the void");
 	txn_id = g_strdup(lattice_timeline_item_get_txn_id(item));
-	g_assert_true(lattice_chat_controller_retry(l.c.self->controller, txn_id, &error));
+	g_assert_true(lattice_chat_controller_retry(l.c.self->pane->controller, txn_id, &error));
 	g_assert_no_error(error);
 	LIVE_UNTIL(&l, is_state(&l, "into the void", LATTICE_SEND_STATE_SENT));
 
@@ -857,7 +889,7 @@ test_signed_in_elsewhere(void)
 	/* its icon was clicked for a room */
 	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, OTHER) != NULL);
 	lattice_daemon_present(l.daemon, TH_ALICE, OTHER, NULL);
-	LIVE_UNTIL(&l, g_strcmp0(l.c.self->room_id, OTHER) == 0);
+	LIVE_UNTIL(&l, g_strcmp0(l.c.self->pane->room_id, OTHER) == 0);
 	g_clear_object(&account);
 	live_clear(&l);
 }
@@ -898,7 +930,7 @@ test_question_withdrawn(void)
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE && answers == 1);
 	th_spin(50);
 	g_assert_cmpuint(answers, ==, 1);
-	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, ROOM);
 	live_clear(&l);
 }
 
@@ -1107,13 +1139,13 @@ test_find(void)
 	LIVE_UNTIL(&l, th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/join/") != NULL);
 	/* it opens once it is in the room list, not before */
 	LIVE_UNTIL(&l, !lattice_lrg_form_is_open(l.c.self));
-	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, ROOM);
 	{
 		const gchar *both[] = { TH_ALICE, TH_BOB, NULL };
 
 		e2_create_room(l.server, "!joined:mock.test", both);
 	}
-	LIVE_UNTIL(&l, g_strcmp0(l.c.self->room_id, "!joined:mock.test") == 0);
+	LIVE_UNTIL(&l, g_strcmp0(l.c.self->pane->room_id, "!joined:mock.test") == 0);
 
 	/* a new room, encrypted because nothing else was said */
 	lattice_lrg_open_new(l.c.self, LATTICE_LRG_NEW_ROOM);

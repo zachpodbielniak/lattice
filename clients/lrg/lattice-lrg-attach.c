@@ -105,36 +105,36 @@ strip_of(
 
 guint
 lattice_lrg_attach_count(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 ){
-	return self->controller != NULL ? strip_of(self->controller)->files->len : 0;
+	return pane->controller != NULL ? strip_of(pane->controller)->files->len : 0;
 }
 
 /* "notes.org · 1.2 MB", NULL past the end. */
 gchar *
 lattice_lrg_attach_describe(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 ){
 	g_autofree gchar *size = NULL;
 	File *f;
 
-	if (index >= lattice_lrg_attach_count(self))
+	if (index >= lattice_lrg_attach_count(pane))
 		return NULL;
-	f = g_ptr_array_index(strip_of(self->controller)->files, index);
+	f = g_ptr_array_index(strip_of(pane->controller)->files, index);
 	size = lattice_text_format_size(f->size);
 	return g_strdup_printf("%s \xc2\xb7 %s", f->name, size);
 }
 
 void
 lattice_lrg_attach_remove(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 ){
-	if (index >= lattice_lrg_attach_count(self) || strip_of(self->controller)->sending)
+	if (index >= lattice_lrg_attach_count(pane) || strip_of(pane->controller)->sending)
 		return;
-	g_ptr_array_remove_index(strip_of(self->controller)->files, index);
-	lattice_lrg_composer_mode_changed(self);
+	g_ptr_array_remove_index(strip_of(pane->controller)->files, index);
+	lattice_lrg_composer_mode_changed(pane);
 }
 
 /* ── adding ───────────────────────────────────────────────────────────── */
@@ -152,7 +152,7 @@ adding_new(
 	Adding *a = g_new0(Adding, 1);
 
 	a->self = g_object_ref(self);
-	a->controller = g_object_ref(self->controller);
+	a->controller = g_object_ref(self->pane->controller);
 	return a;
 }
 
@@ -200,13 +200,15 @@ on_file_info(
 		f->name = g_utf8_make_valid(g_file_info_get_display_name(info), -1);
 		f->size = (guint64)MAX(g_file_info_get_size(info), 0);
 		g_ptr_array_add(s->files, f);
-		if (a->self->app != NULL && a->self->controller == a->controller)
+		LatticeLrgPane *pane = a->self->app != NULL ? lattice_lrg_pane_with(a->self, a->controller) : NULL;
+
+		if (pane != NULL)
 		{
 			/* never away from a page: what is typed there may be a secret */
-			if (!lattice_lrg_is_covered(a->self) && !lattice_lrg_is_locked(a->self) &&
+			if (pane == a->self->pane && !lattice_lrg_is_covered(a->self) && !lattice_lrg_is_locked(a->self) &&
 			    lrg_canvas_get_focused_widget(a->self->canvas) == NULL)
-				lrg_canvas_set_focused_widget(a->self->canvas, LRG_WIDGET(a->self->entry));
-			lattice_lrg_composer_mode_changed(a->self);
+				lrg_canvas_set_focused_widget(a->self->canvas, LRG_WIDGET(pane->entry));
+			lattice_lrg_composer_mode_changed(pane);
 		}
 	}
 	adding_free(a);
@@ -237,7 +239,7 @@ lattice_lrg_attach_path(
 	g_autofree gchar *full = NULL;
 	g_autoptr(GFile) file = NULL;
 
-	if (self->controller == NULL || lattice_lrg_is_locked(self))
+	if (self->pane->controller == NULL || lattice_lrg_is_locked(self))
 	{
 		lattice_lrg_set_status(self, "Open a conversation first");
 		return;
@@ -276,7 +278,7 @@ ask_in_minibuffer(
 ){
 	LatticeLrgBackend *self = c->adding->self;
 
-	if (self->app != NULL && self->controller == c->adding->controller)
+	if (self->app != NULL && self->pane->controller == c->adding->controller)
 		(void)lattice_commands_run(self->commands, "attach-file");
 	chooser_free(c);
 }
@@ -371,7 +373,7 @@ lattice_lrg_attach_choose(
 ){
 	Chooser *c;
 
-	if (self->controller == NULL || lattice_lrg_is_locked(self))
+	if (self->pane->controller == NULL || lattice_lrg_is_locked(self))
 		return;
 	c = g_new0(Chooser, 1);
 	c->adding = adding_new(self);
@@ -490,7 +492,7 @@ lattice_lrg_attach_bytes(
 	for (i = 0; i < G_N_ELEMENTS(pictures); i++)
 		if (g_strcmp0(pictures[i].mime, mime) == 0)
 			break;
-	if (self->controller == NULL || i == G_N_ELEMENTS(pictures) || g_bytes_get_size(bytes) == 0)
+	if (self->pane->controller == NULL || i == G_N_ELEMENTS(pictures) || g_bytes_get_size(bytes) == 0)
 	{
 		tell(self, "The clipboard holds nothing that can be sent");
 		return;
@@ -521,7 +523,7 @@ on_clipboard_read(
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GBytes) bytes = lrg_clipboard_reader_read_finish(LRG_CLIPBOARD_READER(source), result, &error);
 
-	if (r->self->app == NULL || r->self->controller != r->controller)
+	if (r->self->app == NULL || r->self->pane->controller != r->controller)
 		;    /* closed, or another conversation is open: it was for that one */
 	else if (bytes == NULL)
 		tell(r->self, error->message);
@@ -560,7 +562,7 @@ lattice_lrg_attach_paste(
 	Reading *r;
 	guint i;
 
-	if (self->clipboard == NULL || self->controller == NULL || lattice_lrg_is_locked(self))
+	if (self->clipboard == NULL || self->pane->controller == NULL || lattice_lrg_is_locked(self))
 		return FALSE;
 	if (lrg_clipboard_reader_has_type(self->clipboard, "text/uri-list"))
 		mime = "text/uri-list";
@@ -573,7 +575,7 @@ lattice_lrg_attach_paste(
 		return FALSE;
 	r = g_new0(Reading, 1);
 	r->self = g_object_ref(self);
-	r->controller = g_object_ref(self->controller);
+	r->controller = g_object_ref(self->pane->controller);
 	r->mime = mime;
 	lrg_clipboard_reader_read_async(self->clipboard, mime, PASTE_MAX, NULL, on_clipboard_read, r);
 	return TRUE;
@@ -629,7 +631,8 @@ on_file_sent(
 	Strip *strip = strip_of(s->controller);
 	g_autoptr(GError) error = NULL;
 	gboolean ok = lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error);
-	gboolean here = self->app != NULL && self->controller == s->controller;
+	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, s->controller) : NULL;
+	gboolean here = pane != NULL;
 
 	/* what was sent leaves the row; what was not stays, to try again */
 	if (ok)
@@ -654,7 +657,7 @@ on_file_sent(
 	if (!ok && self->app != NULL)
 	{
 		if (here && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-			lattice_lrg_composer_ask_unverified(self, error->message);
+			lattice_lrg_composer_ask_unverified(pane, error->message);
 		else
 			lattice_lrg_set_status(self, error->message);
 	}
@@ -662,13 +665,13 @@ on_file_sent(
 	if (ok && here)
 	{
 		if (!s->single)
-			lattice_lrg_composer_send_text(self);
+			lattice_lrg_composer_send_text(pane);
 		/* something else was written meanwhile: that stays */
-		else if (strcmp(lrg_text_area_get_text(self->entry), s->text) == 0)
-			lattice_lrg_composer_sent(self);
+		else if (strcmp(lrg_text_area_get_text(pane->entry), s->text) == 0)
+			lattice_lrg_composer_sent(pane);
 	}
 	if (here)
-		lattice_lrg_composer_mode_changed(self);
+		lattice_lrg_composer_mode_changed(pane);
 	g_object_unref(s->self);
 	g_object_unref(s->controller);
 	g_free(s->caption);
@@ -693,21 +696,21 @@ send_next(
  */
 gboolean
 lattice_lrg_attach_send(
-	LatticeLrgBackend *self,
-	const gchar       *text
+	LatticeLrgPane *pane,
+	const gchar    *text
 ){
-	Strip *strip = strip_of(self->controller);
+	Strip *strip = strip_of(pane->controller);
 	Sending *s;
 
 	if (strip->sending)
 		return TRUE;
 	/* a slash command or an edit is not a caption */
-	if (strip->files->len == 0 || text[0] == '/' || lattice_chat_controller_get_editing(self->controller) != NULL)
+	if (strip->files->len == 0 || text[0] == '/' || lattice_chat_controller_get_editing(pane->controller) != NULL)
 		return FALSE;
 	strip->sending = TRUE;
 	s = g_new0(Sending, 1);
-	s->self = g_object_ref(self);
-	s->controller = g_object_ref(self->controller);
+	s->self = g_object_ref(pane->self);
+	s->controller = g_object_ref(pane->controller);
 	s->left = strip->files->len;
 	s->single = s->left == 1;
 	s->text = g_strdup(text);
@@ -752,4 +755,27 @@ lattice_lrg_attach_clear(
 	for (i = 0; self->pasted != NULL && i < self->pasted->len; i++)
 		lattice_file_wipe_dir(((Pasted *)g_ptr_array_index(self->pasted, i))->dir);
 	g_clear_pointer(&self->pasted, g_ptr_array_unref);
+}
+
+/* The first picture that waits in @pane: its path, for a caption; or NULL. */
+gchar *
+lattice_lrg_attach_first_picture(
+	LatticeLrgPane  *pane,
+	gchar          **mime
+){
+	guint i;
+
+	for (i = 0; i < lattice_lrg_attach_count(pane); i++)
+	{
+		const File *f = g_ptr_array_index(strip_of(pane->controller)->files, i);
+		g_autofree gchar *type = g_content_type_guess(f->path, NULL, 0, NULL);
+		g_autofree gchar *name = type != NULL ? g_content_type_get_mime_type(type) : NULL;
+
+		if (name != NULL && g_str_has_prefix(name, "image/"))
+		{
+			*mime = g_steal_pointer(&name);
+			return g_strdup(f->path);
+		}
+	}
+	return NULL;
 }

@@ -73,6 +73,8 @@ room_menu_fill(
 		return;
 	}
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "open", "Open", NULL, NULL);
+	if (form->self->pane->room_id != NULL && lattice_lrg_pane_showing(self, m->id, NULL) == NULL)
+		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "beside", "Open beside this one", "In a pane of its own.", NULL);
 	if (lattice_room_list_item_get_unread_count(item) > 0)
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "read", "Mark as read", NULL, NULL);
 	if (current != NULL)
@@ -222,6 +224,8 @@ room_menu_act(
 		lattice_app_mark_read(self->app, room);
 	else if (strcmp(id, "open") == 0)
 		lattice_lrg_open_room(self, room);
+	else if (strcmp(id, "beside") == 0)
+		lattice_lrg_open_beside(self, room, NULL);
 	else if (strcmp(id, "info") == 0)
 		lattice_lrg_open_room_page(self, room, "about");
 	else if (strcmp(id, "export") == 0)

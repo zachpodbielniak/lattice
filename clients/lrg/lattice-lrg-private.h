@@ -84,6 +84,8 @@ typedef enum
 /* ── a widget made of functions (lattice-lrg-view.c) ─────────────────── */
 
 #define LATTICE_TYPE_LRG_VIEW (lattice_lrg_view_get_type ())
+typedef struct _LatticeLrgPane LatticeLrgPane;
+
 G_DECLARE_FINAL_TYPE(LatticeLrgView, lattice_lrg_view, LATTICE, LRG_VIEW, LrgContainer)
 
 typedef struct
@@ -117,6 +119,7 @@ struct _LatticeLrgView
 	LrgContainer               parent_instance;
 
 	LatticeLrgBackend         *lattice;    /* not owned */
+	LatticeLrgPane            *pane;       /* whose it is, or NULL: the window's */
 	const LatticeLrgViewFuncs *funcs;
 	gpointer                   data;
 	GDestroyNotify             destroy;
@@ -125,6 +128,8 @@ struct _LatticeLrgView
 	gfloat                     pointer_y;
 	gboolean                   inside;
 	gint                       pressed;    /* id of the hit pressed, -1 none */
+	gfloat                     clip_top;   /* while painting something clipped: what of a hit counts */
+	gfloat                     clip_bottom;
 };
 
 LatticeLrgView *
@@ -173,6 +178,10 @@ typedef enum
 } LatticeLrgGlyph;
 
 typedef struct _LatticeLrgForm LatticeLrgForm;
+typedef struct _LatticeLrgDashboard LatticeLrgDashboard;
+
+/* What a drawn row may give its clicks as ids, and up. */
+#define LATTICE_LRG_FORM_HIT (100000000)
 
 /* What a form is made of; closed may be NULL, and so may set and act. */
 typedef struct
@@ -186,6 +195,9 @@ typedef struct
 	void       (*draw)(LatticeLrgView *view, LatticeLrgForm *form, const gchar *id, LrgPaintList *list, gfloat x, gfloat y,
 	                   gfloat width);                                   /* a drawn row */
 	gboolean     live;                                                  /* a slider gives every value on its way */
+	gboolean   (*key)(LatticeLrgForm *form, const gchar *key);          /* before the form's own; TRUE when used */
+	void       (*hit)(LatticeLrgForm *form, gint index);                 /* a click on LATTICE_LRG_FORM_HIT + index, of a drawn row */
+	void       (*style)(LatticeLrgForm *form, const gchar *id, LrgTextLayout *layout);   /* colours an entry of several lines */
 } LatticeLrgFormFuncs;
 
 struct _LatticeLrgForm
@@ -201,10 +213,12 @@ struct _LatticeLrgForm
 	gchar                     *title;
 	gchar                     *note;       /* a line at the bottom */
 	GPtrArray                 *rows;       /* LatticeLrgFormRow */
+	LrgTextLayout             *lines;      /* of its entry of several lines */
 	GPtrArray                 *layouts;    /* LrgTextLayout of each row's detail, or NULL */
 	GPtrArray                 *sections;   /* id, title, id, title ... */
 	gchar                     *section;
 	GArray                    *visible;    /* indices into rows */
+	GArray                    *weights;    /* gdouble: how wide each column of its table is, together 1 */
 	gchar                     *selected;   /* a row's id */
 	gboolean                   chosen;     /* some row was selected in what is shown: see refresh_visible() */
 	gboolean                   reveal;     /* scroll to it */
@@ -217,6 +231,55 @@ struct _LatticeLrgForm
 	gint                       sliding;    /* a slider being dragged: its place + 1 */
 	gfloat                     slide_x;
 	gfloat                     slide_width;
+};
+
+/* The home screen's own; lattice-lrg-dashboard.c's. */
+struct _LatticeLrgDashboard
+{
+	LatticeLrgBackend *self;       /* not counted */
+	GHashTable        *shown;      /* widgets that are told they are seen */
+	GHashTable        *drawn;      /* the ones the last frame had */
+	gchar             *cursor;     /* a widget's id */
+	gboolean           editing;    /* cards can be dragged */
+	gboolean           painted;    /* since the widgets were last told */
+	gchar             *dragged;
+};
+
+
+/*
+ * One conversation: a room, or a thread of one, with its own transcript,
+ * composer and message cursor.  There is always at least one; an empty one
+ * shows no room.
+ */
+struct _LatticeLrgPane
+{
+	LatticeLrgBackend         *self;           /* not counted */
+	LatticeLrgView            *header;
+	LatticeLrgView            *chat;           /* the conversation panel */
+	LatticeLrgView            *home;           /* the dashboard, while no room is open */
+	LatticeLrgView            *banner;         /* pins and live locations, under the header */
+	LrgFlowList               *timeline_list;
+	LatticeLrgView            *bar;            /* the composer with its bar */
+	LrgTextArea               *entry;
+	LatticeLrgView            *popup;          /* completion */
+	gchar                     *room_id;
+	gchar                     *thread_root;
+	LatticeTimelineModel      *timeline;
+	gulong                     timeline_changed_id;
+	LatticeChatController     *controller;
+	gboolean                   loading_older;
+	guint                      unseen;
+	gint64                     opened_at;      /* rows older than this do not fly in */
+	gchar                     *reveal_id;
+	LatticePinnedMessages     *pinned;
+	guint                      pinned_index;   /* the pin the banner shows */
+	guint                      banner_lines;
+	gchar                     *cursor_id;      /* key of the selected message */
+	GHashTable                *seen_reactions; /* event id -> count drawn */
+	LatticeComposerCompletion *completion;
+	GListModel                *matches;
+	gint                       match;
+	gboolean                   loading_draft;
 };
 
 struct _LatticeLrgBackend
@@ -268,20 +331,15 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *rail;
 	LatticeLrgView            *side;           /* the sidebar panel */
 	LrgFlowList               *room_list;
+	LatticeLrgView            *tiles;          /* the panes beside each other */
 	LrgTextInput              *room_filter;
-	LatticeLrgView            *header;
-	LatticeLrgView            *chat;           /* the conversation panel */
-	LatticeLrgView            *banner;         /* pins and live locations, under the header */
-	LrgFlowList               *timeline_list;
-	LatticeLrgView            *bar;            /* the composer with its bar */
-	LrgTextArea               *entry;
-	LatticeLrgView            *popup;          /* completion */
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
 	LatticeLrgView            *picker_view;    /* emoji and stickers */
 	LrgTextInput              *picker_entry;
 	LatticeLrgView            *form_view;      /* settings and other forms */
 	LrgTextInput              *form_search;
 	LrgTextInput              *form_editor;    /* over the row being edited */
+	LrgTextArea               *form_area;      /* the same for one of several lines */
 	GPtrArray                 *forms;          /* LatticeLrgForm, the one shown last */
 	LatticeLrgView            *menu_view;      /* a message's menu, over the panels */
 	LatticeLrgView            *minibuffer_view;
@@ -295,27 +353,12 @@ struct _LatticeLrgBackend
 	gchar                     *pending_room;
 	gboolean                   started;
 
-	/* the open room */
-	gchar                     *room_id;
-	gchar                     *thread_root;
-	LatticeTimelineModel      *timeline;
-	gulong                     timeline_changed_id;
-	LatticeChatController     *controller;
-	gboolean                   loading_older;
-	guint                      unseen;
-	gint64                     opened_at;      /* rows older than this do not fly in */
-	gchar                     *reveal_id;
-	LatticePinnedMessages     *pinned;
-	guint                      pinned_index;   /* the pin the banner shows */
-	guint                      banner_lines;
-	gchar                     *cursor_id;      /* key of the selected message */
-	GHashTable                *seen_reactions; /* event id -> count drawn */
+	/* the open rooms: lattice-lrg-pane.c */
+	GPtrArray                 *panes;          /* LatticeLrgPane, from the left */
+	LatticeLrgDashboard       *dashboard;      /* what a pane without a room shows; made on first use */
+	LatticeLrgPane            *pane;           /* the one with the focus; never NULL while there is a shell */
 
 	/* composer */
-	LatticeComposerCompletion *completion;
-	GListModel                *matches;
-	gint                       match;
-	gboolean                   loading_draft;
 	LatticeChatController     *unverified_for; /* whose send is being asked about */
 	LatticeSticker            *unverified_sticker; /* what, when it is no text */
 
@@ -666,28 +709,28 @@ lattice_lrg_sidebar_reveal(
 
 void
 lattice_lrg_timeline_build(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_timeline_rebind(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 gboolean
 lattice_lrg_timeline_light(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              position
 );
 
 void
 lattice_lrg_timeline_seen(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_timeline_redraw(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 /* ── polls, places, the banner (lattice-lrg-cards.c) ─────────────────── */
@@ -722,19 +765,19 @@ lattice_lrg_card_paint(
 
 gboolean
 lattice_lrg_card_clicked(
-	LatticeLrgBackend   *self,
+	LatticeLrgPane      *pane,
 	LatticeTimelineItem *item,
 	const LatticeLrgHit *hit
 );
 
 void
 lattice_lrg_banner_build(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_banner_room_changed(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
@@ -746,18 +789,18 @@ lattice_lrg_show_threads(
 
 guint
 lattice_lrg_attach_count(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 gchar *
 lattice_lrg_attach_describe(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 );
 
 void
 lattice_lrg_attach_remove(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 );
 
@@ -786,8 +829,8 @@ lattice_lrg_attach_paste(
 
 gboolean
 lattice_lrg_attach_send(
-	LatticeLrgBackend *self,
-	const gchar       *text
+	LatticeLrgPane *pane,
+	const gchar    *text
 );
 
 void
@@ -828,12 +871,18 @@ lattice_lrg_voice_record(
 
 gboolean
 lattice_lrg_voice_send(
+	LatticeLrgPane *pane
+);
+
+/* The microphone closes when nothing on screen says that it is open; what was said is kept. */
+void
+lattice_lrg_voice_in_sight(
 	LatticeLrgBackend *self
 );
 
 gboolean
 lattice_lrg_voice_is_recording(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 );
 
 void
@@ -976,6 +1025,36 @@ lattice_lrg_form_update(
 );
 
 void
+lattice_lrg_form_select(
+	LatticeLrgForm *form,
+	const gchar    *id
+);
+
+void
+lattice_lrg_form_update_later(
+	LatticeLrgForm *form
+);
+
+void
+lattice_lrg_form_edit(
+	LatticeLrgForm *form,
+	const gchar    *id
+);
+
+void
+lattice_lrg_form_paint_cells(
+	LatticeLrgForm *form,
+	LrgPaintList   *list,
+	GStrv           cells,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          size,
+	guint           face,
+	const GrlColor *color
+);
+
+void
 lattice_lrg_form_say(
 	LatticeLrgForm *form,
 	const gchar    *text
@@ -1056,6 +1135,284 @@ lattice_lrg_open_room_page(
 	LatticeLrgBackend *self,
 	const gchar       *room_id,
 	const gchar       *section
+);
+
+/* ── panes (lattice-lrg-pane.c) ──────────────────────────────────────── */
+
+void
+lattice_lrg_panes_init(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_panes_finalize(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_pane_clear(
+	LatticeLrgPane *pane
+);
+
+LatticeLrgPane *
+lattice_lrg_pane_with(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller
+);
+
+LatticeLrgPane *
+lattice_lrg_pane_showing(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread_root
+);
+
+void
+lattice_lrg_panes_foreach(
+	LatticeLrgBackend *self,
+	void             (*func)(LatticeLrgPane *pane)
+);
+
+void
+lattice_lrg_pane_focus(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_pane_close(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_pane_close_later(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_pane_leave(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_shell_build_pane(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_panes_follow(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_panes_close_others(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_panes_step(
+	LatticeLrgBackend *self,
+	gint               step
+);
+
+void
+lattice_lrg_open_beside(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *layout
+);
+
+void
+lattice_lrg_set_layout(
+	LatticeLrgBackend *self,
+	const gchar       *layout
+);
+
+void
+lattice_lrg_tell_shown(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_room_list(
+	LatticeLrgBackend           *self,
+	const gchar                 *room_id,
+	LatticeRoomSidebarEntryKind  kind
+);
+
+/* ── charts and the query pane ───────────────────────────────────────── */
+
+gfloat
+lattice_lrg_chart_height(
+	LatticeWidgetData *data
+);
+
+void
+lattice_lrg_paint_chart(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	LatticeWidgetData *data,
+	gfloat             x,
+	gfloat             y,
+	gfloat             width,
+	gfloat             height
+);
+
+/* An answer's query: put into the pane, not run. */
+void
+lattice_lrg_show_query(
+	LatticeLrgBackend *self,
+	const gchar       *query
+);
+
+void
+lattice_lrg_open_media_picker(
+	LatticeLrgBackend  *self,
+	LatticeMediaPicker *picker
+);
+
+void
+lattice_lrg_ai_connect(
+	LatticeLrgBackend *self
+);
+
+/* The page with an answer goes, when there is one. */
+void
+lattice_lrg_ai_close(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_ai_caption(
+	LatticeLrgBackend *self
+);
+
+gchar *
+lattice_lrg_attach_first_picture(
+	LatticeLrgPane  *pane,
+	gchar          **mime
+);
+
+void
+lattice_lrg_media_adopt(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	GBytes            *bytes,
+	guint              size
+);
+
+GrlTexture *
+lattice_lrg_media_adopted(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	gboolean           play
+);
+
+void
+lattice_lrg_media_forget(
+	LatticeLrgBackend *self,
+	const gchar       *prefix
+);
+
+void
+lattice_lrg_open_query(
+	LatticeLrgBackend *self,
+	const gchar       *query
+);
+
+/* ── widgets (lattice-lrg-widget.c) ──────────────────────────────────── */
+
+void
+lattice_lrg_paint_widget(
+	LatticeLrgView        *view,
+	LrgPaintList          *list,
+	LatticeWidgetInstance *widget,
+	gfloat                 x,
+	gfloat                 y,
+	gfloat                 width,
+	gfloat                 height,
+	gint                   hit_id
+);
+
+LatticeWidgetAction *
+lattice_lrg_widget_action_at(
+	LatticeWidgetInstance *widget,
+	guint                  index
+);
+
+void
+lattice_lrg_widget_do(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget,
+	LatticeWidgetAction   *action
+);
+
+void
+lattice_lrg_open_widget(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget
+);
+
+void
+lattice_lrg_open_widget_settings(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget,
+	const gchar           *room_id
+);
+
+void
+lattice_lrg_open_widget_add(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+/* ── the dashboard (lattice-lrg-dashboard.c) ─────────────────────────── */
+
+LatticeLrgView *
+lattice_lrg_dashboard_view_new(
+	LatticeLrgPane *pane
+);
+
+/* @widget is not seen any more by a page: who else shows it takes notice. */
+void
+lattice_lrg_dashboard_forget(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget
+);
+
+gboolean
+lattice_lrg_dashboard_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+void
+lattice_lrg_dashboard_settle(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_dashboard_clear(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_dashboard_next(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_dashboard_edit(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_dashboard_refresh(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_dashboard_menu(
+	LatticeLrgBackend *self
 );
 
 /* ── finding and making rooms (lattice-lrg-find.c) ───────────────────── */
@@ -1276,59 +1633,66 @@ lattice_lrg_menu_key(
 
 void
 lattice_lrg_composer_build(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_room_changed(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_save_draft(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
+);
+
+void
+lattice_lrg_composer_keep_draft(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
 );
 
 void
 lattice_lrg_composer_settings(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_mode_changed(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_send(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_send_text(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_send_sticker(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	LatticeSticker    *sticker
 );
 
 void
 lattice_lrg_composer_sent(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 );
 
 void
 lattice_lrg_composer_ask_unverified(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *why
 );
 
 gboolean
 lattice_lrg_composer_key(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *key
 );
 
@@ -1421,6 +1785,18 @@ lattice_lrg_ask(
 	const gchar       *yes,
 	LatticeLrgAnswer   answer,
 	gpointer           user_data
+);
+
+/* The same as lattice_lrg_ask(), with what frees @user_data when it is not a yes. */
+void
+lattice_lrg_ask_text(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data,
+	GDestroyNotify     destroy
 );
 
 void
@@ -1532,7 +1908,7 @@ lattice_lrg_set_focused(
 
 gboolean
 lattice_lrg_shows_room(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *room_id
 );
 

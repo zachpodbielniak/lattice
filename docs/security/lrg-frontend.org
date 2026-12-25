@@ -23,7 +23,7 @@ A file is sent because its path was chosen, dropped, pasted or typed by the user
 
 A sound is downloaded on a click, written to such a directory, and wiped when it stops or ends. It is played as sound only: a stranger's "audio" with a video track opens no window.
 
-The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs. =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
+The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs: when a window becomes too narrow for its pane, it stops, and what was said is kept. =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
 
 * The app lock
 
@@ -39,7 +39,7 @@ A message is marked as read only while its end is on the screen of a focused, un
 
 The accounts, keys and the store are the daemon's; this program gets decrypted messages over its socket and nothing it could sign in with ([[file:../architecture/daemon.org::*Security][what crosses it]]). "Send anyway" is checked again there. A password, or the store's passphrase, is typed here and crosses once.
 
-It tells the daemon honestly who looks: a room counts as seen only while it, or a thread of it, is open in a focused, unlocked window (what arrives in the room meanwhile shows on its badge in the list). The notification of everything else is the daemon's to give or to keep quiet about.
+It tells the daemon honestly who looks: a room counts as seen only while it is open itself, not a thread of it, in the focused pane of a focused, unlocked window. The notification of everything else is the daemon's to give or to keep quiet about.
 
 * Secrets
 
@@ -58,6 +58,15 @@ A new recovery key is not a row's text: it is drawn letter by letter from the on
 - What an answer does, it does to the room, person or file the question was about. A question goes away with the page that asked it: after another account was chosen, or the lock closed, a yes finds nothing to say yes to.
 - What is typed goes to the row it was typed for or nowhere: a search, a click or a sync that takes the row away empties the entry (=/lrgui/form-hands=). When a selected row disappears no button takes its place, so a second Return does not press the next one.
 - Other buttons of a verification take half a second before they answer to a key.
+
+* Several panes, widgets, queries, models
+
+- Only the focused pane of a focused, unlocked window counts as looked at. Another pane marks nothing as read and silences nothing (=/lrgui-live/looking=).
+- A query runs in the library, on its own thread, over this account's history only; while the lock is closed there is no pane to run one from, and what is found is drawn as plain text. The lock closes the page and drops its rows.
+- A room's widget is somebody else's web page: it is never loaded. Its address is shown whole and opens in the browser after a question.
+- A plugin's wall of pictures shows bytes the library fetched from the plugin's approved sites and checked; this program never sees an address. The chosen one goes to the room the command was typed in, whichever is open by then.
+- Whether a model may be asked is the library's to decide, and every step of an agreement is a question of its own here, with no as the answer when the page goes away. An answer is drawn as plain text; "Replace" only into the draft of the room it came from; a query it wrote is shown, not run (=/lrgui/ai-answer=).
+- The draft in your editor is a private file the library makes and wipes. The text comes back to the conversation it was taken from, never to the one that is open by then (=/lrgui/editor=).
 
 * Shaders and scenes
 
