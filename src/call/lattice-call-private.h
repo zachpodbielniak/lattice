@@ -86,6 +86,7 @@ struct _LatticeCall
 
 #ifdef LATTICE_HAVE_CALLS
 #include <gst/gst.h>
+#include <gst/app/gstappsink.h>
 
 G_GNUC_INTERNAL LatticeCallRecorder *lattice_call_recorder_new(const gchar *path, GstElement *microphone,
                                                                GError **error);
@@ -101,6 +102,13 @@ G_GNUC_INTERNAL gboolean lattice_call_recorder_stop_finish(GAsyncResult *result,
 /* the call's own pipeline feeds the recorder (lattice-call-rtc.c) */
 G_GNUC_INTERNAL GstElement *lattice_call_rtc_make_record_microphone(LatticeCallRtc *self);
 G_GNUC_INTERNAL void lattice_call_rtc_set_recorder(LatticeCallRtc *self, LatticeCallRecorder *recorder);
+
+/* a source with a small preview of itself, and the joined MatrixRtcCall
+ * (lattice-call-rtc.c; both here for the tests) */
+G_GNUC_INTERNAL GstElement *lattice_call_preview_bin_new_internal(LatticeCall *call, GstElement *source,
+                                                                  const gchar *name, gint preview_width,
+                                                                  GstAppSinkNewSampleCallback on_sample);
+G_GNUC_INTERNAL GObject *lattice_call_rtc_get_joined_internal(LatticeCallRtc *self);
 #endif
 
 /* ── LatticeCall (lattice-call.c) ────────────────────────────────────── */

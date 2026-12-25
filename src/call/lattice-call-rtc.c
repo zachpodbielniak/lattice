@@ -21,7 +21,8 @@
  * device's verification from the crypto machine.  The library's default
  * video sinks are RGBA appsinks; their frames are copied into the
  * participants (lattice-call-participant.c), so frontends need no
- * GStreamer.  A video join wraps the camera in a bin whose tee feeds a
+ * GStreamer.  A sink that comes before its participant is a call member
+ * waits for the membership (attach_sink()).  A video join wraps the camera in a bin whose tee feeds a
  * small RGBA preview appsink for the local tile.
  *
  * Screen sharing.  Only on the user's request: LatticeScreenCast asks the
@@ -59,6 +60,10 @@
 /* Our own shared screen's preview width (the tile shows it large). */
 #define SCREEN_PREVIEW_WIDTH (960)
 
+/* The pictures taken from a remote sink at once, the newest shown: more
+ * than matrix-glib's sinks queue (2). */
+#define SINK_HELD_MAX (4)
+
 struct _LatticeCallRtc
 {
 	LatticeCall          *call;          /* owner, not a reference */
@@ -68,6 +73,8 @@ struct _LatticeCallRtc
 	MatrixRtcSession     *watch;         /* never joined: memberships and rings */
 	MatrixRtcCall        *rtc;           /* while joined, else NULL */
 	GHashTable           *by_identity;   /* identity -> LatticeCallParticipant (ref) */
+	GHashTable           *camera_sinks;  /* identity -> GstAppSink (ref): the camera track's sink */
+	GHashTable           *screen_sinks;  /* identity -> GstAppSink (ref): the shared screen's sink */
 	GPtrArray            *watched;       /* MatrixRtcParticipant refs whose ::notify we follow */
 	guint                 sync_id;       /* coalesced participant sync */
 	guint                 drop_id;       /* dropping a failed call, outside its signal */
@@ -392,35 +399,74 @@ frame_from_sample(
 		lattice_call_participant_push_frame_internal(participant, bytes, width, height, stride);
 }
 
-/* A remote participant's appsink. */
+/*
+ * RemoteTile: where a remote video sink's pictures go, the user data of
+ * its callback.  @lock keeps the pictures in order between the streaming
+ * thread and the main thread's first look (attach_sink()).
+ */
+typedef struct
+{
+	GMutex                  lock;
+	LatticeCallParticipant *participant;   /* ref */
+	gboolean                screen;        /* the shared screen, not the camera */
+} RemoteTile;
+
+static void
+remote_tile_free(
+	gpointer data
+){
+	RemoteTile *tile = data;
+
+	g_mutex_clear(&tile->lock);
+	g_object_unref(tile->participant);
+	g_free(tile);
+}
+
+/*
+ * take_newest:
+ *
+ * Shows the newest picture @sink holds and drops the older ones, so a
+ * tile is never behind; with @show FALSE drops them all.  Never waits
+ * for a picture.  The caller holds @tile's lock.  A few at a time: the
+ * stream may go on filling the queue.
+ */
+static void
+take_newest(
+	GstAppSink *sink,
+	RemoteTile *tile,
+	gboolean    show
+){
+	GstSample *newest;
+	GstSample *next;
+	guint i;
+
+	newest = NULL;
+	for (i = 0; i < SINK_HELD_MAX; i++)
+	{
+		next = gst_app_sink_try_pull_sample(sink, 0);
+		if (next == NULL)
+			break;
+		g_clear_pointer(&newest, gst_sample_unref);
+		newest = next;
+	}
+	if (newest == NULL)
+		return;
+	if (show)
+		frame_from_sample(newest, tile->participant, tile->screen);
+	gst_sample_unref(newest);
+}
+
+/* A remote participant's appsink, camera or shared screen (streaming thread). */
 static GstFlowReturn
 on_remote_sample(
 	GstAppSink *sink,
 	gpointer    user_data
 ){
-	GstSample *sample;
+	RemoteTile *tile = user_data;
 
-	sample = gst_app_sink_pull_sample(sink);
-	if (sample == NULL)
-		return GST_FLOW_EOS;
-	frame_from_sample(sample, LATTICE_CALL_PARTICIPANT(user_data), FALSE);
-	gst_sample_unref(sample);
-	return GST_FLOW_OK;
-}
-
-/* A remote participant's shared screen. */
-static GstFlowReturn
-on_remote_screen_sample(
-	GstAppSink *sink,
-	gpointer    user_data
-){
-	GstSample *sample;
-
-	sample = gst_app_sink_pull_sample(sink);
-	if (sample == NULL)
-		return GST_FLOW_EOS;
-	frame_from_sample(sample, LATTICE_CALL_PARTICIPANT(user_data), TRUE);
-	gst_sample_unref(sample);
+	g_mutex_lock(&tile->lock);
+	take_newest(sink, tile, TRUE);
+	g_mutex_unlock(&tile->lock);
 	return GST_FLOW_OK;
 }
 
@@ -481,22 +527,28 @@ weak_ref_free(
 }
 
 /*
- * wrap_with_preview:
+ * lattice_call_preview_bin_new_internal:
  *
  * @source (floating, consumed) in a bin whose tee also feeds a small RGBA
  * appsink (@preview_width wide, square pixels) calling @on_sample with a
  * weak reference to the call; the bin's ghost "src" pad is what
  * matrix-glib encodes.  NULL when an element is missing.
+ *
+ * The source is asked for square pixels first and for anything second:
+ * PipeWire's V4L2 cameras announce a pixel shape of 1/2147483647 when
+ * nobody asks, and a preview scaled by that is one line high (a tile of
+ * one flat colour).
  */
-static GstElement *
-wrap_with_preview(
-	LatticeCallRtc              *self,
+GstElement *
+lattice_call_preview_bin_new_internal(
+	LatticeCall                 *call,
 	GstElement                  *source,
 	const gchar                 *name,
 	gint                         preview_width,
 	GstAppSinkNewSampleCallback  on_sample
 ){
 	GstElement *bin;
+	GstElement *square;
 	GstElement *tee;
 	GstElement *out_queue;
 	GstElement *preview_queue;
@@ -507,8 +559,10 @@ wrap_with_preview(
 	GstPad *pad;
 	GstAppSinkCallbacks callbacks = { 0 };
 	g_autoptr(GstCaps) caps = NULL;
+	g_autoptr(GstCaps) square_caps = NULL;
 	GWeakRef *ref;
 
+	square = gst_element_factory_make("capsfilter", NULL);
 	tee = gst_element_factory_make("tee", NULL);
 	out_queue = gst_element_factory_make("queue", NULL);
 	preview_queue = gst_element_factory_make("queue", NULL);
@@ -516,10 +570,10 @@ wrap_with_preview(
 	scale = gst_element_factory_make("videoscale", NULL);
 	filter = gst_element_factory_make("capsfilter", NULL);
 	sink = gst_element_factory_make("appsink", NULL);
-	if (source == NULL || tee == NULL || out_queue == NULL || preview_queue == NULL || convert == NULL ||
-	    scale == NULL || filter == NULL || sink == NULL)
+	if (source == NULL || square == NULL || tee == NULL || out_queue == NULL || preview_queue == NULL ||
+	    convert == NULL || scale == NULL || filter == NULL || sink == NULL)
 	{
-		GstElement *all[] = { source, tee, out_queue, preview_queue, convert, scale, filter, sink };
+		GstElement *all[] = { source, square, tee, out_queue, preview_queue, convert, scale, filter, sink };
 		guint i;
 
 		for (i = 0; i < G_N_ELEMENTS(all); i++)
@@ -531,14 +585,16 @@ wrap_with_preview(
 	caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT, preview_width,
 	                           "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 	g_object_set(filter, "caps", caps, NULL);
+	square_caps = gst_caps_from_string("video/x-raw, pixel-aspect-ratio=(fraction)1/1; video/x-raw");
+	g_object_set(square, "caps", square_caps, NULL);
 	g_object_set(preview_queue, "leaky", 2, "max-size-buffers", 2u, NULL);
 	g_object_set(sink, "drop", TRUE, "max-buffers", 1u, "sync", FALSE, NULL);
 	ref = g_new0(GWeakRef, 1);
-	g_weak_ref_init(ref, self->call);
+	g_weak_ref_init(ref, call);
 	callbacks.new_sample = on_sample;
 	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, ref, weak_ref_free);
-	gst_bin_add_many(GST_BIN(bin), source, tee, out_queue, preview_queue, convert, scale, filter, sink, NULL);
-	if (!gst_element_link(source, tee) || !gst_element_link(tee, out_queue) ||
+	gst_bin_add_many(GST_BIN(bin), source, square, tee, out_queue, preview_queue, convert, scale, filter, sink, NULL);
+	if (!gst_element_link_many(source, square, tee, NULL) || !gst_element_link(tee, out_queue) ||
 	    !gst_element_link_many(tee, preview_queue, convert, scale, filter, sink, NULL))
 	{
 		gst_object_unref(gst_object_ref_sink(bin));
@@ -587,7 +643,7 @@ make_camera(
 	else
 		source = (self->video_device != NULL) ? gst_device_create_element(self->video_device, NULL)
 		                                      : gst_element_factory_make("autovideosrc", NULL);
-	return wrap_with_preview(self, source, "lattice-camera", PREVIEW_WIDTH, on_preview_sample);
+	return lattice_call_preview_bin_new_internal(self->call, source, "lattice-camera", PREVIEW_WIDTH, on_preview_sample);
 }
 
 /*
@@ -618,7 +674,7 @@ make_screen(
 		g_object_set(source, "always-copy", TRUE, NULL);
 	if (g_object_class_find_property(klass, "keepalive-time") != NULL)
 		g_object_set(source, "keepalive-time", 1000, NULL);
-	return wrap_with_preview(self, source, "lattice-screen", SCREEN_PREVIEW_WIDTH, on_screen_preview_sample);
+	return lattice_call_preview_bin_new_internal(self->call, source, "lattice-screen", SCREEN_PREVIEW_WIDTH, on_screen_preview_sample);
 }
 
 /* ── participants ────────────────────────────────────────────────────── */
@@ -741,6 +797,68 @@ on_participant_notify(
 	sync_participants(user_data);
 }
 
+/*
+ * attach_sink:
+ *
+ * Hands @identity's sink in @sinks, if there is one, to @p, the tile of
+ * the member with that identity.  The SFU often announces a device, and
+ * its tracks, before the room's call membership has come down the sync:
+ * the sinks are kept (on_remote_track()) and reach the tile here, once
+ * there is a member to show them under.  Someone who is no member is
+ * never given them.
+ *
+ * What the sink holds by then is shown at once: a screen that stands
+ * still sends no other picture for a long time.  A camera that is off by
+ * now shows none.
+ */
+static void
+attach_sink(
+	GHashTable             *sinks,
+	const gchar            *identity,
+	LatticeCallParticipant *p,
+	gboolean                screen
+){
+	GstElement *sink;
+	GstAppSinkCallbacks callbacks = { 0 };
+	RemoteTile *tile;
+
+	/* the callback keeps @p alive, so the same address is the same tile */
+	sink = g_hash_table_lookup(sinks, identity);
+	if (sink == NULL || g_object_get_data(G_OBJECT(sink), "lattice-call-tile") == (gpointer)p)
+		return;
+	tile = g_new0(RemoteTile, 1);
+	g_mutex_init(&tile->lock);
+	tile->participant = g_object_ref(p);
+	tile->screen = screen;
+	callbacks.new_sample = on_remote_sample;
+	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, tile, remote_tile_free);
+	g_object_set_data(G_OBJECT(sink), "lattice-call-tile", p);
+	/* The callback first, so no picture falls between it and this look.
+	 * A lock that is taken is the callback's, which takes what was held
+	 * too: the main loop never waits for it.  @tile lives while the sink
+	 * is kept: only this thread replaces the callback. */
+	if (g_mutex_trylock(&tile->lock))
+	{
+		take_newest(GST_APP_SINK(sink), tile, screen || !lattice_call_participant_get_video_muted(p));
+		g_mutex_unlock(&tile->lock);
+	}
+}
+
+/* Forgets the sinks of identities the SFU no longer lists. */
+static void
+prune_sinks(
+	GHashTable *sinks,
+	GHashTable *present
+){
+	GHashTableIter iter;
+	gpointer key;
+
+	g_hash_table_iter_init(&iter, sinks);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+		if (!g_hash_table_contains(present, key))
+			g_hash_table_iter_remove(&iter);
+}
+
 /* Joined: every device in the call, ourselves first. */
 static void
 sync_from_call(
@@ -748,6 +866,7 @@ sync_from_call(
 ){
 	GListModel *model;
 	g_autoptr(GPtrArray) list = NULL;
+	g_autoptr(GHashTable) present = NULL;
 	guint i;
 	guint n;
 	gboolean encrypted;
@@ -755,6 +874,7 @@ sync_from_call(
 	model = matrix_rtc_call_get_participants(self->rtc);
 	encrypted = matrix_rtc_call_is_encrypted(self->rtc);
 	list = g_ptr_array_new();
+	present = g_hash_table_new(g_str_hash, g_str_equal);
 	n = g_list_model_get_n_items(model);
 	for (i = 0; i < n; i++)
 	{
@@ -771,6 +891,8 @@ sync_from_call(
 		member = local || matrix_rtc_participant_is_member(mp);
 		user = member ? matrix_rtc_participant_get_user_id(mp) : NULL;
 		device = member ? matrix_rtc_participant_get_device_id(mp) : NULL;
+		if (matrix_rtc_participant_get_identity(mp) != NULL)
+			g_hash_table_add(present, (gpointer)matrix_rtc_participant_get_identity(mp));
 		if (member)
 			p = participant_for(self, matrix_rtc_participant_get_identity(mp), user, device, local);
 		else
@@ -810,6 +932,12 @@ sync_from_call(
 		lattice_call_participant_set_trust_internal(p, local ? LATTICE_TRUST_LEVEL_NONE
 		                                                     : !member ? LATTICE_TRUST_LEVEL_UNVERIFIED
 		                                                     : device_trust(self, user, device, encrypted));
+		/* after the flags: a camera that was off clears its picture there */
+		if (member && !local)
+		{
+			attach_sink(self->camera_sinks, matrix_rtc_participant_get_identity(mp), p, FALSE);
+			attach_sink(self->screen_sinks, matrix_rtc_participant_get_identity(mp), p, TRUE);
+		}
 		seen = FALSE;
 		for (j = 0; j < self->watched->len; j++)
 			seen = seen || g_ptr_array_index(self->watched, j) == (gpointer)mp;
@@ -823,6 +951,8 @@ sync_from_call(
 		else
 			g_ptr_array_add(list, p);
 	}
+	prune_sinks(self->camera_sinks, present);
+	prune_sinks(self->screen_sinks, present);
 	publish(self, list);
 }
 
@@ -1129,6 +1259,8 @@ drop_call(
 	g_clear_object(&self->rtc);
 	g_clear_object(&self->ring);
 	g_hash_table_remove_all(self->by_identity);
+	g_hash_table_remove_all(self->camera_sinks);
+	g_hash_table_remove_all(self->screen_sinks);
 	g_list_store_remove_all(self->call->participants);
 	sync_participants(self);
 }
@@ -1201,19 +1333,17 @@ on_remote_track(
 	gpointer              user_data
 ){
 	LatticeCallRtc *self;
-	LatticeCallParticipant *p;
-	GstAppSinkCallbacks callbacks = { 0 };
 
 	(void)rtc;
 	self = user_data;
-	if (kind != MATRIX_RTC_MEDIA_KIND_VIDEO || !GST_IS_APP_SINK(sink))
+	if (kind != MATRIX_RTC_MEDIA_KIND_VIDEO || !GST_IS_APP_SINK(sink) ||
+	    matrix_rtc_participant_get_identity(mp) == NULL)
 		return;   /* audio plays through autoaudiosink */
+	/* kept until the device leaves: its membership may not be here yet,
+	 * and the tile it then gets must still find its picture */
+	g_hash_table_replace(self->camera_sinks, g_strdup(matrix_rtc_participant_get_identity(mp)),
+	                     gst_object_ref(sink));
 	sync_from_call(self);
-	p = g_hash_table_lookup(self->by_identity, matrix_rtc_participant_get_identity(mp));
-	if (p == NULL)
-		return;
-	callbacks.new_sample = on_remote_sample;
-	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
 }
 
 static void
@@ -1224,19 +1354,14 @@ on_remote_screen_share(
 	gpointer              user_data
 ){
 	LatticeCallRtc *self;
-	LatticeCallParticipant *p;
-	GstAppSinkCallbacks callbacks = { 0 };
 
 	(void)rtc;
 	self = user_data;
-	if (!GST_IS_APP_SINK(sink))
+	if (!GST_IS_APP_SINK(sink) || matrix_rtc_participant_get_identity(mp) == NULL)
 		return;
+	g_hash_table_replace(self->screen_sinks, g_strdup(matrix_rtc_participant_get_identity(mp)),
+	                     gst_object_ref(sink));
 	sync_from_call(self);
-	p = g_hash_table_lookup(self->by_identity, matrix_rtc_participant_get_identity(mp));
-	if (p == NULL)
-		return;
-	callbacks.new_sample = on_remote_screen_sample;
-	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
 }
 
 /* Who a direct chat rings: every other joined member. */
@@ -1508,6 +1633,8 @@ lattice_call_rtc_new(
 	self->client = g_object_ref(client);
 	self->room = g_object_ref(room);
 	self->by_identity = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->camera_sinks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, gst_object_unref);
+	self->screen_sinks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, gst_object_unref);
 	self->watched = g_ptr_array_new_with_free_func(g_object_unref);
 	self->tap = record_tap_new();
 	self->watch = matrix_rtc_session_new(client, room, lattice_account_get_crypto_internal(account));
@@ -1554,6 +1681,8 @@ lattice_call_rtc_free(
 	gst_clear_object(&self->audio_device);
 	gst_clear_object(&self->video_device);
 	g_hash_table_unref(self->by_identity);
+	g_hash_table_unref(self->camera_sinks);
+	g_hash_table_unref(self->screen_sinks);
 	g_ptr_array_unref(self->watched);
 	lattice_call_rtc_set_recorder(self, NULL);
 	record_tap_unref(self->tap);
@@ -1562,6 +1691,19 @@ lattice_call_rtc_free(
 	g_object_unref(self->client);
 	g_free(self->end_message);
 	g_free(self);
+}
+
+/*
+ * lattice_call_rtc_get_joined_internal:
+ *
+ * Returns: (transfer none) (nullable): the joined MatrixRtcCall, or NULL;
+ *   for the tests, which hand it the sinks a media connection would
+ */
+GObject *
+lattice_call_rtc_get_joined_internal(
+	LatticeCallRtc *self
+){
+	return (GObject *)self->rtc;
 }
 
 gboolean
@@ -1851,7 +1993,7 @@ share_media_ready(
 		pattern = gst_parse_bin_from_description("videotestsrc is-live=true pattern=0 ! "
 		                                         "capsfilter caps=video/x-raw,width=1280,height=720", TRUE, NULL);
 		screen = (pattern != NULL)
-			? wrap_with_preview(self, pattern, "lattice-screen", SCREEN_PREVIEW_WIDTH, on_screen_preview_sample)
+			? lattice_call_preview_bin_new_internal(self->call, pattern, "lattice-screen", SCREEN_PREVIEW_WIDTH, on_screen_preview_sample)
 			: NULL;
 		if (screen == NULL || !matrix_rtc_call_start_screen_share(self->rtc, screen, &error))
 		{

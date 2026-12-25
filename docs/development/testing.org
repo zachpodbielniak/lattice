@@ -246,6 +246,11 @@ Alice on the mock with =tests/fixtures/spaces-sync.json= (a space with a child r
 | =/calls/rtc/outgoing-ring= | =/videocall= in the direct chat sends an MSC4075 ring mentioning Bob with the video intent |
 | =/calls/rtc/unencrypted-refusal= | an encrypted room while this session's keys never reached the server: =DENIED= and nothing published, then =NEEDS_CONFIRMATION= with =calls.allow_unencrypted=, then an unencrypted call after confirming ("Not encrypted: this session cannot encrypt calls"), the confirmation forgotten after it |
 | =/calls/rtc/disabled= | =calls.enabled= off: the call is unavailable and joining is refused |
+| =/calls/rtc/late-member-video= | video sinks that come before their device is a call member: no picture for the unknown participant, the camera and a still shared screen on the member's tile afterwards, the sinks freed when the device leaves |
+| =/calls/rtc/late-member-camera-off= | the same with the camera turned off before the membership arrives: the picture it left is not shown, the screen is |
+| =/calls/preview-pixels= | a camera that takes any pixel shape is asked for square pixels (480x360, not 480x1); another fixed shape still works |
+
+The last three hand GStreamer test patterns to the library's insides, so the test is linked with liblattice's objects (=rules.mk=, =CALL_TESTS=); no camera is opened.
 
 ** test-chess, test-games, test-games-bridge — games
 
