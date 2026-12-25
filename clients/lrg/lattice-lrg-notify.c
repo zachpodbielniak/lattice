@@ -167,11 +167,11 @@ notify_fill(
 			row->danger = TRUE;
 		}
 		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, "gateways", NULL, "Add one", NULL);
-		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, "gateways", "url", "Gateway",
-		                           "https://\xe2\x80\xa6/_matrix/push/v1/notify", n->url);
-		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, "gateways", "key", "Push key", "UnifiedPush: the endpoint.",
-		                           n->key);
-		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, "gateways", "device", "Device name", NULL, n->device);
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, "gateways", "url", "Gateway",
+		                     "https://\xe2\x80\xa6/_matrix/push/v1/notify", n->url)->draft = TRUE;
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, "gateways", "key", "Push key", "UnifiedPush: the endpoint.",
+		                     n->key)->draft = TRUE;
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, "gateways", "device", "Device name", NULL, n->device)->draft = TRUE;
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, "gateways", "add-gateway", "Add this gateway", NULL, "Add");
 	}
 

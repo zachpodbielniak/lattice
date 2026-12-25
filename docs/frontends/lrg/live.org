@@ -22,7 +22,9 @@ While you are in a room's call, it takes the place of the messages: a tile for e
 
 Somebody who rings has a card over everything: take it or decline it there, or with =answer-call= and =decline-call=.
 
-*A microphone is never open with nothing that says so.* The strip is in every pane, also on the dashboard, with the call's picture, "Return" (=return-to-call=), mute and hang up. The rail has a green telephone, for a window that shows the room list only. Under the app lock there is a card with mute and hang up, and no name on it. Closing the window hangs up.
+*A microphone is never open with nothing that says so.* The strip is in every pane, also on the dashboard, with the call's picture, "Return" (=return-to-call=), mute and hang up. The rail has a green telephone, for a window that shows the room list only. Under the app lock there is a card with mute and hang up, and no name on it. Closing the window hangs up, and waits up to three seconds for the others to be told; behind a daemon the call goes on while another window or terminal shows it, and ends with the last one.
+
+A call that breaks off says why in the status line. When you are not looking at the window, a notification says that it ended, without the room or the reason.
 
 The microphone, the camera and the media are the daemon's ([[file:../../architecture/daemon.org][why]]); this window draws the pictures it is given.
 
@@ -34,7 +36,7 @@ A video file, and a link to one of =media.video.sites=, has a card that plays it
 
 Nothing is fetched before you press Play, but what =media.video.load= and =media.video.thumbnails= allow for links. =media.video.open= says where Play goes: into the card, large, or to the external player.
 
-A video that is scrolled away, or in a room that is not open, pauses, and stops after a minute. A file is played from memory, and let go of when it stops.
+A video that is scrolled away, or in a room that is not open, pauses, and stops after a minute. A file is played from memory, and let go of when it stops. A film taken with the phone held upright stands upright (its orientation tag, with =gstreamer1-plugins-good=).
 
 Large, it has the keys:
 
@@ -47,7 +49,7 @@ Large, it has the keys:
 
 * A code by the camera
 
-Verifying a session and linking a device can scan the other side's code: "Scan its code with the camera" opens the camera on a page of its own, which closes with the first code, with =Escape= and with the lock. Without a camera, a picture of the code does.
+Verifying a session and linking a device can scan the other side's code: "Scan its code with the camera" opens the camera on a page of its own, which closes with the first code, with =Escape= and with the lock. The camera opens, closes and is read off the main loop; the page shows at once. Without a camera, a picture of the code does.
 
 * Games
 

@@ -273,6 +273,53 @@ test_hang_up(void)
 	fixture_clear(&f);
 }
 
+/* A window of the daemon's that closes leaves the call to the others, and
+ * a lattice that has the account itself hangs up. */
+static void
+test_leave_calls(void)
+{
+	Fixture f;
+	LatticeApp *app;
+	LatticeDaemonClient *link;
+	LatticeCall *shown;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	fixture_init(&f);
+	app = lattice_app_new(f.config);
+	lattice_account_manager_set_data_dir(lattice_app_get_accounts(app), f.dir);
+	link = lattice_daemon_client_attach(app, "closing", LATTICE_DAEMON_CLIENT_NONE, NULL, &error);
+	g_assert_no_error(error);
+	lattice_account_manager_load_async(lattice_app_get_accounts(app), NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL((shown = lattice_app_get_call(app, ROOM)) != NULL);
+	th_spin(50);
+	lattice_call_set_state_internal(f.real, LATTICE_CALL_STATE_CONNECTED, NULL);
+	TH_WAIT_UNTIL(lattice_call_get_joined(shown) && lattice_call_get_joined(f.shown));
+	g_assert_nonnull(lattice_app_get_active_call(app));
+
+	/* as GTK and the terminal do at the end */
+	lattice_app_leave_calls(app);
+	th_spin(100);
+	g_assert_true(lattice_call_get_joined(f.real));
+	g_clear_object(&app);
+	g_clear_object(&link);
+	th_spin(100);
+	g_assert_true(lattice_call_get_joined(f.real));
+	g_assert_true(lattice_call_get_joined(f.shown));
+
+	/* the daemon's own app has no daemon: its call ends with it */
+	{
+		ThDaemon *d = f.th->daemons->pdata[0];
+
+		g_assert_null(lattice_app_get_daemon_client(d->app));
+		lattice_app_leave_calls(d->app);
+	}
+	TH_WAIT_UNTIL(!lattice_call_get_joined(f.real));
+	fixture_clear(&f);
+}
+
 int
 main(
 	int   argc,
@@ -282,5 +329,6 @@ main(
 	g_test_add_func("/daemon-calls/frames", test_frames);
 	g_test_add_func("/daemon-calls/frame-paths", test_frame_paths);
 	g_test_add_func("/daemon-calls/hang-up", test_hang_up);
+	g_test_add_func("/daemon-calls/leave-calls", test_leave_calls);
 	return g_test_run();
 }

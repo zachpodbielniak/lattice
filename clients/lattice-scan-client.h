@@ -23,8 +23,10 @@ typedef void (*LatticeScanDone)(GBytes *payload, const gchar *why, gpointer user
  * lattice_scanner_new:
  *
  * Opens the camera: only ever from the user's own button.  @source is NULL
- * for it; tests name a generated picture.  Neither callback is called from
- * here, nor after lattice_scanner_free(); after @done the camera is closed.
+ * for it; tests name a generated picture.  It opens on a thread of its own:
+ * a failure comes through @done like everything else.  Neither callback is
+ * called from here, nor after lattice_scanner_free(); with @done the camera
+ * closes.
  */
 LatticeScanner *
 lattice_scanner_new(
@@ -34,7 +36,7 @@ lattice_scanner_new(
 	gpointer          user_data
 );
 
-/* Closes the camera, whatever it is doing. */
+/* Closes the camera, whatever it is doing, without waiting for it. */
 void
 lattice_scanner_free(
 	LatticeScanner *self

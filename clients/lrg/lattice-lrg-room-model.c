@@ -287,7 +287,8 @@ lattice_lrg_member_rows(
 		row->labels = g_strv_builder_end(labels);
 	}
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, NULL, NULL, "Moderation", NULL);
-	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, NULL, "reason", "Reason", "Goes with what you do below; may stay empty.", reason);
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, NULL, "reason", "Reason", "Goes with what you do below; may stay empty.",
+	                     reason)->draft = TRUE;
 	if (ready && membership != LATTICE_MEMBERSHIP_BAN && lattice_room_can(room, LATTICE_ROOM_PERMISSION_KICK))
 	{
 		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, NULL, "kick", "Remove from the room", "They can come back if they may join.",
@@ -338,15 +339,21 @@ lattice_lrg_room_moderation_rows(
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Server access",
 	                           "Which homeservers may take part, as names or patterns (*.example.org). Your own server can "
 	                           "never be shut out.");
-	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-allow", "Allowed servers", NULL, draft->allow)->enabled = acl;
-	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-deny", "Denied servers", NULL, draft->deny)->enabled = acl;
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-allow", "Allowed servers", NULL, draft->allow);
+	row->enabled = acl;
+	row->draft = TRUE;
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-deny", "Denied servers", NULL, draft->deny);
+	row->enabled = acl;
+	row->draft = TRUE;
 	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, "moderation", "acl-ip", "Allow servers named by IP address", NULL,
 	    draft->ip ? "true" : "false")->enabled = acl;
 	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "acl-apply", "Change who may take part", NULL, "Apply\xe2\x80\xa6")->enabled = acl;
 
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Joining from spaces",
 	                           "Members of these spaces (room ids, with commas between) may join without an invitation.");
-	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "spaces", "Spaces", NULL, draft->spaces)->enabled = join;
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "spaces", "Spaces", NULL, draft->spaces);
+	row->enabled = join;
+	row->draft = TRUE;
 	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, "moderation", "spaces-knock", "Others may ask to join", NULL,
 	    draft->knock ? "true" : "false")->enabled = join;
 	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "spaces-apply", "Let their members join", NULL, "Apply")->enabled = join;
@@ -355,13 +362,15 @@ lattice_lrg_room_moderation_rows(
 	                          "the new one.", lattice_room_get_room_version(room) != NULL ? lattice_room_get_room_version(room)
 	                                                                                     : "(unknown)");
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Room version", version);
-	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "version", "Upgrade to version", NULL, draft->version)->enabled = upgrade;
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "version", "Upgrade to version", NULL, draft->version);
+	row->enabled = upgrade;
+	row->draft = TRUE;
 	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "upgrade", "Upgrade the room", NULL, "Upgrade\xe2\x80\xa6");
 	row->enabled = upgrade;
 	row->danger = TRUE;
 
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Report", NULL);
-	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "reason", "Reason", "May stay empty.", draft->reason);
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "reason", "Reason", "May stay empty.", draft->reason)->draft = TRUE;
 	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "report", "Report this room to your server's administrators", NULL,
 	          "Report\xe2\x80\xa6");
 }

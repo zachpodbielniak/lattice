@@ -214,6 +214,11 @@ lattice_app_get_active_call(
 	LatticeApp *self
 );
 
+void
+lattice_app_leave_calls(
+	LatticeApp *self
+);
+
 gboolean
 lattice_app_demo_ring(
 	LatticeApp  *self,

@@ -114,7 +114,8 @@ notify_call(
 	g_notification_set_body(n, body);
 	g_notification_set_default_action(n, "app.show-window");
 	if (urgent)
-		g_notification_set_priority(n, G_NOTIFICATION_PRIORITY_URGENT);
+		/* not URGENT: that one is shown through Do Not Disturb */
+		g_notification_set_priority(n, G_NOTIFICATION_PRIORITY_HIGH);
 	g_application_send_notification(G_APPLICATION(self->adw_app), CALL_NOTIFICATION, n);
 	self->call_noted = TRUE;
 }

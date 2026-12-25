@@ -41,7 +41,7 @@ Fedora packages: build =gstreamer1-devel=, =gstreamer1-plugins-base-devel=, =gst
 
 ** States
 
-=LatticeCallState=: =IDLE= (not in the call; others may be) → =CONNECTING= (membership, SFU token, LiveKit signalling) → =CONNECTED= ↔ =RECONNECTING= → =ENDED= (left) or =FAILED= (=lattice_call_get_error_message()=; plain text, no secrets).  =LatticeCall:joined= is =CONNECTING=, =CONNECTED= or =RECONNECTING=.  At most one call is joined per process: joining another room's call fails with =LATTICE_ERROR_CONFLICT= until the first is left.  =lattice_app_get_active_call()= is that call.
+=LatticeCallState=: =IDLE= (not in the call; others may be) → =CONNECTING= (membership, SFU token, LiveKit signalling) → =CONNECTED= ↔ =RECONNECTING= → =ENDED= (left) or =FAILED= (=lattice_call_get_error_message()=; plain text, no secrets).  =LatticeCall:joined= is =CONNECTING=, =CONNECTED= or =RECONNECTING=.  At most one call is joined per process: joining another room's call fails with =LATTICE_ERROR_CONFLICT= until the first is left.  =lattice_app_get_active_call()= is that call.  A frontend that closes for good calls =lattice_app_leave_calls()=: it hangs up, except with a lattice daemon, where another client may show the call and the daemon hangs up when none does any more.
 
 ** Participants
 

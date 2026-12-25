@@ -421,6 +421,7 @@ typedef struct
 	GStrv                  cells;     /* an item that is a row of a table: form->weights has the columns */
 	gboolean               strong;    /* a paragraph that is what the page is about, not a word beside it */
 	gboolean               mono;      /* its columns mean something: an error with a caret under the place */
+	gboolean               draft;     /* an entry a button reads: what is typed is kept when it is left, not only on Return */
 	gboolean               picks;     /* always chosen from the list: no step to the next one takes effect */
 	gboolean               enabled;
 	gboolean               protects;  /* loosening it is asked about */

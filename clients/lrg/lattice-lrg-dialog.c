@@ -62,7 +62,7 @@ typedef struct
 	GTask            *task;           /* a passphrase being asked for */
 	gboolean          create;
 	gboolean          busy;
-	gboolean          can_leave;      /* a sign-in with somebody signed in already */
+	gboolean          long_text;      /* it does not fit: the reader has it, to be scrolled */
 	gchar            *late_error;     /* of a sign-in that ended while the page was put aside */
 	gint              asked;          /* the button answered next, see ask() */
 
@@ -71,6 +71,7 @@ typedef struct
 	LatticeAccount    *account;
 	GCancellable      *cancel;
 	gchar            *address;
+	gchar            *user;           /* the name typed last, for another try */
 	gchar            *uri;            /* the page the browser was given */
 } Page;
 
@@ -131,6 +132,7 @@ page_free(
 	g_free(page->error);
 	g_free(page->uri);
 	g_free(page->address);
+	g_free(page->user);
 	g_free(page->late_error);
 	g_clear_object(&page->layout);
 	if (page->task != NULL)
@@ -168,8 +170,17 @@ n_choices(
 	       (lattice_homeserver_supports_qr_login(page->server) ? 1 : 0);
 }
 
+/* Whether the sign-in page can be put away: somebody is signed in. */
+static gboolean
+can_leave(
+	LatticeLrgBackend *self
+){
+	return lattice_lrg_accounts_signed_in(self) != NULL;
+}
+
+/* The height the text wants. */
 static gfloat
-text_height(
+text_wanted(
 	Page   *page,
 	gfloat  width
 ){
@@ -182,12 +193,15 @@ text_height(
 	return h + ROW_GAP;
 }
 
-static gboolean
-has_buttons(
-	Page *page
+/* The height it has over the entries: none when it is in the reader. */
+static gfloat
+text_height(
+	Page   *page,
+	gfloat  width
 ){
-	return !(page->page == LRG_PAGE_LOGIN && (page->step == LOGIN_PROBING || page->step == LOGIN_WORKING));
+	return page->long_text ? 0.0f : text_wanted(page, width);
 }
+
 
 static gfloat
 page_measure(
@@ -195,7 +209,8 @@ page_measure(
 	gfloat          width
 ){
 	Page *page = view->data;
-	gfloat h = PAGE_PAD * 2.0f + 34.0f + text_height(page, width);
+	/* as much as the text wants; page_layout() sees what there is */
+	gfloat h = PAGE_PAD * 2.0f + 34.0f + text_wanted(page, width);
 
 	h += (gfloat)page->n_fields * (40.0f + ROW_GAP);
 	h += (gfloat)n_choices(page) * (40.0f + ROW_GAP);
@@ -203,9 +218,7 @@ page_measure(
 		h += (gfloat)view->lattice->height;     /* as tall as there is room for */
 	if (page->error != NULL)
 		h += 26.0f;
-	if (has_buttons(page))
-		h += 48.0f;
-	return h;
+	return h + 48.0f;
 }
 
 static void
@@ -215,9 +228,23 @@ page_layout(
 	gfloat          height
 ){
 	Page *page = view->data;
-	gfloat y = PAGE_PAD + 34.0f + text_height(page, width);
+	gfloat y;
 	guint i;
 
+	/*
+	 * A question longer than the window: a server list, all that a plugin
+	 * asks for.  It is read to its end in the reader, over the buttons,
+	 * never drawn across them.
+	 */
+	if (page->page == LRG_PAGE_CONFIRM && page->reader != NULL)
+	{
+		page->long_text = PAGE_PAD * 2.0f + 34.0f + text_wanted(page, width) + 48.0f > height + 1.0f;
+		lrg_widget_set_visible(LRG_WIDGET(page->reader), page->long_text);
+		/* the arrows read on */
+		if (page->long_text && lrg_canvas_get_focused_widget(view->lattice->canvas) == NULL)
+			lrg_canvas_set_focused_widget(view->lattice->canvas, LRG_WIDGET(page->reader));
+	}
+	y = PAGE_PAD + 34.0f + text_height(page, width);
 	for (i = 0; i < page->n_fields; i++)
 	{
 		lrg_widget_allocate(LRG_WIDGET(page->fields[i]), PAGE_PAD, y, width - PAGE_PAD * 2.0f, 40.0f);
@@ -250,8 +277,11 @@ yes_label(
 
 static const gchar *
 no_label(
-	Page *page
+	LatticeLrgBackend *self,
+	Page              *page
 ){
+	GListModel *all;
+
 	switch (page->page)
 	{
 	case LRG_PAGE_CONFIRM:
@@ -259,7 +289,14 @@ no_label(
 	case LRG_PAGE_PASSPHRASE:
 		return "Cancel";
 	case LRG_PAGE_LOGIN:
-		return page->step != LOGIN_SERVER ? "Back" : page->can_leave ? "Cancel" : "Demo";
+		if (page->step != LOGIN_SERVER)
+			return "Back";
+		if (can_leave(self))
+			return "Cancel";
+		/* rooms that are made up are for who has none: an account whose
+		 * session ended is still that person's */
+		all = lattice_account_manager_get_accounts(lattice_app_get_accounts(self->app));
+		return all != NULL && g_list_model_get_n_items(all) > 0 ? NULL : "Demo";
 	default:
 		return NULL;
 	}
@@ -283,7 +320,7 @@ page_paint(
 	lattice_lrg_paint_sheet(self, list, x, y, width, height);
 	lattice_lrg_paint_label(self, list, page->title, x + PAGE_PAD, y + PAGE_PAD - 4.0f, width - PAGE_PAD * 2.0f, 20.0f,
 	                        LRG_FACE_BOLD, &fg);
-	if (page->layout != NULL)
+	if (page->layout != NULL && !page->long_text)
 	{
 		lrg_text_layout_paint(page->layout, list, x + PAGE_PAD, at, &dim);
 		at += text_height(page, width);
@@ -318,14 +355,12 @@ page_paint(
 	{
 		GrlColor bad = lattice_lrg_color(self->palette.error, 1.0);
 
-		lattice_lrg_paint_label(self, list, page->error, x + PAGE_PAD, y + height - PAGE_PAD - (has_buttons(page) ? 70.0f : 22.0f),
+		lattice_lrg_paint_label(self, list, page->error, x + PAGE_PAD, y + height - PAGE_PAD - 70.0f,
 		                        width - PAGE_PAD * 2.0f, 13.0f, LRG_FACE_REGULAR, &bad);
 	}
-	if (!has_buttons(page))
-		return;
 	{
 		const gchar *yes = yes_label(page);
-		const gchar *no = no_label(page);
+		const gchar *no = no_label(self, page);
 		gfloat right = x + width - PAGE_PAD;
 		gfloat top = y + height - PAGE_PAD - 38.0f;
 
@@ -340,7 +375,7 @@ page_paint(
 		if (no != NULL)
 		{
 			lattice_lrg_paint_button(view, list, LRG_ICON_NONE, no, right - 90.0f, top, 90.0f, 38.0f, FALSE, HIT_NO);
-			if (page->page == LRG_PAGE_LOGIN && page->step == LOGIN_SERVER && !page->can_leave)
+			if (page->page == LRG_PAGE_LOGIN && page->step == LOGIN_SERVER && !can_leave(self))
 				lattice_lrg_view_tip(view, "Try lattice with rooms that are made up, offline");
 		}
 	}
@@ -374,8 +409,10 @@ on_asked(
 		else
 		{
 			/* nobody is signed in: rooms to look at, without a server */
-			if (page->page == LRG_PAGE_LOGIN && !page->can_leave)
+			if (page->page == LRG_PAGE_LOGIN && !can_leave(self))
 			{
+				if (no_label(self, page) == NULL)
+					break;
 				lattice_app_activate_demo(self->app);
 				lattice_lrg_open_room(self, LATTICE_DEMO_ROOM_ID);
 			}
@@ -536,6 +573,11 @@ new_page(
 	Page *old = page_of(self);
 	Page *page = NULL;
 
+	/* a prompt behind a page would go on taking what an input method writes,
+	 * a passphrase too */
+	if (which != LRG_PAGE_NONE && self->minibuffer != NULL &&
+	    lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		lattice_minibuffer_cancel(self->minibuffer);
 	if (old != NULL)
 		drop_fields(self, old);
 	/* A sign-in goes on under the lock, and under the question for the
@@ -596,6 +638,16 @@ lattice_lrg_dialog_get_text(
 	return page != NULL && page->layout != NULL ? lrg_text_layout_get_text(page->layout) : NULL;
 }
 
+/* What of a question is to be scrolled, or NULL when it fits; for tests. */
+LrgTextArea *
+lattice_lrg_dialog_get_reader(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	return page != NULL && page->reader != NULL && lrg_widget_get_visible(LRG_WIDGET(page->reader)) ? page->reader : NULL;
+}
+
 /* How many ways to sign in the page offers; for the headless scripts. */
 guint
 lattice_lrg_dialog_n_choices(
@@ -648,7 +700,7 @@ lattice_lrg_dialog_key(
 	return TRUE;
 }
 
-/* The page's Back or Cancel, as its button gives it. */
+/* The page's Back or Cancel, as its button gives it; for Escape. */
 void
 lattice_lrg_dialog_back(
 	LatticeLrgBackend *self
@@ -656,7 +708,7 @@ lattice_lrg_dialog_back(
 	Page *page = page_of(self);
 
 	/* Escape does not start the demo */
-	if (page != NULL && no_label(page) != NULL && (page->page != LRG_PAGE_LOGIN || page->step != LOGIN_SERVER || page->can_leave))
+	if (page != NULL && no_label(self, page) != NULL && (page->page != LRG_PAGE_LOGIN || page->step != LOGIN_SERVER || can_leave(self)))
 		ask(self, page, HIT_NO);
 }
 
@@ -709,7 +761,25 @@ focus_first(
 	if (page == NULL)
 		return;
 	lrg_canvas_set_focused_widget(self->canvas, page->n_fields > 0 ? LRG_WIDGET(page->fields[0])
-	                              : page->reader != NULL ? LRG_WIDGET(page->reader) : NULL);
+	                              : page->reader != NULL && lrg_widget_get_visible(LRG_WIDGET(page->reader)) ? LRG_WIDGET(page->reader) : NULL);
+}
+
+/* A text that is read, not changed, and scrolls when it is long. */
+static void
+add_reader(
+	LatticeLrgBackend *self,
+	Page              *page,
+	const gchar       *text,
+	LrgFace            face,
+	gfloat             size
+){
+	page->reader = lrg_text_area_new();
+	lrg_text_area_set_editable(page->reader, FALSE);
+	lrg_text_layout_set_fonts(lrg_text_area_get_layout(page->reader), self->faces[face], NULL, NULL, self->faces[LRG_FACE_MONO]);
+	lrg_text_layout_set_font_size(lrg_text_area_get_layout(page->reader), size);
+	lrg_text_area_set_text(page->reader, text);
+	lrg_container_add_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(page->reader));
+	g_object_unref(page->reader);
 }
 
 /* Something to read and copy: a message's source, a list of keys. */
@@ -731,14 +801,7 @@ lattice_lrg_show_text(
 	}
 	page = new_page(self, LRG_PAGE_TEXT);
 	set_text(self, page, title, NULL);
-	page->reader = lrg_text_area_new();
-	lrg_text_area_set_editable(page->reader, FALSE);
-	lrg_text_layout_set_fonts(lrg_text_area_get_layout(page->reader), self->faces[LRG_FACE_MONO], NULL, NULL,
-	                          self->faces[LRG_FACE_MONO]);
-	lrg_text_layout_set_font_size(lrg_text_area_get_layout(page->reader), 13.0f);
-	lrg_text_area_set_text(page->reader, text);
-	lrg_container_add_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(page->reader));
-	g_object_unref(page->reader);
+	add_reader(self, page, text, LRG_FACE_MONO, 13.0f);
 	focus_first(self, page);
 }
 
@@ -769,6 +832,13 @@ open_question(
 	page->answer_data = user_data;
 	page->answer_destroy = destroy;
 	page->about = about != NULL ? lattice_lrg_form_ref(about) : NULL;
+	/* it takes the text's place when that does not fit: page_layout() */
+	if (text != NULL && *text != '\0')
+	{
+		add_reader(self, page, text, LRG_FACE_REGULAR, 13.5f);
+		lrg_widget_set_visible(LRG_WIDGET(page->reader), FALSE);
+		lattice_lrg_shell_relayout(self);
+	}
 	focus_first(self, page);
 }
 
@@ -977,8 +1047,10 @@ on_probed(
 	LatticeHomeserver *server = lattice_account_manager_probe_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
 	Page *page = page_of(self);
 
-	/* the page may have gone back, or away */
-	if (page != NULL && page->page == LRG_PAGE_LOGIN && page->step == LOGIN_PROBING)
+	/* the page may have gone back, or away; and a server that was given up
+	 * says nothing about the one that is asked by now */
+	if (page != NULL && page->page == LRG_PAGE_LOGIN && page->step == LOGIN_PROBING &&
+	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 	{
 		if (server != NULL)
 		{
@@ -992,8 +1064,7 @@ on_probed(
 		else
 		{
 			login_step(self, LOGIN_SERVER);
-			if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-				set_error(self, error->message);
+			set_error(self, error->message);
 		}
 	}
 	g_clear_object(&server);
@@ -1093,6 +1164,26 @@ on_signed_in(
 			if (why != NULL)
 				set_error(self, why);
 		}
+	}
+	/*
+	 * Back came too late: the server had let them in, the session is kept
+	 * and its account is one of the list.  Then it is signed in for good:
+	 * the page goes, unless the user is typing or asking another server,
+	 * and says so.
+	 */
+	else if (self->app != NULL && lattice_account_get_signed_in(LATTICE_ACCOUNT(source)))
+	{
+		g_autofree gchar *line = g_strdup_printf("%s is signed in",
+		                                         lattice_account_get_user_id(LATTICE_ACCOUNT(source)));
+
+		if (page != NULL && page != self->parked && page->page == LRG_PAGE_LOGIN && page->step == LOGIN_SERVER && page->n_fields > 0)
+		{
+			g_autofree gchar *typed = field_text(page->fields[0]);
+
+			if (g_strcmp0(typed, page->address) == 0)
+				lattice_lrg_close_page(self);
+		}
+		lattice_lrg_set_status(self, line);
 	}
 	g_object_unref(self);
 }
@@ -1218,7 +1309,6 @@ login_step(
 	drop_fields(self, page);
 	g_clear_pointer(&page->error, g_free);
 	page->step = step;
-	page->can_leave = self->account != NULL && lattice_account_get_signed_in(self->account);
 	switch (step)
 	{
 	case LOGIN_SERVER:
@@ -1233,7 +1323,7 @@ login_step(
 		break;
 	case LOGIN_PASSWORD:
 		set_text(self, page, lattice_homeserver_get_server_name(page->server), NULL);
-		add_field(self, page, "User name", NULL, FALSE);
+		add_field(self, page, "User name", page->user, FALSE);
 		add_field(self, page, "Password", NULL, TRUE);
 		break;
 	case LOGIN_BROWSER:
@@ -1246,6 +1336,12 @@ login_step(
 		break;
 	}
 	focus_first(self, page);
+	/* the name is there from the last try: the password is what is missing */
+	if (step == LOGIN_PASSWORD && page->user != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(page->fields[1]));
+	/* what is typed takes the place of the name that is offered */
+	if (step == LOGIN_SERVER)
+		lrg_text_input_select_all(page->fields[0]);
 	lattice_lrg_shell_relayout(self);
 }
 
@@ -1337,6 +1433,8 @@ page_accept(
 			LatticeAccount *account;
 
 			first = lattice_lrg_take_secret(page->fields[1]);
+			g_free(page->user);
+			page->user = *user != '\0' ? g_strdup(user) : NULL;
 			if (*user == '\0' || *first == '\0')
 			{
 				set_error(self, "Enter your user name and password");
@@ -1346,7 +1444,9 @@ page_accept(
 			if (account == NULL)
 				break;
 			login_step(self, LOGIN_WORKING);
-			lattice_account_login_password_async(account, user, first, NULL, on_signed_in, g_object_ref(self));
+			g_clear_object(&page->cancel);
+			page->cancel = g_cancellable_new();
+			lattice_account_login_password_async(account, user, first, page->cancel, on_signed_in, g_object_ref(self));
 		}
 		break;
 	default:

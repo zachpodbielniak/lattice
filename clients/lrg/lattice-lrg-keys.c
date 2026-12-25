@@ -68,6 +68,13 @@ lattice_lrg_keys_feed(
 			lattice_lrg_close_page(self);
 			return TRUE;
 		}
+		/* back a step of signing in, or no passphrase after all */
+		if (key != NULL && strcmp(key, "ESC") == 0 && !lattice_lrg_is_locked(self) &&
+		    (self->page == LRG_PAGE_LOGIN || self->page == LRG_PAGE_PASSPHRASE))
+		{
+			lattice_lrg_dialog_back(self);
+			return TRUE;
+		}
 		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
 	}
 	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_form_is_open(self))
@@ -83,7 +90,23 @@ lattice_lrg_keys_feed(
 	                                        lattice_lrg_viewer_key(self, key)))
 		return TRUE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
-		return lattice_minibuffer_handle_key(self->minibuffer, key);
+	{
+		if (strcmp(key, "C-y") == 0 || strcmp(key, "S-Insert") == 0)
+		{
+			const gchar *text = GetClipboardText();
+
+			if (text != NULL && g_utf8_validate(text, -1, NULL))
+				lattice_minibuffer_insert(self->minibuffer, text);
+			return TRUE;
+		}
+		/* what the prompt has no use for is not the composer's behind it */
+		(void)lattice_minibuffer_handle_key(self->minibuffer, key);
+		return TRUE;
+	}
+	/* a click on a message took the focus: pasting is still for the entry */
+	if ((strcmp(key, "C-v") == 0 || strcmp(key, "S-Insert") == 0) && !lattice_keymap_is_modal(self->keymap) &&
+	    self->pane->controller != NULL && lrg_canvas_get_focused_widget(self->canvas) == NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	if (lattice_keymap_get_pending(self->keymap) == NULL &&
 	    (lattice_lrg_composer_key(self->pane, key) || lattice_lrg_dashboard_key(self, key)))
 		return TRUE;
@@ -137,6 +160,8 @@ lattice_lrg_keys_feed(
 	}
 	case LATTICE_KEY_RESULT_PASS:
 	default:
+		if (self->key_count > 0)
+			lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
 		self->key_count = 0;
 		break;
 	}
@@ -407,6 +432,12 @@ cmd_clear(
 
 	(void)argument;
 	(void)user_data;
+	/* an edit is what is cleared then; what was being written before is back */
+	if (self->pane->controller != NULL && lattice_chat_controller_get_editing(self->pane->controller) != NULL)
+	{
+		lattice_lrg_composer_leave_mode(self->pane);
+		return;
+	}
 	if (self->pane->controller != NULL)
 		lattice_chat_controller_cancel(self->pane->controller);
 	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, "");
@@ -816,7 +847,7 @@ on_edited(
 	}
 	/* closed meanwhile: it is that conversation's draft */
 	else if (text != NULL && self->app != NULL)
-		lattice_lrg_composer_keep_draft(self, e->controller, text);
+		lattice_lrg_composer_keep_written(self, e->controller, text);
 	if (error != NULL && self->app != NULL)
 		lattice_lrg_set_status(self, error->message);
 	g_object_unref(e->controller);
@@ -1042,6 +1073,11 @@ on_composer_text(
 	LatticeLrgBackend *self = user_data;
 
 	(void)commands;
+	if (self->pane->controller != NULL && lattice_chat_controller_get_editing(self->pane->controller) != NULL)
+	{
+		lattice_lrg_composer_begin_edit(self->pane, text);
+		return;
+	}
 	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text);
 	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	lattice_lrg_composer_mode_changed(self->pane);
@@ -1076,7 +1112,7 @@ on_attach_file(
 	gpointer         user_data
 ){
 	(void)commands;
-	lattice_lrg_attach_path(user_data, path);
+	lattice_lrg_attach_path(LATTICE_LRG_BACKEND(user_data)->pane, path);
 }
 
 /* A model wrote it: in place of the page that waited for an answer, and not run. */
@@ -1264,12 +1300,18 @@ paint_prompt(
 	left = x + 20.0f;
 	left += lattice_lrg_paint_label(self, list, lattice_minibuffer_get_prompt(mb), left, line + 11.0f, 0.0f, 14.5f, LRG_FACE_BOLD, &hot);
 	left += 4.0f;
-	lattice_lrg_paint_label(self, list, input, left, line + 11.0f, MAX(20.0f, x + width - left - 90.0f), 14.5f, LRG_FACE_REGULAR, &fg);
 	{
+		/* what an input method composes stands at the caret, not entered yet */
 		const gchar *end = g_utf8_offset_to_pointer(input, MIN((glong)lattice_minibuffer_get_cursor(mb), g_utf8_strlen(input, -1)));
-		g_autofree gchar *before = g_strndup(input, (gsize)(end - input));
+		g_autofree gchar *typed = g_strndup(input, (gsize)(end - input));
+		g_autofree gchar *before = g_strconcat(typed, self->preedit, NULL);
+		g_autofree gchar *shown = g_strconcat(before, end, NULL);
 		gfloat cx = left + lattice_lrg_label_width(self, before, 14.5f, LRG_FACE_REGULAR);
 		GrlColor glow = lattice_lrg_color(p->highlight, 0.6);
+
+		lattice_lrg_paint_label(self, list, shown, left, line + 11.0f, MAX(20.0f, x + width - left - 90.0f), 14.5f, LRG_FACE_REGULAR, &fg);
+		if (self->input_method != NULL)
+			lrg_input_method_set_client_rect(self->input_method, cx, line + 8.0f, 22.0f);
 
 		if (self->effects.bloom)
 			lrg_paint_list_shadow(list, cx, line + 11.0f, 2.0f, 19.0f, 1.0f, 8.0f, 0.0f, 0.0f, 0.0f, &glow);
@@ -1381,6 +1423,26 @@ minibuffer_event(
 
 static const LatticeLrgViewFuncs minibuffer_funcs = { NULL, NULL, minibuffer_paint, NULL, NULL, minibuffer_event };
 
+/* What an input method enters into, and shows in, the prompt. */
+static void
+on_prompt_composed(
+	LrgInputMethod *method,
+	const gchar    *commit,
+	const gchar    *preedit,
+	gint            cursor,
+	gpointer        user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)method;
+	(void)cursor;
+	g_free(self->preedit);
+	self->preedit = g_strdup(preedit);
+	if (commit != NULL)
+		lattice_minibuffer_insert(self->minibuffer, commit);
+	lattice_lrg_wake(self);
+}
+
 static void
 on_minibuffer_changed(
 	LatticeMinibuffer *minibuffer,
@@ -1391,6 +1453,19 @@ on_minibuffer_changed(
 	/* without a prompt it must not stand between the pointer and the rest */
 	lrg_widget_set_pointer_transparent(LRG_WIDGET(self->minibuffer_view),
 	                                   lattice_minibuffer_get_state(minibuffer) != LATTICE_MINIBUFFER_PROMPT);
+	/* the prompt is no widget: an input method writes into it, not into the
+	 * composer behind it */
+	if (self->input_method != NULL)
+	{
+		gboolean prompt = lattice_minibuffer_get_state(minibuffer) == LATTICE_MINIBUFFER_PROMPT;
+
+		if (prompt != self->method_in_prompt)
+		{
+			self->method_in_prompt = prompt;
+			g_clear_pointer(&self->preedit, g_free);
+			lrg_input_method_set_client(self->input_method, prompt ? on_prompt_composed : NULL, prompt ? self : NULL, NULL);
+		}
+	}
 	lattice_lrg_wake(self);
 }
 
@@ -1401,7 +1476,7 @@ apply_profile(
 	LatticeLrgBackend *self
 ){
 	static const struct { const gchar *key; const gchar *command; } desktop[] = {
-		{ "M-Up", "previous-room" }, { "M-Down", "next-room" }, { "M-End", "scroll-bottom" }, { "C-S-w", "close-pane" },
+		{ "M-Up", "previous-room" }, { "M-Down", "next-room" }, { "M-End", "scroll-bottom" }, { "C-W", "close-pane" },
 		{ "C-M-Right", "other-pane" }, { "C-M-Left", "previous-pane" }, { "C-M-l", "next-layout" }, { "M-$", "spell-suggest" }
 	};
 	g_autofree gchar *profile = lattice_config_get_string(self->config, "ui.keymap");

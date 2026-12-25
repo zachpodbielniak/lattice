@@ -488,11 +488,23 @@ on_setting(
 		lattice_lrg_panes_foreach(self, lattice_lrg_composer_settings);
 }
 
+/* The change is in force, but not on disk. */
+static void
+on_save_failed(
+	LatticeConfig *config,
+	const gchar   *message,
+	gpointer       user_data
+){
+	(void)config;
+	lattice_lrg_set_status(user_data, message);
+}
+
 void
 lattice_lrg_settings_watch(
 	LatticeLrgBackend *self
 ){
 	g_signal_connect(self->config, "changed", G_CALLBACK(on_setting), self);
+	g_signal_connect(self->config, "save-failed", G_CALLBACK(on_save_failed), self);
 }
 
 /* ── the scene editor ─────────────────────────────────────────────────── */
@@ -676,6 +688,7 @@ editor_fill(
 	                           "scenes that came with lattice stay as they are.", NULL);
 	row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ENTRY, "file", "name", "Name", NULL);
 	row->value = g_strdup(e->name);
+	row->draft = TRUE;
 	row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_BUTTON, "file", "save", "Save as this name",
 	                           "It goes to ~/.config/lattice/scenes/ and is used from now on.");
 	row->value = g_strdup("Save");

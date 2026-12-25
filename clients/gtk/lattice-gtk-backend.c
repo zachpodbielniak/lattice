@@ -303,6 +303,17 @@ on_config_saved(
 		lattice_gtk_toast(self, done);
 }
 
+/* A save nobody waited for (the zoom, a theme): the change is in force. */
+static void
+on_save_failed(
+	LatticeConfig *config,
+	const gchar   *message,
+	gpointer       user_data
+){
+	(void)config;
+	lattice_gtk_toast(LATTICE_GTK_BACKEND(user_data), message);
+}
+
 /*
  * lattice_gtk_save_config:
  *
@@ -3311,6 +3322,7 @@ on_activate(
 	gtk_widget_add_controller(self->window, keys);
 
 	config = lattice_app_get_config(self->app);
+	g_signal_connect_object(config, "save-failed", G_CALLBACK(on_save_failed), self, 0);
 	g_signal_connect_object(config, "changed::ui.compact", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.font", G_CALLBACK(on_font_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.monospace_font", G_CALLBACK(on_font_changed), self, 0);

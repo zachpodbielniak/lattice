@@ -523,7 +523,19 @@ tiles_layout(
 	}
 }
 
-static const LatticeLrgViewFuncs chat_funcs = { NULL, chat_layout, chat_paint, NULL, NULL, NULL };
+/* Once a frame, after the rows were laid out. */
+static gboolean
+chat_step(
+	LatticeLrgView *view,
+	gfloat          delta
+){
+	(void)delta;
+	if (view->pane != NULL)
+		lattice_lrg_timeline_fill(view->pane);
+	return FALSE;
+}
+
+static const LatticeLrgViewFuncs chat_funcs = { NULL, chat_layout, chat_paint, NULL, chat_step, NULL };
 static const LatticeLrgViewFuncs tiles_funcs = { NULL, tiles_layout, NULL, NULL, tiles_step, NULL };
 
 /* ── all of it ────────────────────────────────────────────────────────── */

@@ -3874,6 +3874,17 @@ lattice_matrix_bridge_can_paginate(
 	return rb != NULL && !rb->paginating && matrix_timeline_can_paginate_backwards(rb->mtimeline);
 }
 
+gboolean
+lattice_matrix_bridge_has_older(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+){
+	RoomBridge *rb;
+
+	rb = lookup_room(self, room_id);
+	return rb != NULL && matrix_timeline_can_paginate_backwards(rb->mtimeline);
+}
+
 typedef struct
 {
 	LatticeMatrixBridge *self;
@@ -4980,6 +4991,7 @@ typedef struct
 {
 	LatticeMatrixBridge *self;
 	gchar               *what;   /* "/join", for error lines */
+	GObject             *asker;  /* on whose behalf (lattice_account_get_asker_internal()), or NULL */
 } CommandData;
 
 static CommandData *
@@ -4992,6 +5004,7 @@ command_data_new(
 	c = g_new0(CommandData, 1);
 	c->self = g_object_ref(self);
 	c->what = g_strdup_printf("/%s", command);
+	g_set_object(&c->asker, lattice_account_get_asker_internal(self->account));
 	return c;
 }
 
@@ -5000,8 +5013,22 @@ command_data_free(
 	CommandData *c
 ){
 	g_object_unref(c->self);
+	g_clear_object(&c->asker);
 	g_free(c->what);
 	g_free(c);
+}
+
+/* The room a command made or joined: who gave the command may go there. */
+static void
+room_ready(
+	CommandData *c,
+	const gchar *room_id
+){
+	if (c->self->shut_down)
+		return;
+	lattice_account_set_asker_internal(c->self->account, c->asker);
+	lattice_account_emit_room_joined_internal(c->self->account, room_id);
+	lattice_account_set_asker_internal(c->self->account, NULL);
 }
 
 /* A room action finished: report a failure, free the command. */
@@ -5070,8 +5097,8 @@ on_client_command_done(
 		room_id = matrix_client_create_room_finish(MATRIX_CLIENT(source), result, &error);
 	if (room_id == NULL)
 		report(c->self, c->what, error);
-	else if (!c->self->shut_down)
-		lattice_account_emit_room_joined_internal(c->self->account, room_id);
+	else
+		room_ready(c, room_id);
 	command_data_free(c);
 }
 
@@ -5106,8 +5133,8 @@ on_space_command_done(
 	room_id = lattice_account_room_finish(LATTICE_ACCOUNT(source), result, &error);
 	if (room_id == NULL)
 		report(c->self, c->what, error);
-	else if (!c->self->shut_down)
-		lattice_account_emit_room_joined_internal(c->self->account, room_id);
+	else
+		room_ready(c, room_id);
 	command_data_free(c);
 }
 

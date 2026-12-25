@@ -65,13 +65,13 @@ poll_fill(
 	LatticeLrgFormRow *row;
 	guint i;
 
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "question", "Question", NULL, p->question);
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "question", "Question", NULL, p->question)->draft = TRUE;
 	for (i = 0; i < p->answers->len; i++)
 	{
 		g_autofree gchar *id = g_strdup_printf("answer:%u", i);
 		g_autofree gchar *title = g_strdup_printf("Answer %u", i + 1);
 
-		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, id, title, NULL, g_ptr_array_index(p->answers, i));
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, id, title, NULL, g_ptr_array_index(p->answers, i))->draft = TRUE;
 	}
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "hidden", "Hide the results until the poll ends", NULL,
 	                           p->hidden ? "true" : "false");
@@ -81,6 +81,7 @@ poll_fill(
 	row->min = 1.0;
 	row->max = MAX(1, written);
 	row->step = 1.0;
+	row->draft = TRUE;
 	row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "create", "Ask the room", NULL, "Create");
 	row->enabled = *p->question != '\0' && written >= LATTICE_POLL_MIN_ANSWERS;
 }
@@ -209,12 +210,12 @@ place_fill(
 	g_autofree gchar *minutes = g_strdup_printf("%u", p->minutes);
 	LatticeLrgFormRow *row;
 
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "where", "Latitude and longitude",
-	                           "For example 52.5163, 13.3777. No map is loaded: the room gets a link it can open.", p->where);
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "where", "Latitude and longitude",
+	                     "For example 52.5163, 13.3777. No map is loaded: the room gets a link it can open.", p->where)->draft = TRUE;
 	if (lattice_locator_can_ask(p->locator))
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "locate", "Where this computer is",
 		                           "Your desktop is asked once, and may ask you.", "Use my location");
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "what", "Description", "If you like.", p->what);
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "what", "Description", "If you like.", p->what)->draft = TRUE;
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "live", "Share it live",
 	                           "The others see the position until the time runs out, or you stop it.", p->live ? "true" : "false");
 	if (p->live)
@@ -223,6 +224,7 @@ place_fill(
 		row->min = 1.0;
 		row->max = LIVE_MINUTES;
 		row->step = 1.0;
+		row->draft = TRUE;
 	}
 	row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "share", "Send it to the room", NULL, "Share");
 	/* a live one may start without a first position */

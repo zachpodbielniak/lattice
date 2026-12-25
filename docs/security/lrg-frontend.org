@@ -23,7 +23,7 @@ A file is sent because its path was chosen, dropped, pasted or typed by the user
 
 A sound is downloaded on a click, written to such a directory, and wiped when it stops or ends. It is played as sound only: a stranger's "audio" with a video track opens no window.
 
-The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs: when a window becomes too narrow for its pane, it stops, and what was said is kept. =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
+The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs: when a window becomes too narrow for its pane, it stops, and what was said is kept; so it does when a call takes the place of the bar that shows it, and none begins under a call (=/lrgui-media/recording-under-call=). =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
 
 * The app lock
 
@@ -73,7 +73,7 @@ A new recovery key is not a row's text: it is drawn letter by letter from the on
 
 * Calls, video, the camera
 
-- An open microphone is always in sight: a strip in every pane, a mark on the rail, a card over the lock and over what fills the window (that there is a call, not with whom). Closing the window hangs up; one that goes into the tray leaves a notification without a name, and where none can be shown the call ends (=/lrgui/call=, =/lrgui/call/hidden=). No call is joined from behind the lock.
+- An open microphone is always in sight: a strip in every pane, a mark on the rail, a card over the lock and over what fills the window (that there is a call, not with whom). Closing the window hangs up (behind a daemon, which has the microphone, when no other client shows the call: =/lrgui-live/call-outlives-window=); one that goes into the tray leaves a notification without a name, and where none can be shown the call ends (=/lrgui/call=, =/lrgui/call/hidden=). No call is joined from behind the lock.
 - The camera opens by the user's own button. A call that is answered starts without it unless =calls.default_camera_on=. The page that reads a code opens it by its button and closes it with the first code, with the page and with the lock (=/lrgui/scan=); the picture of the code is wiped.
 - A screen is shared only from the button or =/screenshare=, and the desktop asks which one each time.
 - Frames of a call, of a video and of the camera are checked against the size they claim, and none larger than 4096 on a side is uploaded (=/lrg/call/frames=).

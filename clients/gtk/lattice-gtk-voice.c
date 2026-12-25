@@ -406,13 +406,19 @@ on_stopped(
 	g_autofree gchar *time = NULL;
 	guint n = 0;
 	GtkWidget *area;
+	const gchar *broken = lattice_voice_recorder_get_broken(recorder);
 
-	(void)recorder;
 	if (error != NULL)
 	{
 		lattice_gtk_toast(rec->chat->backend, error->message);
 		recording_close(rec);
 		return;
+	}
+	if (broken != NULL)
+	{
+		g_autofree gchar *text = g_strdup_printf("The recording broke off (%s); what was said until then is kept", broken);
+
+		lattice_gtk_toast(rec->chat->backend, text);
 	}
 	if (rec->tick_id != 0)
 		g_source_remove(rec->tick_id);
@@ -449,7 +455,7 @@ on_recorder_event(
 
 	if (finished)
 	{
-		/* the longest recording (or the microphone failed: the stop says why) */
+		/* the longest recording (or the microphone failed or went away: the stop says why) */
 		if (lattice_voice_recorder_get_duration(recorder) >= LATTICE_VOICE_MAX_DURATION_MS - 1000)
 			lattice_gtk_toast(rec->chat->backend, "The longest voice message is 15 minutes");
 		show_preview(rec);
@@ -463,7 +469,6 @@ on_mic_clicked(
 ){
 	LatticeGtkChat *chat = user_data;
 	Recording *rec = g_object_get_data(G_OBJECT(button), "lattice-recording");
-	g_autoptr(GError) error = NULL;
 
 	if (rec == NULL || rec->recorder != NULL || chat->controller == NULL)
 		return;
@@ -473,12 +478,7 @@ on_mic_clicked(
 		return;
 	}
 	/* the microphone opens here, on the user's click, and nowhere else */
-	rec->recorder = lattice_voice_recorder_start(NULL, on_recorder_event, rec, &error);
-	if (rec->recorder == NULL)
-	{
-		lattice_gtk_toast(chat->backend, error->message);
-		return;
-	}
+	rec->recorder = lattice_voice_recorder_start(NULL, on_recorder_event, rec);
 	gtk_label_set_text(GTK_LABEL(rec->time), "0:00");
 	gtk_stack_set_visible_child_name(GTK_STACK(rec->stack), "recording");
 	gtk_revealer_set_reveal_child(GTK_REVEALER(rec->revealer), TRUE);

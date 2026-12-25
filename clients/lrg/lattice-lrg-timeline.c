@@ -97,7 +97,10 @@ typedef struct
 	gfloat               bubble_h;
 	gfloat               text_w;
 	gfloat               text_h;
-	gdouble              image_w;
+	gfloat               arriving;    /* seconds in which it still flies in */
+	gdouble              full_w;      /* the picture's size where there is room for it */
+	gdouble              full_h;
+	gdouble              image_w;     /* and in this width */
 	gdouble              image_h;
 	gboolean             has_image;
 	gfloat               panel_h;     /* a poll, a place, a game or a video, 0 without */
@@ -474,8 +477,10 @@ row_read(
 		lattice_lrg_fit_size(lattice_timeline_item_get_media_width(row->item),
 		                     lattice_timeline_item_get_media_height(row->item),
 		                     kind == LATTICE_TIMELINE_ITEM_KIND_STICKER ? 160.0 : IMAGE_WIDTH,
-		                     kind == LATTICE_TIMELINE_ITEM_KIND_STICKER ? 160.0 : IMAGE_HEIGHT, &row->image_w,
-		                     &row->image_h);
+		                     kind == LATTICE_TIMELINE_ITEM_KIND_STICKER ? 160.0 : IMAGE_HEIGHT, &row->full_w,
+		                     &row->full_h);
+		row->image_w = row->full_w;
+		row->image_h = row->full_h;
 		if (caption != NULL && *caption != '\0')
 			row->text = text_from(self, NULL, caption, ground, row->own, "");
 		return;
@@ -655,10 +660,10 @@ row_measure(
 		}
 		if (row->has_image)
 		{
-			gdouble shrink = MIN(1.0, max / row->image_w);
+			gdouble shrink = MIN(1.0, max / MAX(1.0, row->full_w));
 
-			row->image_w *= shrink;
-			row->image_h *= shrink;
+			row->image_w = row->full_w * shrink;
+			row->image_h = row->full_h * shrink;
 			inner = MAX(inner, (gfloat)row->image_w);
 		}
 		if (row->card != NULL)
@@ -1358,7 +1363,10 @@ row_step(
 		lrg_spring_snap(&row->flash, 0.0f);
 		return FALSE;
 	}
-	busy = lrg_spring_step(&row->hover, delta);
+	/* it flew in once: not again each time it is scrolled into view */
+	if (row->arriving > 0.0f && (row->arriving -= delta) <= 0.0f)
+		lrg_widget_set_appear(LRG_WIDGET(view), LRG_APPEAR_NONE, 0.0f);
+	busy = lrg_spring_step(&row->hover, delta) || row->arriving > 0.0f;
 	return lrg_spring_step(&row->flash, delta) || busy;
 }
 
@@ -1376,7 +1384,10 @@ to_text(
 	*y -= lrg_widget_get_world_y(LRG_WIDGET(view)) + row->bubble_y + row->pad_y + reply_height(row);
 	if (row->has_image)
 		*y -= (gfloat)row->image_h + 6.0f;
-	if (row->card != NULL)
+	/* the same order as where it is painted: a video's box, or a card */
+	if (row->panel_h > 0.0f)
+		*y -= row->panel_h;
+	else if (row->card != NULL)
 		*y -= 46.0f;
 }
 
@@ -1596,8 +1607,12 @@ create_row(
 
 	/* what arrived after the room was opened flies in */
 	if (self->effects.animations && row->kind == LATTICE_LRG_ROW_MESSAGE &&
-	    lattice_timeline_item_get_timestamp(row->item) > pane->opened_at)
+	    lattice_timeline_item_get_timestamp(row->item) > MAX(pane->opened_at, pane->flown_to))
+	{
 		lrg_widget_set_appear(LRG_WIDGET(view), row->own ? LRG_APPEAR_FLY_UP : LRG_APPEAR_FLY_RIGHT, 0.0f);
+		pane->flown_to = lattice_timeline_item_get_timestamp(row->item);
+		row->arriving = 1.5f;
+	}
 	if (pane->reveal_id != NULL && g_strcmp0(pane->reveal_id, lattice_timeline_item_get_event_id(row->item)) == 0)
 	{
 		row->flash.value = 1.0f;
@@ -1631,6 +1646,10 @@ rebind_row(
 	Row *row = LATTICE_LRG_VIEW(widget)->data;
 
 	(void)list;
+	/* another message: what was opened in the one before stays closed */
+	if (g_strcmp0(lattice_timeline_item_get_event_id(row->item), lattice_timeline_item_get_event_id(item)) != 0 &&
+	    lattice_timeline_item_get_event_id(row->item) != NULL)
+		row->reveal = row->playing = FALSE;
 	g_set_object(&row->item, item);
 	row->anchor = row->cursor = 0;
 	row->selecting = FALSE;
@@ -1651,7 +1670,7 @@ on_scrolled(
 
 	if (pane->room_id == NULL || lattice_lrg_is_locked(self))
 		return;
-	if (lrg_flow_list_get_visible_range(list, &first, NULL) && first < 8 && !pane->loading_older)
+	if (lrg_flow_list_get_visible_range(list, &first, NULL) && first < 8 && pane->older_cancel == NULL)
 	{
 		if (pane->thread_root != NULL)
 		{
@@ -1661,6 +1680,98 @@ on_scrolled(
 		else if (lattice_app_can_load_older(self->app, pane->room_id))
 			lattice_app_load_older(self->app, pane->room_id);
 	}
+}
+
+/* Pages in a row that bring no row before filling the view rests, and for
+ * how long */
+#define OLDER_EMPTY_MAX (5)
+#define OLDER_REST_US   (30 * G_USEC_PER_SEC)
+
+typedef struct
+{
+	LatticeLrgBackend *self;
+	GCancellable      *cancel;   /* the pane that has it asked */
+} Older;
+
+static void
+on_older_page(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Older *o = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_app_load_older_finish(LATTICE_APP(source), result, &error);
+	guint i;
+
+	for (i = 0; o->self->panes != NULL && i < o->self->panes->len; i++)
+	{
+		LatticeLrgPane *pane = g_ptr_array_index(o->self->panes, i);
+		guint n;
+
+		if (pane->older_cancel != o->cancel)
+			continue;
+		g_clear_object(&pane->older_cancel);
+		n = pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(pane->timeline)) : 0;
+		if (!ok)
+			pane->older_empty = OLDER_EMPTY_MAX;
+		else
+			pane->older_empty = n > pane->older_before ? 0 : pane->older_empty + 1;
+		if (pane->older_empty >= OLDER_EMPTY_MAX)
+			pane->older_retry_at = g_get_monotonic_time() + OLDER_REST_US;
+		lattice_lrg_wake(o->self);
+	}
+	g_object_unref(o->cancel);
+	g_object_unref(o->self);
+	g_free(o);
+}
+
+/*
+ * lattice_lrg_timeline_fill:
+ *
+ * A conversation shorter than its view cannot be scrolled, so nobody could
+ * reach the top to ask for more: after a night offline a room has only what
+ * came since.  While the rows do not fill the view the next page is loaded.
+ * A thread's history is its thread's.
+ */
+void
+lattice_lrg_timeline_fill(
+	LatticeLrgPane *pane
+){
+	LatticeLrgBackend *self = pane->self;
+	guint n;
+	guint first = 0;
+	guint last = 0;
+	Older *o;
+
+	if (pane->room_id == NULL || pane->thread_root != NULL || pane->timeline == NULL || pane->older_cancel != NULL ||
+	    lattice_lrg_is_locked(self) || lrg_widget_get_height(LRG_WIDGET(pane->timeline_list)) <= 0.0f)
+		return;
+	if (pane->older_empty >= OLDER_EMPTY_MAX)
+	{
+		if (g_get_monotonic_time() < pane->older_retry_at)
+			return;
+		pane->older_empty = 0;
+	}
+	n = g_list_model_get_n_items(G_LIST_MODEL(pane->timeline));
+	if (n > 0 && (!lrg_flow_list_get_visible_range(pane->timeline_list, &first, &last) || first > 0 || last + 1 < n))
+		return;
+	if (n > 0)
+	{
+		LrgWidget *top = lrg_flow_list_get_row(pane->timeline_list, 0);
+
+		/* all of them are on screen, but not whole */
+		if (top == NULL || lrg_widget_get_y(top) < -1.0f)
+			return;
+	}
+	if (!lattice_app_can_load_older(self->app, pane->room_id))
+		return;
+	pane->older_cancel = g_cancellable_new();
+	pane->older_before = n;
+	o = g_new0(Older, 1);
+	o->self = g_object_ref(self);
+	o->cancel = g_object_ref(pane->older_cancel);
+	lattice_app_load_older_async(self->app, pane->room_id, pane->older_cancel, on_older_page, o);
 }
 
 /*
@@ -1775,6 +1886,11 @@ on_timeline_changed(
 		if (reactions > 0 || g_hash_table_contains(pane->seen_reactions, id))
 			g_hash_table_insert(pane->seen_reactions, g_strdup(id), GUINT_TO_POINTER(reactions));
 
+		/* a sync brings several at once */
+		if (position + added == n && i >= position + removed && !lattice_timeline_item_get_is_own(item) &&
+		    lattice_timeline_item_get_timestamp(item) > pane->opened_at && !lrg_flow_list_get_at_end(pane->timeline_list))
+			pane->unseen++;
+
 		/* new at the end, after the room was opened, by somebody else */
 		if (removed < added && i + 1 == n && !lattice_timeline_item_get_is_own(item) &&
 		    lattice_timeline_item_get_timestamp(item) > pane->opened_at)
@@ -1783,8 +1899,6 @@ on_timeline_changed(
 			gboolean mention = room != NULL && lattice_room_list_item_get_highlight_count(room) > 0;
 			LrgWidget *area = LRG_WIDGET(pane->timeline_list);
 
-			if (!lrg_flow_list_get_at_end(pane->timeline_list))
-				pane->unseen++;
 			lattice_lrg_burst(self, mention ? LRG_BURST_MENTION : LRG_BURST_RECEIVE,
 			                  lrg_widget_get_world_x(area) + SIDE_PADDING + AVATAR * 0.5f,
 			                  lrg_widget_get_world_y(area) + lrg_widget_get_height(area) - 34.0f);
@@ -1817,8 +1931,13 @@ lattice_lrg_timeline_rebind(
 ){
 	guint i;
 
+	if (pane->older_cancel != NULL)
+		(void)g_cancellable_cancel(pane->older_cancel);
+	g_clear_object(&pane->older_cancel);
+	pane->older_empty = 0;
 	pane->unseen = 0;
 	pane->opened_at = g_get_real_time() / 1000;
+	pane->flown_to = 0;
 	g_hash_table_remove_all(pane->seen_reactions);
 	for (i = 0; pane->timeline != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(pane->timeline)); i++)
 	{

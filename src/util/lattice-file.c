@@ -5,14 +5,43 @@
  */
 
 #include "lattice.h"
+#include "util/lattice-file-private.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <glib/gstdio.h>
+
+/* The directory itself is locked: no file of ours is left in the user's
+ * configuration directory for it. */
+gint
+lattice_file_lock_dir_internal(
+	const gchar *path
+){
+	g_autofree gchar *dir = g_path_get_dirname(path);
+	gint fd;
+
+	g_mkdir_with_parents(dir, 0700);
+	fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd >= 0 && flock(fd, LOCK_EX) != 0)
+	{
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+void
+lattice_file_unlock_dir_internal(
+	gint lock
+){
+	if (lock >= 0)
+		close(lock);
+}
 
 /**
  * lattice_file_write_atomic:

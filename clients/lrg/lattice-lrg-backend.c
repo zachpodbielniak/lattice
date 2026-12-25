@@ -242,6 +242,41 @@ lattice_lrg_pane_leave(
 	lattice_lrg_close_forms(self);
 }
 
+/* How long a room that was joined, made or asked for is waited for: after
+ * that the user is doing something else, and it would come as a surprise. */
+#define PENDING_US (2 * 60 * G_USEC_PER_SEC)
+
+static void
+forget_pending(
+	LatticeLrgBackend *self
+){
+	g_clear_pointer(&self->pending_room, g_free);
+	g_clear_pointer(&self->pending_account, g_free);
+}
+
+/*
+ * lattice_lrg_wait_for_room:
+ * @account_id: whose room it is, or NULL for the account that is shown
+ *
+ * Opens @room_id as soon as the room list has it, unless the user opens
+ * another room or changes the account first, or it takes too long.
+ */
+void
+lattice_lrg_wait_for_room(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *account_id
+){
+	LatticeAccount *active = lattice_app_get_active_account(self->app);
+	g_autofree gchar *room = g_strdup(room_id);
+	g_autofree gchar *account = g_strdup(account_id != NULL ? account_id : active != NULL ? lattice_account_get_user_id(active) : NULL);
+
+	forget_pending(self);
+	self->pending_room = g_steal_pointer(&room);
+	self->pending_account = g_steal_pointer(&account);
+	self->pending_since = g_get_monotonic_time();
+}
+
 static void
 open_view(
 	LatticeLrgBackend *self,
@@ -253,6 +288,9 @@ open_view(
 	LatticeTimelineModel *timeline = NULL;
 	LatticeChatController *controller = NULL;
 
+	/* the user went somewhere: what was waited for does not take them away again */
+	if (room != NULL)
+		forget_pending(self);
 	if (g_strcmp0(room, self->pane->room_id) == 0 && g_strcmp0(root, self->pane->thread_root) == 0)
 		return;
 	/* it is open in another pane: there */
@@ -461,6 +499,26 @@ lattice_lrg_reveal_event(
 
 static void apply_start_page(LatticeLrgBackend *self);
 
+/* Closes the conversations of rooms one is not in any more: left here or
+ * elsewhere, or thrown out.  A list with no room at all is an account that is
+ * not there yet (the daemon starting again), not one that left them all. */
+static void
+drop_gone(
+	LatticeLrgBackend *self
+){
+	guint i;
+
+	if (lattice_room_list_model_get_n_rooms(self->rooms) == 0)
+		return;
+	for (i = self->panes->len; i > 0; i--)
+	{
+		LatticeLrgPane *pane = g_ptr_array_index(self->panes, i - 1);
+
+		if (pane->room_id != NULL && lattice_room_list_model_lookup(self->rooms, pane->room_id) == NULL)
+			lattice_lrg_pane_close(pane);
+	}
+}
+
 /* Rooms came, went or changed: open the one waited for, or the first. */
 static void
 on_rooms_changed(
@@ -476,6 +534,8 @@ on_rooms_changed(
 	(void)position;
 	(void)removed;
 	(void)added;
+	if (self->pending_room != NULL && g_get_monotonic_time() - self->pending_since > PENDING_US)
+		forget_pending(self);
 	/* accepted, but still an invitation until the server says otherwise */
 	if (self->pending_room != NULL && lattice_room_list_model_lookup(self->rooms, self->pending_room) != NULL &&
 	    !is_invitation(self, self->pending_room))
@@ -484,6 +544,7 @@ on_rooms_changed(
 
 		lattice_lrg_open_room(self, room);
 	}
+	drop_gone(self);
 	/* after signing in the rooms come with the first sync */
 	apply_start_page(self);
 	lattice_lrg_wake(self);
@@ -507,6 +568,10 @@ apply_start_page(
 		lattice_lrg_open_room(self, *asked != '\0' ? asked : NULL);
 	else if (g_strcmp0(start, "first-room") == 0 || lattice_app_get_demo(self->app))
 	{
+		/* nobody chose this one: a room the window was opened for still comes */
+		g_autofree gchar *waited = g_steal_pointer(&self->pending_room);
+		g_autofree gchar *whose = g_steal_pointer(&self->pending_account);
+
 		/* an invitation is not a room to start in */
 		do
 		{
@@ -523,6 +588,8 @@ apply_start_page(
 		}
 		while (TRUE);
 		lattice_lrg_open_room(self, room);
+		self->pending_room = g_steal_pointer(&waited);
+		self->pending_account = g_steal_pointer(&whose);
 	}
 }
 
@@ -532,7 +599,12 @@ rebind_rooms(
 	LatticeLrgBackend *self
 ){
 	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
-	guint i;
+	LatticeAccount *active = lattice_app_get_active_account(self->app);
+
+	/* a room of another account than the one that is shown now */
+	if (self->pending_account != NULL && active != NULL &&
+	    g_strcmp0(lattice_account_get_user_id(active), self->pending_account) != 0)
+		forget_pending(self);
 
 	if (rooms != self->rooms)
 	{
@@ -549,14 +621,7 @@ rebind_rooms(
 		g_signal_connect_after(rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
 		lattice_lrg_sidebar_rebind(self);
 	}
-	/* rooms one is not in any more */
-	for (i = self->panes->len; i > 0; i--)
-	{
-		LatticeLrgPane *pane = g_ptr_array_index(self->panes, i - 1);
-
-		if (pane->room_id != NULL && lattice_room_list_model_lookup(self->rooms, pane->room_id) == NULL)
-			lattice_lrg_pane_close(pane);
-	}
+	drop_gone(self);
 	lattice_lrg_security_follow(self);
 	apply_start_page(self);
 	lattice_lrg_wake(self);
@@ -573,6 +638,8 @@ on_locked(
 	(void)object;
 	(void)pspec;
 	lattice_lrg_lock_changed(user_data);
+	/* it was locked from the start: the first room waits for this */
+	apply_start_page(user_data);
 	lattice_lrg_shell_relayout(user_data);
 }
 
@@ -606,6 +673,15 @@ on_plugin_media_picker(
 ){
 	(void)app;
 	lattice_lrg_open_media_picker(user_data, picker);
+}
+
+/* What was written in an earlier run is known now. */
+static void
+on_drafts_loaded(
+	LatticeLrgBackend *self
+){
+	if (self->canvas != NULL)
+		lattice_lrg_panes_foreach(self, lattice_lrg_composer_drafts_loaded);
 }
 
 /*
@@ -662,6 +738,7 @@ lattice_lrg_setup(
 	lattice_lrg_look_load_scenes(self);
 	lattice_lrg_look_watch_scenes(self);
 	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
+	g_signal_connect_object(lattice_app_get_drafts(app), "notify::loaded", G_CALLBACK(on_drafts_loaded), self, G_CONNECT_SWAPPED);
 	lattice_app_preload(app);
 }
 
@@ -718,7 +795,7 @@ lattice_lrg_teardown(
 	g_clear_pointer(&self->textures, g_hash_table_unref);
 	g_clear_pointer(&self->animations, g_hash_table_unref);
 	g_clear_pointer(&self->frames, g_hash_table_unref);
-	g_clear_pointer(&self->pending_room, g_free);
+	forget_pending(self);
 	g_clear_pointer(&self->login_address, g_free);
 	g_clear_pointer(&self->status, g_free);
 	lattice_lrg_look_clear(self);
@@ -732,15 +809,18 @@ lattice_lrg_teardown(
  * After the window closed: what still writes or reads private files comes
  * to its end (a recording being stopped, a sound being written, a pasted
  * picture being uploaded), so that they can be wiped.  Six seconds at most.
+ * A call being left has three: the server is told that the user is gone.
  */
 void
 lattice_lrg_finish(
 	LatticeLrgBackend *self
 ){
-	gint64 until = g_get_monotonic_time() + 6 * G_USEC_PER_SEC;
+	gint64 now = g_get_monotonic_time();
+	gint64 until = now + 6 * G_USEC_PER_SEC;
+	gint64 left_until = now + 3 * G_USEC_PER_SEC;
 
-	while ((self->cleanups > 0 || lattice_lrg_attach_is_busy(self) || lattice_lrg_voice_is_busy(self)) &&
-	       g_get_monotonic_time() < until)
+	while (((self->cleanups > 0 || lattice_lrg_attach_is_busy(self) || lattice_lrg_voice_is_busy(self)) &&
+	        g_get_monotonic_time() < until) || (self->leaving > 0 && g_get_monotonic_time() < left_until))
 	{
 		if (!g_main_context_iteration(NULL, FALSE))
 			g_usleep(2000);

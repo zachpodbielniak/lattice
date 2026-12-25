@@ -542,7 +542,7 @@ test_source(
 	else
 	{
 		const gchar *h = strstr(uri, "height=");
-		gint height = h != NULL ? CLAMP(atoi(h + 7), 144, 2160) : 720;
+		gint height = h != NULL ? CLAMP(atoi(h + 7), 144, 4320) : 720;
 
 		src = gst_element_factory_make("videotestsrc", NULL);
 		g_object_set(src, "pattern", 0, "num-buffers", 90 * 30, NULL);
@@ -685,6 +685,7 @@ build(
 	gchar    **why
 ){
 	GstElement *convert;
+	GstElement *flip;
 	GstElement *scale;
 	GstElement *filter;
 	GstElement *sink;
@@ -712,12 +713,11 @@ build(
 		}
 		caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "pixel-aspect-ratio",
 		                           GST_TYPE_FRACTION, 1, 1, NULL);
-		/* a stranger's file: frames larger than LATTICE_VIDEO_MAX_SIDE on a side
-		 * are scaled down (keeping their shape) before they become RGBA
-		 * textures; a link's streams are yt-dlp's chosen quality */
-		if (pb->bytes != NULL)
-			gst_caps_set_simple(caps, "width", GST_TYPE_INT_RANGE, 1, LATTICE_VIDEO_MAX_SIDE, "height", GST_TYPE_INT_RANGE, 1,
-			                    LATTICE_VIDEO_MAX_SIDE, NULL);
+		/* frames larger than LATTICE_VIDEO_MAX_SIDE on a side are scaled
+		 * down (keeping their shape) before they become RGBA textures: a
+		 * stranger's file, and a link's 8K stream, which no frontend draws */
+		gst_caps_set_simple(caps, "width", GST_TYPE_INT_RANGE, 1, LATTICE_VIDEO_MAX_SIDE, "height", GST_TYPE_INT_RANGE, 1,
+		                    LATTICE_VIDEO_MAX_SIDE, NULL);
 		g_object_set(filter, "caps", caps, NULL);
 		/* like a video sink: a frame later than 20 ms is dropped and the
 		 * decoder told (QoS), so a slow decode (1440p after a jump) skips
@@ -731,7 +731,19 @@ build(
 		callbacks.new_preroll = on_new_preroll;
 		gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, playback_ref(pb), lattice_video_playback_unref);
 		gst_bin_add_many(GST_BIN(pb->pipeline), pb->video_in, convert, scale, filter, sink, NULL);
-		gst_element_link_many(pb->video_in, convert, scale, filter, sink, NULL);
+		/* a phone held upright films lying down and says so in a tag: the
+		 * picture is turned before it is measured and scaled, so the limit
+		 * is one of what is shown.  Without gstreamer1-plugins-good it
+		 * stays as it was filmed */
+		flip = gst_element_factory_make("videoflip", NULL);
+		if (flip != NULL)
+		{
+			gst_util_set_object_arg(G_OBJECT(flip), "video-direction", "auto");
+			gst_bin_add(GST_BIN(pb->pipeline), flip);
+			gst_element_link_many(pb->video_in, convert, flip, scale, filter, sink, NULL);
+		}
+		else
+			gst_element_link_many(pb->video_in, convert, scale, filter, sink, NULL);
 	}
 	pb->audio_in = gst_element_factory_make("queue", NULL);
 	aconv = gst_element_factory_make("audioconvert", NULL);
@@ -824,6 +836,23 @@ answer_free(
 
 static gboolean on_queried(gpointer data);
 
+/* a jump the pipeline would not make */
+typedef struct
+{
+	LatticeVideoPlayback *pb;
+	gint                  serial;
+} Refused;
+
+static void
+refused_free(
+	gpointer data
+){
+	lattice_video_playback_unref(((Refused *)data)->pb);
+	g_free(data);
+}
+
+static gboolean on_seek_refused(gpointer data);
+
 static void
 job_run(
 	gpointer data,
@@ -858,9 +887,18 @@ job_run(
 		 * time asked (a video and an audio stream are separate files with
 		 * key frames in different places; snapped, their timelines would
 		 * differ by the gap and the picture trail the sound) */
-		if (pb->pipeline != NULL && job->serial == g_atomic_int_get(&pb->seek_serial))
-			gst_element_seek_simple(pb->pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE,
-			                        MAX(job->position, 0));
+		if (job->serial == g_atomic_int_get(&pb->seek_serial) &&
+		    (pb->pipeline == NULL ||
+		     !gst_element_seek_simple(pb->pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE,
+		                              MAX(job->position, 0))))
+		{
+			/* refused: no message says so, and nothing is on its way */
+			Refused *r = g_new0(Refused, 1);
+
+			r->pb = playback_ref(pb);
+			r->serial = job->serial;
+			g_idle_add_full(G_PRIORITY_DEFAULT, on_seek_refused, r, refused_free);
+		}
 		break;
 	case JOB_VOLUME:
 		if (pb->volume_el != NULL)
@@ -970,6 +1008,22 @@ on_queried(
 		pb->duration = a->duration;
 	pb->sound = a->sound;
 	playback_notify(pb);
+	return G_SOURCE_REMOVE;
+}
+
+/* the slider goes back to where the video is */
+static gboolean
+on_seek_refused(
+	gpointer data
+){
+	Refused *r = data;
+	LatticeVideoPlayback *pb = r->pb;
+
+	/* another one was asked for since: that one says how it went */
+	if (pb->stopped || r->serial != g_atomic_int_get(&pb->seek_serial))
+		return G_SOURCE_REMOVE;
+	pb->seeking = FALSE;
+	push_job(pb, JOB_QUERY, GST_STATE_VOID_PENDING, 0);
 	return G_SOURCE_REMOVE;
 }
 

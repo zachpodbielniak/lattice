@@ -12,6 +12,8 @@ The schema ships the strictest reasonable default for every option that affects 
 - Defaults are never loosened in the schema to make a feature easier. Loosening a default is a compatibility-relevant change and needs the maintainer's approval.
 - =test-config= (=/config/secure-defaults=) pins the strict defaults of =security.share_keys_with=, =security.accept_forwarded_keys=, =security.url_previews=, =matrix.allow_insecure_loopback=, =media.strip_metadata=, =calls.allow_unencrypted=, =ui.tray= and =web.listen= (loopback, security-flagged).
 
+It is a rule for what the user does in a frontend. A security option somebody changed in the file takes effect in every running lattice, as it would at the next start ([[file:../configuration/index.org::*When the file changes][configuration]]).
+
 The rule itself lives in liblattice: =lattice_config_needs_confirmation(config, key, new_value)= (declared in =lattice-config.h=) returns =TRUE= when =key= is =SECURITY=-flagged and =new_value= moves it away from the schema default. Frontends call it before every write and ask the user when it says so. The GTK preferences dialog does this for =notifications.show_content= ("Show message text"): enabling it opens an alert ("Lower a privacy protection?") whose default answer keeps the protection, and cancelling flips the switch back without writing anything. Tests: =/config/needs-confirmation= in =tests/test-config.c=.
 
 * Flagged options

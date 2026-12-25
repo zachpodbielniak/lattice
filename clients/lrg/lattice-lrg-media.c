@@ -21,8 +21,10 @@
 #include <raylib.h>
 #include <string.h>
 
-/* Textures kept at most; an avatar is 36 KiB, a large picture 2 MiB */
-#define MAX_TEXTURES (400)
+/* Textures kept at most; an avatar is 36 KiB, a large picture 2 MiB, and an
+ * original in the viewer up to 23 MiB, so their size counts as well */
+#define MAX_TEXTURES      (400)
+#define MAX_TEXTURE_BYTES (G_GUINT64_CONSTANT(384) * 1024 * 1024)
 
 /* How long a picture that did not come is left alone */
 #define RETRY_US (30 * G_USEC_PER_SEC)
@@ -30,6 +32,7 @@
 typedef struct
 {
 	GrlTexture *texture;   /* NULL while loading, or when it failed */
+	guint64     bytes;
 	guint64     used;
 	gint64      retry_at;  /* it failed: when to try again, 0 otherwise */
 } LatticeLrgTexture;
@@ -48,6 +51,7 @@ typedef struct
 	guint             frame;
 	gint64            since;    /* when @frame was shown, 0 while it stands still */
 	guint64           used;
+	gint64            retry_at; /* it did not come: when to try again, 0 otherwise */
 } LatticeLrgAnimation;
 
 typedef struct
@@ -102,7 +106,10 @@ upload(
 	    g_bytes_get_size(pixels) < (gsize)width * height * 4)
 		return NULL;
 	texture = grl_texture_new_from_rgba_mipmaps((gint)width, (gint)height, 1, pixels, &error);
-	if (texture == NULL)
+	/* drawn at another size than its own nearly always */
+	if (texture != NULL)
+		grl_texture_set_filter(texture, GRL_TEXTURE_FILTER_BILINEAR);
+	else
 		g_debug("a picture was not uploaded: %s", error != NULL ? error->message : "unknown");
 	return texture;
 }
@@ -112,21 +119,28 @@ void
 lattice_lrg_media_trim(
 	LatticeLrgBackend *self
 ){
-	while (g_hash_table_size(self->textures) > MAX_TEXTURES)
+	for (;;)
 	{
 		GHashTableIter iter;
 		gpointer key;
 		gpointer value;
 		gpointer oldest = NULL;
 		guint64 used = G_MAXUINT64;
+		guint64 bytes = 0;
 
 		g_hash_table_iter_init(&iter, self->textures);
 		while (g_hash_table_iter_next(&iter, &key, &value))
+		{
+			bytes += ((LatticeLrgTexture *)value)->bytes;
 			if (((LatticeLrgTexture *)value)->used < used)
 			{
 				used = ((LatticeLrgTexture *)value)->used;
 				oldest = key;
 			}
+		}
+		if (g_hash_table_size(self->textures) <= 1 ||
+		    (g_hash_table_size(self->textures) <= MAX_TEXTURES && bytes <= MAX_TEXTURE_BYTES))
+			return;
 		g_hash_table_remove(self->textures, oldest);
 	}
 }
@@ -150,6 +164,8 @@ on_decoded(
 	if (t != NULL && pixels != NULL && t->texture == NULL)
 	{
 		t->texture = upload(pixels, w, h);
+		t->bytes = (guint64)w * h * 4;
+		lattice_lrg_media_trim(r->self);
 		/* texts hold their emoji: they are made again with it */
 		if (r->size == LATTICE_LRG_EMOTE_PIXELS)
 			lattice_lrg_panes_foreach(r->self, lattice_lrg_timeline_redraw);
@@ -373,6 +389,10 @@ on_animation_downloaded(
 
 	if (data == NULL || r->self->animations == NULL)
 	{
+		LatticeLrgAnimation *a = r->self->animations != NULL ? g_hash_table_lookup(r->self->animations, r->key) : NULL;
+
+		if (a != NULL)
+			a->retry_at = g_get_monotonic_time() + RETRY_US;
 		request_free(r);
 		return;
 	}
@@ -446,12 +466,16 @@ lattice_lrg_media_animate(
 		return NULL;
 	key = g_strdup_printf("%s %u", mxc, size);
 	a = g_hash_table_lookup(self->animations, key);
-	if (a == NULL)
+	if (a == NULL || (a->retry_at != 0 && g_get_monotonic_time() >= a->retry_at))
 	{
 		Request *r = g_new0(Request, 1);
 
-		a = g_new0(LatticeLrgAnimation, 1);
-		g_hash_table_insert(self->animations, g_strdup(key), a);
+		if (a == NULL)
+		{
+			a = g_new0(LatticeLrgAnimation, 1);
+			g_hash_table_insert(self->animations, g_strdup(key), a);
+		}
+		a->retry_at = 0;
 		r->self = g_object_ref(self);
 		r->key = g_steal_pointer(&key);
 		r->size = size;

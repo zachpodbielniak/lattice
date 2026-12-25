@@ -84,6 +84,8 @@ lattice_lrg_form_unref(
 	g_free(form->selected);
 	g_free(form->editing_id);
 	g_free(form->note);
+	g_free(form->query);
+	g_free(form->pressed_id);
 	g_object_unref(form->self);
 	g_free(form);
 }
@@ -110,7 +112,8 @@ static const gchar *
 query_of(
 	LatticeLrgForm *form
 ){
-	const gchar *text = lattice_lrg_form_top(form->self) == form ? lrg_text_input_get_text(form->self->form_search) : NULL;
+	/* the entry is the front form's; one behind it has kept its own */
+	const gchar *text = lattice_lrg_form_top(form->self) == form ? lrg_text_input_get_text(form->self->form_search) : form->query;
 
 	return text != NULL ? text : "";
 }
@@ -137,6 +140,22 @@ selected_place(
 }
 
 static void stop_editing(LatticeLrgBackend *self);
+static void commit_editing(LatticeLrgBackend *self);
+static void show_in_list(LatticeLrgForm *form);
+
+/* The place of the row @id among those shown, or -1. */
+static gint
+place_of(
+	LatticeLrgForm *form,
+	const gchar    *id
+){
+	guint i;
+
+	for (i = 0; id != NULL && *id != '\0' && i < form->visible->len; i++)
+		if (strcmp(row_at(form, i)->id, id) == 0)
+			return (gint)i;
+	return -1;
+}
 
 static void
 select_place(
@@ -175,15 +194,8 @@ lattice_lrg_form_select(
 	LatticeLrgForm *form,
 	const gchar    *id
 ){
-	guint i;
-
-	for (i = 0; i < form->visible->len; i++)
-		if (strcmp(row_at(form, i)->id, id) == 0)
-		{
-			select_place(form, (gint)i);
-			lattice_lrg_wake(form->self);
-			return;
-		}
+	select_place(form, place_of(form, id));
+	lattice_lrg_wake(form->self);
 }
 
 /* Which rows are shown: after a search, another section, other rows. */
@@ -276,6 +288,7 @@ lattice_lrg_form_update(
 		}
 	}
 	refresh_visible(form);
+	show_in_list(form);
 }
 
 static gboolean
@@ -310,6 +323,20 @@ lattice_lrg_form_say(
 	lattice_lrg_wake(form->self);
 }
 
+static void on_search_changed(LrgTextInput *entry, gpointer user_data);
+
+/* Puts @text into the search without searching: where the form was, and
+ * which row was chosen, stay. */
+static void
+set_search(
+	LatticeLrgBackend *self,
+	const gchar       *text
+){
+	g_signal_handlers_block_by_func(self->form_search, on_search_changed, self);
+	lrg_text_input_set_text(self->form_search, text);
+	g_signal_handlers_unblock_by_func(self->form_search, on_search_changed, self);
+}
+
 LatticeLrgForm *
 lattice_lrg_open_form(
 	LatticeLrgBackend         *self,
@@ -318,6 +345,8 @@ lattice_lrg_open_form(
 	gpointer                   data,
 	GDestroyNotify             destroy
 ){
+	/* it may be a row's, and those are made anew when a value is given */
+	g_autofree gchar *own_title = g_strdup(title);
 	LatticeLrgForm *form;
 
 	if (lattice_lrg_is_locked(self))
@@ -330,12 +359,23 @@ lattice_lrg_open_form(
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_viewer(self);
 	if (lattice_lrg_form_top(self) != NULL)
-		stop_editing(self);
+	{
+		LatticeLrgForm *below;
+
+		commit_editing(self);
+		/* what is searched for there is there again when this one closes */
+		below = lattice_lrg_form_top(self);
+		if (below != NULL)
+		{
+			g_free(below->query);
+			below->query = g_strdup(lrg_text_input_get_text(self->form_search));
+		}
+	}
 	form = g_new0(LatticeLrgForm, 1);
 	form->refs = 1;
 	form->self = g_object_ref(self);
 	form->funcs = funcs;
-	form->title = g_strdup(title);
+	form->title = g_steal_pointer(&own_title);
 	form->data = data;
 	form->destroy = destroy;
 	form->rows = lattice_lrg_form_rows_new();
@@ -346,7 +386,7 @@ lattice_lrg_open_form(
 	form->cancel = g_cancellable_new();
 	form->width = -1.0f;
 	g_ptr_array_add(self->forms, form);
-	lrg_text_input_set_text(self->form_search, "");
+	set_search(self, "");
 	lattice_lrg_form_update(form);
 	lrg_widget_set_visible(LRG_WIDGET(self->form_view), TRUE);
 	if (self->page == LRG_PAGE_NONE)
@@ -379,7 +419,11 @@ lattice_lrg_close_form(
 	}
 	lattice_lrg_dialog_forms_closed(self);
 	if (self->form_search != NULL)
-		lrg_text_input_set_text(self->form_search, "");
+	{
+		LatticeLrgForm *top = lattice_lrg_form_top(self);
+
+		set_search(self, top != NULL && top->query != NULL ? top->query : "");
+	}
 	if (lattice_lrg_form_top(self) != NULL)
 		lattice_lrg_form_update(lattice_lrg_form_top(self));
 	else
@@ -428,6 +472,40 @@ give_value(
 	if (form->funcs->set != NULL)
 		form->funcs->set(form, own_id, own);
 	lattice_lrg_form_unref(form);
+}
+
+/*
+ * commit_editing:
+ *
+ * An entry is left without Return: something else was pressed, or the keys
+ * went on.  What was typed for a button to read is kept; an entry that does
+ * something by itself (a room's name, a preference) waits for Return, and a
+ * secret is never kept.  Giving the value makes the rows anew: no row, and
+ * no place among them, is good after this.
+ */
+static void
+commit_editing(
+	LatticeLrgBackend *self
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(self);
+	LatticeLrgFormRow *row = form != NULL && form->editing ? lattice_lrg_form_find(form->rows, form->editing_id) : NULL;
+
+	if (row != NULL && row->draft && row->enabled && row->kind != LATTICE_LRG_FORM_SECRET)
+	{
+		const gchar *text = row->lines > 0 ? lrg_text_area_get_text(self->form_area) : lrg_text_input_get_text(self->form_editor);
+		g_autofree gchar *value = g_strstrip(g_strdup(text != NULL ? text : ""));
+
+		if (strcmp(value, row->value != NULL ? row->value : "") != 0)
+		{
+			g_autofree gchar *id = g_strdup(row->id);
+
+			stop_editing(self);
+			give_value(form, id, value);
+			return;
+		}
+	}
+	if (form != NULL && form->editing)
+		stop_editing(self);
 }
 
 /* The entry of several lines in the colours its page gives it. */
@@ -697,6 +775,22 @@ list_act(
 
 static const LatticeLrgFormFuncs list_funcs = { .name = "list", .fill = list_fill, .set = list_set, .act = list_act };
 
+/* The rows of @form changed: a list that lies over it and is one of them
+ * follows, and says what became of it.  A change may have waited for an
+ * answer, long after list_give(). */
+static void
+show_in_list(
+	LatticeLrgForm *form
+){
+	LatticeLrgForm *top = lattice_lrg_form_top(form->self);
+
+	if (top == NULL || top == form || top->funcs != &list_funcs || ((Pick *)top->data)->below != form)
+		return;
+	if (form->note != NULL)
+		lattice_lrg_form_say(top, form->note);
+	lattice_lrg_form_update(top);
+}
+
 static void
 open_list(
 	LatticeLrgForm    *form,
@@ -789,7 +883,7 @@ show_section(
 	LatticeLrgForm *form,
 	guint           index
 ){
-	stop_editing(form->self);
+	commit_editing(form->self);
 	g_free(form->section);
 	form->section = g_strdup(g_ptr_array_index(form->sections, index * 2));
 	form->scroll = 0.0f;
@@ -840,14 +934,14 @@ lattice_lrg_form_edit(
 	LatticeLrgForm *form,
 	const gchar    *id
 ){
-	guint i;
+	g_autofree gchar *own_id = g_strdup(id);
+	gint place;
 
-	for (i = 0; i < form->visible->len; i++)
-		if (g_strcmp0(row_at(form, i)->id, id) == 0 && lattice_lrg_form_accepts(row_at(form, i)))
-		{
-			begin_editing(form, (gint)i);
-			return;
-		}
+	if (lattice_lrg_form_top(form->self) == form)
+		commit_editing(form->self);
+	place = place_of(form, own_id);
+	if (place >= 0 && lattice_lrg_form_accepts(row_at(form, (guint)place)))
+		begin_editing(form, place);
 }
 
 /* The entry's Return: its text is the row's new value. */
@@ -895,6 +989,8 @@ on_search_changed(
 	(void)entry;
 	if (form == NULL)
 		return;
+	/* the search may take its row away */
+	commit_editing(user_data);
 	form->scroll = 0.0f;
 	form->chosen = FALSE;
 	g_clear_pointer(&form->selected, g_free);
@@ -913,12 +1009,52 @@ on_search_submitted(
 }
 
 /*
+ * leave_entry:
+ *
+ * Tab and the arrows in an entry whose text a button reads: it is kept, and
+ * they go on to the next row, Tab right into its entry.  In every other
+ * entry they do nothing, for leaving it would throw away what is typed.
+ */
+static gboolean
+leave_entry(
+	LatticeLrgForm *form,
+	const gchar    *key
+){
+	LatticeLrgBackend *self = form->self;
+	LatticeLrgFormRow *row = lattice_lrg_form_find(form->rows, form->editing_id);
+	gboolean tab = strcmp(key, "TAB") == 0 || strcmp(key, "S-TAB") == 0;
+	gint dir = strcmp(key, "TAB") == 0 || strcmp(key, "Down") == 0 ? 1 : strcmp(key, "S-TAB") == 0 || strcmp(key, "Up") == 0 ? -1 : 0;
+	g_autofree gchar *id = NULL;
+	gint at;
+	gint to;
+
+	/* in one of several lines the arrows move the caret */
+	if (dir == 0 || row == NULL || !row->draft || (row->lines > 0 && !tab))
+		return FALSE;
+	id = g_strdup(row->id);
+	(void)lattice_lrg_form_ref(form);
+	commit_editing(self);
+	at = !form->closed && lattice_lrg_form_top(self) == form ? place_of(form, id) : -1;
+	to = at >= 0 ? lattice_lrg_form_step(form->rows, form->visible, at, dir) : -1;
+	if (to >= 0)
+	{
+		select_place(form, to);
+		if (tab && to != at && row_at(form, (guint)to)->draft && lattice_lrg_form_accepts(row_at(form, (guint)to)))
+			begin_editing(form, to);
+	}
+	lattice_lrg_form_unref(form);
+	return TRUE;
+}
+
+/*
  * lattice_lrg_form_key:
  *
  * Keys while a form is open.  The arrows (and j, k, h, l) move and change,
  * Return does what the row does, Tab turns the section, / searches, Escape
  * leaves the entry, the search, the form, in that order.  Everything but
- * what is typed into an entry is used here: no key reaches the room.
+ * what is typed into an entry is used here: no key reaches the room.  An
+ * entry whose text a button reads is left with Tab and the arrows, too, and
+ * keeps it.
  */
 gboolean
 lattice_lrg_form_key(
@@ -940,7 +1076,7 @@ lattice_lrg_form_key(
 	{
 		if (escape)
 			stop_editing(self);
-		return escape;
+		return escape || leave_entry(form, key);
 	}
 	if (focus == LRG_WIDGET(self->form_search) && strcmp(key, "Up") != 0 && strcmp(key, "Down") != 0)
 	{
@@ -970,6 +1106,9 @@ lattice_lrg_form_key(
 		count = -(gint)form->rows->len;
 	else if (strcmp(key, "End") == 0 || strcmp(key, "G") == 0)
 		count = (gint)form->rows->len;
+	/* from the search, with an entry still open */
+	if (count != 0)
+		commit_editing(self);
 	if (count != 0)
 		select_place(form, lattice_lrg_form_step(form->rows, form->visible, selected_place(form), count));
 	else if (strcmp(key, "Right") == 0 || strcmp(key, "l") == 0)
@@ -982,7 +1121,8 @@ lattice_lrg_form_key(
 		turn_section(form, 1);
 	else if (strcmp(key, "S-TAB") == 0)
 		turn_section(form, -1);
-	else if (strcmp(key, "/") == 0 || strcmp(key, "C-f") == 0)
+	/* a small page has no search to show */
+	else if ((strcmp(key, "/") == 0 || strcmp(key, "C-f") == 0) && !form->small)
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->form_search));
 	return TRUE;
 }
@@ -1366,8 +1506,11 @@ paint_rows(
 			at += h;
 			continue;
 		}
-		if (lattice_lrg_form_accepts(row) && lattice_lrg_view_hit(view, x - 8.0f, from, width + 16.0f, to - from, HIT_ROW + (gint)i,
-		                                                          NULL) && (gint)i != chosen)
+		/* what is typed may be all a greyed button waits for: with an entry
+		 * open it can be pressed, and is looked at again once that is given */
+		if ((lattice_lrg_form_accepts(row) || form->editing) &&
+		    lattice_lrg_view_hit(view, x - 8.0f, from, width + 16.0f, to - from, HIT_ROW + (gint)i, NULL) &&
+		    lattice_lrg_form_accepts(row) && (gint)i != chosen)
 			lattice_lrg_paint_selection(self, list, x - 8.0f, at, width + 16.0f, h, 0.3);
 		if ((gint)i == chosen)
 			lattice_lrg_paint_selection(self, list, x - 8.0f, at, width + 16.0f, h, 0.8);
@@ -1521,18 +1664,45 @@ form_paint(
 	foot = form->note != NULL ? 34.0f : 10.0f;
 	if (has_nav(form, w))
 	{
+		gfloat top = sy + HEAD + 8.0f;
+		gfloat room = MAX(NAV_ROW, sy + h - 8.0f - top);
+		gfloat all = (gfloat)(form->sections->len / 2) * NAV_ROW;
+
+		/* the section that is shown is in sight; from there the wheel moves the list */
+		for (i = 0; i + 1 < form->sections->len; i += 2)
+			if (g_strcmp0(g_ptr_array_index(form->sections, i), form->section) == 0)
+				break;
+		if ((i / 2 != form->nav_at || room != form->nav_room) && i < form->sections->len)
+		{
+			form->nav_at = i / 2;
+			form->nav_room = room;
+			form->nav_scroll = CLAMP(form->nav_scroll, (gfloat)(i / 2 + 1) * NAV_ROW - room, (gfloat)(i / 2) * NAV_ROW);
+		}
+		form->nav_scroll = CLAMP(form->nav_scroll, 0.0f, MAX(0.0f, all - room));
+		lrg_paint_list_push_clip(list, sx + 6.0f, top, NAV_WIDTH, room);
+		view->clip_top = top;
+		view->clip_bottom = top + room;
 		for (i = 0; i + 1 < form->sections->len; i += 2)
 		{
-			gfloat at = sy + HEAD + 8.0f + (gfloat)(i / 2) * NAV_ROW;
+			gfloat at = top + (gfloat)(i / 2) * NAV_ROW - form->nav_scroll;
 			gboolean on = *query_of(form) == '\0' && g_strcmp0(g_ptr_array_index(form->sections, i), form->section) == 0;
 			gboolean over;
 
-			if (at + NAV_ROW > sy + h - 8.0f)
-				break;
+			if (at + NAV_ROW <= top || at >= top + room)
+				continue;
 			over = lattice_lrg_view_hit(view, sx + 10.0f, at, NAV_WIDTH - 14.0f, NAV_ROW - 2.0f, HIT_NAV + (gint)(i / 2), NULL);
 			lattice_lrg_paint_selection(self, list, sx + 10.0f, at, NAV_WIDTH - 14.0f, NAV_ROW - 2.0f, on ? 1.0 : over ? 0.4 : 0.0);
 			lattice_lrg_paint_label(self, list, g_ptr_array_index(form->sections, i + 1), sx + 24.0f, at + 7.5f, NAV_WIDTH - 40.0f,
 			                        13.5f, on ? LRG_FACE_BOLD : LRG_FACE_REGULAR, on ? &hot : &fg);
+		}
+		view->clip_top = view->clip_bottom = 0.0f;
+		lrg_paint_list_pop_clip(list);
+		if (all > room)
+		{
+			GrlColor bar = lattice_lrg_color(p->dim, 0.45);
+			gfloat length = MAX(24.0f, room * room / all);
+
+			lrg_paint_list_rect(list, sx + NAV_WIDTH, top + (room - length) * form->nav_scroll / (all - room), 3.0f, length, 1.5f, &bar);
 		}
 		left += NAV_WIDTH;
 	}
@@ -1584,6 +1754,80 @@ slide_to(
 	lattice_lrg_wake(self);
 }
 
+/* Whether a point is over the list of sections. */
+static gboolean
+over_nav(
+	LatticeLrgView *view,
+	LatticeLrgForm *form,
+	gfloat          x
+){
+	gfloat sx;
+	gfloat sy;
+	gfloat w;
+	gfloat h;
+
+	place_sheet(form, lrg_widget_get_width(LRG_WIDGET(view)), lrg_widget_get_height(LRG_WIDGET(view)), &sx, &sy, &w, &h);
+	x -= lrg_widget_get_world_x(LRG_WIDGET(view)) + sx;
+	return has_nav(form, w) && x >= 0.0f && x < NAV_WIDTH;
+}
+
+/*
+ * press_beside_entry:
+ *
+ * Something was pressed with an entry open.  What was typed is given first,
+ * and that makes the rows anew: a poll gets a line more, its button is not
+ * grey any more.  So the press is kept as the row it was on, not as a
+ * place, and form_event() does it when the button is let go.
+ */
+static void
+press_beside_entry(
+	LatticeLrgView      *view,
+	LatticeLrgForm      *form,
+	const LatticeLrgHit *hit,
+	const LrgUIEvent    *event
+){
+	gint id = hit != NULL ? hit->id : 0;
+	gint first = id >= HIT_ROW && id < HIT_LEFT ? HIT_ROW : id >= HIT_LEFT && id < HIT_RIGHT ? HIT_LEFT
+	             : id >= HIT_RIGHT && id < HIT_SLIDE ? HIT_RIGHT : 0;
+
+	if (first != 0 && (guint)(id - first) < form->visible->len && lrg_ui_event_get_button(event) == 0)
+	{
+		form->pressed_id = g_strdup(row_at(form, (guint)(id - first))->id);
+		form->pressed_dir = first == HIT_LEFT ? -1 : first == HIT_RIGHT ? 1 : 0;
+		form->pressed_x = lrg_ui_event_get_x(event);
+		form->pressed_y = lrg_ui_event_get_y(event);
+	}
+	commit_editing(view->lattice);
+}
+
+/* The button let go: whether that was on the row that was pressed. */
+static gboolean
+let_go(
+	LatticeLrgView   *view,
+	LatticeLrgForm   *form,
+	const LrgUIEvent *event
+){
+	g_autofree gchar *id = g_steal_pointer(&form->pressed_id);
+	const LatticeLrgHit *hit = lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event));
+	gint place = place_of(form, id);
+	gint dir = form->pressed_dir;
+	gboolean still = fabsf(lrg_ui_event_get_x(event) - form->pressed_x) < 8.0f &&
+	                 fabsf(lrg_ui_event_get_y(event) - form->pressed_y) < 8.0f;
+
+	if (id == NULL)
+		return FALSE;
+	view->pressed = -1;
+	if (place < 0 || (!still && (hit == NULL || hit->id != (dir < 0 ? HIT_LEFT : dir > 0 ? HIT_RIGHT : HIT_ROW) + place)))
+		return TRUE;
+	(void)lattice_lrg_form_ref(form);
+	if (dir != 0)
+		nudge(form, place, dir);
+	else
+		activate(form, place);
+	lattice_lrg_form_unref(form);
+	return TRUE;
+}
+
 static gboolean
 form_event(
 	LatticeLrgView   *view,
@@ -1592,6 +1836,7 @@ form_event(
 	LatticeLrgBackend *self = view->lattice;
 	LatticeLrgForm *form = lattice_lrg_form_top(self);
 	const LatticeLrgHit *hit;
+	gint slide = -1;
 	gint id;
 
 	if (form == NULL)
@@ -1599,16 +1844,34 @@ form_event(
 	switch (lrg_ui_event_get_event_type(event))
 	{
 	case LRG_UI_EVENT_SCROLL:
-		form->scroll -= lrg_ui_event_get_scroll_y(event) * 60.0f;
+		if (over_nav(view, form, lrg_ui_event_get_x(event)))
+			form->nav_scroll -= lrg_ui_event_get_scroll_y(event) * 60.0f;
+		else
+			form->scroll -= lrg_ui_event_get_scroll_y(event) * 60.0f;
 		lattice_lrg_wake(self);
 		return TRUE;
 	case LRG_UI_EVENT_MOUSE_BUTTON_DOWN:
 		hit = lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event));
+		g_clear_pointer(&form->pressed_id, g_free);
 		if (form->editing)
-			stop_editing(self);
+		{
+			g_autofree gchar *slider = hit != NULL && hit->id >= HIT_SLIDE && hit->id < HIT_NAV &&
+			                           (guint)(hit->id - HIT_SLIDE) < form->visible->len
+			                           ? g_strdup(row_at(form, (guint)(hit->id - HIT_SLIDE))->id) : NULL;
+
+			press_beside_entry(view, form, hit, event);
+			if (form->pressed_id != NULL)
+				return TRUE;
+			if (slider != NULL)
+			{
+				slide = place_of(form, slider);
+				if (slide < 0)
+					return TRUE;
+			}
+		}
 		if (hit != NULL && hit->id >= HIT_SLIDE && hit->id < HIT_NAV)
 		{
-			form->sliding = hit->id - HIT_SLIDE + 1;
+			form->sliding = (slide >= 0 ? slide : hit->id - HIT_SLIDE) + 1;
 			form->slide_x = hit->x + 8.0f;
 			form->slide_width = hit->width - 16.0f;
 			select_place(form, form->sliding - 1);
@@ -1631,6 +1894,8 @@ form_event(
 				give_value(form, row_at(form, place)->id, row_at(form, place)->value);
 			return TRUE;
 		}
+		if (let_go(view, form, event))
+			return TRUE;
 		break;
 	default:
 		break;

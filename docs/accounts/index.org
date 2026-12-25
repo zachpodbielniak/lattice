@@ -186,6 +186,8 @@ The sync bridge decides; the frontend's =LatticeNotifier= shows. The decision is
 
 The title is the sender's name, plus "in <room>" outside direct chats (plain text, one line, control characters stripped). The body is the message text only with =notifications.show_content= on, and never for content that is still encrypted; a decrypted message may show its text when the option allows it. The sound plays when =notifications.sound= is on *and* the rule that matched has a =sound= tweak (=LatticeNotification:sound=). =lattice_account_mark_read()= withdraws a room's notifications.
 
+None is ever shown as urgent or critical, not even a mention: desktops show those through Do Not Disturb. The daemon and the libregnum frontend send =urgency= 1; GTK's =GNotification= has at most high priority.
+
 ** Room groups
 
 The room list's groups are the account's: a room's group is a tag on it (=m.favourite=, =m.lowpriority= or the user's own =u.<name>=, room account data =m.tag=) and the order of the groups and which are collapsed are global account data, =org.lattice.room_groups= (={"order": [...], "collapsed": [...]}=), so every device of the account draws the same list, and other clients see the favourites and low-priority rooms too. Moving a room or reordering changes the list as soon as the server accepts (matrix-glib 0.10.9 applies its own tag and account-data writes at once); a refusal is =LatticeAccount::action-failed= ("/group: ..."). See [[file:../models/index.org][models]], "Room groups".

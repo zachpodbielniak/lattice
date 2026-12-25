@@ -28,6 +28,7 @@
  */
 
 #include <lattice.h>
+#include <glib/gstdio.h>
 #include <matrix-glib.h>
 #include <string.h>
 
@@ -403,6 +404,51 @@ test_unlock(void)
 	fixture_clear(&f);
 }
 
+/* Another program turns the lock off in the settings file: a lock that is
+ * closed stays closed, and opens with the PIN. */
+static void
+test_option_from_outside(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	LatticeAppLock *lock;
+	gint64 until;
+
+	fixture_init(&f);
+	path = g_build_filename(g_get_tmp_dir(), "lock-config.yaml", NULL);
+	lattice_config_set_save_path(f.config, path);
+	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", TRUE, &error));
+	g_assert_true(lattice_config_save(f.config, &error));
+	g_assert_no_error(error);
+	lock = lattice_app_get_app_lock(f.app);
+	g_assert_true(set_secret(lock, "7391", &error));
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	{
+		g_autoptr(LatticeConfig) other = lattice_config_new_from_file(path, &error);
+
+		g_assert_no_error(error);
+		g_assert_true(lattice_config_get_boolean(other, "security.app_lock"));
+		g_assert_true(lattice_config_set_boolean(other, "security.app_lock", FALSE, &error));
+		g_assert_true(lattice_config_save(other, &error));
+	}
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (lattice_app_lock_get_enabled(lock))
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_main_context_iteration(NULL, TRUE);
+	}
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_false(unlock(lock, "0000", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_true(unlock(lock, "7391", &error));
+	g_assert_no_error(error);
+	g_unlink(path);
+	fixture_clear(&f);
+}
+
 /* ── starting locked ─────────────────────────────────────────────────── */
 
 static void
@@ -722,6 +768,7 @@ main(
 	g_test_add_func("/app-lock/verifier", test_verifier);
 	g_test_add_func("/app-lock/idle", test_idle);
 	g_test_add_func("/app-lock/unlock", test_unlock);
+	g_test_add_func("/app-lock/option-from-outside", test_option_from_outside);
 	g_test_add_func("/app-lock/passphrase", test_passphrase);
 	g_test_add_func("/app-lock/passphrase-default-macos", test_passphrase_default_macos);
 	g_test_add_func("/app-lock/start-locked", test_start_locked);

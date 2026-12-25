@@ -27,7 +27,7 @@
  * choices=N (ways to sign in, at least), room=ID (empty for none), rooms=N and rows=N (at least N), message=WORD, sent=WORD (it is on
  * the server), draft=TEXT, scene=NAME, background=EFFECT, scale=N,
  * prompt=TEXT and matches=N (at least),
- * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, side=N (how wide the room list is, at least), tip=WORD (what the pointer rests on), call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
+ * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, side=N (how wide the room list is, at least), tip=WORD (what the pointer rests on), drag=none|some, newest=yes|no (the conversation shows its end), call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
  * screen), files=N, locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
  *
  * With the picture comes "lrg-picture: N colours": how many different ones
@@ -181,6 +181,10 @@ holds(
 		return at_least((guint)lrg_widget_get_width(LRG_WIDGET(self->side)), value);
 	if (strcmp(name, "tip") == 0)
 		return g_strcmp0(self->tip != NULL ? self->tip : "none", value) == 0;
+	if (strcmp(name, "drag") == 0)
+		return (self->dragging == LATTICE_LRG_DRAG_NOTHING) == (strcmp(value, "none") == 0);
+	if (strcmp(name, "newest") == 0)
+		return lrg_flow_list_get_at_end(self->pane->timeline_list) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "playing") == 0)
 		return (self->frame_due != 0) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "files") == 0)
@@ -248,9 +252,13 @@ lattice_lrg_script_input(
 ){
 	if (self->shot_path == NULL || self->smoke_keys == NULL)
 		return;
-	/* the pointer stays where the script left it: a headless one has none */
-	input->pointer_x = self->script_x;
-	input->pointer_y = self->script_y;
+	/* the pointer stays where the script left it: a headless one has none,
+	 * unless tests/gi/real-input.py moves a real one */
+	if (self->script_x != 0.0f || self->script_y != 0.0f)
+	{
+		input->pointer_x = self->script_x;
+		input->pointer_y = self->script_y;
+	}
 	if (self->script_button == 1)
 	{
 		input->buttons_pressed = input->buttons_down = LRG_CANVAS_BUTTON_MASK(self->script_right ? GRL_MOUSE_BUTTON_RIGHT : GRL_MOUSE_BUTTON_LEFT);

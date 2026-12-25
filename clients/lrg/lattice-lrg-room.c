@@ -553,8 +553,7 @@ on_upgraded(
 			lattice_lrg_open_room(self, room_id);
 		else
 		{
-			g_free(self->pending_room);
-			self->pending_room = g_steal_pointer(&room_id);
+			lattice_lrg_wait_for_room(self, room_id, NULL);
 			lattice_lrg_close_forms(self);
 		}
 	}

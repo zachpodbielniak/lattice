@@ -65,6 +65,13 @@ lattice_daemon_broadcast_internal(
 	JsonObject    *params
 );
 
+/* The rooms of @watch's account, to every greeted client. */
+G_GNUC_INTERNAL void
+lattice_daemon_send_rooms_internal(
+	LatticeDaemon *self,
+	LatticeWatch  *watch
+);
+
 /* Whether a client other than @but's looks at @widget. */
 G_GNUC_INTERNAL gboolean
 lattice_daemon_is_shown_internal(
@@ -127,7 +134,8 @@ lattice_account_describe_state_internal(
 	LatticeAccount *a
 );
 
-/* Every room, to one client. */
+/* Every room, to one client; before the store was read only those that are
+ * there, without saying that there are no others. */
 G_GNUC_INTERNAL void
 lattice_watch_send_rooms(
 	LatticeWatch *self,

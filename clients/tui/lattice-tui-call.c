@@ -344,20 +344,17 @@ lattice_tui_call_start(
 /*
  * lattice_tui_call_stop:
  *
- * At the end of run(): hang up and let go.
+ * At the end of run(): leave the call (unless another client of the
+ * daemon may show it) and let go.
  */
 void
 lattice_tui_call_stop(
 	LatticeTuiBackend *self
 ){
-	LatticeCall *active;
-
 	if (self->app != NULL)
 	{
 		g_signal_handlers_disconnect_by_func(self->app, on_incoming_call, self);
-		active = lattice_app_get_active_call(self->app);
-		if (active != NULL)
-			lattice_call_hang_up(active);
+		lattice_app_leave_calls(self->app);
 	}
 	state_clear(self);
 	g_free(g_object_steal_data(G_OBJECT(self), "lattice-tui-call"));

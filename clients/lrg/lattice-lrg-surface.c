@@ -51,12 +51,14 @@ typedef struct
 	guint              fd_source;
 	guint              signals[2];
 	gboolean           event;          /* the window system has something */
+	gboolean           polled;         /* EndDrawing() took events that are not looked at yet */
 	gboolean           looked;         /* the focus was asked for once */
 	gdouble            frame_time;     /* seconds between frames at full rate */
 	gdouble            last_frame;
 	gdouble            settle_until;   /* stay at full rate a moment after input */
 	gfloat             last_x;
 	gfloat             last_y;
+	guint              held;           /* the buttons the canvas knows to be down */
 	gint               last_w;
 	gint               last_h;
 	LrgInputMethod    *method;
@@ -99,6 +101,15 @@ on_timeout(
 	return G_SOURCE_REMOVE;
 }
 
+/* Whether something changed that somebody could see.  A call's pictures ask
+ * for frames in the tray too; there the slow beat is enough. */
+static gboolean
+wants_frame(
+	LatticeLrgBackend *self
+){
+	return self->dirty && !self->hidden && !IsWindowMinimized();
+}
+
 /* Sleeps in the main context for @ms, or until anything happens. */
 static void
 sleep_in_context(
@@ -108,7 +119,7 @@ sleep_in_context(
 	gboolean done = FALSE;
 	guint id = g_timeout_add_full(G_PRIORITY_HIGH, ms, on_timeout, &done, NULL);
 
-	while (!done && !loop->event && !loop->self->dirty && !loop->self->quit)
+	while (!done && !loop->event && !wants_frame(loop->self) && !loop->self->quit)
 		g_main_context_iteration(loop->context, TRUE);
 	if (!done)
 		g_source_remove(id);
@@ -134,61 +145,115 @@ watch_window_system(
 
 static gboolean
 modifier(
-	const LrgCanvasInput *input,
-	LrgInputModifiers     which
+	const LrgCanvasInputEvent *event,
+	LrgInputModifiers          which
 ){
-	return (input->modifiers & which) != 0;
+	return (event->modifiers & which) != 0;
+}
+
+/* What the key maps call an event, or NULL for one they do not see: a key
+ * whose character comes by itself, a release, a modifier. */
+static gchar *
+event_name(
+	LatticeLrgBackend         *self,
+	const LrgCanvasInputEvent *event
+){
+	if (event->type == LRG_CANVAS_INPUT_EVENT_CHAR)
+		return lattice_lrg_char_name(event->codepoint, FALSE);
+	if (event->type != LRG_CANVAS_INPUT_EVENT_KEY)
+		return NULL;
+	/* a script presses keys where there may be no keyboard to name them */
+	return lattice_lrg_key_name((gint)event->key, self->smoke_keys == NULL ? GetKeyName((gint)event->key) : NULL,
+	                            modifier(event, LRG_INPUT_MODIFIER_CTRL), modifier(event, LRG_INPUT_MODIFIER_ALT),
+	                            modifier(event, LRG_INPUT_MODIFIER_SHIFT), modifier(event, LRG_INPUT_MODIFIER_SUPER));
+}
+
+/* Gives the first @n events of @input to the widgets now, and takes them out:
+ * what comes after them may move the focus. */
+static void
+hand_over(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input,
+	guint              n
+){
+	LrgCanvasInput first = *input;
+	guint i;
+
+	for (i = lrg_canvas_input_get_n_events(&first); i > n; i--)
+		lrg_canvas_input_remove_event(&first, i - 1);
+	/* the pointer's part is still to come, with the rest */
+	first.buttons_pressed = first.buttons_released = 0;
+	first.wheel_x = first.wheel_y = 0.0f;
+	first.nav = LRG_NAV_DIRECTION_NONE;
+	first.activate = first.cancel = FALSE;
+	lrg_canvas_process_input(self->canvas, &first);
+	for (i = 0; i < n; i++)
+		lrg_canvas_input_remove_event(input, 0);
 }
 
 /*
  * feed_keys:
  *
- * Offers every key to the key maps before any widget sees it, and takes
- * out what was used.  A plain character is offered as typed; anything with
- * Ctrl or Alt, and keys that type nothing, by their name.
+ * Offers every key and character, in the order in which they were typed, to
+ * the key maps before any widget sees it, and takes out what was used.
  */
 static void
 feed_keys(
 	LatticeLrgBackend *self,
 	LrgCanvasInput    *input
 ){
-	gboolean ctrl = modifier(input, LRG_INPUT_MODIFIER_CTRL);
-	gboolean alt = modifier(input, LRG_INPUT_MODIFIER_ALT);
-	gboolean altgr = ctrl && alt && input->n_chars > 0;
-	guint kept = 0;
-	guint i;
+	guint n = lrg_canvas_input_get_n_events(input);
+	guint i = 0;
 
-	for (i = 0; i < input->n_keys; i++)
+	while (i < n)
 	{
+		LrgCanvasInputEvent event;
 		g_autofree gchar *name = NULL;
 
-		/* a script presses keys where there may be no keyboard to name them */
-		if (!altgr)
-			name = lattice_lrg_key_name((gint)input->keys[i],
-			                            self->smoke_keys == NULL ? GetKeyName((gint)input->keys[i]) : NULL, ctrl, alt,
-			                            modifier(input, LRG_INPUT_MODIFIER_SHIFT),
-			                            modifier(input, LRG_INPUT_MODIFIER_SUPER));
-		if (name != NULL && lattice_lrg_keys_feed(self, name))
+		if (!lrg_canvas_input_get_event(input, i, &event))
+			break;
+		name = event_name(self, &event);
+		if (name == NULL)
+		{
+			i++;
 			continue;
-		input->keys[kept++] = input->keys[i];
-	}
-	if (kept < input->n_keys)
-	{
+		}
+		/* letters, then Escape, in one slow frame: the letters first */
+		if (i > 0 && event.type == LRG_CANVAS_INPUT_EVENT_KEY)
+		{
+			hand_over(self, input, i);
+			n -= i;
+			i = 0;
+		}
+		if (!lattice_lrg_keys_feed(self, name))
+		{
+			i++;
+			continue;
+		}
+		lrg_canvas_input_remove_event(input, i);
+		n--;
 		/* what the canvas made of the key is used up with it */
 		input->nav = LRG_NAV_DIRECTION_NONE;
 		input->activate = FALSE;
 		input->cancel = FALSE;
 	}
-	input->n_keys = kept;
-	for (i = 0, kept = 0; i < input->n_chars; i++)
-	{
-		g_autofree gchar *name = (ctrl || alt) && !altgr ? NULL : lattice_lrg_char_name(input->chars[i], FALSE);
+}
 
-		if (name != NULL && lattice_lrg_keys_feed(self, name))
-			continue;
-		input->chars[kept++] = input->chars[i];
-	}
-	input->n_chars = kept;
+/*
+ * key_held:
+ *
+ * Whether a key that types is down.  Its repeats come from a timer inside
+ * the window library, which wakes nobody: the loop has to keep looking.
+ */
+static gboolean
+key_held(void)
+{
+	gint key;
+
+	for (key = KEY_SPACE; key <= KEY_KP_EQUAL; key++)
+		if (IsKeyDown(key))
+			return TRUE;
+	return FALSE;
 }
 
 /* Whether anything was touched since the last look. */
@@ -204,7 +269,7 @@ is_active(
 	loop->last_y = input->pointer_y;
 	loop->last_w = GetScreenWidth();
 	loop->last_h = GetScreenHeight();
-	return moved || resized || input->n_keys > 0 || input->n_chars > 0 || input->buttons_down != 0 ||
+	return moved || resized || key_held() || input->n_keys > 0 || input->n_chars > 0 || input->buttons_down != 0 ||
 	       input->buttons_released != 0 || input->wheel_x != 0.0f || input->wheel_y != 0.0f || input->n_touches > 0;
 }
 
@@ -285,7 +350,8 @@ draw_frame(
 	self->height = (gint)lroundf(GetScreenHeight() / self->scale);
 	input->pointer_x /= self->scale;
 	input->pointer_y /= self->scale;
-	input->delta_time = dt;
+	/* the canvas takes its step below, once */
+	input->delta_time = 0.0f;
 	self->pointer_x = input->pointer_x;
 	self->pointer_y = input->pointer_y;
 
@@ -295,11 +361,14 @@ draw_frame(
 	lattice_lrg_security_poll(self);
 	if (self->clipboard != NULL)
 		lrg_clipboard_reader_update(self->clipboard);
-	if (loop->method != NULL)
-		lrg_input_method_update(loop->method, self->canvas, self->scale);
 	/* Escape and Return are the input method's while it composes */
 	if (loop->method == NULL || !lrg_input_method_get_composing(loop->method))
 		feed_keys(self, input);
+	/* for the prompt it composes in: not for the composer behind it, which
+	 * still has the focus */
+	else if (self->method_in_prompt)
+		while (lrg_canvas_input_get_n_events(input) > 0)
+			lrg_canvas_input_remove_event(input, 0);
 	lrg_canvas_process_input(self->canvas, input);
 
 	busy = lattice_lrg_scene_step(self, dt);
@@ -355,7 +424,9 @@ wait_for_next(
 	gdouble period;
 	gdouble left;
 
-	if (busy || now < loop->settle_until || self->shot_path != NULL)
+	if (self->hidden || IsWindowMinimized())
+		period = IDLE_MS / 1000.0;
+	else if (busy || now < loop->settle_until || self->shot_path != NULL)
 		period = loop->frame_time;
 	else if (self->effects.moving && (self->background != LRG_PAINT_EFFECT_NONE || self->effects.particles > 0.0))
 	{
@@ -487,7 +558,7 @@ lattice_lrg_surface_run(
 	loop.frame_time = 1.0 / CLAMP(rate, 30, 360);
 	watch_window_system(&loop);
 	/* on the window's connection: both go before it closes */
-	loop.method = lrg_input_method_new();
+	loop.method = self->input_method = lrg_input_method_new();
 	self->clipboard = lrg_clipboard_reader_new();
 	loop.signals[0] = g_unix_signal_add(SIGINT, on_signal, &loop);
 	loop.signals[1] = g_unix_signal_add(SIGTERM, on_signal, &loop);
@@ -515,38 +586,57 @@ lattice_lrg_surface_run(
 		}
 		while (dispatched < DISPATCH_LIMIT && g_main_context_iteration(loop.context, FALSE))
 			dispatched++;
-		wait = self->dirty ? 0 : wait_for_next(&loop, busy);
+		wait = wants_frame(self) || loop.polled ? 0 : wait_for_next(&loop, busy);
 		if (wait > 0 && !loop.event)
 			sleep_in_context(&loop, wait);
 
 		/* A swap makes the compositor answer, which wakes the loop too:
 		 * look first whether there is anything to draw for */
 		loop.event = FALSE;
-		PollInputEvents();
+
+		/* EndDrawing() has polled already, and a second poll throws away
+		 * what the first one found: keys typed and buttons let go while
+		 * the frame was drawn would never have happened */
+		if (!loop.polled)
+			PollInputEvents();
+		loop.polled = FALSE;
 		lrg_canvas_input_init(&input);
 		lrg_canvas_input_poll(&input, 0.0f);
 		/* ui.scroll_speed: how far a notch of the wheel goes, everywhere */
 		input.wheel_y *= (gfloat)lattice_config_get_int(self->config, "ui.scroll_speed") / 100.0f;
+
+		/* the pointer left the window: nothing is under it any more */
+		if (!IsCursorOnScreen() && input.buttons_down == 0 && loop.held == 0 && input.n_touches == 0)
+			input.pointer_x = input.pointer_y = -10000.0f;
+
+		/* whatever happens to an event: a button that is up is let go,
+		 * or what it held (a scrollbar, a room) sticks to the pointer */
+		input.buttons_released |= loop.held & ~input.buttons_down;
 		look_for_user(&loop);
 		active = is_active(&loop, &input);
+		/* what an input method types is no key, and no less typed */
+		if (loop.method != NULL && lrg_input_method_update(loop.method, self->canvas, self->scale))
+			active = TRUE;
 		now = GetTime();
 		if (active)
 		{
 			loop.settle_until = now + 0.5;
 			lattice_app_lock_report_activity(lattice_app_get_app_lock(self->app));
 		}
-		if (!active && !self->dirty && wait_for_next(&loop, busy) > 0)
+		if (!active && !wants_frame(self) && wait_for_next(&loop, busy) > 0)
 			continue;
 
 		/* never faster than the display, whatever asks for it */
 		if (now - loop.last_frame < loop.frame_time * 0.9)
 			g_usleep((gulong)((loop.frame_time - (now - loop.last_frame)) * 1e6));
 		now = GetTime();
+		loop.held = input.buttons_down;
 		lattice_lrg_script_input(self, &input);
 		busy = draw_frame(&loop, &input, now - loop.last_frame);
 		loop.last_frame = now;
 		lattice_lrg_script_step(self);
 		EndDrawing();
+		loop.polled = TRUE;
 		lattice_lrg_script_frame(self, GetTime() - now);
 	}
 
@@ -557,6 +647,7 @@ lattice_lrg_surface_run(
 	g_source_remove(loop.signals[0]);
 	g_source_remove(loop.signals[1]);
 	self->has_window = FALSE;
+	self->input_method = NULL;
 	g_clear_object(&loop.method);
 	g_clear_object(&self->clipboard);
 	CloseWindow();

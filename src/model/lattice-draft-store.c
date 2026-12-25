@@ -17,9 +17,15 @@
  * control and line-break character escaped, so any text round-trips
  * byte for byte.  The file, each draft and the number of rooms are all
  * capped; a damaged file is reported, never half-loaded silently.
+ *
+ * Every client of the daemon has a store of this one file.  So a save
+ * never writes what is in memory over it: it reads the file again and
+ * changes the rooms that were changed here, each with the time of its
+ * change (a room somebody else changed later stays theirs).
  */
 
 #include "lattice.h"
+#include "util/lattice-file-private.h"
 
 #include <string.h>
 #include <yaml-glib.h>
@@ -29,6 +35,14 @@ typedef struct
 	gchar  *text;
 	gint64  updated;
 } Draft;
+
+/* What to save of the drafts: the rooms changed here since the last time. */
+typedef struct
+{
+	GHashTable *changes;  /* room id -> Draft; the text is NULL for one that went */
+	gchar      *all;      /* every draft in memory as a file: for one on disk that is damaged */
+	gsize       length;
+} SaveJob;
 
 struct _LatticeDraftStore
 {
@@ -40,7 +54,7 @@ struct _LatticeDraftStore
 	gboolean    loaded;       /* the file was read (or there was none) */
 	gboolean    loading;      /* lattice_draft_store_load_async() in flight */
 	gboolean    save_pending; /* a save asked for while loading: done after */
-	GHashTable *touched;      /* rooms changed while loading: the file does not override them */
+	GHashTable *changed;      /* room id -> Draft: changed here and not on disk yet (text NULL: gone) */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeDraftStore, lattice_draft_store, G_TYPE_OBJECT)
@@ -75,7 +89,7 @@ lattice_draft_store_finalize(
 	self = LATTICE_DRAFT_STORE(object);
 	g_free(self->path);
 	g_hash_table_unref(self->drafts);
-	g_hash_table_unref(self->touched);
+	g_hash_table_unref(self->changed);
 	G_OBJECT_CLASS(lattice_draft_store_parent_class)->finalize(object);
 }
 
@@ -155,7 +169,7 @@ lattice_draft_store_init(
 	LatticeDraftStore *self
 ){
 	self->drafts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
-	self->touched = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
 }
 
 /**
@@ -321,6 +335,7 @@ load_file(
 	guint n;
 
 	g_hash_table_remove_all(self->drafts);
+	g_hash_table_remove_all(self->changed);
 	self->dirty = FALSE;
 	if (!g_file_test(self->path, G_FILE_TEST_EXISTS))
 		return TRUE;
@@ -470,15 +485,129 @@ serialize(
 	return g_string_free(g_steal_pointer(&out), FALSE);
 }
 
+static void
+save_job_free(
+	gpointer data
+){
+	SaveJob *job = data;
+
+	g_hash_table_unref(job->changes);
+	g_free(job->all);
+	g_free(job);
+}
+
+/* Takes what there is to save; it is this job's now. */
+static SaveJob *
+save_job_new(
+	LatticeDraftStore *self
+){
+	SaveJob *job = g_new0(SaveJob, 1);
+
+	job->all = serialize(self, &job->length);
+	job->changes = self->changed;
+	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
+	self->dirty = FALSE;
+	return job;
+}
+
+/* It did not get on disk: the next save tries again, except for a room
+ * that was changed once more meanwhile. */
+static void
+save_job_give_back(
+	LatticeDraftStore *self,
+	SaveJob           *job
+){
+	GHashTableIter it;
+	gpointer key;
+	gpointer value;
+
+	g_hash_table_iter_init(&it, job->changes);
+	while (g_hash_table_iter_next(&it, &key, &value))
+	{
+		if (g_hash_table_contains(self->changed, key))
+			continue;
+		g_hash_table_iter_steal(&it);
+		g_hash_table_replace(self->changed, key, value);
+	}
+	self->dirty = TRUE;
+}
+
+/*
+ * write_changes:
+ *
+ * Any thread.  The file as it is now, with the changed rooms on top: the
+ * other clients' drafts are in it.  Of two changes of one room the later
+ * one stays, and of two in the same second this one.  A damaged file is
+ * replaced by the drafts in memory.
+ */
+static gboolean
+write_changes(
+	const gchar  *path,
+	SaveJob      *job,
+	GError      **error
+){
+	g_autoptr(LatticeDraftStore) file = lattice_draft_store_new(path);
+	g_autoptr(GError) damaged = NULL;
+	g_autofree gchar *text = NULL;
+	gint lock = lattice_file_lock_dir_internal(path);
+	GHashTableIter it;
+	gpointer key;
+	gpointer value;
+	gsize length = 0;
+	gboolean ok;
+
+	if (load_file(file, &damaged))
+	{
+		g_hash_table_iter_init(&it, job->changes);
+		while (g_hash_table_iter_next(&it, &key, &value))
+		{
+			Draft *change = value;
+			Draft *there = g_hash_table_lookup(file->drafts, key);
+			Draft *d;
+
+			if (there != NULL && there->updated > change->updated)
+				continue;
+			if (change->text == NULL)
+			{
+				g_hash_table_remove(file->drafts, key);
+				continue;
+			}
+			d = g_new0(Draft, 1);
+			d->text = g_strdup(change->text);
+			d->updated = change->updated;
+			g_hash_table_replace(file->drafts, g_strdup(key), d);
+		}
+		enforce_room_cap(file);
+		text = serialize(file, &length);
+		ok = lattice_file_write_atomic(path, text, (gssize)length, 0600, error);
+	}
+	else if (g_error_matches(damaged, LATTICE_ERROR, LATTICE_ERROR_INVALID))
+	{
+		g_message("%s; it is written anew", damaged->message);
+		ok = lattice_file_write_atomic(path, job->all, (gssize)job->length, 0600, error);
+	}
+	else
+	{
+		/* it may be fine, only not readable now */
+		g_propagate_error(error, g_steal_pointer(&damaged));
+		ok = FALSE;
+	}
+	lattice_file_unlock_dir_internal(lock);
+	return ok;
+}
+
 /**
  * lattice_draft_store_save:
  * @self: a #LatticeDraftStore
  * @error: return location for a #GError
  *
- * Writes every draft, sorted by room id, atomically with mode 0600 (the
- * directory is created 0700).  This blocks on the disk: it is for
- * command-line tools and tests; a frontend uses
- * lattice_draft_store_save_async().
+ * Writes the drafts changed here since the last save into the file, which
+ * is read again for it: a draft that another client of the lattice daemon
+ * wrote meanwhile stays, and of two changes of one room the later one.  The
+ * file has every draft sorted by room id and is written atomically with
+ * mode 0600 (the directory is created 0700).  The drafts in memory do not
+ * change.  This blocks on the disk: it is for command-line tools and
+ * tests; a frontend uses lattice_draft_store_save_async().
  *
  * Returns: %FALSE with %LATTICE_ERROR_IO when the file cannot be written
  */
@@ -487,36 +616,33 @@ lattice_draft_store_save(
 	LatticeDraftStore  *self,
 	GError            **error
 ){
-	g_autofree gchar *text = NULL;
-	gsize len;
+	SaveJob *job;
+	gboolean ok;
 
 	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
-	text = serialize(self, &len);
-	if (!lattice_file_write_atomic(self->path, text, (gssize)len, 0600, error))
-		return FALSE;
-	self->dirty = FALSE;
-	return TRUE;
+	job = save_job_new(self);
+	ok = write_changes(self->path, job, error);
+	if (!ok)
+		save_job_give_back(self, job);
+	save_job_free(job);
+	return ok;
 }
 
+/* the I/O thread */
 static void
-on_saved(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
+save_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
 ){
-	g_autoptr(GTask) task = user_data;
-	LatticeDraftStore *self = g_task_get_source_object(task);
 	GError *error = NULL;
 
-	(void)source;
-	if (!lattice_file_write_finish(result, &error))
-	{
-		/* not on disk: the next save tries again */
-		self->dirty = TRUE;
+	(void)cancellable;
+	if (write_changes(LATTICE_DRAFT_STORE(source)->path, data, &error))
+		g_task_return_boolean(task, TRUE);
+	else
 		g_task_return_error(task, error);
-		return;
-	}
-	g_task_return_boolean(task, TRUE);
 }
 
 /**
@@ -526,10 +652,10 @@ on_saved(
  * @callback: (scope async) (nullable): called once the file is written
  * @user_data: data for @callback
  *
- * lattice_draft_store_save() without blocking: the text is made here, the
- * file written on lattice's I/O thread (saves in order).  Asked for while
- * the file is still being read, the save waits for the read, so drafts on
- * disk are never overwritten by an incomplete set.
+ * lattice_draft_store_save() without blocking: the file is read and written
+ * on lattice's I/O thread (saves in order).  Asked for while the file is
+ * still being read, the save waits for the read.  A save that was started
+ * is not cancelled.
  */
 void
 lattice_draft_store_save_async(
@@ -539,9 +665,6 @@ lattice_draft_store_save_async(
 	gpointer             user_data
 ){
 	g_autoptr(GTask) task = NULL;
-	g_autoptr(GBytes) bytes = NULL;
-	gchar *text;
-	gsize len;
 
 	g_return_if_fail(LATTICE_IS_DRAFT_STORE(self));
 	task = g_task_new(self, cancellable, callback, user_data);
@@ -552,10 +675,9 @@ lattice_draft_store_save_async(
 		g_task_return_boolean(task, TRUE);
 		return;
 	}
-	text = serialize(self, &len);
-	bytes = g_bytes_new_take(text, len);
-	self->dirty = FALSE;
-	lattice_file_write_async(self->path, bytes, 0600, cancellable, on_saved, g_object_ref(task));
+	g_task_set_check_cancellable(task, FALSE);
+	g_task_set_task_data(task, save_job_new(self), save_job_free);
+	lattice_io_run_in_thread(task, save_thread);
 }
 
 /**
@@ -572,8 +694,15 @@ lattice_draft_store_save_finish(
 	GAsyncResult       *result,
 	GError            **error
 ){
+	SaveJob *job;
+	gboolean ok;
+
 	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
-	return g_task_propagate_boolean(G_TASK(result), error);
+	job = g_task_get_task_data(G_TASK(result));
+	ok = g_task_propagate_boolean(G_TASK(result), error);
+	if (!ok && job != NULL)
+		save_job_give_back(self, job);
+	return ok;
 }
 
 static void
@@ -652,7 +781,6 @@ lattice_draft_store_load_async(
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_draft_store_load_async);
 	self->loading = TRUE;
-	g_hash_table_remove_all(self->touched);
 	lattice_io_run_in_thread(task, load_thread);
 }
 
@@ -684,14 +812,13 @@ lattice_draft_store_load_finish(
 		g_hash_table_iter_init(&it, read->drafts);
 		while (g_hash_table_iter_next(&it, &key, &value))
 		{
-			if (g_hash_table_contains(self->touched, key) || g_hash_table_contains(self->drafts, key))
+			if (g_hash_table_contains(self->changed, key) || g_hash_table_contains(self->drafts, key))
 				continue;
 			g_hash_table_iter_steal(&it);
 			g_hash_table_replace(self->drafts, key, value);
 		}
 		enforce_room_cap(self);
 	}
-	g_hash_table_remove_all(self->touched);
 	if (!self->loaded)
 	{
 		self->loaded = TRUE;
@@ -741,6 +868,22 @@ lattice_draft_store_get(
 	return (d != NULL) ? d->text : NULL;
 }
 
+/* For the next save: the room's draft became @text (NULL: none) at @at. */
+static void
+note_change(
+	LatticeDraftStore *self,
+	const gchar       *room_id,
+	const gchar       *text,
+	gint64             at
+){
+	Draft *change = g_new0(Draft, 1);
+
+	change->text = g_strdup(text);
+	change->updated = at;
+	g_hash_table_replace(self->changed, g_strdup(room_id), change);
+	self->dirty = TRUE;
+}
+
 /**
  * lattice_draft_store_set:
  * @self: a #LatticeDraftStore
@@ -762,6 +905,7 @@ lattice_draft_store_set(
 	GError            **error
 ){
 	Draft *d;
+	gint64 now = g_get_real_time() / G_USEC_PER_SEC;
 
 	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
 	if (!valid_room_id(room_id))
@@ -769,12 +913,12 @@ lattice_draft_store_set(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Invalid room id for a draft");
 		return FALSE;
 	}
-	if (self->loading)
-		g_hash_table_add(self->touched, g_strdup(room_id));
 	if (text == NULL || *text == '\0')
 	{
-		if (g_hash_table_remove(self->drafts, room_id))
-			self->dirty = TRUE;
+		/* one that is not known here is another client's, unless the file
+		 * is still being read */
+		if (g_hash_table_remove(self->drafts, room_id) || self->loading)
+			note_change(self, room_id, NULL, now);
 		return TRUE;
 	}
 	if (!valid_text(text, error))
@@ -784,9 +928,9 @@ lattice_draft_store_set(
 		return TRUE;
 	d = g_new0(Draft, 1);
 	d->text = g_strdup(text);
-	d->updated = g_get_real_time() / G_USEC_PER_SEC;
+	d->updated = now;
 	g_hash_table_replace(self->drafts, g_strdup(room_id), d);
-	self->dirty = TRUE;
+	note_change(self, room_id, text, now);
 	enforce_room_cap(self);
 	return TRUE;
 }

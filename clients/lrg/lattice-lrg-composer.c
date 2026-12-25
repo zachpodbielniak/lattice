@@ -343,17 +343,56 @@ bar_paint(
 	}
 }
 
+/* Kept with a conversation's controller: what was being written when an edit
+ * began, and the edit itself while its room is not open */
+#define BEFORE_EDIT "lattice-lrg-before-edit"
+#define EDIT_TEXT   "lattice-lrg-edit-text"
+
+/* The edit is over: what was being written before it is back. */
+static void
+end_edit(
+	LatticeLrgPane *pane
+){
+	g_autofree gchar *before = g_object_steal_data(G_OBJECT(pane->controller), BEFORE_EDIT);
+
+	g_object_set_data(G_OBJECT(pane->controller), EDIT_TEXT, NULL);
+	pane->loading_draft = TRUE;
+	lrg_text_area_set_text(pane->entry, before != NULL ? before : "");
+	pane->loading_draft = FALSE;
+}
+
 /* Leaves a reply or an edit; the text of a message being edited goes too,
  * or the next Enter would send it again. */
-static void
-cancel_mode(
+void
+lattice_lrg_composer_leave_mode(
 	LatticeLrgPane    *pane
 ){
 	gboolean editing = lattice_chat_controller_get_editing(pane->controller) != NULL;
 
 	lattice_chat_controller_cancel(pane->controller);
 	if (editing)
-		lrg_text_area_set_text(pane->entry, "");
+		end_edit(pane);
+	lattice_lrg_composer_mode_changed(pane);
+}
+
+/*
+ * lattice_lrg_composer_begin_edit:
+ *
+ * The controller edits a message: @text takes the place of what was being
+ * written, which comes back when the edit is sent or left.
+ */
+void
+lattice_lrg_composer_begin_edit(
+	LatticeLrgPane *pane,
+	const gchar    *text
+){
+	GObject *c = G_OBJECT(pane->controller);
+
+	/* from one edit to the next: what is there is not a draft */
+	if (g_object_get_data(c, BEFORE_EDIT) == NULL)
+		g_object_set_data_full(c, BEFORE_EDIT, g_strdup(lrg_text_area_get_text(pane->entry)), g_free);
+	lrg_text_area_replace_range(pane->entry, 0, G_MAXSIZE, text);
+	lrg_canvas_set_focused_widget(pane->self->canvas, LRG_WIDGET(pane->entry));
 	lattice_lrg_composer_mode_changed(pane);
 }
 
@@ -382,7 +421,7 @@ bar_event(
 	switch (hit->id)
 	{
 	case HIT_CANCEL:
-		cancel_mode(pane);
+		lattice_lrg_composer_leave_mode(pane);
 		break;
 	case HIT_SEND:
 		lattice_lrg_composer_send(pane);
@@ -551,6 +590,7 @@ lattice_lrg_composer_send_text(
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *room = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean editing;
 
 	if (pane->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
@@ -558,6 +598,7 @@ lattice_lrg_composer_send_text(
 	if (*text == '\0')
 		return;
 	close_matches(pane);
+	editing = lattice_chat_controller_get_editing(pane->controller) != NULL;
 	room = g_strdup(pane->room_id);
 	if (!lattice_chat_controller_send_text(pane->controller, text, &feedback, &error))
 	{
@@ -573,7 +614,10 @@ lattice_lrg_composer_send_text(
 	/* a command may have opened another room, with a draft of its own */
 	if (g_strcmp0(room, pane->room_id) != 0)
 		return;
-	empty_entry(pane);
+	if (editing)
+		end_edit(pane);
+	else
+		empty_entry(pane);
 	if (text[0] != '/')
 		celebrate(pane);
 	lattice_lrg_composer_mode_changed(pane);
@@ -604,6 +648,35 @@ on_changed(
 	update_matches(pane);
 	lattice_lrg_spell_mark(pane);
 	lattice_lrg_wake(self);
+}
+
+/* The completions are for the word at the cursor, wherever it is now. */
+static void
+on_cursor_moved(
+	LrgTextArea *entry,
+	gpointer     user_data
+){
+	LatticeLrgPane *pane = user_data;
+
+	(void)entry;
+	if (!pane->loading_draft && pane->room_id != NULL && n_matches(pane) > 0)
+		update_matches(pane);
+}
+
+/* The drafts were read after a room was open: its is shown, unless
+ * something is being written there already. */
+void
+lattice_lrg_composer_drafts_loaded(
+	LatticeLrgPane *pane
+){
+	const gchar *draft;
+
+	if (pane->room_id == NULL || pane->thread_root != NULL || pane->entry == NULL || lrg_text_area_get_text(pane->entry)[0] != '\0')
+		return;
+	draft = lattice_draft_store_get(lattice_app_get_drafts(pane->self->app), pane->room_id);
+	pane->loading_draft = TRUE;
+	lrg_text_area_set_text(pane->entry, draft != NULL ? draft : "");
+	pane->loading_draft = FALSE;
 }
 
 /*
@@ -647,7 +720,7 @@ lattice_lrg_composer_key(
 
 		if (mode == NULL)
 			return FALSE;
-		cancel_mode(pane);
+		lattice_lrg_composer_leave_mode(pane);
 		return TRUE;
 	}
 	/* Up in an empty entry: the last message, to correct it */
@@ -657,8 +730,7 @@ lattice_lrg_composer_key(
 
 		if (!lattice_chat_controller_start_edit_last(pane->controller, &text))
 			return FALSE;
-		lrg_text_area_set_text(pane->entry, text);
-		lattice_lrg_composer_mode_changed(pane);
+		lattice_lrg_composer_begin_edit(pane, text != NULL ? text : "");
 		return TRUE;
 	}
 	return FALSE;
@@ -671,9 +743,21 @@ void
 lattice_lrg_composer_save_draft(
 	LatticeLrgPane *pane
 ){
-	if (pane->room_id == NULL || pane->controller == NULL || lattice_chat_controller_get_editing(pane->controller) != NULL)
+	const gchar *text;
+
+	if (pane->room_id == NULL || pane->controller == NULL)
 		return;
-	lattice_lrg_composer_keep_draft(pane->self, pane->controller, lrg_text_area_get_text(pane->entry));
+	text = lrg_text_area_get_text(pane->entry);
+	if (lattice_chat_controller_get_editing(pane->controller) != NULL)
+	{
+		/* the edit waits with its room; the draft is what was there before */
+		g_object_set_data_full(G_OBJECT(pane->controller), EDIT_TEXT, g_strdup(text), g_free);
+		text = g_object_get_data(G_OBJECT(pane->controller), BEFORE_EDIT);
+	}
+	/* the drafts are still being read: nothing here is not an empty one */
+	if ((text == NULL || *text == '\0') && !lattice_draft_store_get_loaded(lattice_app_get_drafts(pane->self->app)))
+		return;
+	lattice_lrg_composer_keep_draft(pane->self, pane->controller, text != NULL ? text : "");
 }
 
 /*
@@ -696,6 +780,20 @@ lattice_lrg_composer_keep_draft(
 	}
 	(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), lattice_chat_controller_get_room_id(controller), text, NULL);
 	lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
+}
+
+/* As lattice_lrg_composer_keep_draft(), for what an editor gives back after
+ * its room was closed: of a message being edited it is the edit. */
+void
+lattice_lrg_composer_keep_written(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
+){
+	if (lattice_chat_controller_get_editing(controller) != NULL)
+		g_object_set_data_full(G_OBJECT(controller), EDIT_TEXT, g_strdup(text), g_free);
+	else
+		lattice_lrg_composer_keep_draft(self, controller, text);
 }
 
 /* The reply or edit started or ended. */
@@ -738,6 +836,13 @@ lattice_lrg_composer_room_changed(
 		lattice_composer_completion_set_rooms(pane->completion, G_LIST_MODEL(self->rooms));
 		lattice_composer_completion_set_emoji_enabled(pane->completion,
 		                                              lattice_config_get_boolean(self->config, "composer.emoji_completion"));
+	}
+	/* an edit that was left for another room goes on */
+	if (pane->controller != NULL && lattice_chat_controller_get_editing(pane->controller) != NULL &&
+	    g_object_get_data(G_OBJECT(pane->controller), EDIT_TEXT) != NULL)
+	{
+		g_object_set_data_full(G_OBJECT(pane->controller), BEFORE_EDIT, g_strdup(draft != NULL ? draft : ""), g_free);
+		draft = g_object_get_data(G_OBJECT(pane->controller), EDIT_TEXT);
 	}
 	lrg_text_area_set_text(pane->entry, draft != NULL ? draft : "");
 	pane->loading_draft = FALSE;
@@ -789,6 +894,7 @@ lattice_lrg_composer_build(
 	lrg_text_area_set_max_height(pane->entry, 220.0f);
 	g_signal_connect(pane->entry, "submit", G_CALLBACK(on_submit), pane);
 	g_signal_connect(pane->entry, "changed", G_CALLBACK(on_changed), pane);
+	g_signal_connect(pane->entry, "cursor-moved", G_CALLBACK(on_cursor_moved), pane);
 	lrg_container_add_child(LRG_CONTAINER(pane->bar), LRG_WIDGET(pane->entry));
 	g_object_unref(pane->entry);
 

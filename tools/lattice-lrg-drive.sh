@@ -24,6 +24,9 @@
 #   games    a chess piece picked up, a new game looked at
 #   ai       a draft put another way by a stand-in model
 #   zoom     made larger from the keyboard, and rooms clicked where they are then
+#   hands-*  a real keyboard and pointer (tests/gi/real-input.py), which the
+#            others put in past the window library: quick typing, a room
+#            clicked, the scrollbar let go, doom's modes
 #   keys     doom keys: M-x, choosing a scene, the next one, the room prompt
 #
 # Fails when any check fails, GLib logs a warning or the picture is empty.
@@ -47,6 +50,9 @@ readonly STICKER_BUTTON='click:1150,725'
 # the same rooms at 120 %
 readonly ALICE_120='click:276,450'
 readonly DEV_120='click:276,270'
+
+# Typed faster than the window draws
+readonly QUICK='the_quick_brown_fox_jumps_over_the_lazy_dog_and_types_on_and_on'
 
 # A picture with fewer colours than this has no interface in it
 readonly MIN_COLOURS=300
@@ -90,13 +96,13 @@ edit_scene () {
 	done
 }
 
-# drive <build dir> <subject> <keymap> <words>:
+# drive <build dir> <subject> <keymap> <words> [<real input>]:
 # One run; its log is <build dir>/lrg-drive-<subject>.log.
 drive () {
-	if [[ $# -ne 4 ]]
+	if [[ $# -ne 4 && $# -ne 5 ]]
 	then
-		echo 'drive() requires 4 positional arguments'
-		echo 'drive <build dir> <subject> <keymap> <words>'
+		echo 'drive() requires 4 or 5 positional arguments'
+		echo 'drive <build dir> <subject> <keymap> <words> [<real input>]'
 		exit 1
 	fi
 
@@ -106,6 +112,7 @@ drive () {
 	local log="${build}/lrg-drive-${subject}.log"
 	local out="${build}/lrg-drive-${subject}.png"
 	local colours
+	local -a command=("${build}/lattice" --lrg --demo)
 	local rc=0
 
 	rm -f -- "${out}"
@@ -116,11 +123,16 @@ drive () {
 	then
 		sed -i '/^ai:/,/^[a-z]/s/^  enabled: false/  enabled: true/' "${mine}/.config/lattice/config.yaml"
 	fi
+	# with steps for real hands, they start the program
+	if [[ -n "${5:-}" ]]
+	then
+		command=(python3 -I tests/gi/real-input.py "${5}" -- "${command[@]}")
+	fi
 	tools/lattice-headless.sh env HOME="${mine}" XDG_CONFIG_HOME="${mine}/.config" \
 		XDG_DATA_HOME="${mine}/.local/share" XDG_STATE_HOME="${mine}/.local/state" \
 		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_GUI_SMOKE_KEYS="${4}" LATTICE_SCREENSHOT="$(realpath -m "${out}")" \
-		"${build}/lattice" --lrg --demo > "${log}" 2>&1 || rc=$?
+		"${command[@]}" > "${log}" 2>&1 || rc=$?
 	# the scenes run makes a mistake on purpose, and must be told about it
 	if [[ "${subject}" == scenes ]]
 	then
@@ -173,6 +185,18 @@ main () {
 	pids+=($!)
 	drive "${build}" zoom emacs \
 		"${DEV} wait:200 M-x z o o m - i n RET wait:200 M-x z o o m - i n RET wait:600 ${ALICE_120} wait:300 ${room} ${DEV_120} wait:300 expect:room=!lattice-dev:lattice.demo ${ALICE_120} wait:600 ${room}" &
+	pids+=($!)
+	drive "${build}" hands-type none "await:rows=5 await:draft=${QUICK} expect:drag=none" \
+		"click:700,725 wait:200 type:${QUICK}" &
+	pids+=($!)
+	drive "${build}" hands-room none "await:rows=5 await:room=!dm-alice:lattice.demo wait:2500 expect:drag=none" \
+		"${ALICE} wait:300 move:600,500 move:300,200" &
+	pids+=($!)
+	drive "${build}" hands-scroll none "await:rows=5 await:newest=no wait:3500 expect:newest=no" \
+		"move:800,400 wheel:3 wait:300 drag:1254,640,1254,300 wait:200 move:1200,740 move:1200,300 move:1200,740" &
+	pids+=($!)
+	drive "${build}" hands-doom doom "await:rows=5 await:draft=hello_there await:room=!dm-alice:lattice.demo" \
+		"click:700,725 wait:200 type:hello_there wait:1000 key:Escape wait:200 key:space wait:100 key:b wait:100 key:b wait:300 type:alice wait:300 key:Return" &
 	pids+=($!)
 	# pictures that move, the viewer, the menu and the pickers, in a real window
 	drive "${build}" pictures none \

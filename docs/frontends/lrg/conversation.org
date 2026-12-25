@@ -52,9 +52,9 @@ What is done to it first (metadata taken out, the server's size limit) is [[file
 
 * Voice messages and sound
 
-The microphone button, or =/voice=, opens the microphone; nothing else does. A red light, the time and the level stand where you write. Stop, listen to it, send it or throw it away. Opening another room, the app lock and closing the window end the recording and throw it away.
+The microphone button, or =/voice=, opens the microphone; nothing else does. A red light, the time and the level stand where you write. Stop, listen to it, send it or throw it away. Opening another room, the app lock and closing the window end the recording and throw it away. A call that takes the place of the messages ends it too, but what was said is kept: it is there to be sent when the messages are back. Nothing is recorded under a call; show the chat beside it (the three lines) and record there. A microphone that goes away ends the recording at once, says why, and what was said until then is kept.
 
-Sounds in messages have a play button and their waveform; a click in the waveform goes there, one on the small slider beside it sets how loud. One plays at a time. An audio file, unlike a voice message, can go to another player (=media.video.external_player=) with the arrow at its end.
+Sounds in messages have a play button and their waveform; a click in the waveform goes there, one on the small slider beside it sets how loud. One plays at a time; one that cannot be played says why. An audio file, unlike a voice message, can go to another player (=media.video.external_player=) with the arrow at its end.
 
 Both need a build with GStreamer (=GST=1=, found by itself); without it they say so.
 

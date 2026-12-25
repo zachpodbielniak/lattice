@@ -164,7 +164,7 @@ Rules for every backend:
 
 - Draw only what liblattice exposes; if something is missing, add it to the library first, with headless tests.
 - Theme from =lattice_app_get_theme()= and follow =notify::theme=.
-- Write settings through =LatticeConfig= setters and =lattice_config_save()=, and show errors (including =LATTICE_ERROR_CONFLICT=) to the user.
+- Write settings through =LatticeConfig= setters and =lattice_config_save_async()= (or =_in_background()=, with a handler for =LatticeConfig::save-failed=), and show errors (including =LATTICE_ERROR_CONFLICT=) to the user. Follow =LatticeConfig::changed=: another lattice may have changed the option.
 - Ask for confirmation before loosening an option flagged =LATTICE_CONFIG_FLAG_SECURITY=.
 - Never put decrypted content or secrets anywhere the frontend does not control (window titles visible to other apps, notifications unless =notifications.show_content=, logs).
 - GUI backends are tested and screenshotted only through =tools/lattice-headless.sh=.

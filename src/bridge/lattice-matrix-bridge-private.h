@@ -194,6 +194,13 @@ lattice_matrix_bridge_can_paginate(
 	const gchar         *room_id
 );
 
+/* The same, whether or not a page is on its way. */
+G_GNUC_INTERNAL gboolean
+lattice_matrix_bridge_has_older(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+);
+
 G_GNUC_INTERNAL gboolean
 lattice_matrix_bridge_get_timeline_holed(
 	LatticeMatrixBridge *self,

@@ -10,8 +10,9 @@
  *
  * Recording: the microphone opens on the microphone button or /voice and
  * on nothing else.  It closes when the recording is stopped, and the
- * recording is thrown away with the room, the window and the lock: nobody
- * is ever recorded by a window that does not say so.  What was recorded can
+ * recording is thrown away with the room, the window and the lock; a call
+ * that takes the bar's place ends it: nobody is ever recorded by a window
+ * that does not say so.  What was recorded can
  * be heard before it is sent; the library wipes it afterwards.
  *
  * Built without GStreamer (GST=0) both say so.
@@ -121,12 +122,17 @@ stop_playing(
 	lattice_lrg_wake(self);
 }
 
-/* Played to its end: the decrypted file goes at once. */
+/* Played to its end, or it cannot be played: the decrypted file goes at once. */
 static void
 on_play_ended(
-	gpointer user_data
+	const GError *error,
+	gpointer      user_data
 ){
-	stop_playing(user_data);
+	LatticeLrgBackend *self = user_data;
+
+	stop_playing(self);
+	if (error != NULL)
+		lattice_lrg_set_status(self, error->message);
 }
 
 typedef struct
@@ -213,11 +219,7 @@ on_play_written(
 	path = g_build_filename(p->dir, "sound", NULL);
 	self->voice->dir = g_steal_pointer(&p->dir);
 	self->voice->loading = FALSE;
-	if (!lattice_voice_play_file_full(path, on_play_ended, self, &error))
-	{
-		stop_playing(self);
-		lattice_lrg_set_status(self, error->message);
-	}
+	lattice_voice_play_file(path, on_play_ended, self);
 	lattice_lrg_wake(self);
 }
 
@@ -326,11 +328,17 @@ on_stopped(
 ){
 	g_autoptr(LatticeLrgBackend) self = user_data;
 	LatticeLrgVoice *v = voice_of(self);
+	const gchar *broken = lattice_voice_recorder_get_broken(recorder);
 
-	(void)recorder;
 	v->busy = FALSE;
 	if (error != NULL && self->app != NULL)
 		lattice_lrg_set_status(self, error->message);
+	else if (broken != NULL && self->app != NULL && !v->drop)
+	{
+		g_autofree gchar *text = g_strdup_printf("The recording broke off (%s); what was said until then is kept", broken);
+
+		lattice_lrg_set_status(self, text);
+	}
 	if (error != NULL || v->drop || self->app == NULL)
 		drop_recording(self);
 	else
@@ -359,7 +367,7 @@ on_level(
 	gpointer              user_data
 ){
 	(void)recorder;
-	/* the longest there may be, or the microphone went away */
+	/* the longest there may be, or the microphone did not open or went away */
 	if (finished)
 		stop_recording(user_data);
 	lattice_lrg_wake(user_data);
@@ -377,7 +385,6 @@ lattice_lrg_voice_record(
 	const gchar       *source
 ){
 	LatticeLrgVoice *v = voice_of(self);
-	g_autoptr(GError) error = NULL;
 
 	if (v->recorder != NULL || self->pane->controller == NULL || lattice_lrg_is_locked(self))
 		return;
@@ -386,13 +393,14 @@ lattice_lrg_voice_record(
 		lattice_lrg_set_status(self, "Send voice messages from the room, not from a thread");
 		return;
 	}
-	stop_playing(self);
-	v->recorder = lattice_voice_recorder_start(source, on_level, self, &error);
-	if (v->recorder == NULL)
+	/* the call is where the red light would be */
+	if (lattice_lrg_call_is_shown(self->pane))
 	{
-		lattice_lrg_set_status(self, error->message);
+		lattice_lrg_set_status(self, "Show the chat beside the call first: a recording has to be in sight");
 		return;
 	}
+	stop_playing(self);
+	v->recorder = lattice_voice_recorder_start(source, on_level, self);
 	v->controller = g_object_ref(self->pane->controller);
 	v->stopped = FALSE;
 	lrg_canvas_set_focused_widget(self->canvas, NULL);
@@ -478,6 +486,25 @@ lattice_lrg_voice_in_sight(
 		stop_recording(self);
 }
 
+/*
+ * lattice_lrg_voice_covered:
+ *
+ * A call takes the place of a pane's messages and of the bar that says that
+ * something is recorded.  A recording there, or in the pane of @room_id where
+ * a call is about to be, is stopped; what was said is kept for when the bar
+ * is back.
+ */
+void
+lattice_lrg_voice_covered(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+){
+	LatticeLrgPane *pane = self->voice != NULL && self->voice->recorder != NULL ? lattice_lrg_pane_with(self, self->voice->controller) : NULL;
+
+	if (pane != NULL && (lattice_lrg_call_is_shown(pane) || (room_id != NULL && g_strcmp0(pane->room_id, room_id) == 0)))
+		stop_recording(self);
+}
+
 /* Another conversation, the lock or the end: silence, microphone closed. */
 void
 lattice_lrg_voice_leave(
@@ -519,8 +546,9 @@ lattice_lrg_voice_key(
 	LatticeLrgVoice *v = voice_of(self);
 	LrgWidget *focus = lrg_canvas_get_focused_widget(self->canvas);
 
-	/* a field that has the focus keeps its keys (the room filter) */
-	if (!lattice_lrg_voice_is_recording(self->pane) || (focus != NULL && focus != LRG_WIDGET(self->pane->entry)))
+	/* a field that has the focus keeps its keys (the room filter), and what
+	 * a call covers is not thrown away or sent by a key nobody meant for it */
+	if (!lattice_lrg_voice_is_recording(self->pane) || lattice_lrg_call_is_shown(self->pane) || (focus != NULL && focus != LRG_WIDGET(self->pane->entry)))
 		return FALSE;
 	if (strcmp(key, "ESC") == 0)
 	{
@@ -545,7 +573,6 @@ lattice_lrg_voice_bar_clicked(
 	gint               id
 ){
 	LatticeLrgVoice *v = voice_of(self);
-	g_autoptr(GError) error = NULL;
 
 	if (!lattice_lrg_voice_is_recording(self->pane))
 		return FALSE;
@@ -564,8 +591,7 @@ lattice_lrg_voice_bar_clicked(
 		else
 		{
 			stop_playing(self);
-			if (!lattice_voice_play_file(lattice_voice_recorder_get_path(v->recorder), &error))
-				lattice_lrg_set_status(self, error->message);
+			lattice_voice_play_file(lattice_voice_recorder_get_path(v->recorder), on_play_ended, self);
 		}
 		lattice_lrg_wake(self);
 		return TRUE;
@@ -716,6 +742,15 @@ lattice_lrg_voice_in_sight(
 	LatticeLrgBackend *self
 ){
 	(void)self;
+}
+
+void
+lattice_lrg_voice_covered(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+){
+	(void)self;
+	(void)room_id;
 }
 
 gboolean

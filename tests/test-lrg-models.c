@@ -273,6 +273,10 @@ test_key_names(void)
 		{ 88, "x", FALSE, TRUE, FALSE, "M-x" }, { 32, NULL, TRUE, FALSE, FALSE, "C-SPC" },
 		/* the letter printed on the key, not where it sits (AZERTY) */
 		{ 81, "a", TRUE, FALSE, FALSE, "C-a" },
+		/* Cyrillic: the key where the k is */
+		{ 75, "\xd0\xbb", TRUE, FALSE, FALSE, "C-k" },
+		/* signs and digits with Shift, and a letter */
+		{ 52, "4", FALSE, TRUE, TRUE, "M-$" }, { 44, ",", FALSE, TRUE, TRUE, "M-<" }, { 87, "w", TRUE, FALSE, TRUE, "C-W" },
 		/* these type a character, which comes by itself */
 		{ 65, "a", FALSE, FALSE, FALSE, NULL }, { 32, NULL, FALSE, FALSE, FALSE, NULL },
 		/* modifiers and keys nobody knows */

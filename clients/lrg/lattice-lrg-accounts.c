@@ -164,6 +164,8 @@ notifier_show(
 	g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string("org.lattice.Client"));
 	g_variant_builder_add(&hints, "{sv}", "suppress-sound",
 	                      g_variant_new_boolean(!lattice_notification_get_sound(notification)));
+	/* never "critical": shown through Do Not Disturb */
+	g_variant_builder_add(&hints, "{sv}", "urgency", g_variant_new_byte(1));
 	s = g_new0(Shown, 1);
 	s->self = g_object_ref(self);
 	s->room = g_strdup(room);
@@ -252,8 +254,7 @@ show_room(
 	else
 	{
 		/* a window just started: as soon as the room is listed */
-		g_free(self->pending_room);
-		self->pending_room = g_strdup(room_id);
+		lattice_lrg_wait_for_room(self, room_id, account_id);
 	}
 }
 
@@ -335,14 +336,12 @@ on_room_joined(
 ){
 	LatticeLrgBackend *self = user_data;
 
-	(void)account;
 	if (lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
 	{
 		lattice_lrg_open_room(self, room_id);
 		return;
 	}
-	g_free(self->pending_room);
-	self->pending_room = g_strdup(room_id);
+	lattice_lrg_wait_for_room(self, room_id, lattice_account_get_user_id(account));
 }
 
 /* The account may come first and be signed in a moment later, so this is
@@ -446,12 +445,35 @@ on_loaded(
 	g_object_unref(self);
 }
 
+/* An account that is signed in, the one shown before any other, or NULL. */
+LatticeAccount *
+lattice_lrg_accounts_signed_in(
+	LatticeLrgBackend *self
+){
+	GListModel *all = lattice_account_manager_get_accounts(lattice_app_get_accounts(self->app));
+	guint i;
+
+	if (self->account != NULL && lattice_account_get_signed_in(self->account))
+		return self->account;
+	for (i = 0; all != NULL && i < g_list_model_get_n_items(all); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(all, i);
+
+		/* the list keeps it */
+		if (lattice_account_get_signed_in(account))
+			return account;
+	}
+	return NULL;
+}
+
 /*
  * lattice_lrg_accounts_check:
  *
  * With the accounts loaded and nobody signed in, the sign-in page.  Asked
  * after loading and whenever the lock opens, which may have been closed
- * when the page was due, or have taken its place.
+ * when the page was due, or have taken its place.  When only the session of
+ * the account that was shown last has ended, another one is shown: a page
+ * over everything would keep the user from it.
  */
 void
 lattice_lrg_accounts_check(
@@ -464,8 +486,23 @@ lattice_lrg_accounts_check(
 		self->accounts_again = FALSE;
 		lattice_account_manager_load_async(lattice_app_get_accounts(self->app), NULL, on_loaded, g_object_ref(self));
 	}
-	else if (self->accounts_loaded && !lattice_app_get_demo(self->app) && (self->account == NULL || !lattice_account_get_signed_in(self->account)))
-		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
+	else if (self->accounts_loaded && !lattice_app_get_demo(self->app))
+	{
+		LatticeAccount *other = lattice_lrg_accounts_signed_in(self);
+		g_autofree gchar *line = NULL;
+
+		if (other == NULL)
+			lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
+		else if (other != self->account)
+		{
+			if (self->account != NULL)
+				line = g_strdup_printf("%s is signed out: M-x accounts signs it in again. This is %s",
+				                       lattice_account_get_user_id(self->account), lattice_account_get_user_id(other));
+			(void)lattice_account_manager_set_active(lattice_app_get_accounts(self->app), lattice_account_get_user_id(other), NULL);
+			if (line != NULL)
+				lattice_lrg_set_status(self, line);
+		}
+	}
 }
 
 /* Installs the prompt and the notifier and loads the stored accounts. */

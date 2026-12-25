@@ -1769,20 +1769,17 @@ call_view_free(
 /*
  * lattice_gtk_call_stop:
  *
- * The window is going: hang up, let go of every call.
+ * The window is going: leave the call (unless another client of the
+ * daemon may show it), let go of every one.
  */
 void
 lattice_gtk_call_stop(
 	LatticeGtkBackend *self
 ){
-	LatticeCall *active;
-
 	if (self->app != NULL)
 	{
 		g_signal_handlers_disconnect_by_func(self->app, on_incoming_call, self);
-		active = lattice_app_get_active_call(self->app);
-		if (active != NULL)
-			lattice_call_hang_up(active);
+		lattice_app_leave_calls(self->app);
 	}
 	/* the window is destroyed by now, and this card with it */
 	self->incoming = NULL;

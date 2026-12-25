@@ -502,9 +502,10 @@ settings_fill(
 	LatticeLrgFormRow *row;
 	guint i;
 
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "title", "Title", "Its own when this is empty.", s->title);
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "refresh", "Refresh every", "Seconds; 0 for its own time.",
-	                           s->refresh);
+	/* read by the button only: what is typed is kept without an Enter */
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "title", "Title", "Its own when this is empty.", s->title)->draft = TRUE;
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "refresh", "Refresh every", "Seconds; 0 for its own time.",
+	                     s->refresh)->draft = TRUE;
 	for (i = 0; type != NULL && i < lattice_widget_type_get_n_fields(type); i++)
 	{
 		LatticeWidgetField *field = lattice_widget_type_get_field(type, i);
@@ -521,6 +522,7 @@ settings_fill(
 		                           lattice_widget_field_get_description(field) != NULL ? lattice_widget_field_get_description(field)
 		                                                                               : lattice_widget_field_get_placeholder(field),
 		                           value != NULL ? value : lattice_widget_field_get_default(field));
+		row->draft = kind == LATTICE_LRG_FORM_ENTRY;
 		if (kind == LATTICE_LRG_FORM_CHOICE)
 			row->choices = g_strdupv((gchar **)lattice_widget_field_get_choices(field));
 		if (lattice_widget_field_get_field_type(field) == LATTICE_WIDGET_FIELD_QUERY)

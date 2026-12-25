@@ -106,7 +106,17 @@ view_event(
 	case LRG_UI_EVENT_MOUSE_MOVE:
 		self->pointer_x = lrg_ui_event_get_x(event);
 		self->pointer_y = lrg_ui_event_get_y(event);
-		self->inside = TRUE;
+		/* one that holds the pointer hears of moves far away too */
+		self->inside = lrg_widget_contains_point(widget, self->pointer_x, self->pointer_y);
+		break;
+	case LRG_UI_EVENT_POINTER_ENTER:
+		/* a row that scrolled under a pointer at rest: no move comes */
+		if (self->lattice != NULL)
+		{
+			self->pointer_x = self->lattice->pointer_x;
+			self->pointer_y = self->lattice->pointer_y;
+			self->inside = lrg_widget_contains_point(widget, self->pointer_x, self->pointer_y);
+		}
 		break;
 	case LRG_UI_EVENT_POINTER_LEAVE:
 		self->inside = FALSE;

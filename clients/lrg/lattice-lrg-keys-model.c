@@ -36,7 +36,10 @@ lattice_lrg_key_name(
 	gboolean     shift,
 	gboolean     super
 ){
+	static const gchar plain[] = "`1234567890-=[]\\;',./";
+	static const gchar shifted[] = "~!@#$%^&*()_+{}|:\"<>?";
 	LatticeKeyModifiers mods = LATTICE_KEY_NONE;
+	const gchar *at;
 	gunichar c;
 	guint i;
 
@@ -58,13 +61,20 @@ lattice_lrg_key_name(
 	 * Super belongs to the desktop */
 	if ((!ctrl && !alt) || super || code < 33 || code > 255)
 		return NULL;
-	if (layout_name != NULL && g_utf8_validate(layout_name, -1, NULL) && g_utf8_strlen(layout_name, -1) == 1)
+	if (layout_name != NULL && g_utf8_validate(layout_name, -1, NULL) && g_utf8_strlen(layout_name, -1) == 1 &&
+	    /* a Greek or Cyrillic layout: shortcuts go by where the key is */
+	    (code < 'A' || code > 'Z' || g_utf8_get_char(layout_name) < 0x250))
 		c = g_utf8_get_char(layout_name);
 	else
 		c = (gunichar)g_ascii_tolower(code);
 	if (!g_unichar_isgraph(c))
 		return NULL;
-	c = shift ? g_unichar_toupper(c) : g_unichar_tolower(c);
+	/* what Shift makes of a sign or a digit is the layout's secret: the
+	 * usual one is a better guess than leaving the Shift out */
+	if (shift && c < 0x80 && (at = strchr(plain, (gint)c)) != NULL)
+		c = (gunichar)shifted[at - plain];
+	else
+		c = shift ? g_unichar_toupper(c) : g_unichar_tolower(c);
 	return lattice_key_name(c, NULL, mods);
 }
 

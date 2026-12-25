@@ -38,10 +38,11 @@
 /* 0.35.1: the text layout, the text area, the flow list, checked effects;
  * 0.35.2: a password entry that wipes the texts it held
  * 0.35.4: input methods and clipboard pictures
- * 0.36.1: joined scripts, tab width, copying pictures */
-#if LRG_CHECK_VERSION(0, 36, 1)
+ * 0.36.1: joined scripts, tab width, copying pictures
+ * 0.37.0: keys and characters in their order, input methods for a prompt */
+#if LRG_CHECK_VERSION(0, 37, 0)
 #else
-#error "clients/lrg needs libregnum 0.36.1 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.37.0 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
@@ -257,7 +258,15 @@ struct _LatticeLrgForm
 	gchar                     *editing_id; /* that row's id: what is typed goes there or nowhere */
 	gboolean                   clear;      /* nothing dims what is behind */
 	gboolean                   small;      /* no search */
+	gchar                     *query;      /* what is searched for, while another form lies over it */
 	gfloat                     scroll;
+	gfloat                     nav_scroll; /* of the list of sections */
+	guint                      nav_at;     /* the section that list was last scrolled to */
+	gfloat                     nav_room;   /* and how high it was then */
+	gchar                     *pressed_id; /* the row pressed while an entry was left: its value may have moved the rows */
+	gint                       pressed_dir;    /* which part of it: -1 and 1 the arrows of a choice, 0 the row */
+	gfloat                     pressed_x;
+	gfloat                     pressed_y;
 	gfloat                     width;
 	gint                       sliding;    /* a slider being dragged: its place + 1 */
 	gfloat                     slide_x;
@@ -302,9 +311,13 @@ struct _LatticeLrgPane
 	LatticeTimelineModel      *timeline;
 	gulong                     timeline_changed_id;
 	LatticeChatController     *controller;
-	gboolean                   loading_older;
+	GCancellable              *older_cancel;   /* a page being loaded to fill the view */
+	guint                      older_before;   /* rows there were before it */
+	guint                      older_empty;    /* pages in a row that brought none */
+	gint64                     older_retry_at; /* when to try again after too many of them */
 	guint                      unseen;
 	gint64                     opened_at;      /* rows older than this do not fly in */
+	gint64                     flown_to;       /* the newest message that flew in */
 	gchar                     *reveal_id;
 	LatticePinnedMessages     *pinned;
 	guint                      pinned_index;   /* the pin the banner shows */
@@ -375,6 +388,12 @@ struct _LatticeLrgBackend
 	gint64                     tip_since;
 	gboolean                   tip_shown;      /* it is on the screen */
 
+	LrgInputMethod            *input_method;   /* the window's, or NULL */
+	gboolean                   method_in_prompt;
+	gchar                     *preedit;        /* composed for the prompt, not entered yet */
+	gchar                     *font_names;     /* the fonts that are loaded */
+	gboolean                   side_at_top;    /* the room list shows its first row whole */
+
 	/* what is dragged: the room list's edge, a divider, a room */
 	LatticeLrgDrag             dragging;
 	gfloat                     drag_from;      /* where on the edge it was taken */
@@ -422,7 +441,9 @@ struct _LatticeLrgBackend
 	/* rooms */
 	LatticeRoomListModel      *rooms;
 	LatticeLrgSidebarModel    *sidebar;
-	gchar                     *pending_room;
+	gchar                     *pending_room;    /* opens once it is listed: lattice_lrg_wait_for_room() */
+	gchar                     *pending_account; /* whose room that is, or NULL when it was not known */
+	gint64                     pending_since;
 	gboolean                   started;
 
 	/* the open rooms: lattice-lrg-pane.c */
@@ -461,6 +482,9 @@ struct _LatticeLrgBackend
 	LatticeCall               *incoming_call;
 	LatticeCall               *active_call;    /* the one the user is in, as the panes know it */
 	gchar                     *call_told;      /* the room a notification of a call is about */
+	LatticeCall               *call_joining;   /* its join says how it went; not counted */
+	gboolean                   call_end_told;  /* why the active call failed was said already */
+	guint                      leaving;        /* calls being left while the window goes */
 	gboolean                   share_pending;  /* the desktop asks which screen */
 
 	/* media */
@@ -822,6 +846,11 @@ lattice_lrg_timeline_light(
 );
 
 void
+lattice_lrg_timeline_fill(
+	LatticeLrgPane *pane
+);
+
+void
 lattice_lrg_timeline_seen(
 	LatticeLrgPane    *pane
 );
@@ -998,6 +1027,13 @@ lattice_lrg_voice_send(
 void
 lattice_lrg_voice_in_sight(
 	LatticeLrgBackend *self
+);
+
+/* The same, for a pane that shows a call, or will: that of @room_id (nullable). */
+void
+lattice_lrg_voice_covered(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
 );
 
 gboolean
@@ -2178,6 +2214,29 @@ lattice_lrg_composer_settings(
 );
 
 void
+lattice_lrg_composer_leave_mode(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_composer_keep_written(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
+);
+
+void
+lattice_lrg_composer_begin_edit(
+	LatticeLrgPane *pane,
+	const gchar    *text
+);
+
+void
+lattice_lrg_composer_drafts_loaded(
+	LatticeLrgPane *pane
+);
+
+void
 lattice_lrg_composer_mode_changed(
 	LatticeLrgPane    *pane
 );
@@ -2254,6 +2313,11 @@ lattice_lrg_dialog_n_fields(
 
 const gchar *
 lattice_lrg_dialog_get_text(
+	LatticeLrgBackend *self
+);
+
+LrgTextArea *
+lattice_lrg_dialog_get_reader(
 	LatticeLrgBackend *self
 );
 
@@ -2403,6 +2467,11 @@ lattice_lrg_leave_login(
 	LatticeLrgBackend *self
 );
 
+LatticeAccount *
+lattice_lrg_accounts_signed_in(
+	LatticeLrgBackend *self
+);
+
 void
 lattice_lrg_accounts_check(
 	LatticeLrgBackend *self
@@ -2435,6 +2504,13 @@ void
 lattice_lrg_open_room(
 	LatticeLrgBackend *self,
 	const gchar       *room_id
+);
+
+void
+lattice_lrg_wait_for_room(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *account_id
 );
 
 void

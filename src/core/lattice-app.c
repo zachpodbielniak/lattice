@@ -17,6 +17,7 @@
 #include "lattice.h"
 #include "plugin/lattice-media-picker-private.h"
 #include "ai/lattice-ai-private.h"
+#include "config/lattice-config-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
@@ -418,6 +419,8 @@ lattice_app_constructed(
 	G_OBJECT_CLASS(lattice_app_parent_class)->constructed(object);
 	if (self->config == NULL)
 		self->config = lattice_config_new();
+	/* what another lattice (or an editor) saves is in force here as well */
+	lattice_config_watch_internal(self->config);
 	g_signal_connect(self->config, "changed::ui.theme", G_CALLBACK(on_theme_changed), self);
 	/* read once here, before any main loop runs; later changes to the user
 	 * theme folder are read again on a worker thread */
@@ -1835,6 +1838,31 @@ lattice_app_get_active_call(
 ){
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	return lattice_call_get_joined_internal();
+}
+
+/**
+ * lattice_app_leave_calls:
+ * @self: a #LatticeApp
+ *
+ * A frontend calls this as its window (or terminal) goes for good.  The
+ * call of an app that has the accounts itself is hung up: nothing would
+ * show it any more.  With a lattice daemon
+ * (lattice_app_get_daemon_client()) the call is the daemon's, and another
+ * client may show it; the daemon hangs up by itself when the last one that
+ * does disconnects.
+ */
+void
+lattice_app_leave_calls(
+	LatticeApp *self
+){
+	LatticeCall *call;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	if (lattice_app_get_daemon_client(self) != NULL)
+		return;
+	call = lattice_app_get_active_call(self);
+	if (call != NULL)
+		lattice_call_hang_up(call);
 }
 
 /**
