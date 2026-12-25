@@ -1045,6 +1045,14 @@ lattice_lrg_open_accounts(
 	LatticeLrgBackend *self
 );
 
+/* ── a room's pages (lattice-lrg-room.c) ─────────────────────────────── */
+
+void
+lattice_lrg_open_room_page(
+	LatticeLrgBackend *self,
+	const gchar       *section
+);
+
 /* ── settings (lattice-lrg-settings.c) ───────────────────────────────── */
 
 void

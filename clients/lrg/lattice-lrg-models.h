@@ -506,4 +506,68 @@ lattice_lrg_scene_nick(
 
 G_END_DECLS
 
+/* ── rooms (lattice-lrg-room-model.c) ────────────────────────────────── */
+
+/* The most members a page lists. */
+#define LATTICE_LRG_MEMBERS_MAX (500)
+
+/* What was typed into a room's moderation page and not applied yet. */
+typedef struct
+{
+	gchar    *allow;      /* server names, with commas between */
+	gchar    *deny;
+	gchar    *spaces;     /* room ids */
+	gchar    *version;
+	gchar    *reason;
+	gboolean  ip;
+	gboolean  knock;
+} LatticeLrgRoomDraft;
+
+const gchar *
+lattice_lrg_role_label(
+	gint64 level
+);
+
+gboolean
+lattice_lrg_join_rule_from_id(
+	const gchar     *id,
+	LatticeJoinRule *rule
+);
+
+gboolean
+lattice_lrg_history_from_id(
+	const gchar              *id,
+	LatticeHistoryVisibility *value
+);
+
+void
+lattice_lrg_room_settings_rows(
+	GPtrArray                   *rows,
+	LatticeRoom                 *room,
+	LatticeNotificationSettings *notifications
+);
+
+void
+lattice_lrg_room_people_rows(
+	GPtrArray   *rows,
+	LatticeRoom *room
+);
+
+void
+lattice_lrg_member_rows(
+	GPtrArray     *rows,
+	LatticeRoom   *room,
+	LatticeMember *member,
+	const gchar   *own,
+	gboolean       ignored,
+	const gchar   *reason
+);
+
+void
+lattice_lrg_room_moderation_rows(
+	GPtrArray                 *rows,
+	LatticeRoom               *room,
+	const LatticeLrgRoomDraft *draft
+);
+
 #endif /* LATTICE_LRG_MODELS_H */

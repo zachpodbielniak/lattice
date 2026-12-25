@@ -18,6 +18,9 @@
 #include "lattice-lrg-picture-model.c"
 #include "lattice-lrg-picker-model.c"
 #include "lattice-lrg-form-model.c"
+#define add room_add
+#include "lattice-lrg-room-model.c"
+#undef add
 
 /* ── colours ──────────────────────────────────────────────────────────── */
 
@@ -700,7 +703,7 @@ test_prefs_rows(void)
 {
 	g_autoptr(LatticeConfig) config = lattice_config_new();
 	g_autoptr(LatticeApp) app = lattice_app_new(config);
-	g_autoptr(GListModel) themes = g_object_ref(lattice_app_list_themes(app));
+	g_autoptr(GListModel) themes = lattice_app_list_themes(app);
 	g_autoptr(GPtrArray) rows = lattice_lrg_form_rows_new();
 	guint i;
 
@@ -828,6 +831,115 @@ test_scene_yaml(void)
 	g_assert_null(lattice_lrg_scene_nick("../.."));
 }
 
+/*
+ * A room's pages in the demo, where the user is an admin: every row is
+ * there and on (what the demo cannot do, it says when asked to).  Rows that
+ * are off are /lrgui-live/room-page's.
+ */
+static void
+test_room_rows(void)
+{
+	static const gchar *all[] = {
+		"name", "topic", "avatar", "encryption", "join", "history", "guests", "invite", "acl-allow", "acl-deny", "acl-ip",
+		"acl-apply", "spaces", "spaces-knock", "spaces-apply", "version", "upgrade"
+	};
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GPtrArray) rows = lattice_lrg_form_rows_new();
+	LatticeLrgRoomDraft draft = { (gchar *)"*", (gchar *)"", (gchar *)"", (gchar *)"", (gchar *)"", FALSE, FALSE };
+	GListModel *rooms;
+	LatticeRoom *room = NULL;
+	GListModel *members;
+	guint i;
+
+	lattice_app_activate_demo(app);
+	rooms = G_LIST_MODEL(lattice_app_get_rooms(app));
+	for (i = 0; room == NULL && i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(rooms, i);
+
+		room = lattice_app_get_room(app, lattice_room_list_item_get_room_id(item));
+		if (room != NULL && (lattice_room_get_membership(room) != LATTICE_MEMBERSHIP_JOIN ||
+		                     g_list_model_get_n_items(lattice_room_get_members(room)) < 2))
+			room = NULL;
+	}
+	g_assert_nonnull(room);
+	lattice_lrg_room_settings_rows(rows, room, NULL);
+	lattice_lrg_room_people_rows(rows, room);
+	lattice_lrg_room_moderation_rows(rows, room, &draft);
+	for (i = 0; i < G_N_ELEMENTS(all); i++)
+	{
+		LatticeLrgFormRow *row = lattice_lrg_form_find(rows, all[i]);
+		gboolean on = strcmp(all[i], "encryption") != 0 || !lattice_room_get_encrypted(room);
+
+		if (row == NULL || row->enabled != on)
+			g_error("row %s is %s", all[i], row == NULL ? "missing" : on ? "off" : "on");
+	}
+	/* signed out: no notification level to show */
+	g_assert_null(lattice_lrg_form_find(rows, "notify"));
+	for (i = 0; i < rows->len; i++)
+	{
+		const LatticeLrgFormRow *row = g_ptr_array_index(rows, i);
+
+		if (row->kind == LATTICE_LRG_FORM_CHOICE)
+			g_assert_true(g_strv_contains((const gchar * const *)row->choices, row->value));
+		g_assert_cmpstr(row->section, !=, "");
+	}
+
+	members = lattice_room_get_members(room);
+	for (i = 0; i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(LatticeMember) member = g_list_model_get_item(members, i);
+		const gchar *user_id = lattice_member_get_user_id(member);
+		g_autoptr(GPtrArray) one = lattice_lrg_form_rows_new();
+		g_autoptr(GPtrArray) me = lattice_lrg_form_rows_new();
+
+		lattice_lrg_member_rows(one, room, member, "@somebody:else.example", TRUE, "why");
+		g_assert_cmpstr(lattice_lrg_form_find(one, "ignore")->value, ==, "true");
+		g_assert_cmpstr(lattice_lrg_form_find(one, "reason")->value, ==, "why");
+		if (lattice_member_get_membership(member) == LATTICE_MEMBERSHIP_BAN)
+		{
+			g_assert_nonnull(lattice_lrg_form_find(one, "unban"));
+			g_assert_null(lattice_lrg_form_find(one, "kick"));
+			g_assert_null(lattice_lrg_form_find(one, "ban"));
+		}
+		else
+		{
+			/* taking somebody out is marked as what it is */
+			g_assert_true(lattice_lrg_form_find(one, "kick")->danger);
+			g_assert_true(lattice_lrg_form_find(one, "ban")->danger);
+			g_assert_null(lattice_lrg_form_find(one, "unban"));
+			g_assert_true(g_strv_contains((const gchar * const *)lattice_lrg_form_find(one, "role")->choices,
+			                              lattice_lrg_form_find(one, "role")->value));
+		}
+		/* nobody does anything to oneself */
+		lattice_lrg_member_rows(me, room, member, user_id, FALSE, NULL);
+		g_assert_null(lattice_lrg_form_find(me, "ignore"));
+		g_assert_null(lattice_lrg_form_find(me, "kick"));
+		g_assert_null(lattice_lrg_form_find(me, "role"));
+		g_assert_null(lattice_lrg_form_find(me, "report"));
+	}
+}
+
+static void
+test_room_choices(void)
+{
+	LatticeJoinRule rule = LATTICE_JOIN_RULE_UNKNOWN;
+	LatticeHistoryVisibility history = LATTICE_HISTORY_VISIBILITY_SHARED;
+
+	g_assert_true(lattice_lrg_join_rule_from_id("knock", &rule));
+	g_assert_cmpint(rule, ==, LATTICE_JOIN_RULE_KNOCK);
+	/* what is only shown cannot be set */
+	g_assert_false(lattice_lrg_join_rule_from_id("as-is", &rule));
+	g_assert_false(lattice_lrg_join_rule_from_id(NULL, &rule));
+	g_assert_true(lattice_lrg_history_from_id("joined", &history));
+	g_assert_cmpint(history, ==, LATTICE_HISTORY_VISIBILITY_JOINED);
+	g_assert_false(lattice_lrg_history_from_id("everyone", &history));
+	g_assert_cmpstr(lattice_lrg_role_label(100), ==, "Admin");
+	g_assert_cmpstr(lattice_lrg_role_label(99), ==, "Moderator");
+	g_assert_null(lattice_lrg_role_label(49));
+}
+
 int
 main(
 	int   argc,
@@ -856,5 +968,7 @@ main(
 	g_test_add_func("/lrg/form/preferences", test_prefs_rows);
 	g_test_add_func("/lrg/form/moves", test_form_moves);
 	g_test_add_func("/lrg/form/scene", test_scene_yaml);
+	g_test_add_func("/lrg/room/rows", test_room_rows);
+	g_test_add_func("/lrg/room/choices", test_room_choices);
 	return g_test_run();
 }

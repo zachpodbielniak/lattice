@@ -512,6 +512,38 @@ cmd_edit_scene(
 }
 
 static void
+cmd_room_page(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	lattice_lrg_open_room_page(owner(commands), user_data);
+}
+
+static void
+cmd_copy_room_link(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autoptr(LatticeRoomSidebar) info = NULL;
+	g_autofree gchar *link = NULL;
+
+	(void)argument;
+	(void)user_data;
+	if (self->room_id != NULL)
+	{
+		info = lattice_room_sidebar_new(self->app, self->room_id);
+		link = lattice_room_sidebar_get_permalink(info);
+	}
+	if (link != NULL)
+		g_signal_emit_by_name(commands, "copy-text", link);
+	lattice_lrg_set_status(self, link != NULL ? "Link copied" : "No room to link to");
+}
+
+static void
 cmd_accounts(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -560,13 +592,12 @@ register_commands(
 ){
 	/* said openly instead of being missing: another frontend has them */
 	static const struct { const gchar *name; const gchar *what; } later[] = {
-		{ "room-info", "Room info" },
-		{ "room-settings", "Room settings" }, { "dashboard", "The dashboard" },
+		{ "dashboard", "The dashboard" },
 		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
 		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
 		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
-		{ "edit-in-editor", "Writing in your editor" }, { "room-people", "Room info" }, { "room-files", "Room info" },
-		{ "room-polls", "Room info" }, { "room-extensions", "Room info" }, { "copy-room-link", "Room info" },
+		{ "edit-in-editor", "Writing in your editor" }, { "room-files", "Room info" },
+		{ "room-polls", "Room info" }, { "room-extensions", "Room info" },
 		{ "split-right", "Split panes" }, { "split-below", "Split panes" }
 	};
 	LatticeCommands *c = self->commands;
@@ -598,6 +629,12 @@ register_commands(
 	lattice_commands_register(c, "preferences", "Every setting (with a name: that one)", cmd_preferences, NULL, NULL);
 	lattice_commands_register(c, "accounts", "Your accounts: switch, add, profile, password, sign out", cmd_accounts, NULL, NULL);
 	lattice_commands_register(c, "security", "Verification, recovery, key backup, your sessions", cmd_security, NULL, NULL);
+	lattice_commands_register(c, "room-info", "About the room: people, threads, pins, settings", cmd_room_page, "about", NULL);
+	lattice_commands_register(c, "room-people", "The room's members", cmd_room_page, "people", NULL);
+	lattice_commands_register(c, "room-settings", "The room's settings", cmd_room_page, "settings", NULL);
+	lattice_commands_register(c, "room-moderation", "Server access, spaces, upgrading and reporting the room", cmd_room_page,
+	                          "moderation", NULL);
+	lattice_commands_register(c, "copy-room-link", "Copy a matrix.to link to the room", cmd_copy_room_link, NULL, NULL);
 	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);
 	lattice_commands_register(c, "next-scene", "Show the next look", cmd_next_scene, NULL, NULL);

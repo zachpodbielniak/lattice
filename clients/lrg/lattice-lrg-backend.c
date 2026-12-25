@@ -120,7 +120,7 @@ on_room_command(
 ){
 	static const gchar *later[] = {
 		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare",
-		"plugins", "acl", "restricted", "upgrade", "pushers", "export", "directory", "preview"
+		"plugins", "pushers", "export", "directory", "preview"
 	};
 	LatticeLrgBackend *self = user_data;
 	guint i;
@@ -137,6 +137,11 @@ on_room_command(
 	if (strcmp(command, "lockpin") == 0)
 	{
 		lattice_lrg_open_page(self, LRG_PAGE_PIN);
+		return TRUE;
+	}
+	if (strcmp(command, "acl") == 0 || strcmp(command, "restricted") == 0 || strcmp(command, "upgrade") == 0)
+	{
+		lattice_lrg_open_room_page(self, "moderation");
 		return TRUE;
 	}
 	if (strcmp(command, "threads") == 0)
