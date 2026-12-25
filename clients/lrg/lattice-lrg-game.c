@@ -666,6 +666,10 @@ play_draw(
 			lattice_lrg_burst(self, LRG_BURST_REACT, x + width * 0.5f, y + size * 0.5f);
 		g->n_actions = n;
 	}
+	/* the keys are on the board: no button under it looks chosen */
+	if (!g->below && !is_table(g->game) && lattice_game_get_status(g->game) == LATTICE_GAME_STATUS_PLAYING &&
+	    !(lattice_game_get_kind(g->game) == LATTICE_GAME_KIND_BATTLESHIP && lattice_game_battleship_needs_layout(g->game)))
+		g_clear_pointer(&form->selected, g_free);
 	switch (lattice_game_get_kind(g->game))
 	{
 	case LATTICE_GAME_KIND_CHESS:
