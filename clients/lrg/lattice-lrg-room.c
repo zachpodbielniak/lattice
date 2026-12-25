@@ -932,7 +932,8 @@ static const LatticeLrgFormFuncs room_funcs = {
 /*
  * lattice_lrg_open_room_page:
  * @room_id: the room, or NULL for the open one
- * @section: "about", "people", "settings" or "moderation"
+ * @section: "about", "people", "settings", "moderation", "widgets", or "invite"
+ *   for the place in "people" where somebody is invited
  *
  * The pages of a room.
  */
@@ -970,7 +971,10 @@ lattice_lrg_open_room_page(
 	p->dashboard = g_object_ref(lattice_app_get_dashboard(self->app));
 	if (p->notifications != NULL)
 		p->notifications_id = g_signal_connect(p->notifications, "changed", G_CALLBACK(on_changed), p);
-	show_section(form, section, NULL);
+	if (strcmp(section, "invite") == 0)
+		show_section(form, "people", "invite");
+	else
+		show_section(form, section, NULL);
 }
 
 /* The files, polls or extensions of a room, on a page of their own. */

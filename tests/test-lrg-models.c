@@ -945,6 +945,25 @@ test_room_choices(void)
 	g_assert_null(lattice_lrg_role_label(49));
 }
 
+/* The room's panel takes no more than leaves the panes readable. */
+static void
+test_info_width(void)
+{
+	gfloat width;
+
+	g_assert_cmpfloat(lattice_lrg_info_width(0.0f, 10.0f, 1), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width(700.0f, 10.0f, 1), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width(710.0f, 10.0f, 1), ==, LATTICE_LRG_INFO_MIN);
+	g_assert_cmpfloat(lattice_lrg_info_width(710.0f, 10.0f, 2), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width(4000.0f, 10.0f, 3), ==, LATTICE_LRG_INFO_MAX);
+	for (width = 0.0f; width < 3000.0f; width += 7.0f)
+	{
+		gfloat wide = lattice_lrg_info_width(width, 10.0f, 1);
+
+		g_assert_true(wide == 0.0f || width - wide - 10.0f >= LATTICE_LRG_INFO_LEAVE);
+	}
+}
+
 /* In every layout and number the panes fill the area, inside it, without lying over each other. */
 static void
 test_tiles(void)
@@ -1268,6 +1287,7 @@ main(
 	g_test_add_func("/lrg/room/rows", test_room_rows);
 	g_test_add_func("/lrg/room/choices", test_room_choices);
 	g_test_add_func("/lrg/panes/tiles", test_tiles);
+	g_test_add_func("/lrg/info-width", test_info_width);
 	g_test_add_func("/lrg/panes/edges", test_tile_edges);
 	g_test_add_func("/lrg/poll/answers", test_poll_answers);
 	g_test_add_func("/lrg/call/tiles", test_call_tiles);

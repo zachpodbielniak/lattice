@@ -179,6 +179,8 @@ holds(
 		return self->panes->len == (guint)g_ascii_strtoull(value, NULL, 10);
 	if (strcmp(name, "side") == 0)
 		return at_least((guint)lrg_widget_get_width(LRG_WIDGET(self->side)), value);
+	if (strcmp(name, "info") == 0)
+		return lattice_lrg_info_is_shown(self) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "tip") == 0)
 		return g_strcmp0(self->tip != NULL ? self->tip : "none", value) == 0;
 	if (strcmp(name, "size") == 0)

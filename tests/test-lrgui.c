@@ -2878,6 +2878,158 @@ test_dashboard(void)
 }
 
 /* A room's files on a page, a link of a widget shown whole before it opens, a widget of the room's own. */
+/* A click on what the panel drew for @id, with @data when there are several. */
+static void
+info_click(
+	Client      *c,
+	const gchar *data,
+	gfloat       from_right,
+	gfloat       from_top
+){
+	LrgWidget *view = LRG_WIDGET(c->self->info_view);
+	guint i;
+
+	if (data == NULL)
+	{
+		click(c, lrg_widget_get_world_x(view) + lrg_widget_get_width(view) - from_right, lrg_widget_get_world_y(view) + from_top,
+		      GRL_MOUSE_BUTTON_LEFT);
+		return;
+	}
+	for (i = 0; i < c->self->info_view->hits->len; i++)
+	{
+		LatticeLrgHit *hit = &g_array_index(c->self->info_view->hits, LatticeLrgHit, i);
+
+		if (g_strcmp0(hit->data, data) == 0 && hit->height > 4.0f)
+		{
+			click(c, hit->x + 40.0f, hit->y + 6.0f, GRL_MOUSE_BUTTON_LEFT);
+			return;
+		}
+	}
+	g_test_message("nothing drawn for %s", data);
+	g_test_fail();
+}
+
+/* The room's panel at the right edge. */
+static void
+test_room_info(void)
+{
+	static const gchar dev[] = "!lattice-dev:lattice.demo";
+	Client c;
+	LatticeDashboard *dashboard;
+	g_autoptr(LatticeWidgetInstance) widget = NULL;
+	LrgWidget *view;
+	LrgWidget *tiles;
+	gfloat before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	dashboard = lattice_app_get_dashboard(c.app);
+	view = LRG_WIDGET(c.self->info_view);
+	tiles = LRG_WIDGET(c.self->tiles);
+	frames(&c, 1500, 1000, 2);
+	/* nothing to tell about without a room */
+	g_assert_true(lattice_commands_run(c.self->commands, "room-info"));
+	frames(&c, 1500, 1000, 2);
+	g_assert_false(lattice_lrg_info_is_shown(c.self));
+	lattice_lrg_open_room(c.self, dev);
+	frames(&c, 1500, 1000, 3);
+	g_assert_false(lrg_widget_get_visible(view));
+	before = lrg_widget_get_width(tiles);
+
+	/* beside the conversation, which makes way */
+	g_assert_true(lattice_commands_run(c.self->commands, "room-info"));
+	frames(&c, 1500, 1000, 3);
+	g_assert_true(lattice_lrg_info_is_shown(c.self));
+	g_assert_true(lrg_widget_get_visible(view));
+	g_assert_cmpfloat(lrg_widget_get_width(tiles), <, before);
+	g_assert_cmpfloat(lrg_widget_get_world_x(view), >=, lrg_widget_get_world_x(tiles) + lrg_widget_get_width(tiles));
+	g_assert_cmpfloat(lrg_widget_get_world_x(view) + lrg_widget_get_width(view), <=, 1500.0f);
+
+	/* people: a page of the room it is about */
+	{
+		g_autofree gchar *people = g_strdup_printf("%d", (gint)LATTICE_ROOM_SIDEBAR_ENTRY_PEOPLE);
+		g_autofree gchar *invite = g_strdup_printf("%d", (gint)LATTICE_ROOM_SIDEBAR_ENTRY_INVITE);
+		g_autofree gchar *leave = g_strdup_printf("%d", (gint)LATTICE_ROOM_SIDEBAR_ENTRY_LEAVE);
+
+		info_click(&c, people, 0.0f, 0.0f);
+		frames(&c, 1500, 1000, 2);
+		g_assert_true(lattice_lrg_form_is_open(c.self));
+		g_assert_cmpstr(lattice_lrg_form_top(c.self)->section, ==, "people");
+		lattice_lrg_close_forms(c.self);
+		frames(&c, 1500, 1000, 2);
+		info_click(&c, invite, 0.0f, 0.0f);
+		frames(&c, 1500, 1000, 2);
+		g_assert_cmpstr(lattice_lrg_form_top(c.self)->selected, ==, "invite");
+		lattice_lrg_close_forms(c.self);
+		frames(&c, 1500, 1000, 2);
+		/* leaving asks, and No leaves nothing */
+		info_click(&c, leave, 0.0f, 0.0f);
+		until_page(&c, LRG_PAGE_CONFIRM, 0);
+		press(&c, "ESC");
+		until_page(&c, LRG_PAGE_NONE, 0);
+		g_assert_nonnull(lattice_room_list_model_lookup(c.self->rooms, dev));
+	}
+
+	/* a widget of the user's is seen while it is drawn, and only then */
+	widget = lattice_widget_instance_new(lattice_app_get_widget_registry(c.app), "matrix.polls");
+	g_assert_nonnull(widget);
+	g_assert_true(lattice_dashboard_add_room_widget(dashboard, dev, widget));
+	frames(&c, 1500, 1600, 4);
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+	frames(&c, 1500, 500, 4);
+	g_assert_false(lattice_widget_instance_get_visible(widget));
+	frames(&c, 1500, 1600, 4);
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+	/* a page of it closed: the panel still shows it */
+	lattice_lrg_open_widget(c.self, widget);
+	frames(&c, 1500, 1600, 2);
+	lattice_lrg_close_forms(c.self);
+	frames(&c, 1500, 1600, 3);
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+
+	/* another room, and none: it goes along */
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1500, 1600, 4);
+	g_assert_true(lattice_lrg_info_is_shown(c.self));
+	g_assert_false(lattice_widget_instance_get_visible(widget));
+	lattice_lrg_open_room(c.self, NULL);
+	frames(&c, 1500, 1600, 3);
+	g_assert_false(lrg_widget_get_visible(view));
+	lattice_lrg_open_room(c.self, dev);
+	frames(&c, 1500, 1600, 4);
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+
+	/* no space: none, nobody looks, and the page is what is asked for */
+	frames(&c, 900, 700, 4);
+	g_assert_false(lrg_widget_get_visible(view));
+	g_assert_false(lattice_widget_instance_get_visible(widget));
+	g_assert_true(lattice_commands_run(c.self->commands, "room-info"));
+	frames(&c, 900, 700, 2);
+	g_assert_true(lattice_lrg_form_is_open(c.self));
+	lattice_lrg_close_forms(c.self);
+	frames(&c, 640, 420, 3);
+	g_assert_false(lrg_widget_get_visible(view));
+	frames(&c, 1500, 1600, 4);
+	g_assert_true(lrg_widget_get_visible(view));
+
+	/* its cross closes it */
+	info_click(&c, NULL, 26.0f, 24.0f);
+	frames(&c, 1500, 1600, 3);
+	g_assert_false(lattice_lrg_info_is_shown(c.self));
+	g_assert_false(lattice_widget_instance_get_visible(widget));
+	g_assert_true(lattice_commands_run(c.self->commands, "room-info"));
+	frames(&c, 1500, 1600, 4);
+
+	/* behind the lock there is nothing of it, and it is back after it */
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+	lock_it(&c);
+	frames(&c, 1500, 1600, 3);
+	g_assert_false(lrg_widget_get_visible(view));
+	g_assert_false(lattice_widget_instance_get_visible(widget));
+	client_down(&c);
+}
+
 static void
 test_room_widgets(void)
 {
@@ -5462,6 +5614,7 @@ main(
 	g_test_add_func("/lrgui/query", test_query);
 	g_test_add_func("/lrgui/dashboard", test_dashboard);
 	g_test_add_func("/lrgui/room-widgets", test_room_widgets);
+	g_test_add_func("/lrgui/room-info", test_room_info);
 	g_test_add_func("/lrgui/ai-answer", test_ai_answer);
 	g_test_add_func("/lrgui/gif-wall", test_gif_wall);
 	g_test_add_func("/lrgui/editor", test_editor);

@@ -651,6 +651,18 @@ lattice_lrg_tiles_move_edge(
 	gdouble                   least
 );
 
+/* The room's panel beside the panes: its width, and what it leaves them */
+#define LATTICE_LRG_INFO_MIN   (280.0f)
+#define LATTICE_LRG_INFO_MAX   (360.0f)
+#define LATTICE_LRG_INFO_LEAVE (420.0f)
+
+gfloat
+lattice_lrg_info_width(
+	gfloat width,
+	gfloat gap,
+	guint  panes
+);
+
 /* What messages are written in without a size of the user's */
 #define LATTICE_LRG_TEXT_SIZE (14.5f)
 

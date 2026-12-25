@@ -212,6 +212,7 @@ typedef enum
 
 typedef struct _LatticeLrgForm LatticeLrgForm;
 typedef struct _LatticeLrgDashboard LatticeLrgDashboard;
+typedef struct _LatticeLrgInfo LatticeLrgInfo;
 
 /* What a drawn row may give its clicks as ids, and up. */
 #define LATTICE_LRG_FORM_HIT (100000000)
@@ -434,6 +435,8 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *side;           /* the sidebar panel */
 	LrgFlowList               *room_list;
 	LatticeLrgView            *tiles;          /* the panes beside each other */
+	LatticeLrgInfo            *info;           /* the room's panel at the right edge: lattice-lrg-info.c */
+	LatticeLrgView            *info_view;
 	LrgTextInput              *room_filter;
 	LatticeLrgView            *video_view;     /* a video, over everything but questions */
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
@@ -1925,6 +1928,55 @@ void
 lattice_lrg_open_widget_add(
 	LatticeLrgBackend *self,
 	const gchar       *room_id
+);
+
+/* ── the room's panel (lattice-lrg-info.c) ───────────────────────────── */
+
+void
+lattice_lrg_info_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_info_clear(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_info_wake(
+	LatticeLrgInfo *info
+);
+
+void
+lattice_lrg_info_follow(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_info_toggle(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_info_is_shown(
+	LatticeLrgBackend *self
+);
+
+gfloat
+lattice_lrg_info_place(
+	LatticeLrgBackend *self,
+	gfloat             width
+);
+
+void
+lattice_lrg_info_settle(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_info_forget(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget
 );
 
 /* ── the dashboard (lattice-lrg-dashboard.c) ─────────────────────────── */

@@ -747,6 +747,7 @@ void
 lattice_lrg_teardown(
 	LatticeLrgBackend *self
 ){
+	lattice_lrg_info_clear(self);
 	lattice_lrg_dashboard_clear(self);
 	lattice_lrg_panes_close_others(self);
 	lattice_lrg_call_stop(self);

@@ -114,6 +114,7 @@ void
 lattice_lrg_dashboard_settle(
 	LatticeLrgBackend *self
 ){
+	lattice_lrg_info_settle(self);
 	if (self->dashboard == NULL)
 		return;
 	if (!on_screen(self))
@@ -131,6 +132,7 @@ lattice_lrg_dashboard_forget(
 	LatticeLrgBackend     *self,
 	LatticeWidgetInstance *widget
 ){
+	lattice_lrg_info_forget(self, widget);
 	if (self->dashboard == NULL || !g_hash_table_contains(self->dashboard->shown, widget))
 		return;
 	g_signal_handlers_disconnect_by_data(widget, self);
