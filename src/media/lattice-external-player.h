@@ -111,6 +111,23 @@ lattice_external_player_launch_finish(
 	GError                **error
 );
 
+void
+lattice_external_player_play_bytes_async(
+	LatticeExternalPlayer *self,
+	GBytes                *bytes,
+	const gchar           *filename,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
+gboolean
+lattice_external_player_play_bytes_finish(
+	LatticeExternalPlayer  *self,
+	GAsyncResult           *result,
+	GError                **error
+);
+
 LatticeExternalPlayer *
 lattice_external_player_new_custom(
 	const gchar  *command,

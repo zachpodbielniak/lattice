@@ -478,6 +478,8 @@ shell_layout(
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->video_view), 0.0f, 0.0f, width, height);
+	lrg_widget_set_visible(LRG_WIDGET(self->video_view), !locked && lattice_lrg_theatre_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->picker_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->form_view), 0.0f, 0.0f, width, height);
 	lrg_widget_set_visible(LRG_WIDGET(self->form_view), !locked && lattice_lrg_form_is_open(self));
@@ -517,6 +519,7 @@ shell_paint_over(
 	(void)y;
 	(void)width;
 	(void)height;
+	view->lattice->painted = TRUE;
 	if (view->lattice->page == LRG_PAGE_NONE)
 		lattice_lrg_paint_bursts(view->lattice, list);
 }
@@ -528,6 +531,7 @@ shell_step(
 ){
 	(void)delta;
 	lattice_lrg_call_follow(view->lattice);
+	lattice_lrg_video_settle(view->lattice);
 	if (view->lattice->width < NARROW)
 		lattice_lrg_voice_in_sight(view->lattice);
 	return FALSE;
@@ -611,6 +615,7 @@ lattice_lrg_shell_build(
 	lattice_lrg_sidebar_build(self);
 	self->tiles = add(self, self->shell, &tiles_funcs);
 	lattice_lrg_shell_build_pane(self->pane);
+	lattice_lrg_video_build(self);
 	lattice_lrg_form_build(self);
 	lattice_lrg_viewer_build(self);
 	lattice_lrg_picker_build(self);

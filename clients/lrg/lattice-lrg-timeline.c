@@ -75,7 +75,8 @@ typedef struct
 	gdouble              image_w;
 	gdouble              image_h;
 	gboolean             has_image;
-	gfloat               panel_h;     /* a poll or a place, 0 without */
+	gfloat               panel_h;     /* a poll, a place, a game or a video, 0 without */
+	gfloat               link_h;      /* the video a link in the text leads to, 0 without */
 	gboolean             own;
 	gboolean             head;        /* first of a run: avatar and name */
 	gboolean             reveal;      /* spoilers opened */
@@ -404,10 +405,17 @@ row_measure(
 			inner = MAX(inner, MIN(max, 340.0f));
 		row->panel_h = 0.0f;
 		if (lattice_timeline_item_get_poll(row->item) != NULL || lattice_timeline_item_get_location(row->item) != NULL ||
-		    lattice_timeline_item_get_game(row->item) != NULL)
+		    lattice_timeline_item_get_game(row->item) != NULL ||
+		    lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
 		{
-			inner = MIN(max, 380.0f);
+			inner = MIN(max, lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO ? 480.0f : 380.0f);
 			row->panel_h = lattice_lrg_card_height(self, row->item, inner);
+		}
+		row->link_h = 0.0f;
+		if (row->panel_h <= 0.0f && lattice_lrg_video_height(self, row->item, 100.0f) > 0.0f)
+		{
+			inner = MIN(max, 480.0f);
+			row->link_h = lattice_lrg_video_height(self, row->item, inner) + 8.0f;
 		}
 		row->bubble_w = ceilf(inner + PAD_X * 2.0f);
 		row->bubble_x = row->own ? width - SIDE_PADDING - row->bubble_w : SIDE_PADDING + GUTTER;
@@ -425,7 +433,7 @@ row_measure(
 		y += 42.0f + (row->text != NULL ? 4.0f : 0.0f);
 	if (row->text != NULL)
 		y += row->text_h;
-	y += preview_height(row) + PAD_Y * 2.0f;
+	y += preview_height(row) + row->link_h + PAD_Y * 2.0f;
 	row->bubble_h = y - row->bubble_y;
 	return y + foot_height(row) + 1.0f;
 }
@@ -927,6 +935,12 @@ row_paint(
 		                        13.0f, LRG_FACE_BOLD, &ink);
 		lattice_lrg_paint_label(self, list, lattice_url_preview_get_description(preview), bx + PAD_X + 12.0f, at + 31.0f,
 		                        inner - 12.0f, 12.0f, LRG_FACE_REGULAR, &soft);
+	}
+	if (row->link_h > 0.0f)
+	{
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
+
+		lattice_lrg_video_paint(view, row->item, list, bx + PAD_X, by + row->bubble_h - PAD_Y - row->link_h + 8.0f, inner, &ink, &soft);
 	}
 	paint_foot(view, row, list, x, by + row->bubble_h, width);
 	paint_receipts(self, row, list, row->own ? bx - 10.0f : x + width - SIDE_PADDING, by + row->bubble_h - 16.0f);

@@ -72,6 +72,8 @@ lattice_lrg_keys_feed(
 	}
 	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_form_is_open(self))
 		return lattice_lrg_form_key(self, key);
+	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_video_key(self, key))
+		return TRUE;
 	if (lattice_lrg_picker_key(self, key))
 		return TRUE;
 	/* typed into the picker's search: no key of the room's */

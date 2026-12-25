@@ -98,6 +98,8 @@ lattice_lrg_card_height(
 	}
 	if (lattice_timeline_item_get_location(item) != NULL)
 		return 80.0f;
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+		return lattice_lrg_video_height(self, item, width);
 	if (lattice_timeline_item_get_game(item) != NULL)
 		return lattice_lrg_game_height(lattice_timeline_item_get_game(item), width);
 	return 0.0f;
@@ -203,6 +205,8 @@ lattice_lrg_card_paint(
 		paint_poll(view, lattice_timeline_item_get_poll(item), list, x, y, width, ink, soft);
 	else if (lattice_timeline_item_get_location(item) != NULL)
 		paint_place(view, lattice_timeline_item_get_location(item), list, x, y, width, ink, soft);
+	else if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+		lattice_lrg_video_paint(view, item, list, x, y, width, ink, soft);
 	else if (lattice_timeline_item_get_game(item) != NULL)
 		lattice_lrg_game_paint(view, lattice_timeline_item_get_game(item), list, x, y, width, ink, soft);
 }
@@ -282,6 +286,8 @@ lattice_lrg_card_clicked(
 			copy_geo(self, place);
 		return TRUE;
 	default:
+		if (lattice_lrg_video_clicked(self, item, hit))
+			return TRUE;
 		return lattice_timeline_item_get_game(item) != NULL && lattice_lrg_game_clicked(pane, lattice_timeline_item_get_game(item), hit->id);
 	}
 }

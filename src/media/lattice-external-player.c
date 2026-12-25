@@ -509,6 +509,147 @@ lattice_external_player_launch_finish(
 	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
+/* ── a file from a room, as a private copy ───────────────────────────── */
+
+typedef struct
+{
+	gchar *dir;
+	gchar *path;
+} Copy;
+
+static void
+copy_free(
+	gpointer data
+){
+	Copy *c = data;
+
+	/* whatever happened: nothing of it stays */
+	lattice_file_wipe_dir_async(c->dir, NULL, NULL, NULL);
+	g_free(c->dir);
+	g_free(c->path);
+	g_free(c);
+}
+
+static void
+on_copy_played(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+
+	if (!lattice_external_player_launch_finish(LATTICE_EXTERNAL_PLAYER(source), result, &error))
+		g_task_return_error(task, error);
+	else
+		g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_copy_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	Copy *c = g_task_get_task_data(task);
+	GError *error = NULL;
+
+	(void)source;
+	if (!lattice_file_write_finish(result, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	lattice_external_player_launch_async(g_task_get_source_object(task), c->path, g_task_get_cancellable(task), on_copy_played,
+	                                     g_object_ref(task));
+}
+
+/* a name that is only letters, digits, dots, dashes and underscores */
+static gchar *
+plain_name(
+	const gchar *filename
+){
+	g_autofree gchar *base = filename != NULL ? g_path_get_basename(filename) : g_strdup("media");
+	gchar *p;
+
+	for (p = base; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '.' && *p != '-' && *p != '_')
+			*p = '_';
+	if (base[0] == '.' || base[0] == '\0')
+		return g_strconcat("media", base, NULL);
+	return g_steal_pointer(&base);
+}
+
+/**
+ * lattice_external_player_play_bytes_async:
+ * @self: a #LatticeExternalPlayer
+ * @bytes: a downloaded, decrypted file
+ * @filename: (nullable): its name in the room, for its ending
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async) (closure user_data): called when the player exited
+ * @user_data: data for @callback
+ *
+ * Plays a file of a room in the external player: it gets a copy with mode
+ * `0600` in a private directory (in memory, under `$XDG_RUNTIME_DIR`),
+ * written on lattice's I/O thread and wiped when the player exits or
+ * cannot be started.
+ */
+void
+lattice_external_player_play_bytes_async(
+	LatticeExternalPlayer *self,
+	GBytes                *bytes,
+	const gchar           *filename,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autofree gchar *name = NULL;
+	GError *error = NULL;
+	Copy *c;
+	gchar *dir;
+
+	g_return_if_fail(LATTICE_IS_EXTERNAL_PLAYER(self));
+	g_return_if_fail(bytes != NULL);
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_external_player_play_bytes_async);
+	dir = lattice_file_make_private_dir("lattice-play", &error);
+	if (dir == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	name = plain_name(filename);
+	c = g_new0(Copy, 1);
+	c->dir = dir;
+	c->path = g_build_filename(dir, name, NULL);
+	g_task_set_task_data(task, c, copy_free);
+	lattice_file_write_async(c->path, bytes, 0600, cancellable, on_copy_written, g_object_ref(task));
+}
+
+/**
+ * lattice_external_player_play_bytes_finish:
+ * @self: a #LatticeExternalPlayer
+ * @result: the result
+ * @error: (nullable): return location for a #GError
+ *
+ * Finishes lattice_external_player_play_bytes_async().
+ *
+ * Returns: %TRUE when the player played it and exited
+ */
+gboolean
+lattice_external_player_play_bytes_finish(
+	LatticeExternalPlayer  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
 /**
  * lattice_external_player_new_custom:
  * @command: media.video.external_command ("mpv --force-window %u")

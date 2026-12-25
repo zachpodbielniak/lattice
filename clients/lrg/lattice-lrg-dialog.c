@@ -935,6 +935,7 @@ lattice_lrg_lock_changed(
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
+	lattice_lrg_video_clear(self);
 	/* widgets may show what people wrote */
 	lattice_lrg_dashboard_settle(self);
 	lattice_lrg_media_clear(self);

@@ -343,6 +343,7 @@ struct _LatticeLrgBackend
 	LrgFlowList               *room_list;
 	LatticeLrgView            *tiles;          /* the panes beside each other */
 	LrgTextInput              *room_filter;
+	LatticeLrgView            *video_view;     /* a video, over everything but questions */
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
 	LatticeLrgView            *picker_view;    /* emoji and stickers */
 	LrgTextInput              *picker_entry;
@@ -401,6 +402,10 @@ struct _LatticeLrgBackend
 	gboolean                   share_pending;  /* the desktop asks which screen */
 
 	/* media */
+	GHashTable                *films;          /* what each video is doing: lattice-lrg-video.c */
+	gpointer                   theatre;        /* the one that is shown large, or NULL */
+	GListModel                *players;        /* external ones, once they were looked for */
+	gboolean                   painted;        /* a frame was drawn since the videos were looked at */
 	GHashTable                *frames;         /* a call's or a video's newest pictures, as textures */
 	GHashTable                *textures;       /* "mxc size" -> LatticeLrgTexture */
 	GCancellable              *media_cancel;
@@ -772,7 +777,14 @@ enum
 	LATTICE_LRG_HIT_GEO,
 	LATTICE_LRG_HIT_GAME,
 	LATTICE_LRG_HIT_GAME_JOIN,
-	LATTICE_LRG_HIT_GAME_DECLINE
+	LATTICE_LRG_HIT_GAME_DECLINE,
+	LATTICE_LRG_HIT_FILM_PLAY,
+	LATTICE_LRG_HIT_FILM_STOP,
+	LATTICE_LRG_HIT_FILM_SEEK,
+	LATTICE_LRG_HIT_FILM_VOLUME,
+	LATTICE_LRG_HIT_FILM_QUALITY,
+	LATTICE_LRG_HIT_FILM_LARGE,
+	LATTICE_LRG_HIT_FILM_OUTSIDE
 };
 
 gfloat
@@ -1286,6 +1298,86 @@ lattice_lrg_paint_chart(
 	gfloat             y,
 	gfloat             width,
 	gfloat             height
+);
+
+/* video: lattice-lrg-video.c */
+void
+lattice_lrg_video_build(
+	LatticeLrgBackend *self
+);
+
+gfloat
+lattice_lrg_video_height(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	gfloat               width
+);
+
+void
+lattice_lrg_video_paint(
+	LatticeLrgView      *view,
+	LatticeTimelineItem *item,
+	LrgPaintList        *list,
+	gfloat               x,
+	gfloat               y,
+	gfloat               width,
+	const GrlColor      *ink,
+	const GrlColor      *soft
+);
+
+gboolean
+lattice_lrg_video_clicked(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	const LatticeLrgHit *hit
+);
+
+void
+lattice_lrg_video_load(
+	gpointer film
+);
+
+void
+lattice_lrg_video_pause(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_video_settle(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_video_clear(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_video_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+gchar *
+lattice_lrg_video_describe(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item
+);
+
+gboolean
+lattice_lrg_theatre_is_open(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_theatre(
+	LatticeLrgBackend *self,
+	gpointer           film
+);
+
+void
+lattice_lrg_close_theatre(
+	LatticeLrgBackend *self
 );
 
 /* games: lattice-lrg-game.c */
