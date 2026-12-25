@@ -669,6 +669,68 @@ test_conversation(void)
 	live_clear(&l);
 }
 
+/* The row @id of the form on top, given @text through its entry. */
+static void
+form_give(
+	Live        *l,
+	const gchar *id,
+	const gchar *text
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(l->c.self);
+
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, id));
+	g_free(form->selected);
+	form->selected = g_strdup(id);
+	press(&l->c, "RET");
+	g_assert_true(lrg_canvas_get_focused_widget(l->c.self->canvas) == LRG_WIDGET(l->c.self->form_editor));
+	fill(&l->c, text);
+	frames(&l->c, 1280, 800, 2);
+}
+
+/* Profile, a refused deactivation, two passwords that differ, another
+ * account begun and left, and signing out: on an account, both ways. */
+static void
+test_accounts(void)
+{
+	Live l;
+	LatticeLrgForm *form;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	g_assert_true(lattice_commands_run(l.c.self->commands, "accounts"));
+	form = lattice_lrg_form_top(l.c.self);
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "account:" TH_ALICE));
+
+	form_give(&l, "deactivate", "yes please");
+	g_assert_nonnull(strstr(form->note, "nothing was done"));
+	form_give(&l, "password", "one new password");
+	form_give(&l, "password-again", "another one");
+	g_assert_nonnull(strstr(form->note, "not the same"));
+	g_assert_false(lattice_lrg_form_find(form->rows, "password-again")->enabled);
+
+	/* the sign-in page can be left while somebody is signed in */
+	g_free(form->selected);
+	form->selected = g_strdup("add");
+	press(&l.c, "RET");
+	until_page(&l.c, LRG_PAGE_LOGIN, 1);
+	lattice_lrg_dialog_back(l.c.self);
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+
+	/* signed out: the room is gone, and the page is there without a way out */
+	lattice_lrg_open_accounts(l.c.self);
+	form = lattice_lrg_form_top(l.c.self);
+	g_free(form->selected);
+	form->selected = g_strdup("sign-out");
+	press(&l.c, "RET");
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&l.c, "y");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_LOGIN);
+	g_assert_null(l.c.self->room_id);
+	live_clear(&l);
+}
+
 /* The daemon gone while a file waits: it stays, says so, and goes later. */
 static void
 test_file_waits_for_daemon(void)
@@ -862,6 +924,7 @@ main(
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
 	g_test_add_func("/lrgui-live/conversation", test_conversation);
+	g_test_add_func("/lrgui-live/accounts", test_accounts);
 	g_test_add_func("/lrgui-live/file-waits-for-daemon", test_file_waits_for_daemon);
 	g_test_add_func("/lrgui-live/daemon-restarts", test_daemon_restarts);
 	g_test_add_func("/lrgui-live/signed-in-elsewhere", test_signed_in_elsewhere);

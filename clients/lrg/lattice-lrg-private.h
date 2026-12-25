@@ -1038,6 +1038,13 @@ lattice_lrg_security_hint(
 	LatticeLrgBackend *self
 );
 
+/* ── accounts (lattice-lrg-profile.c) ────────────────────────────────── */
+
+void
+lattice_lrg_open_accounts(
+	LatticeLrgBackend *self
+);
+
 /* ── settings (lattice-lrg-settings.c) ───────────────────────────────── */
 
 void

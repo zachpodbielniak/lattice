@@ -1258,6 +1258,17 @@ link_draw(
 	}
 }
 
+static gboolean
+check_later(
+	gpointer user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	if (self->app != NULL)
+		lattice_lrg_accounts_check(self);
+	return G_SOURCE_REMOVE;
+}
+
 static void
 link_closed(
 	LatticeLrgForm *form
@@ -1266,6 +1277,9 @@ link_closed(
 
 	g_clear_signal_handler(&l->notify_id, l->login);
 	lattice_qr_login_cancel(l->login);
+	/* nobody signed in after all: back to that page */
+	if (lattice_qr_login_get_is_new_device(l->login) && form->self->app != NULL && !lattice_lrg_is_locked(form->self))
+		g_idle_add_full(G_PRIORITY_DEFAULT, check_later, g_object_ref(form->self), g_object_unref);
 }
 
 static const LatticeLrgFormFuncs link_funcs = {

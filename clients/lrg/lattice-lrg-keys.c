@@ -512,6 +512,17 @@ cmd_edit_scene(
 }
 
 static void
+cmd_accounts(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_accounts(owner(commands));
+}
+
+static void
 cmd_security(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -585,6 +596,7 @@ register_commands(
 	lattice_commands_register(c, "zoom-out", "Make everything smaller", cmd_zoom, GINT_TO_POINTER(-1), NULL);
 	lattice_commands_register(c, "zoom-reset", "Back to the usual size", cmd_zoom, GINT_TO_POINTER(0), NULL);
 	lattice_commands_register(c, "preferences", "Every setting (with a name: that one)", cmd_preferences, NULL, NULL);
+	lattice_commands_register(c, "accounts", "Your accounts: switch, add, profile, password, sign out", cmd_accounts, NULL, NULL);
 	lattice_commands_register(c, "security", "Verification, recovery, key backup, your sessions", cmd_security, NULL, NULL);
 	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);

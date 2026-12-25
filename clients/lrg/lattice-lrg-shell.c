@@ -29,6 +29,7 @@ enum
 {
 	HIT_SPACE,
 	HIT_MENU,
+	HIT_ACCOUNT,
 	HIT_BACK,
 	HIT_THREADS,
 	HIT_LOCK
@@ -63,7 +64,7 @@ rail_paint(
 	lattice_lrg_paint_badge(self, list, lattice_room_list_model_get_total_unread(self->rooms), FALSE,
 	                        left + size + 6.0f, at + 2.0f);
 	at += size + 14.0f;
-	for (i = 0; i < g_list_model_get_n_items(spaces) && at + size < y + height - 60.0f; i++)
+	for (i = 0; i < g_list_model_get_n_items(spaces) && at + size < y + height - 110.0f; i++)
 	{
 		g_autoptr(LatticeRoomListItem) space = g_list_model_get_item(spaces, i);
 		const gchar *id = lattice_room_list_item_get_room_id(space);
@@ -79,6 +80,19 @@ rail_paint(
 	}
 	lattice_lrg_paint_button(view, list, LRG_ICON_MENU, NULL, left, y + height - size - 10.0f, size, size, FALSE,
 	                         HIT_MENU);
+	/* you, and your other accounts */
+	if (height > 260.0f)
+	{
+		const gchar *user_id = self->account != NULL ? lattice_account_get_user_id(self->account) : lattice_app_get_own_user_id(self->app);
+		gfloat top = y + height - size * 2.0f - 22.0f;
+
+		if (lattice_lrg_view_hit(view, left, top, size, size, HIT_ACCOUNT, NULL))
+			lattice_lrg_paint_selection(self, list, left - 4.0f, top - 4.0f, size + 8.0f, size + 8.0f, 0.5);
+		lattice_lrg_paint_avatar(self, list, user_id != NULL ? user_id : "?",
+		                         self->account != NULL ? lattice_account_get_label(self->account) : user_id != NULL ? user_id + 1 : "?",
+		                         self->account != NULL ? lattice_account_get_avatar_mxc(self->account) : NULL, left + 4.0f, top + 4.0f,
+		                         size - 8.0f);
+	}
 }
 
 static gboolean
@@ -96,6 +110,8 @@ rail_event(
 		lattice_room_list_model_set_space(self->rooms, *hit->data != '\0' ? hit->data : NULL);
 		lattice_lrg_wake(self);
 	}
+	else if (hit->id == HIT_ACCOUNT)
+		lattice_lrg_open_accounts(self);
 	else if (hit->id == HIT_MENU)
 		(void)lattice_commands_run(self->commands, "execute-command");
 	return TRUE;

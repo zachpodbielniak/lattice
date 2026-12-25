@@ -29,7 +29,8 @@ enum
 	HIT_NO,
 	HIT_METHOD_PASSWORD,
 	HIT_METHOD_SSO,
-	HIT_METHOD_OIDC
+	HIT_METHOD_OIDC,
+	HIT_METHOD_QR
 };
 
 typedef enum
@@ -60,6 +61,7 @@ typedef struct
 	GTask            *task;           /* a passphrase being asked for */
 	gboolean          create;
 	gboolean          busy;
+	gboolean          can_leave;      /* a sign-in with somebody signed in already */
 	gchar            *late_error;     /* of a sign-in that ended while the page was put aside */
 	gint              asked;          /* the button answered next, see ask() */
 
@@ -157,7 +159,8 @@ n_choices(
 		return 0;
 	return (lattice_homeserver_supports_password(page->server) ? 1 : 0) +
 	       (lattice_homeserver_supports_sso(page->server) ? 1 : 0) +
-	       (lattice_homeserver_supports_oidc(page->server) ? 1 : 0);
+	       (lattice_homeserver_supports_oidc(page->server) ? 1 : 0) +
+	       (lattice_homeserver_supports_qr_login(page->server) ? 1 : 0);
 }
 
 static gfloat
@@ -250,7 +253,7 @@ no_label(
 	case LRG_PAGE_PASSPHRASE:
 		return "Cancel";
 	case LRG_PAGE_LOGIN:
-		return page->step == LOGIN_SERVER ? NULL : "Back";
+		return page->step != LOGIN_SERVER ? "Back" : page->can_leave ? "Cancel" : NULL;
 	default:
 		return NULL;
 	}
@@ -284,7 +287,8 @@ page_paint(
 	{
 		static const struct { gint id; const gchar *label; } ways[] = {
 			{ HIT_METHOD_PASSWORD, "With a password" }, { HIT_METHOD_SSO, "Single sign-on, in your browser" },
-			{ HIT_METHOD_OIDC, "With your account page, in your browser" }
+			{ HIT_METHOD_OIDC, "With your account page, in your browser" },
+			{ HIT_METHOD_QR, "With a QR code, from another device" }
 		};
 		guint i;
 		gboolean first = TRUE;
@@ -293,7 +297,8 @@ page_paint(
 		{
 			gboolean offered = ways[i].id == HIT_METHOD_PASSWORD ? lattice_homeserver_supports_password(page->server)
 			                   : ways[i].id == HIT_METHOD_SSO ? lattice_homeserver_supports_sso(page->server)
-			                   : lattice_homeserver_supports_oidc(page->server);
+			                   : ways[i].id == HIT_METHOD_OIDC ? lattice_homeserver_supports_oidc(page->server)
+			                   : lattice_homeserver_supports_qr_login(page->server);
 
 			if (!offered)
 				continue;
@@ -335,6 +340,7 @@ static void page_accept(LatticeLrgBackend *self, Page *page);
 static void probe(LatticeLrgBackend *self, Page *page);
 static void login_step(LatticeLrgBackend *self, LoginStep step);
 static void login_browser(LatticeLrgBackend *self, Page *page, gboolean oidc);
+static void login_qr(LatticeLrgBackend *self, Page *page);
 
 /* Does what the page was last asked for, see ask(). */
 static gboolean
@@ -353,7 +359,7 @@ on_asked(
 		page_accept(self, page);
 		break;
 	case HIT_NO:
-		if (page->page == LRG_PAGE_LOGIN)
+		if (page->page == LRG_PAGE_LOGIN && page->step != LOGIN_SERVER)
 			login_step(self, LOGIN_SERVER);
 		else
 			lattice_lrg_close_page(self);
@@ -366,6 +372,9 @@ on_asked(
 		break;
 	case HIT_METHOD_OIDC:
 		login_browser(self, page, TRUE);
+		break;
+	case HIT_METHOD_QR:
+		login_qr(self, page);
 		break;
 	default:
 		break;
@@ -593,7 +602,8 @@ lattice_lrg_dialog_key(
 		const gint ways[] = {
 			lattice_homeserver_supports_password(page->server) ? HIT_METHOD_PASSWORD : 0,
 			lattice_homeserver_supports_sso(page->server) ? HIT_METHOD_SSO : 0,
-			lattice_homeserver_supports_oidc(page->server) ? HIT_METHOD_OIDC : 0
+			lattice_homeserver_supports_oidc(page->server) ? HIT_METHOD_OIDC : 0,
+			lattice_homeserver_supports_qr_login(page->server) ? HIT_METHOD_QR : 0
 		};
 		gint left = key[0] - '0';
 		guint i;
@@ -1059,6 +1069,26 @@ login_browser(
 		lattice_account_login_sso_async(account, NULL, page->cancel, on_signed_in, g_object_ref(self));
 }
 
+/* The form with the code takes over; without an account at its end the
+ * sign-in page comes back (lattice_lrg_accounts_check()). */
+static void
+login_qr(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeQrLogin) login = lattice_qr_login_new_sign_in(lattice_app_get_accounts(self->app),
+	                                                               lattice_homeserver_get_base_url(page->server), &error);
+
+	if (login == NULL)
+	{
+		set_error(self, error->message);
+		return;
+	}
+	lattice_lrg_close_page(self);
+	lattice_lrg_open_qr_login(self, login);
+}
+
 /* Shows one step of signing in, with its fields. */
 static void
 login_step(
@@ -1079,6 +1109,7 @@ login_step(
 	drop_fields(self, page);
 	g_clear_pointer(&page->error, g_free);
 	page->step = step;
+	page->can_leave = self->account != NULL && lattice_account_get_signed_in(self->account);
 	switch (step)
 	{
 	case LOGIN_SERVER:
