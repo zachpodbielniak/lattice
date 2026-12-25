@@ -99,6 +99,11 @@ view_event(
 	case LRG_UI_EVENT_POINTER_LEAVE:
 		self->inside = FALSE;
 		break;
+	case LRG_UI_EVENT_MOUSE_BUTTON_DOWN:
+		/* before what was pressed acts: it is about this pane */
+		if (self->pane != NULL && self->lattice != NULL && self->pane != self->lattice->pane)
+			lattice_lrg_pane_focus(self->pane);
+		break;
 	default:
 		break;
 	}

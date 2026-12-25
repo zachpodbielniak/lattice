@@ -105,36 +105,36 @@ strip_of(
 
 guint
 lattice_lrg_attach_count(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 ){
-	return self->pane->controller != NULL ? strip_of(self->pane->controller)->files->len : 0;
+	return pane->controller != NULL ? strip_of(pane->controller)->files->len : 0;
 }
 
 /* "notes.org · 1.2 MB", NULL past the end. */
 gchar *
 lattice_lrg_attach_describe(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 ){
 	g_autofree gchar *size = NULL;
 	File *f;
 
-	if (index >= lattice_lrg_attach_count(self))
+	if (index >= lattice_lrg_attach_count(pane))
 		return NULL;
-	f = g_ptr_array_index(strip_of(self->pane->controller)->files, index);
+	f = g_ptr_array_index(strip_of(pane->controller)->files, index);
 	size = lattice_text_format_size(f->size);
 	return g_strdup_printf("%s \xc2\xb7 %s", f->name, size);
 }
 
 void
 lattice_lrg_attach_remove(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 ){
-	if (index >= lattice_lrg_attach_count(self) || strip_of(self->pane->controller)->sending)
+	if (index >= lattice_lrg_attach_count(pane) || strip_of(pane->controller)->sending)
 		return;
-	g_ptr_array_remove_index(strip_of(self->pane->controller)->files, index);
-	lattice_lrg_composer_mode_changed(self);
+	g_ptr_array_remove_index(strip_of(pane->controller)->files, index);
+	lattice_lrg_composer_mode_changed(pane);
 }
 
 /* ── adding ───────────────────────────────────────────────────────────── */
@@ -200,13 +200,15 @@ on_file_info(
 		f->name = g_utf8_make_valid(g_file_info_get_display_name(info), -1);
 		f->size = (guint64)MAX(g_file_info_get_size(info), 0);
 		g_ptr_array_add(s->files, f);
-		if (a->self->app != NULL && a->self->pane->controller == a->controller)
+		LatticeLrgPane *pane = a->self->app != NULL ? lattice_lrg_pane_with(a->self, a->controller) : NULL;
+
+		if (pane != NULL)
 		{
 			/* never away from a page: what is typed there may be a secret */
-			if (!lattice_lrg_is_covered(a->self) && !lattice_lrg_is_locked(a->self) &&
+			if (pane == a->self->pane && !lattice_lrg_is_covered(a->self) && !lattice_lrg_is_locked(a->self) &&
 			    lrg_canvas_get_focused_widget(a->self->canvas) == NULL)
-				lrg_canvas_set_focused_widget(a->self->canvas, LRG_WIDGET(a->self->pane->entry));
-			lattice_lrg_composer_mode_changed(a->self);
+				lrg_canvas_set_focused_widget(a->self->canvas, LRG_WIDGET(pane->entry));
+			lattice_lrg_composer_mode_changed(pane);
 		}
 	}
 	adding_free(a);
@@ -629,7 +631,8 @@ on_file_sent(
 	Strip *strip = strip_of(s->controller);
 	g_autoptr(GError) error = NULL;
 	gboolean ok = lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error);
-	gboolean here = self->app != NULL && self->pane->controller == s->controller;
+	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, s->controller) : NULL;
+	gboolean here = pane != NULL;
 
 	/* what was sent leaves the row; what was not stays, to try again */
 	if (ok)
@@ -654,7 +657,7 @@ on_file_sent(
 	if (!ok && self->app != NULL)
 	{
 		if (here && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-			lattice_lrg_composer_ask_unverified(self, error->message);
+			lattice_lrg_composer_ask_unverified(pane, error->message);
 		else
 			lattice_lrg_set_status(self, error->message);
 	}
@@ -662,13 +665,13 @@ on_file_sent(
 	if (ok && here)
 	{
 		if (!s->single)
-			lattice_lrg_composer_send_text(self);
+			lattice_lrg_composer_send_text(pane);
 		/* something else was written meanwhile: that stays */
-		else if (strcmp(lrg_text_area_get_text(self->pane->entry), s->text) == 0)
-			lattice_lrg_composer_sent(self);
+		else if (strcmp(lrg_text_area_get_text(pane->entry), s->text) == 0)
+			lattice_lrg_composer_sent(pane);
 	}
 	if (here)
-		lattice_lrg_composer_mode_changed(self);
+		lattice_lrg_composer_mode_changed(pane);
 	g_object_unref(s->self);
 	g_object_unref(s->controller);
 	g_free(s->caption);

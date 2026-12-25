@@ -331,7 +331,7 @@ lattice_lrg_close_form(
 		if (self->page == LRG_PAGE_NONE)
 			lrg_canvas_set_focused_widget(self->canvas, self->pane->controller != NULL && !lattice_keymap_is_modal(self->keymap)
 			                              ? LRG_WIDGET(self->pane->entry) : NULL);
-		lattice_lrg_timeline_seen(self);
+		lattice_lrg_timeline_seen(self->pane);
 	}
 	lattice_lrg_shell_relayout(self);
 	g_object_unref(self);

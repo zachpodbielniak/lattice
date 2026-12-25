@@ -152,7 +152,7 @@ on_decoded(
 		t->texture = upload(pixels, w, h);
 		/* texts hold their emoji: they are made again with it */
 		if (r->size == LATTICE_LRG_EMOTE_PIXELS)
-			lattice_lrg_timeline_redraw(r->self);
+			lattice_lrg_panes_foreach(r->self, lattice_lrg_timeline_redraw);
 		lattice_lrg_wake(r->self);
 	}
 	else if (t != NULL && t->texture == NULL)

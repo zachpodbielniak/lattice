@@ -235,23 +235,26 @@ on_room_command(
 }
 
 /* Leaves the open room: its draft is kept, its signals are let go. */
-static void
-leave_room(
-	LatticeLrgBackend *self
+void
+lattice_lrg_pane_leave(
+	LatticeLrgPane    *pane
 ){
-	if (self->pane->room_id != NULL)
-		lattice_app_set_typing(self->app, self->pane->room_id, FALSE);
-	lattice_lrg_composer_save_draft(self);
-	if (self->pane->timeline != NULL)
-		g_clear_signal_handler(&self->pane->timeline_changed_id, self->pane->timeline);
-	if (self->pane->controller != NULL)
-		g_signal_handlers_disconnect_by_func(self->pane->controller, on_room_command, self);
-	lattice_lrg_voice_leave(self);
-	g_clear_object(&self->pane->timeline);
-	g_clear_object(&self->pane->controller);
-	g_clear_pointer(&self->pane->room_id, g_free);
-	g_clear_pointer(&self->pane->thread_root, g_free);
-	g_clear_pointer(&self->pane->cursor_id, g_free);
+	LatticeLrgBackend *self = pane->self;
+	if (pane->room_id != NULL)
+		lattice_app_set_typing(self->app, pane->room_id, FALSE);
+	lattice_lrg_composer_save_draft(pane);
+	if (pane->timeline != NULL)
+		g_clear_signal_handler(&pane->timeline_changed_id, pane->timeline);
+	if (pane->controller != NULL)
+		g_signal_handlers_disconnect_by_func(pane->controller, on_room_command, self);
+	/* a recording for another pane goes on, in sight */
+	if (self->panes->len < 2 || lattice_lrg_voice_is_recording(pane) || !lattice_lrg_voice_is_busy(self))
+		lattice_lrg_voice_leave(self);
+	g_clear_object(&pane->timeline);
+	g_clear_object(&pane->controller);
+	g_clear_pointer(&pane->room_id, g_free);
+	g_clear_pointer(&pane->thread_root, g_free);
+	g_clear_pointer(&pane->cursor_id, g_free);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
 	lattice_lrg_close_picker(self);
@@ -271,13 +274,19 @@ open_view(
 
 	if (g_strcmp0(room, self->pane->room_id) == 0 && g_strcmp0(root, self->pane->thread_root) == 0)
 		return;
+	/* it is open in another pane: there */
+	if (lattice_lrg_pane_showing(self, room, root) != NULL)
+	{
+		lattice_lrg_pane_focus(lattice_lrg_pane_showing(self, room, root));
+		return;
+	}
 	/* one is not in a room one was invited to: there is nothing to show but the invitation */
 	if (room != NULL && self->rooms != NULL && is_invitation(self, room))
 	{
 		lattice_lrg_open_invitation(self, room);
 		return;
 	}
-	leave_room(self);
+	lattice_lrg_pane_leave(self->pane);
 	if (room != NULL)
 	{
 		timeline = root != NULL ? lattice_app_get_thread_timeline(self->app, room, root)
@@ -296,9 +305,9 @@ open_view(
 	/* what a command is about, also when a click runs it */
 	if (self->commands != NULL)
 		lattice_commands_set_room_id(self->commands, self->pane->room_id);
-	lattice_lrg_banner_room_changed(self);
-	lattice_lrg_timeline_rebind(self);
-	lattice_lrg_composer_room_changed(self);
+	lattice_lrg_banner_room_changed(self->pane);
+	lattice_lrg_timeline_rebind(self->pane);
+	lattice_lrg_composer_room_changed(self->pane);
 	lattice_lrg_media_trim(self);
 	/* nothing on screen: the daemon may notify of that room again */
 	if (controller == NULL)
@@ -332,17 +341,18 @@ lattice_lrg_set_focused(
 ){
 	self->focused = focused;
 	lattice_app_set_user_active(self->app, focused);
-	lattice_lrg_timeline_seen(self);
+	lattice_lrg_timeline_seen(self->pane);
 	lattice_lrg_wake(self);
 }
 
 /* Whether somebody is looking at @room_id. */
 gboolean
 lattice_lrg_shows_room(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *room_id
 ){
-	return self->focused && !lattice_lrg_is_locked(self) && room_id != NULL && g_strcmp0(self->pane->room_id, room_id) == 0;
+	LatticeLrgBackend *self = pane->self;
+	return self->focused && !lattice_lrg_is_locked(self) && room_id != NULL && g_strcmp0(pane->room_id, room_id) == 0;
 }
 
 /* Shows a room; NULL closes the one that is open. */
@@ -373,15 +383,16 @@ lattice_lrg_open_thread(
 /* A message is loaded now: to its row, which lights up. */
 static void
 show_row(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *event_id,
 	guint              position
 ){
+	LatticeLrgBackend *self = pane->self;
 	/* one that is made on the way there lights up when it is */
-	g_clear_pointer(&self->pane->reveal_id, g_free);
-	if (!lattice_lrg_timeline_light(self, position))
-		self->pane->reveal_id = g_strdup(event_id);
-	lrg_flow_list_scroll_to(self->pane->timeline_list, position, 0.4f, TRUE);
+	g_clear_pointer(&pane->reveal_id, g_free);
+	if (!lattice_lrg_timeline_light(pane, position))
+		pane->reveal_id = g_strdup(event_id);
+	lrg_flow_list_scroll_to(pane->timeline_list, position, 0.4f, TRUE);
 	lattice_lrg_wake(self);
 }
 
@@ -401,14 +412,15 @@ on_revealed(
 	Reveal *r = user_data;
 	LatticeLrgBackend *self = r->self;
 	g_autoptr(GError) error = NULL;
+	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_showing(self, r->room_id, NULL) : NULL;
 	guint position = 0;
 	gboolean loaded = lattice_app_reveal_event_finish(LATTICE_APP(source), result, &error) >= 0;
 
 	/* closed, or somewhere else by now: nobody waits for it */
-	if (self->app != NULL && self->pane->thread_root == NULL && g_strcmp0(self->pane->room_id, r->room_id) == 0)
+	if (pane != NULL)
 	{
-		if (loaded && lattice_timeline_model_lookup(self->pane->timeline, r->event_id, &position) != NULL)
-			show_row(self, r->event_id, position);
+		if (loaded && lattice_timeline_model_lookup(pane->timeline, r->event_id, &position) != NULL)
+			show_row(pane, r->event_id, position);
 		else
 			lattice_lrg_set_status(self, error != NULL ? error->message : "That message could not be found");
 	}
@@ -434,7 +446,7 @@ lattice_lrg_reveal_event(
 		return;
 	if (lattice_timeline_model_lookup(self->pane->timeline, event_id, &position) != NULL)
 	{
-		show_row(self, event_id, position);
+		show_row(self->pane, event_id, position);
 		return;
 	}
 	if (self->pane->thread_root != NULL)
@@ -523,12 +535,14 @@ rebind_rooms(
 	LatticeLrgBackend *self
 ){
 	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+	guint i;
 
 	if (rooms != self->rooms)
 	{
 		if (self->rooms != NULL)
 		{
 			/* the pages are about the other account, with a room open or without */
+			lattice_lrg_panes_close_others(self);
 			lattice_lrg_open_room(self, NULL);
 			lattice_lrg_close_forms(self);
 			g_signal_handlers_disconnect_by_data(self->rooms, self);
@@ -538,8 +552,14 @@ rebind_rooms(
 		g_signal_connect_after(rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
 		lattice_lrg_sidebar_rebind(self);
 	}
-	if (self->pane->room_id != NULL && lattice_room_list_model_lookup(self->rooms, self->pane->room_id) == NULL)
-		lattice_lrg_open_room(self, NULL);
+	/* rooms one is not in any more */
+	for (i = self->panes->len; i > 0; i--)
+	{
+		LatticeLrgPane *pane = g_ptr_array_index(self->panes, i - 1);
+
+		if (pane->room_id != NULL && lattice_room_list_model_lookup(self->rooms, pane->room_id) == NULL)
+			lattice_lrg_pane_close(pane);
+	}
 	lattice_lrg_security_follow(self);
 	apply_start_page(self);
 	lattice_lrg_wake(self);
@@ -637,8 +657,9 @@ void
 lattice_lrg_teardown(
 	LatticeLrgBackend *self
 ){
-	leave_room(self);
-	lattice_lrg_banner_room_changed(self);
+	lattice_lrg_panes_close_others(self);
+	lattice_lrg_pane_leave(self->pane);
+	lattice_lrg_banner_room_changed(self->pane);
 	lattice_lrg_security_stop(self);
 	lattice_lrg_dialog_clear(self);
 	lattice_lrg_voice_clear(self);
@@ -655,7 +676,7 @@ lattice_lrg_teardown(
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
 	lattice_lrg_pane_clear(self->pane);
-	self->rail = self->side = NULL;
+	self->rail = self->side = self->tiles = NULL;
 	self->menu_view = self->form_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
 	self->room_list = NULL;
 	self->room_filter = NULL;

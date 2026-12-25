@@ -160,7 +160,7 @@ holds(
 	if (strcmp(name, "playing") == 0)
 		return (self->frame_due != 0) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "files") == 0)
-		return lattice_lrg_attach_count(self) == (guint)g_ascii_strtoull(value, NULL, 10);
+		return lattice_lrg_attach_count(self->pane) == (guint)g_ascii_strtoull(value, NULL, 10);
 	if (strcmp(name, "locked") == 0)
 		return lattice_lrg_is_locked(self) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "rooms") == 0)
@@ -376,7 +376,7 @@ run_word(
 	else if (g_str_has_prefix(word, "text:"))
 		lrg_text_area_insert(self->pane->entry, word + 5);
 	else if (strcmp(word, "SEND") == 0)
-		lattice_lrg_composer_send(self);
+		lattice_lrg_composer_send(self->pane);
 	else if (!lattice_lrg_keys_feed(self, word))
 		fail(self, word);
 	return WORD_US;

@@ -144,7 +144,7 @@ notifier_show(
 	Shown *s;
 
 	/* nothing new to somebody who sees it arrive */
-	if (self->backend != NULL && lattice_lrg_shows_room(self->backend, room))
+	if (self->backend != NULL && lattice_lrg_shows_room(self->backend->pane, room))
 		return TRUE;
 	if (self->bus == NULL)
 	{

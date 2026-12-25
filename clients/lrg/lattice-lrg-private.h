@@ -84,6 +84,8 @@ typedef enum
 /* ── a widget made of functions (lattice-lrg-view.c) ─────────────────── */
 
 #define LATTICE_TYPE_LRG_VIEW (lattice_lrg_view_get_type ())
+typedef struct _LatticeLrgPane LatticeLrgPane;
+
 G_DECLARE_FINAL_TYPE(LatticeLrgView, lattice_lrg_view, LATTICE, LRG_VIEW, LrgContainer)
 
 typedef struct
@@ -117,6 +119,7 @@ struct _LatticeLrgView
 	LrgContainer               parent_instance;
 
 	LatticeLrgBackend         *lattice;    /* not owned */
+	LatticeLrgPane            *pane;       /* whose it is, or NULL: the window's */
 	const LatticeLrgViewFuncs *funcs;
 	gpointer                   data;
 	GDestroyNotify             destroy;
@@ -173,7 +176,6 @@ typedef enum
 } LatticeLrgGlyph;
 
 typedef struct _LatticeLrgForm LatticeLrgForm;
-typedef struct _LatticeLrgPane LatticeLrgPane;
 
 /* What a form is made of; closed may be NULL, and so may set and act. */
 typedef struct
@@ -304,6 +306,7 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *rail;
 	LatticeLrgView            *side;           /* the sidebar panel */
 	LrgFlowList               *room_list;
+	LatticeLrgView            *tiles;          /* the panes beside each other */
 	LrgTextInput              *room_filter;
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
 	LatticeLrgView            *picker_view;    /* emoji and stickers */
@@ -679,28 +682,28 @@ lattice_lrg_sidebar_reveal(
 
 void
 lattice_lrg_timeline_build(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_timeline_rebind(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 gboolean
 lattice_lrg_timeline_light(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              position
 );
 
 void
 lattice_lrg_timeline_seen(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_timeline_redraw(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 /* ── polls, places, the banner (lattice-lrg-cards.c) ─────────────────── */
@@ -735,19 +738,19 @@ lattice_lrg_card_paint(
 
 gboolean
 lattice_lrg_card_clicked(
-	LatticeLrgBackend   *self,
+	LatticeLrgPane      *pane,
 	LatticeTimelineItem *item,
 	const LatticeLrgHit *hit
 );
 
 void
 lattice_lrg_banner_build(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_banner_room_changed(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
@@ -759,18 +762,18 @@ lattice_lrg_show_threads(
 
 guint
 lattice_lrg_attach_count(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 gchar *
 lattice_lrg_attach_describe(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 );
 
 void
 lattice_lrg_attach_remove(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	guint              index
 );
 
@@ -846,7 +849,7 @@ lattice_lrg_voice_send(
 
 gboolean
 lattice_lrg_voice_is_recording(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 );
 
 void
@@ -1088,6 +1091,72 @@ lattice_lrg_pane_clear(
 	LatticeLrgPane *pane
 );
 
+LatticeLrgPane *
+lattice_lrg_pane_with(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller
+);
+
+LatticeLrgPane *
+lattice_lrg_pane_showing(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread_root
+);
+
+void
+lattice_lrg_panes_foreach(
+	LatticeLrgBackend *self,
+	void             (*func)(LatticeLrgPane *pane)
+);
+
+void
+lattice_lrg_pane_focus(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_pane_close(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_pane_close_later(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_pane_leave(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_shell_build_pane(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_panes_follow(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_panes_close_others(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_panes_step(
+	LatticeLrgBackend *self,
+	gint               step
+);
+
+void
+lattice_lrg_open_beside(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
 /* ── finding and making rooms (lattice-lrg-find.c) ───────────────────── */
 
 typedef enum
@@ -1306,59 +1375,59 @@ lattice_lrg_menu_key(
 
 void
 lattice_lrg_composer_build(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_room_changed(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_save_draft(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_settings(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_mode_changed(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_send(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_composer_send_text(
-	LatticeLrgBackend *self
+	LatticeLrgPane    *pane
 );
 
 void
 lattice_lrg_send_sticker(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	LatticeSticker    *sticker
 );
 
 void
 lattice_lrg_composer_sent(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 );
 
 void
 lattice_lrg_composer_ask_unverified(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *why
 );
 
 gboolean
 lattice_lrg_composer_key(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *key
 );
 
@@ -1562,7 +1631,7 @@ lattice_lrg_set_focused(
 
 gboolean
 lattice_lrg_shows_room(
-	LatticeLrgBackend *self,
+	LatticeLrgPane    *pane,
 	const gchar       *room_id
 );
 

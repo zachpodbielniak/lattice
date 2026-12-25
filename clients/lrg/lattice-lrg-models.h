@@ -518,6 +518,35 @@ lattice_lrg_scene_nick(
 
 G_END_DECLS
 
+/* ── panes (lattice-lrg-pane-model.c) ────────────────────────────────── */
+
+#define LATTICE_LRG_MAX_PANES       (6)
+#define LATTICE_LRG_PANE_MIN_WIDTH  (300.0)
+#define LATTICE_LRG_PANE_MIN_HEIGHT (260.0)
+
+typedef struct
+{
+	gdouble x;
+	gdouble y;
+	gdouble width;
+	gdouble height;
+} LatticeLrgTile;
+
+const gchar *
+lattice_lrg_tiles_next(
+	const gchar *layout
+);
+
+LatticeLrgTile
+lattice_lrg_tiles_place(
+	const gchar *layout,
+	guint        n,
+	guint        i,
+	gdouble      width,
+	gdouble      height,
+	gdouble      gap
+);
+
 /* ── rooms (lattice-lrg-room-model.c) ────────────────────────────────── */
 
 /* The most members a page lists. */

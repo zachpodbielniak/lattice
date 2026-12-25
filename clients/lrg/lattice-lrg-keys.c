@@ -82,7 +82,7 @@ lattice_lrg_keys_feed(
 		return TRUE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 		return lattice_minibuffer_handle_key(self->minibuffer, key);
-	if (lattice_keymap_get_pending(self->keymap) == NULL && lattice_lrg_composer_key(self, key))
+	if (lattice_keymap_get_pending(self->keymap) == NULL && lattice_lrg_composer_key(self->pane, key))
 		return TRUE;
 
 	typing = !lattice_keymap_is_modal(self->keymap) || lattice_lrg_keys_typing(self);
@@ -237,7 +237,7 @@ cmd_send(
 ){
 	(void)argument;
 	(void)user_data;
-	lattice_lrg_composer_send(owner(commands));
+	lattice_lrg_composer_send(owner(commands)->pane);
 }
 
 static void
@@ -296,7 +296,103 @@ cmd_close_pane(
 ){
 	(void)argument;
 	(void)user_data;
-	lattice_lrg_open_room(owner(commands), NULL);
+	/* the last one only closes its room */
+	lattice_lrg_pane_close(owner(commands)->pane);
+}
+
+static void
+set_layout(
+	LatticeLrgBackend *self,
+	const gchar       *layout
+){
+	g_autoptr(GError) error = NULL;
+
+	/* the panes follow the option (LatticeConfig::changed) */
+	if (!lattice_config_set_string(self->config, "ui.tile_layout", layout, &error))
+		lattice_lrg_set_status(self, error->message);
+	else
+		lattice_config_save_in_background(self->config);
+}
+
+typedef struct
+{
+	LatticeLrgBackend *self;
+	const gchar       *layout;
+} Split;
+
+static void
+split_free(
+	gpointer data
+){
+	g_object_unref(((Split *)data)->self);
+	g_free(data);
+}
+
+static void
+on_split_room(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Split *s = user_data;
+
+	if (value == NULL || candidate == NULL)
+		return;
+	set_layout(s->self, s->layout);
+	lattice_lrg_open_beside(s->self, value);
+}
+
+static void
+cmd_split(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autoptr(GPtrArray) rooms = lattice_commands_room_candidates(commands);
+	Split *s = g_new0(Split, 1);
+
+	(void)argument;
+	s->self = g_object_ref(self);
+	s->layout = user_data;
+	lattice_minibuffer_read(self->minibuffer, strcmp(s->layout, "rows") == 0 ? "Room below: " : "Room beside: ", NULL, rooms, NULL,
+	                        NULL, NULL, TRUE, on_split_room, s, split_free);
+}
+
+static void
+cmd_other_pane(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	lattice_lrg_panes_step(owner(commands), GPOINTER_TO_INT(user_data));
+}
+
+static void
+cmd_close_others(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_panes_close_others(owner(commands));
+}
+
+static void
+cmd_next_layout(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autofree gchar *now = lattice_config_get_string(self->config, "ui.tile_layout");
+	const gchar *next = argument != NULL && *argument != '\0' ? argument : lattice_lrg_tiles_next(now);
+
+	(void)user_data;
+	set_layout(self, next);
+	lattice_lrg_set_status(self, next);
 }
 
 static void
@@ -312,7 +408,7 @@ cmd_clear(
 	if (self->pane->controller != NULL)
 		lattice_chat_controller_cancel(self->pane->controller);
 	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, "");
-	lattice_lrg_composer_mode_changed(self);
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -638,10 +734,8 @@ register_commands(
 		{ "dashboard", "The dashboard" },
 		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
 		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
-		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
 		{ "edit-in-editor", "Writing in your editor" }, { "room-files", "Room info" },
 		{ "room-polls", "Room info" }, { "room-extensions", "Room info" },
-		{ "split-right", "Split panes" }, { "split-below", "Split panes" }
 	};
 	LatticeCommands *c = self->commands;
 	guint i;
@@ -653,7 +747,14 @@ register_commands(
 	lattice_commands_register(c, "focus-composer", "Write a message", cmd_focus_composer, NULL, NULL);
 	lattice_commands_register(c, "select-none", "Leave the field that has the focus", cmd_select_none, NULL, NULL);
 	lattice_commands_register(c, "copy-selection", "Copy the marked text", cmd_copy_selection, NULL, NULL);
-	lattice_commands_register(c, "close-pane", "Close the open room", cmd_close_pane, NULL, NULL);
+	lattice_commands_register(c, "close-pane", "Close this pane, or the open room", cmd_close_pane, NULL, NULL);
+	lattice_commands_register(c, "split-right", "Open a room beside this one", cmd_split, "columns", NULL);
+	lattice_commands_register(c, "split-below", "Open a room below this one", cmd_split, "rows", NULL);
+	lattice_commands_register(c, "other-pane", "The next pane", cmd_other_pane, GINT_TO_POINTER(1), NULL);
+	lattice_commands_register(c, "previous-pane", "The pane before", cmd_other_pane, GINT_TO_POINTER(-1), NULL);
+	lattice_commands_register(c, "close-other-panes", "Close every other pane", cmd_close_others, NULL, NULL);
+	lattice_commands_register(c, "next-layout", "Arrange the panes another way: columns, rows, grid, main", cmd_next_layout, NULL,
+	                          NULL);
 	lattice_commands_register(c, "clear-message", "Clear the composer", cmd_clear, NULL, NULL);
 	lattice_commands_register(c, "scroll-down", "Scroll down a page", scroll, "page-down", NULL);
 	lattice_commands_register(c, "scroll-up", "Scroll up a page", scroll, "page-up", NULL);
@@ -750,7 +851,7 @@ on_focus_composer(
 	(void)commands;
 	if (self->pane->controller != NULL)
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
-	lattice_lrg_composer_mode_changed(self);
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -764,7 +865,7 @@ on_composer_text(
 	(void)commands;
 	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text);
 	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
-	lattice_lrg_composer_mode_changed(self);
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void

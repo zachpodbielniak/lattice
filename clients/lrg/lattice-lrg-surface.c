@@ -388,7 +388,7 @@ lattice_lrg_hide(
 	if (!self->has_window || self->tray == NULL || IsWindowHidden())
 		return;
 	/* on disk, should the computer be switched off before it is back */
-	lattice_lrg_composer_save_draft(self);
+	lattice_lrg_composer_save_draft(self->pane);
 	/* nothing records or plays behind a window nobody sees */
 	lattice_lrg_voice_leave(self);
 	SetWindowState(FLAG_WINDOW_HIDDEN);

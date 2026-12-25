@@ -373,7 +373,7 @@ test_sign_in(void)
 	lattice_lrg_open_room(l.c.self, ROOM);
 	LIVE_UNTIL(&l, find(&l, "soup is on") != NULL);
 	lrg_text_area_set_text(l.c.self->pane->entry, "coming");
-	lattice_lrg_composer_send(l.c.self);
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, is_state(&l, "coming", LATTICE_SEND_STATE_SENT));
 	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->pane->entry), ==, "");
 	say(&l, ROOM, "bring bread");
@@ -522,14 +522,14 @@ test_looking(void)
 	shown = 0;
 	say(&l, ROOM, "seen");
 	LIVE_UNTIL(&l, find(&l, "seen") != NULL && unread(&l, ROOM) == 0);
-	g_assert_true(lattice_lrg_shows_room(l.c.self, ROOM));
-	g_assert_false(lattice_lrg_shows_room(l.c.self, OTHER));
+	g_assert_true(lattice_lrg_shows_room(l.c.self->pane, ROOM));
+	g_assert_false(lattice_lrg_shows_room(l.c.self->pane, OTHER));
 	th_spin(100);
 	g_assert_cmpuint(shown, ==, 0);
 
 	/* the window behind another one */
 	lattice_lrg_set_focused(l.c.self, FALSE);
-	g_assert_false(lattice_lrg_shows_room(l.c.self, ROOM));
+	g_assert_false(lattice_lrg_shows_room(l.c.self->pane, ROOM));
 	th_spin(50);
 	say(&l, ROOM, "behind");
 	LIVE_UNTIL(&l, find(&l, "behind") != NULL && unread(&l, ROOM) > 0);
@@ -632,14 +632,14 @@ test_conversation(void)
 
 	lattice_lrg_message_action(l.c.self, find(&l, "soup is on"), "reply");
 	lrg_text_area_set_text(l.c.self->pane->entry, "smells good");
-	lattice_lrg_composer_send(l.c.self);
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, is_state(&l, "smells good", LATTICE_SEND_STATE_SENT));
 	g_assert_nonnull(lattice_timeline_item_get_reply_to(find(&l, "smells good")));
 
 	lattice_lrg_message_action(l.c.self, find(&l, "smells good"), "edit");
 	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->pane->entry), ==, "smells good");
 	lrg_text_area_set_text(l.c.self->pane->entry, "smells great");
-	lattice_lrg_composer_send(l.c.self);
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, find(&l, "smells great") != NULL && lattice_timeline_item_get_edited(find(&l, "smells great")));
 
 	/* a file by its path, as the chooser, a drop and a paste end up */
@@ -647,17 +647,17 @@ test_conversation(void)
 	g_assert_true(g_file_set_contents(path, "onions, stock, patience", -1, NULL));
 	uploads = l.server->th->uploads;
 	lattice_lrg_attach_path(l.c.self, path);
-	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 1);
 	lrg_text_area_set_text(l.c.self->pane->entry, "how it is made");
-	lattice_lrg_composer_send(l.c.self);
-	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 0);
+	lattice_lrg_composer_send(l.c.self->pane);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 0);
 	LIVE_UNTIL(&l, is_state(&l, "how it is made", LATTICE_SEND_STATE_SENT));
 	g_assert_cmpuint(l.server->th->uploads, ==, uploads + 1);
 	g_assert_cmpstr(lattice_timeline_item_get_media_filename(find(&l, "how it is made")), ==, "recipe.txt");
 
 	/* a poll, and a click on its second answer */
 	lrg_text_area_set_text(l.c.self->pane->entry, "/poll Seconds? | Yes | No");
-	lattice_lrg_composer_send(l.c.self);
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, find(&l, "Seconds?") != NULL && lattice_timeline_item_get_poll(find(&l, "Seconds?")) != NULL &&
 	               lattice_poll_can_vote(lattice_timeline_item_get_poll(find(&l, "Seconds?"))));
 	item = find(&l, "Seconds?");
@@ -665,7 +665,7 @@ test_conversation(void)
 	memset(&vote, 0, sizeof(vote));
 	vote.id = LATTICE_LRG_HIT_VOTE;
 	vote.data = g_strdup(lattice_poll_answer_get_id(answer));
-	g_assert_true(lattice_lrg_card_clicked(l.c.self, item, &vote));
+	g_assert_true(lattice_lrg_card_clicked(l.c.self->pane, item, &vote));
 	LIVE_UNTIL(&l, lattice_poll_get_n_voters(lattice_timeline_item_get_poll(find(&l, "Seconds?"))) == 1);
 	g_free(vote.data);
 	live_clear(&l);
@@ -754,8 +754,8 @@ test_file_waits_for_daemon(void)
 	daemon_down(&l);
 	LIVE_UNTIL(&l, !lattice_daemon_client_get_connected(l.link));
 	lattice_lrg_attach_path(l.c.self, path);
-	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
-	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self->pane) == 1);
+	lattice_lrg_composer_send(l.c.self->pane);
 	/* a message marked "Not sent", with the file kept for later */
 	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
 	daemon_up(&l);
@@ -796,7 +796,7 @@ test_daemon_restarts(void)
 	g_assert_nonnull(find(&l, "soup is on"));
 	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_NONE);
 	lrg_text_area_set_text(l.c.self->pane->entry, "into the void");
-	lattice_lrg_composer_send(l.c.self);
+	lattice_lrg_composer_send(l.c.self->pane);
 	LIVE_UNTIL(&l, is_state(&l, "into the void", LATTICE_SEND_STATE_FAILED));
 	lrg_text_area_set_text(l.c.self->pane->entry, "half a thought");
 

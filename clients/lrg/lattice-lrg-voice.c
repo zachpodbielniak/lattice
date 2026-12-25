@@ -313,7 +313,7 @@ drop_recording(
 	g_clear_object(&v->controller);
 	v->stopped = v->drop = FALSE;
 	if (self->app != NULL)
-		lattice_lrg_composer_mode_changed(self);
+		lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -394,7 +394,7 @@ lattice_lrg_voice_record(
 	v->controller = g_object_ref(self->pane->controller);
 	v->stopped = FALSE;
 	lrg_canvas_set_focused_widget(self->canvas, NULL);
-	lattice_lrg_composer_mode_changed(self);
+	lattice_lrg_composer_mode_changed(self->pane);
 }
 
 static void
@@ -410,7 +410,8 @@ on_sent(
 	v->busy = FALSE;
 	if (error == NULL || v->drop || self->app == NULL)
 	{
-		gboolean here = self->app != NULL && v->controller == self->pane->controller;
+		LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, v->controller) : NULL;
+		gboolean here = pane != NULL;
 
 		/* sent off and left behind: say so when it did not go */
 		if (error != NULL && self->app != NULL)
@@ -421,12 +422,12 @@ on_sent(
 		}
 		drop_recording(self);
 		if (error == NULL && here)
-			lrg_flow_list_scroll_to_end(self->pane->timeline_list, TRUE);
+			lrg_flow_list_scroll_to_end(pane->timeline_list, TRUE);
 		return;
 	}
 	/* kept: it can be sent again */
 	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-		lattice_lrg_composer_ask_unverified(self, error->message);
+		lattice_lrg_composer_ask_unverified(self->pane, error->message);
 	else
 		lattice_lrg_set_status(self, error->message);
 	lattice_lrg_wake(self);
@@ -452,10 +453,11 @@ lattice_lrg_voice_send(
 
 gboolean
 lattice_lrg_voice_is_recording(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 ){
-	return self->voice != NULL && self->voice->recorder != NULL && !self->voice->drop &&
-	       self->voice->controller == self->pane->controller;
+	LatticeLrgVoice *v = pane->self->voice;
+
+	return v != NULL && v->recorder != NULL && !v->drop && v->controller == pane->controller;
 }
 
 /* Another conversation, the lock or the end: silence, microphone closed. */
@@ -500,7 +502,7 @@ lattice_lrg_voice_key(
 	LrgWidget *focus = lrg_canvas_get_focused_widget(self->canvas);
 
 	/* a field that has the focus keeps its keys (the room filter) */
-	if (!lattice_lrg_voice_is_recording(self) || (focus != NULL && focus != LRG_WIDGET(self->pane->entry)))
+	if (!lattice_lrg_voice_is_recording(self->pane) || (focus != NULL && focus != LRG_WIDGET(self->pane->entry)))
 		return FALSE;
 	if (strcmp(key, "ESC") == 0)
 	{
@@ -527,7 +529,7 @@ lattice_lrg_voice_bar_clicked(
 	LatticeLrgVoice *v = voice_of(self);
 	g_autoptr(GError) error = NULL;
 
-	if (!lattice_lrg_voice_is_recording(self))
+	if (!lattice_lrg_voice_is_recording(self->pane))
 		return FALSE;
 	switch (id)
 	{
@@ -693,7 +695,7 @@ lattice_lrg_voice_send(
 
 gboolean
 lattice_lrg_voice_is_recording(
-	LatticeLrgBackend *self
+	LatticeLrgPane *pane
 ){
 	(void)self;
 	return FALSE;

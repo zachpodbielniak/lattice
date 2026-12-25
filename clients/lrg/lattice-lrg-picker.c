@@ -232,7 +232,7 @@ choose(
 	switch (kind)
 	{
 	case LATTICE_LRG_PICK_STICKER:
-		lattice_lrg_send_sticker(self, sticker);
+		lattice_lrg_send_sticker(self->pane, sticker);
 		break;
 	case LATTICE_LRG_PICK_REACTION:
 		(void)lattice_chat_controller_toggle_reaction(self->pane->controller, event_id, text, &error);

@@ -306,7 +306,7 @@ lattice_lrg_message_action(
 	{
 		lattice_chat_controller_set_reply_to(self->pane->controller, id);
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
-		lattice_lrg_composer_mode_changed(self);
+		lattice_lrg_composer_mode_changed(self->pane);
 		return;
 	}
 	if (strcmp(action, "edit") == 0)
@@ -320,7 +320,7 @@ lattice_lrg_message_action(
 		}
 		lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text != NULL ? text : "");
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
-		lattice_lrg_composer_mode_changed(self);
+		lattice_lrg_composer_mode_changed(self->pane);
 		return;
 	}
 	if (strcmp(action, "thread") == 0 && self->pane->thread_root != NULL)

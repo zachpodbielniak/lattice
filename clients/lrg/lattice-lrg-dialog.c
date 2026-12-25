@@ -681,7 +681,7 @@ lattice_lrg_close_page(
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	else
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
-	lattice_lrg_timeline_seen(self);
+	lattice_lrg_timeline_seen(self->pane);
 }
 
 static void
@@ -907,7 +907,7 @@ lattice_lrg_lock_changed(
 	{
 		if (self->page == LRG_PAGE_LOCK)
 			lattice_lrg_close_page(self);
-		lattice_lrg_timeline_redraw(self);
+		lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 		/* a room opened behind the lock was kept from the account */
 		if (self->room_untold && self->pane->room_id != NULL)
 			lattice_app_open_room(self->app, self->pane->room_id);
@@ -924,7 +924,7 @@ lattice_lrg_lock_changed(
 	lattice_lrg_close_viewer(self);
 	lattice_lrg_media_clear(self);
 	/* the rows hold custom emoji of their own */
-	lattice_lrg_timeline_redraw(self);
+	lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 	g_hash_table_remove_all(self->labels);
 	g_clear_pointer(&self->status, g_free);
 	for (i = LRG_BURST_SEND; i < LRG_N_BURSTS; i++)
