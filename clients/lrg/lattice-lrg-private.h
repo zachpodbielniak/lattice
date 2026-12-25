@@ -173,6 +173,7 @@ typedef enum
 } LatticeLrgGlyph;
 
 typedef struct _LatticeLrgForm LatticeLrgForm;
+typedef struct _LatticeLrgPane LatticeLrgPane;
 
 /* What a form is made of; closed may be NULL, and so may set and act. */
 typedef struct
@@ -217,6 +218,41 @@ struct _LatticeLrgForm
 	gint                       sliding;    /* a slider being dragged: its place + 1 */
 	gfloat                     slide_x;
 	gfloat                     slide_width;
+};
+
+/*
+ * One conversation: a room, or a thread of one, with its own transcript,
+ * composer and message cursor.  There is always at least one; an empty one
+ * shows no room.
+ */
+struct _LatticeLrgPane
+{
+	LatticeLrgBackend         *self;           /* not counted */
+	LatticeLrgView            *header;
+	LatticeLrgView            *chat;           /* the conversation panel */
+	LatticeLrgView            *banner;         /* pins and live locations, under the header */
+	LrgFlowList               *timeline_list;
+	LatticeLrgView            *bar;            /* the composer with its bar */
+	LrgTextArea               *entry;
+	LatticeLrgView            *popup;          /* completion */
+	gchar                     *room_id;
+	gchar                     *thread_root;
+	LatticeTimelineModel      *timeline;
+	gulong                     timeline_changed_id;
+	LatticeChatController     *controller;
+	gboolean                   loading_older;
+	guint                      unseen;
+	gint64                     opened_at;      /* rows older than this do not fly in */
+	gchar                     *reveal_id;
+	LatticePinnedMessages     *pinned;
+	guint                      pinned_index;   /* the pin the banner shows */
+	guint                      banner_lines;
+	gchar                     *cursor_id;      /* key of the selected message */
+	GHashTable                *seen_reactions; /* event id -> count drawn */
+	LatticeComposerCompletion *completion;
+	GListModel                *matches;
+	gint                       match;
+	gboolean                   loading_draft;
 };
 
 struct _LatticeLrgBackend
@@ -269,13 +305,6 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *side;           /* the sidebar panel */
 	LrgFlowList               *room_list;
 	LrgTextInput              *room_filter;
-	LatticeLrgView            *header;
-	LatticeLrgView            *chat;           /* the conversation panel */
-	LatticeLrgView            *banner;         /* pins and live locations, under the header */
-	LrgFlowList               *timeline_list;
-	LatticeLrgView            *bar;            /* the composer with its bar */
-	LrgTextArea               *entry;
-	LatticeLrgView            *popup;          /* completion */
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
 	LatticeLrgView            *picker_view;    /* emoji and stickers */
 	LrgTextInput              *picker_entry;
@@ -295,27 +324,11 @@ struct _LatticeLrgBackend
 	gchar                     *pending_room;
 	gboolean                   started;
 
-	/* the open room */
-	gchar                     *room_id;
-	gchar                     *thread_root;
-	LatticeTimelineModel      *timeline;
-	gulong                     timeline_changed_id;
-	LatticeChatController     *controller;
-	gboolean                   loading_older;
-	guint                      unseen;
-	gint64                     opened_at;      /* rows older than this do not fly in */
-	gchar                     *reveal_id;
-	LatticePinnedMessages     *pinned;
-	guint                      pinned_index;   /* the pin the banner shows */
-	guint                      banner_lines;
-	gchar                     *cursor_id;      /* key of the selected message */
-	GHashTable                *seen_reactions; /* event id -> count drawn */
+	/* the open rooms: lattice-lrg-pane.c */
+	GPtrArray                 *panes;          /* LatticeLrgPane, from the left */
+	LatticeLrgPane            *pane;           /* the one with the focus; never NULL while there is a shell */
 
 	/* composer */
-	LatticeComposerCompletion *completion;
-	GListModel                *matches;
-	gint                       match;
-	gboolean                   loading_draft;
 	LatticeChatController     *unverified_for; /* whose send is being asked about */
 	LatticeSticker            *unverified_sticker; /* what, when it is no text */
 
@@ -1056,6 +1069,23 @@ lattice_lrg_open_room_page(
 	LatticeLrgBackend *self,
 	const gchar       *room_id,
 	const gchar       *section
+);
+
+/* ── panes (lattice-lrg-pane.c) ──────────────────────────────────────── */
+
+void
+lattice_lrg_panes_init(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_panes_finalize(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_pane_clear(
+	LatticeLrgPane *pane
 );
 
 /* ── finding and making rooms (lattice-lrg-find.c) ───────────────────── */

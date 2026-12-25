@@ -805,7 +805,7 @@ run_entry(
 		break;
 	}
 	/* these are about the room that is open */
-	if (command != NULL && g_strcmp0(self->room_id, lattice_room_get_room_id(p->room)) != 0)
+	if (command != NULL && g_strcmp0(self->pane->room_id, lattice_room_get_room_id(p->room)) != 0)
 	{
 		g_autofree gchar *id = g_strdup(lattice_room_get_room_id(p->room));
 
@@ -880,7 +880,7 @@ lattice_lrg_open_room_page(
 	const gchar       *room_id,
 	const gchar       *section
 ){
-	const gchar *id = room_id != NULL ? room_id : self->room_id;
+	const gchar *id = room_id != NULL ? room_id : self->pane->room_id;
 	LatticeRoom *room = id != NULL ? lattice_app_get_room(self->app, id) : NULL;
 	LatticeNotificationSettings *notifications = lattice_app_get_notification_settings(self->app);
 	LatticeLrgForm *form;

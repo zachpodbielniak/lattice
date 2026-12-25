@@ -1343,8 +1343,8 @@ static gboolean
 in_the_way(
 	LatticeLrgBackend *self
 ){
-	const gchar *text = self->entry != NULL && lrg_canvas_get_focused_widget(self->canvas) == LRG_WIDGET(self->entry)
-	                    ? lrg_text_area_get_text(self->entry) : "";
+	const gchar *text = self->pane->entry != NULL && lrg_canvas_get_focused_widget(self->canvas) == LRG_WIDGET(self->pane->entry)
+	                    ? lrg_text_area_get_text(self->pane->entry) : "";
 
 	return lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self) || *text != '\0' ||
 	       lattice_lrg_menu_is_open(self) || lattice_lrg_picker_is_open(self) || lattice_lrg_viewer_is_open(self) ||

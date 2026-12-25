@@ -31,7 +31,7 @@ run(
 	LatticeLrgBackend *self,
 	const gchar       *command
 ){
-	lattice_commands_set_room_id(self->commands, self->room_id);
+	lattice_commands_set_room_id(self->commands, self->pane->room_id);
 	(void)lattice_commands_run(self->commands, command);
 }
 
@@ -145,8 +145,8 @@ lattice_lrg_keys_feed(
 	}
 	/* nothing has the focus and the profile has no modes: just type */
 	if (!lattice_keymap_is_modal(self->keymap) && lrg_canvas_get_focused_widget(self->canvas) == NULL &&
-	    self->controller != NULL && g_utf8_strlen(key, -1) == 1)
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	    self->pane->controller != NULL && g_utf8_strlen(key, -1) == 1)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	return FALSE;
 }
 
@@ -175,20 +175,20 @@ scroll(
 ){
 	LatticeLrgBackend *self = owner(commands);
 	const gchar *how = user_data;
-	gfloat page = lrg_widget_get_height(LRG_WIDGET(self->timeline_list));
+	gfloat page = lrg_widget_get_height(LRG_WIDGET(self->pane->timeline_list));
 	gfloat n = (gfloat)count_of(argument);
 	gfloat distance = 0.0f;
 
-	if (self->controller == NULL)
+	if (self->pane->controller == NULL)
 		return;
 	if (strcmp(how, "top") == 0)
 	{
-		lrg_flow_list_scroll_to(self->timeline_list, 0, 0.0f, TRUE);
+		lrg_flow_list_scroll_to(self->pane->timeline_list, 0, 0.0f, TRUE);
 		return;
 	}
 	if (strcmp(how, "bottom") == 0)
 	{
-		lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
+		lrg_flow_list_scroll_to_end(self->pane->timeline_list, TRUE);
 		return;
 	}
 	if (g_str_has_prefix(how, "half"))
@@ -197,7 +197,7 @@ scroll(
 		distance = 48.0f;
 	else
 		distance = page * 0.9f;
-	lrg_flow_list_scroll_by(self->timeline_list, g_str_has_suffix(how, "up") ? -distance * n : distance * n, TRUE);
+	lrg_flow_list_scroll_by(self->pane->timeline_list, g_str_has_suffix(how, "up") ? -distance * n : distance * n, TRUE);
 }
 
 static void
@@ -208,7 +208,7 @@ cmd_room(
 ){
 	LatticeLrgBackend *self = owner(commands);
 	gint n = (gint)count_of(argument);
-	g_autofree gchar *room = g_strdup(lattice_lrg_sidebar_model_step(self->sidebar, self->room_id,
+	g_autofree gchar *room = g_strdup(lattice_lrg_sidebar_model_step(self->sidebar, self->pane->room_id,
 	                                                                 GPOINTER_TO_INT(user_data) * n));
 
 	if (room != NULL)
@@ -250,8 +250,8 @@ cmd_focus_composer(
 
 	(void)argument;
 	(void)user_data;
-	if (self->controller != NULL)
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	if (self->pane->controller != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 }
 
 /* Out of every field: normal mode, and nothing marked. */
@@ -309,9 +309,9 @@ cmd_clear(
 
 	(void)argument;
 	(void)user_data;
-	if (self->controller != NULL)
-		lattice_chat_controller_cancel(self->controller);
-	lrg_text_area_replace_range(self->entry, 0, G_MAXSIZE, "");
+	if (self->pane->controller != NULL)
+		lattice_chat_controller_cancel(self->pane->controller);
+	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, "");
 	lattice_lrg_composer_mode_changed(self);
 }
 
@@ -543,7 +543,7 @@ cmd_page(
 	else if (strcmp(which, "plugins") == 0)
 		lattice_lrg_open_plugins(self);
 	else if (strcmp(which, "export") == 0)
-		lattice_lrg_open_export(self, self->room_id, argument);
+		lattice_lrg_open_export(self, self->pane->room_id, argument);
 	else if (strcmp(which, "groups") == 0)
 		lattice_lrg_open_groups(self);
 	else if (strcmp(which, "explore") == 0)
@@ -555,8 +555,8 @@ cmd_page(
 	}
 	else if (strcmp(which, "room-menu") == 0)
 	{
-		if (self->room_id != NULL)
-			lattice_lrg_open_room_menu(self, self->room_id);
+		if (self->pane->room_id != NULL)
+			lattice_lrg_open_room_menu(self, self->pane->room_id);
 		else
 			lattice_lrg_set_status(self, "Open a room first");
 	}
@@ -576,9 +576,9 @@ cmd_copy_room_link(
 
 	(void)argument;
 	(void)user_data;
-	if (self->room_id != NULL)
+	if (self->pane->room_id != NULL)
 	{
-		info = lattice_room_sidebar_new(self->app, self->room_id);
+		info = lattice_room_sidebar_new(self->app, self->pane->room_id);
 		link = lattice_room_sidebar_get_permalink(info);
 	}
 	if (link != NULL)
@@ -748,8 +748,8 @@ on_focus_composer(
 	LatticeLrgBackend *self = user_data;
 
 	(void)commands;
-	if (self->controller != NULL)
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	if (self->pane->controller != NULL)
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	lattice_lrg_composer_mode_changed(self);
 }
 
@@ -762,8 +762,8 @@ on_composer_text(
 	LatticeLrgBackend *self = user_data;
 
 	(void)commands;
-	lrg_text_area_replace_range(self->entry, 0, G_MAXSIZE, text);
-	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	lrg_text_area_replace_range(self->pane->entry, 0, G_MAXSIZE, text);
+	lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	lattice_lrg_composer_mode_changed(self);
 }
 

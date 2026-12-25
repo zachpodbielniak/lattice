@@ -159,7 +159,7 @@ header_paint(
 	GrlColor dim = lattice_lrg_color(p->dim, 1.0);
 	GrlColor line = lattice_lrg_color(p->highlight, 0.18);
 	const gchar *connection = connection_text(self);
-	LatticeRoomListItem *room = self->room_id != NULL ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
+	LatticeRoomListItem *room = self->pane->room_id != NULL ? lattice_room_list_model_lookup(self->rooms, self->pane->room_id) : NULL;
 	gfloat left = x + 16.0f;
 	gfloat right = x + width - 14.0f;
 	gboolean narrow = self->width < NARROW;
@@ -179,15 +179,15 @@ header_paint(
 		lattice_lrg_paint_label(self, list, "lattice", left, y + 17.0f, 0.0f, 19.0f, LRG_FACE_BOLD, &fg);
 		return;
 	}
-	if (self->thread_root != NULL || narrow)
+	if (self->pane->thread_root != NULL || narrow)
 	{
 		lattice_lrg_paint_button(view, list, LRG_ICON_ARROW_LEFT, NULL, left - 6.0f, y + 13.0f, 32.0f, 32.0f, FALSE,
 		                         HIT_BACK);
 		left += 32.0f;
 	}
-	if (self->thread_root == NULL)
+	if (self->pane->thread_root == NULL)
 	{
-		GListModel *threads = lattice_app_get_threads(self->app, self->room_id);
+		GListModel *threads = lattice_app_get_threads(self->app, self->pane->room_id);
 		guint unread = 0;
 		guint i;
 
@@ -209,15 +209,15 @@ header_paint(
 		}
 		right -= 4.0f;
 	}
-	lattice_lrg_paint_avatar(self, list, self->room_id, lattice_room_list_item_get_name(room),
+	lattice_lrg_paint_avatar(self, list, self->pane->room_id, lattice_room_list_item_get_name(room),
 	                         lattice_room_list_item_get_avatar_mxc(room), left, y + 11.0f, 36.0f);
 	left += 48.0f;
 	{
 		LatticeRoomFlags flags = lattice_room_list_item_get_flags(room);
 		LatticeTrustLevel trust = lattice_room_flags_get_trust(flags);
 		const gchar *topic = lattice_room_list_item_get_topic(room);
-		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, self->room_id);
-		const gchar *under = self->thread_root != NULL ? "Thread" : typing != NULL && *typing != '\0' ? typing : topic;
+		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, self->pane->room_id);
+		const gchar *under = self->pane->thread_root != NULL ? "Thread" : typing != NULL && *typing != '\0' ? typing : topic;
 		gfloat name = lattice_lrg_paint_label(self, list, lattice_room_list_item_get_name(room), left,
 		                                      y + (under != NULL && *under != '\0' ? 10.0f : 19.0f),
 		                                      right - left - 24.0f, 16.0f, LRG_FACE_BOLD, &fg);
@@ -286,38 +286,38 @@ chat_layout(
 	gfloat          height
 ){
 	LatticeLrgBackend *self = view->lattice;
-	gboolean open = self->controller != NULL;
+	gboolean open = self->pane->controller != NULL;
 	gfloat bar = 0.0f;
 	gfloat banner = 0.0f;
 
-	if (self->header == NULL || self->banner == NULL || self->bar == NULL || self->timeline_list == NULL)
+	if (self->pane->header == NULL || self->pane->banner == NULL || self->pane->bar == NULL || self->pane->timeline_list == NULL)
 		return;
-	lrg_widget_allocate(LRG_WIDGET(self->header), 0.0f, 0.0f, width, HEADER_HEIGHT);
-	lrg_widget_set_visible(LRG_WIDGET(self->bar), open);
-	lrg_widget_set_visible(LRG_WIDGET(self->timeline_list), open);
+	lrg_widget_allocate(LRG_WIDGET(self->pane->header), 0.0f, 0.0f, width, HEADER_HEIGHT);
+	lrg_widget_set_visible(LRG_WIDGET(self->pane->bar), open);
+	lrg_widget_set_visible(LRG_WIDGET(self->pane->timeline_list), open);
 	if (open)
 	{
-		if (lrg_widget_get_width(LRG_WIDGET(self->bar)) != width)
-			lrg_widget_set_width(LRG_WIDGET(self->bar), width);
-		lrg_widget_get_preferred_size(LRG_WIDGET(self->bar), NULL, &bar);
-		lrg_widget_allocate(LRG_WIDGET(self->bar), 0.0f, height - bar, width, bar);
-		lrg_widget_set_width(LRG_WIDGET(self->banner), width);
-		lrg_widget_get_preferred_size(LRG_WIDGET(self->banner), NULL, &banner);
+		if (lrg_widget_get_width(LRG_WIDGET(self->pane->bar)) != width)
+			lrg_widget_set_width(LRG_WIDGET(self->pane->bar), width);
+		lrg_widget_get_preferred_size(LRG_WIDGET(self->pane->bar), NULL, &bar);
+		lrg_widget_allocate(LRG_WIDGET(self->pane->bar), 0.0f, height - bar, width, bar);
+		lrg_widget_set_width(LRG_WIDGET(self->pane->banner), width);
+		lrg_widget_get_preferred_size(LRG_WIDGET(self->pane->banner), NULL, &banner);
 		/* a window too low for it does without */
 		if (height - HEADER_HEIGHT - bar - banner < 120.0f)
 			banner = 0.0f;
-		lrg_widget_allocate(LRG_WIDGET(self->banner), 0.0f, HEADER_HEIGHT, width, banner);
-		lrg_widget_allocate(LRG_WIDGET(self->timeline_list), 0.0f, HEADER_HEIGHT + banner, width,
+		lrg_widget_allocate(LRG_WIDGET(self->pane->banner), 0.0f, HEADER_HEIGHT, width, banner);
+		lrg_widget_allocate(LRG_WIDGET(self->pane->timeline_list), 0.0f, HEADER_HEIGHT + banner, width,
 		                    MAX(0.0f, height - HEADER_HEIGHT - banner - bar));
 	}
-	if (self->popup != NULL)
+	if (self->pane->popup != NULL)
 	{
 		gfloat popup = 0.0f;
 
-		lrg_widget_set_width(LRG_WIDGET(self->popup), MIN(width - 40.0f, 460.0f));
-		lrg_widget_get_preferred_size(LRG_WIDGET(self->popup), NULL, &popup);
-		lrg_widget_set_visible(LRG_WIDGET(self->popup), open && popup > 0.0f);
-		lrg_widget_allocate(LRG_WIDGET(self->popup), 20.0f, height - bar - popup - 6.0f, MIN(width - 40.0f, 460.0f),
+		lrg_widget_set_width(LRG_WIDGET(self->pane->popup), MIN(width - 40.0f, 460.0f));
+		lrg_widget_get_preferred_size(LRG_WIDGET(self->pane->popup), NULL, &popup);
+		lrg_widget_set_visible(LRG_WIDGET(self->pane->popup), open && popup > 0.0f);
+		lrg_widget_allocate(LRG_WIDGET(self->pane->popup), 20.0f, height - bar - popup - 6.0f, MIN(width - 40.0f, 460.0f),
 		                    popup);
 	}
 }
@@ -335,7 +335,7 @@ chat_paint(
 	LatticeLrgBackend *self = view->lattice;
 
 	lattice_lrg_paint_panel(self, list, x, y, width, height);
-	if (self->controller == NULL)
+	if (self->pane->controller == NULL)
 	{
 		static const gchar title[] = "Pick a conversation";
 		static const gchar hint[] = "Click a room, or press Ctrl+K to jump to one.";
@@ -372,19 +372,19 @@ shell_layout(
 	gfloat x = gap;
 	gfloat inner = height - gap * 2.0f;
 	gboolean narrow = width < NARROW;
-	gboolean open = self->controller != NULL;
+	gboolean open = self->pane->controller != NULL;
 	gboolean side = !narrow || !open;
 	gboolean locked = lattice_lrg_is_locked(self);
 	gint wanted = (gint)lattice_config_get_int(self->config, "ui.sidebar_width");
 	gfloat side_width = wanted > 0 ? CLAMP((gfloat)wanted, 200.0f, width * 0.5f) : SIDE_WIDTH;
 
-	if (self->chat == NULL || self->side == NULL || self->minibuffer_view == NULL || self->page_view == NULL)
+	if (self->pane->chat == NULL || self->side == NULL || self->minibuffer_view == NULL || self->page_view == NULL)
 		return;
 
 	/* a locked client lays out nothing but the lock page */
 	lrg_widget_set_visible(LRG_WIDGET(self->rail), side && !locked);
 	lrg_widget_set_visible(LRG_WIDGET(self->side), side && !locked);
-	lrg_widget_set_visible(LRG_WIDGET(self->chat), (open || !narrow) && !locked);
+	lrg_widget_set_visible(LRG_WIDGET(self->pane->chat), (open || !narrow) && !locked);
 	lrg_widget_set_visible(LRG_WIDGET(self->minibuffer_view), !locked);
 	lrg_widget_set_visible(LRG_WIDGET(self->veil), self->page != LRG_PAGE_NONE);
 	lrg_widget_set_visible(LRG_WIDGET(self->page_view), self->page != LRG_PAGE_NONE);
@@ -397,7 +397,7 @@ shell_layout(
 		lrg_widget_allocate(LRG_WIDGET(self->side), x, gap, side_width, inner);
 		x += side_width + gap;
 	}
-	lrg_widget_allocate(LRG_WIDGET(self->chat), x, gap, MAX(0.0f, width - x - gap), inner);
+	lrg_widget_allocate(LRG_WIDGET(self->pane->chat), x, gap, MAX(0.0f, width - x - gap), inner);
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
@@ -493,8 +493,8 @@ lattice_lrg_shell_build(
 	self->shell = lattice_lrg_view_new(self, &shell_funcs, NULL, NULL);
 	self->rail = add(self, self->shell, &rail_funcs);
 	lattice_lrg_sidebar_build(self);
-	self->chat = add(self, self->shell, &chat_funcs);
-	self->header = add(self, self->chat, &header_funcs);
+	self->pane->chat = add(self, self->shell, &chat_funcs);
+	self->pane->header = add(self, self->pane->chat, &header_funcs);
 	lattice_lrg_banner_build(self);
 	lattice_lrg_timeline_build(self);
 	lattice_lrg_composer_build(self);
@@ -520,8 +520,8 @@ lattice_lrg_shell_relayout(
 ){
 	if (self->shell == NULL)
 		return;
-	if (self->chat != NULL)
-		lrg_widget_queue_layout(LRG_WIDGET(self->chat));
+	if (self->pane->chat != NULL)
+		lrg_widget_queue_layout(LRG_WIDGET(self->pane->chat));
 	lrg_widget_queue_layout(LRG_WIDGET(self->shell));
 	lattice_lrg_wake(self);
 }

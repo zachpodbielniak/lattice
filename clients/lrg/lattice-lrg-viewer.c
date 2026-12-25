@@ -134,13 +134,13 @@ go(
 	gint               step
 ){
 	Viewer *v = viewer_of(self);
-	gint at = v != NULL && v->key != NULL && self->timeline != NULL
-	          ? lattice_lrg_next_picture(G_LIST_MODEL(self->timeline), v->key, step) : -1;
+	gint at = v != NULL && v->key != NULL && self->pane->timeline != NULL
+	          ? lattice_lrg_next_picture(G_LIST_MODEL(self->pane->timeline), v->key, step) : -1;
 	g_autoptr(LatticeTimelineItem) item = NULL;
 
 	if (at < 0)
 		return;
-	item = g_list_model_get_item(G_LIST_MODEL(self->timeline), (guint)at);
+	item = g_list_model_get_item(G_LIST_MODEL(self->pane->timeline), (guint)at);
 	lattice_lrg_view_message(self, item);
 	/* one after the other, not each one opening anew */
 	v = viewer_of(self);
@@ -240,12 +240,12 @@ viewer_paint(
 	at -= 36.0f;
 	lattice_lrg_paint_button(view, list, LRG_ICON_MINUS, NULL, at, y + 8.0f, 32.0f, 32.0f, FALSE, HIT_OUT);
 	lattice_lrg_paint_label(self, list, v->title, x + 24.0f, y + 15.0f, MAX(40.0f, at - x - 36.0f), 14.0f, LRG_FACE_BOLD, &fg);
-	if (v->key != NULL && self->timeline != NULL)
+	if (v->key != NULL && self->pane->timeline != NULL)
 	{
-		if (lattice_lrg_next_picture(G_LIST_MODEL(self->timeline), v->key, -1) >= 0)
+		if (lattice_lrg_next_picture(G_LIST_MODEL(self->pane->timeline), v->key, -1) >= 0)
 			lattice_lrg_paint_button(view, list, LRG_ICON_CHEVRON_LEFT, NULL, x + 12.0f, y + height * 0.5f - 22.0f, 44.0f,
 			                         44.0f, FALSE, HIT_BEFORE);
-		if (lattice_lrg_next_picture(G_LIST_MODEL(self->timeline), v->key, 1) >= 0)
+		if (lattice_lrg_next_picture(G_LIST_MODEL(self->pane->timeline), v->key, 1) >= 0)
 			lattice_lrg_paint_button(view, list, LRG_ICON_CHEVRON_RIGHT, NULL, x + width - 56.0f, y + height * 0.5f - 22.0f,
 			                         44.0f, 44.0f, FALSE, HIT_AFTER);
 	}

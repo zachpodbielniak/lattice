@@ -677,8 +677,8 @@ lattice_lrg_close_page(
 			set_error(self, late);
 		return;
 	}
-	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap) && !lattice_lrg_form_is_open(self))
-		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
+	if (self->pane->controller != NULL && !lattice_keymap_is_modal(self->keymap) && !lattice_lrg_form_is_open(self))
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->pane->entry));
 	else
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
 	lattice_lrg_timeline_seen(self);
@@ -909,8 +909,8 @@ lattice_lrg_lock_changed(
 			lattice_lrg_close_page(self);
 		lattice_lrg_timeline_redraw(self);
 		/* a room opened behind the lock was kept from the account */
-		if (self->room_untold && self->room_id != NULL)
-			lattice_app_open_room(self->app, self->room_id);
+		if (self->room_untold && self->pane->room_id != NULL)
+			lattice_app_open_room(self->app, self->pane->room_id);
 		self->room_untold = FALSE;
 		lattice_lrg_accounts_check(self);
 		return;

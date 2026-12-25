@@ -804,9 +804,9 @@ row_paint(
 	}
 	if (row->laid_width != width)
 		(void)row_measure(view, width);
-	selected = self->cursor_id != NULL && lattice_timeline_cursor_accepts(row->item) &&
-	           (g_strcmp0(self->cursor_id, lattice_timeline_item_get_event_id(row->item)) == 0 ||
-	            g_strcmp0(self->cursor_id, lattice_timeline_item_get_txn_id(row->item)) == 0);
+	selected = self->pane->cursor_id != NULL && lattice_timeline_cursor_accepts(row->item) &&
+	           (g_strcmp0(self->pane->cursor_id, lattice_timeline_item_get_event_id(row->item)) == 0 ||
+	            g_strcmp0(self->pane->cursor_id, lattice_timeline_item_get_txn_id(row->item)) == 0);
 	if (selected)
 		lattice_lrg_paint_selection(self, list, x + 6.0f, by - 3.0f, width - 12.0f, height - row->bubble_y + 2.0f, 0.55);
 
@@ -993,17 +993,17 @@ act(
 	switch (hit->id)
 	{
 	case HIT_REACTION:
-		(void)lattice_chat_controller_toggle_reaction(self->controller, id, hit->data, &error);
+		(void)lattice_chat_controller_toggle_reaction(self->pane->controller, id, hit->data, &error);
 		break;
 	case HIT_RETRY:
-		(void)lattice_chat_controller_retry(self->controller, txn, &error);
+		(void)lattice_chat_controller_retry(self->pane->controller, txn, &error);
 		break;
 	case HIT_DISCARD:
-		(void)lattice_chat_controller_discard(self->controller, txn, &error);
+		(void)lattice_chat_controller_discard(self->pane->controller, txn, &error);
 		break;
 	case HIT_THREAD:
 	{
-		g_autofree gchar *room = g_strdup(self->room_id);
+		g_autofree gchar *room = g_strdup(self->pane->room_id);
 		g_autofree gchar *root = g_strdup(id);
 
 		lattice_lrg_open_thread(self, room, root);
@@ -1013,7 +1013,7 @@ act(
 	{
 		g_autofree gchar *target = g_strdup(hit->data);
 
-		lattice_lrg_reveal_event(self, self->room_id, target);
+		lattice_lrg_reveal_event(self, self->pane->room_id, target);
 		break;
 	}
 	case HIT_PREVIEW:
@@ -1068,7 +1068,7 @@ row_event(
 	gfloat y = lrg_ui_event_get_y(event);
 	const LatticeLrgHit *hit;
 
-	if (row->kind != LATTICE_LRG_ROW_MESSAGE || self->controller == NULL)
+	if (row->kind != LATTICE_LRG_ROW_MESSAGE || self->pane->controller == NULL)
 		return FALSE;
 	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN &&
 	    lrg_ui_event_get_button(event) == GRL_MOUSE_BUTTON_RIGHT)
@@ -1163,12 +1163,12 @@ create_row(
 
 	/* what arrived after the room was opened flies in */
 	if (self->effects.animations && row->kind == LATTICE_LRG_ROW_MESSAGE &&
-	    lattice_timeline_item_get_timestamp(row->item) > self->opened_at)
+	    lattice_timeline_item_get_timestamp(row->item) > self->pane->opened_at)
 		lrg_widget_set_appear(LRG_WIDGET(view), row->own ? LRG_APPEAR_FLY_UP : LRG_APPEAR_FLY_RIGHT, 0.0f);
-	if (self->reveal_id != NULL && g_strcmp0(self->reveal_id, lattice_timeline_item_get_event_id(row->item)) == 0)
+	if (self->pane->reveal_id != NULL && g_strcmp0(self->pane->reveal_id, lattice_timeline_item_get_event_id(row->item)) == 0)
 	{
 		row->flash.value = 1.0f;
-		g_clear_pointer(&self->reveal_id, g_free);
+		g_clear_pointer(&self->pane->reveal_id, g_free);
 	}
 	return LRG_WIDGET(view);
 }
@@ -1179,7 +1179,7 @@ lattice_lrg_timeline_light(
 	LatticeLrgBackend *self,
 	guint              position
 ){
-	LrgWidget *widget = lrg_flow_list_get_row(self->timeline_list, position);
+	LrgWidget *widget = lrg_flow_list_get_row(self->pane->timeline_list, position);
 
 	if (widget == NULL)
 		return FALSE;
@@ -1215,17 +1215,17 @@ on_scrolled(
 	LatticeLrgBackend *self = user_data;
 	guint first;
 
-	if (self->room_id == NULL || lattice_lrg_is_locked(self))
+	if (self->pane->room_id == NULL || lattice_lrg_is_locked(self))
 		return;
-	if (lrg_flow_list_get_visible_range(list, &first, NULL) && first < 8 && !self->loading_older)
+	if (lrg_flow_list_get_visible_range(list, &first, NULL) && first < 8 && !self->pane->loading_older)
 	{
-		if (self->thread_root != NULL)
+		if (self->pane->thread_root != NULL)
 		{
-			if (lattice_app_can_load_older_thread(self->app, self->room_id, self->thread_root))
-				lattice_app_load_older_thread(self->app, self->room_id, self->thread_root);
+			if (lattice_app_can_load_older_thread(self->app, self->pane->room_id, self->pane->thread_root))
+				lattice_app_load_older_thread(self->app, self->pane->room_id, self->pane->thread_root);
 		}
-		else if (lattice_app_can_load_older(self->app, self->room_id))
-			lattice_app_load_older(self->app, self->room_id);
+		else if (lattice_app_can_load_older(self->app, self->pane->room_id))
+			lattice_app_load_older(self->app, self->pane->room_id);
 	}
 }
 
@@ -1240,14 +1240,14 @@ void
 lattice_lrg_timeline_seen(
 	LatticeLrgBackend *self
 ){
-	if (self->room_id == NULL || self->timeline_list == NULL || !self->focused || lattice_lrg_is_covered(self) ||
-	    lattice_lrg_is_locked(self) || !lrg_flow_list_get_at_end(self->timeline_list))
+	if (self->pane->room_id == NULL || self->pane->timeline_list == NULL || !self->focused || lattice_lrg_is_covered(self) ||
+	    lattice_lrg_is_locked(self) || !lrg_flow_list_get_at_end(self->pane->timeline_list))
 		return;
-	self->unseen = 0;
-	if (self->thread_root != NULL)
-		lattice_app_mark_thread_read(self->app, self->room_id, self->thread_root);
+	self->pane->unseen = 0;
+	if (self->pane->thread_root != NULL)
+		lattice_app_mark_thread_read(self->app, self->pane->room_id, self->pane->thread_root);
 	else
-		lattice_app_mark_read(self->app, self->room_id);
+		lattice_app_mark_read(self->app, self->pane->room_id);
 }
 
 static void
@@ -1260,7 +1260,7 @@ on_at_end(
 
 	(void)pspec;
 	if (lrg_flow_list_get_at_end(LRG_FLOW_LIST(object)))
-		self->unseen = 0;
+		self->pane->unseen = 0;
 	lattice_lrg_timeline_seen(self);
 }
 
@@ -1290,7 +1290,7 @@ row_center(
 	gfloat            *x,
 	gfloat            *y
 ){
-	LrgWidget *widget = lrg_flow_list_get_row(self->timeline_list, position);
+	LrgWidget *widget = lrg_flow_list_get_row(self->pane->timeline_list, position);
 	Row *row;
 
 	if (widget == NULL || !lrg_widget_get_visible(widget))
@@ -1298,7 +1298,7 @@ row_center(
 	row = LATTICE_LRG_VIEW(widget)->data;
 	*x = lrg_widget_get_world_x(widget) + row->bubble_x + MIN(row->bubble_w * 0.5f, 120.0f);
 	*y = lrg_widget_get_world_y(widget) + row->bubble_y + row->bubble_h;
-	return *y > lrg_widget_get_world_y(LRG_WIDGET(self->timeline_list));
+	return *y > lrg_widget_get_world_y(LRG_WIDGET(self->pane->timeline_list));
 }
 
 /*
@@ -1332,22 +1332,22 @@ on_timeline_changed(
 		if (id == NULL || lattice_timeline_item_is_virtual(item))
 			continue;
 		reactions = count_reactions(item);
-		if (removed == added && reactions > GPOINTER_TO_UINT(g_hash_table_lookup(self->seen_reactions, id)) &&
+		if (removed == added && reactions > GPOINTER_TO_UINT(g_hash_table_lookup(self->pane->seen_reactions, id)) &&
 		    row_center(self, i, &x, &y))
 			lattice_lrg_burst(self, LRG_BURST_REACT, x, y);
-		if (reactions > 0 || g_hash_table_contains(self->seen_reactions, id))
-			g_hash_table_insert(self->seen_reactions, g_strdup(id), GUINT_TO_POINTER(reactions));
+		if (reactions > 0 || g_hash_table_contains(self->pane->seen_reactions, id))
+			g_hash_table_insert(self->pane->seen_reactions, g_strdup(id), GUINT_TO_POINTER(reactions));
 
 		/* new at the end, after the room was opened, by somebody else */
 		if (removed < added && i + 1 == n && !lattice_timeline_item_get_is_own(item) &&
-		    lattice_timeline_item_get_timestamp(item) > self->opened_at)
+		    lattice_timeline_item_get_timestamp(item) > self->pane->opened_at)
 		{
-			LatticeRoomListItem *room = lattice_room_list_model_lookup(self->rooms, self->room_id);
+			LatticeRoomListItem *room = lattice_room_list_model_lookup(self->rooms, self->pane->room_id);
 			gboolean mention = room != NULL && lattice_room_list_item_get_highlight_count(room) > 0;
-			LrgWidget *area = LRG_WIDGET(self->timeline_list);
+			LrgWidget *area = LRG_WIDGET(self->pane->timeline_list);
 
-			if (!lrg_flow_list_get_at_end(self->timeline_list))
-				self->unseen++;
+			if (!lrg_flow_list_get_at_end(self->pane->timeline_list))
+				self->pane->unseen++;
 			lattice_lrg_burst(self, mention ? LRG_BURST_MENTION : LRG_BURST_RECEIVE,
 			                  lrg_widget_get_world_x(area) + SIDE_PADDING + AVATAR * 0.5f,
 			                  lrg_widget_get_world_y(area) + lrg_widget_get_height(area) - 34.0f);
@@ -1364,13 +1364,13 @@ void
 lattice_lrg_timeline_build(
 	LatticeLrgBackend *self
 ){
-	self->timeline_list = lrg_flow_list_new();
-	lrg_flow_list_set_stick_to_end(self->timeline_list, TRUE);
-	lrg_flow_list_set_funcs(self->timeline_list, create_row, rebind_row, self, NULL);
-	g_signal_connect(self->timeline_list, "scrolled", G_CALLBACK(on_scrolled), self);
-	g_signal_connect(self->timeline_list, "notify::at-end", G_CALLBACK(on_at_end), self);
-	lrg_container_add_child(LRG_CONTAINER(self->chat), LRG_WIDGET(self->timeline_list));
-	g_object_unref(self->timeline_list);
+	self->pane->timeline_list = lrg_flow_list_new();
+	lrg_flow_list_set_stick_to_end(self->pane->timeline_list, TRUE);
+	lrg_flow_list_set_funcs(self->pane->timeline_list, create_row, rebind_row, self, NULL);
+	g_signal_connect(self->pane->timeline_list, "scrolled", G_CALLBACK(on_scrolled), self);
+	g_signal_connect(self->pane->timeline_list, "notify::at-end", G_CALLBACK(on_at_end), self);
+	lrg_container_add_child(LRG_CONTAINER(self->pane->chat), LRG_WIDGET(self->pane->timeline_list));
+	g_object_unref(self->pane->timeline_list);
 }
 
 /* Shows the open room's (or thread's) timeline, from its end. */
@@ -1380,21 +1380,21 @@ lattice_lrg_timeline_rebind(
 ){
 	guint i;
 
-	self->unseen = 0;
-	self->opened_at = g_get_real_time() / 1000;
-	g_hash_table_remove_all(self->seen_reactions);
-	for (i = 0; self->timeline != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->timeline)); i++)
+	self->pane->unseen = 0;
+	self->pane->opened_at = g_get_real_time() / 1000;
+	g_hash_table_remove_all(self->pane->seen_reactions);
+	for (i = 0; self->pane->timeline != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->pane->timeline)); i++)
 	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->timeline), i);
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->pane->timeline), i);
 		guint n = count_reactions(item);
 
 		if (n > 0 && lattice_timeline_item_get_event_id(item) != NULL)
-			g_hash_table_insert(self->seen_reactions, g_strdup(lattice_timeline_item_get_event_id(item)),
+			g_hash_table_insert(self->pane->seen_reactions, g_strdup(lattice_timeline_item_get_event_id(item)),
 			                    GUINT_TO_POINTER(n));
 	}
-	lrg_flow_list_set_model(self->timeline_list, self->timeline != NULL ? G_LIST_MODEL(self->timeline) : NULL);
-	if (self->timeline != NULL)
-		self->timeline_changed_id = g_signal_connect_after(self->timeline, "items-changed",
+	lrg_flow_list_set_model(self->pane->timeline_list, self->pane->timeline != NULL ? G_LIST_MODEL(self->pane->timeline) : NULL);
+	if (self->pane->timeline != NULL)
+		self->pane->timeline_changed_id = g_signal_connect_after(self->pane->timeline, "items-changed",
 		                                                   G_CALLBACK(on_timeline_changed), self);
 }
 
@@ -1403,14 +1403,14 @@ void
 lattice_lrg_timeline_redraw(
 	LatticeLrgBackend *self
 ){
-	guint n = self->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->timeline)) : 0;
+	guint n = self->pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->pane->timeline)) : 0;
 	guint i;
 
-	if (self->timeline_list == NULL)
+	if (self->pane->timeline_list == NULL)
 		return;
 	for (i = 0; i < n; i++)
 	{
-		LrgWidget *widget = lrg_flow_list_get_row(self->timeline_list, i);
+		LrgWidget *widget = lrg_flow_list_get_row(self->pane->timeline_list, i);
 
 		if (widget == NULL)
 			continue;

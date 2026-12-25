@@ -105,12 +105,12 @@ has_message(
 	const gchar       *word,
 	gboolean           sent
 ){
-	guint n = self->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->timeline)) : 0;
+	guint n = self->pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->pane->timeline)) : 0;
 	guint i;
 
 	for (i = 0; i < n; i++)
 	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->timeline), i);
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->pane->timeline), i);
 		const gchar *body = lattice_timeline_item_get_body(item);
 
 		if (body != NULL && strstr(body, word) != NULL &&
@@ -149,9 +149,9 @@ holds(
 	if (strcmp(name, "choices") == 0)
 		return at_least(lattice_lrg_dialog_n_choices(self), value);
 	if (strcmp(name, "room") == 0)
-		return strcmp(self->room_id != NULL ? self->room_id : "", value) == 0;
+		return strcmp(self->pane->room_id != NULL ? self->pane->room_id : "", value) == 0;
 	if (strcmp(name, "thread") == 0)
-		return (self->thread_root != NULL) == (strcmp(value, "yes") == 0);
+		return (self->pane->thread_root != NULL) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "open") == 0)
 		return strcmp(lattice_lrg_menu_is_open(self) ? "menu" : lattice_lrg_picker_is_open(self) ? "picker"
 		              : lattice_lrg_viewer_is_open(self) ? "viewer" : "none", value) == 0;
@@ -166,14 +166,14 @@ holds(
 	if (strcmp(name, "rooms") == 0)
 		return at_least(self->rooms != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) : 0, value);
 	if (strcmp(name, "rows") == 0)
-		return at_least(self->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->timeline)) : 0, value);
+		return at_least(self->pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(self->pane->timeline)) : 0, value);
 	if (strcmp(name, "message") == 0)
 		return has_message(self, value, FALSE);
 	if (strcmp(name, "sent") == 0)
 		return has_message(self, value, TRUE);
 	if (strcmp(name, "draft") == 0)
 	{
-		g_autofree gchar *draft = g_strdup(lrg_text_area_get_text(self->entry));
+		g_autofree gchar *draft = g_strdup(lrg_text_area_get_text(self->pane->entry));
 
 		return g_strcmp0(draft != NULL ? g_strdelimit(draft, " ", '_') : "", value) == 0;
 	}
@@ -275,7 +275,7 @@ fail(
 	const gchar       *word
 ){
 	g_printerr("lrg-smoke: failed: %s (page %d, room %s)\n", word, (int)self->page,
-	           self->room_id != NULL ? self->room_id : "none");
+	           self->pane->room_id != NULL ? self->pane->room_id : "none");
 	self->script_failed = TRUE;
 	/* the picture shows what there was instead */
 	while (self->smoke_keys[self->smoke_next] != NULL)
@@ -374,7 +374,7 @@ run_word(
 		self->script_wheel = (gfloat)n;
 	}
 	else if (g_str_has_prefix(word, "text:"))
-		lrg_text_area_insert(self->entry, word + 5);
+		lrg_text_area_insert(self->pane->entry, word + 5);
 	else if (strcmp(word, "SEND") == 0)
 		lattice_lrg_composer_send(self);
 	else if (!lattice_lrg_keys_feed(self, word))
