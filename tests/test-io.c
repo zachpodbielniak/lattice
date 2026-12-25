@@ -5,9 +5,10 @@
  *
  * The ordered I/O thread (lattice_io_run_in_thread(), writes, wipes,
  * flushes) and the asynchronous forms built on it: configuration saves
- * (in order, the conflict check kept), drafts (the file read off the main
- * loop, merged with what changed meanwhile), sticker packs (read on a
- * worker, swapped in on the main loop).
+ * (in order; what another program wrote meanwhile stays), drafts (the file
+ * read off the main loop, merged with what changed meanwhile, also by
+ * another client), sticker packs (read on a worker, swapped in on the main
+ * loop).
  */
 
 #include <lattice.h>
@@ -167,8 +168,51 @@ on_config_saved(
 	w->done = TRUE;
 }
 
+static void
+on_key(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	(void)config;
+	g_string_append_printf(user_data, "%s ", key);
+}
+
+static void
+on_save_failed(
+	LatticeConfig *config,
+	const gchar   *message,
+	gpointer       user_data
+){
+	gchar **into = user_data;
+
+	(void)config;
+	g_free(*into);
+	*into = g_strdup(message);
+}
+
+static gboolean
+on_time(
+	gpointer user_data
+){
+	*(gboolean *)user_data = TRUE;
+	return G_SOURCE_REMOVE;
+}
+
+static void
+run_for(
+	guint ms
+){
+	gboolean over = FALSE;
+
+	g_timeout_add(ms, on_time, &over);
+	while (!over)
+		g_main_context_iteration(NULL, TRUE);
+}
+
 /* saves queued back to back all succeed (each expects the one before);
- * a hand edit on disk is a conflict and the file is kept */
+ * what was edited by hand stays, with the new value on top; a file that is
+ * no configuration any more is left alone, and nothing is given up */
 static void
 test_config_save(void)
 {
@@ -176,6 +220,9 @@ test_config_save(void)
 	g_autoptr(LatticeConfig) config = lattice_config_new();
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
+	g_autofree gchar *theme = NULL;
+	g_autofree gchar *failed = NULL;
+	GString *keys = g_string_new(" ");
 	Wait a = { 0 };
 	Wait b = { 0 };
 	Wait c = { 0 };
@@ -195,21 +242,174 @@ test_config_save(void)
 	g_assert_nonnull(strstr(text, "compact: true"));
 	g_clear_pointer(&text, g_free);
 
-	/* edited by hand: refused, the edit kept; a later save is refused too */
-	g_assert_true(g_file_set_contents(path, "ui:\n  theme: dark  # by hand\n", -1, NULL));
+	/* edited by hand: another option, a comment, a key nobody knows, and
+	 * the option that is changed here as well */
+	g_assert_true(g_file_set_contents(path, "# mine\nui:\n  theme: dark  # by hand\n  zoom: 120\n  my_note: keep\n", -1,
+	                                  NULL));
 	g_assert_true(lattice_config_set_string(config, "ui.theme", "light", &error));
+	g_signal_connect(config, "changed", G_CALLBACK(on_key), keys);
 	lattice_config_save_async(config, NULL, on_config_saved, &c);
+	/* changed once more before that is done: not undone by it */
+	g_assert_true(lattice_config_set_int(config, "ui.chat_width", 900, &error));
 	spin(&c);
-	g_assert_error(c.error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
-	g_clear_error(&c.error);
+	g_assert_no_error(c.error);
 	text = read_all(path);
-	g_assert_nonnull(strstr(text, "by hand"));
+	g_assert_nonnull(strstr(text, "# mine"));
+	g_assert_nonnull(strstr(text, "theme: light"));
+	g_assert_nonnull(strstr(text, "# by hand"));
+	g_assert_nonnull(strstr(text, "zoom: 120"));
+	g_assert_nonnull(strstr(text, "my_note: keep"));
+	g_assert_null(strstr(text, "chat_width: 900"));
+	/* what the file has now is in force; compact went with the edit */
+	g_assert_cmpint(lattice_config_get_int(config, "ui.zoom"), ==, 120);
+	g_assert_false(lattice_config_get_boolean(config, "ui.compact"));
+	g_assert_cmpint(lattice_config_get_int(config, "ui.chat_width"), ==, 900);
+	g_assert_nonnull(strstr(keys->str, " ui.zoom "));
+	g_assert_nonnull(strstr(keys->str, " ui.compact "));
+	g_assert_null(strstr(keys->str, " ui.theme "));
 	g_clear_pointer(&text, g_free);
+
+	/* two at once, both meeting another file */
+	g_assert_true(g_file_set_contents(path, "ui:\n  tab_width: 2\n", -1, NULL));
+	memset(&a, 0, sizeof a);
+	memset(&b, 0, sizeof b);
+	lattice_config_save_async(config, NULL, on_config_saved, &a);
+	g_assert_true(lattice_config_set_boolean(config, "ui.compact", TRUE, &error));
+	lattice_config_save_async(config, NULL, on_config_saved, &b);
+	spin(&a);
+	spin(&b);
+	g_assert_no_error(a.error);
+	g_assert_no_error(b.error);
+	text = read_all(path);
+	g_assert_nonnull(strstr(text, "tab_width: 2"));
+	g_assert_nonnull(strstr(text, "chat_width: 900"));
+	g_assert_nonnull(strstr(text, "compact: true"));
+	g_assert_cmpint(lattice_config_get_int(config, "ui.tab_width"), ==, 2);
+	g_clear_pointer(&text, g_free);
+
+	/* no configuration any more: left alone, and told */
+	g_assert_true(g_file_set_contents(path, "ui: [\n", -1, NULL));
+	g_assert_true(lattice_config_set_string(config, "ui.theme", "nord", &error));
 	memset(&c, 0, sizeof c);
 	lattice_config_save_async(config, NULL, on_config_saved, &c);
 	spin(&c);
 	g_assert_error(c.error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
 	g_clear_error(&c.error);
+	g_signal_connect(config, "save-failed", G_CALLBACK(on_save_failed), &failed);
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*was not saved*");
+	lattice_config_save_in_background(config);
+	while (failed == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	g_test_assert_expected_messages();
+	g_assert_nonnull(strstr(failed, path));
+	text = read_all(path);
+	g_assert_cmpstr(text, ==, "ui: [\n");
+	g_clear_pointer(&text, g_free);
+	theme = lattice_config_get_string(config, "ui.theme");
+	g_assert_cmpstr(theme, ==, "nord");
+	/* mended: the next save has it */
+	g_assert_true(g_file_set_contents(path, "ui:\n  tab_width: 3\n", -1, NULL));
+	memset(&c, 0, sizeof c);
+	lattice_config_save_async(config, NULL, on_config_saved, &c);
+	spin(&c);
+	g_assert_no_error(c.error);
+	text = read_all(path);
+	g_assert_nonnull(strstr(text, "tab_width: 3"));
+	g_assert_nonnull(strstr(text, "theme: nord"));
+	g_string_free(keys, TRUE);
+}
+
+/* Both started before there was a file: the second save does not write its
+ * defaults over what the first one chose. */
+static void
+test_config_first_save(void)
+{
+	g_autoptr(LatticeConfig) one = lattice_config_new();
+	g_autoptr(LatticeConfig) two = lattice_config_new();
+	g_autofree gchar *path = lattice_config_get_user_path();
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) error = NULL;
+	Wait a = { 0 };
+	Wait b = { 0 };
+
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	g_assert_true(lattice_config_set_int(one, "ui.zoom", 130, &error));
+	g_assert_true(lattice_config_set_string(two, "ui.theme", "nord", &error));
+	lattice_config_save_async(one, NULL, on_config_saved, &a);
+	lattice_config_save_async(two, NULL, on_config_saved, &b);
+	spin(&a);
+	spin(&b);
+	g_assert_no_error(a.error);
+	g_assert_no_error(b.error);
+	text = read_all(path);
+	g_assert_nonnull(strstr(text, "# lattice configuration"));
+	g_assert_nonnull(strstr(text, "zoom: 130"));
+	g_assert_nonnull(strstr(text, "theme: nord"));
+	g_assert_cmpint(lattice_config_get_int(two, "ui.zoom"), ==, 130);
+	g_unlink(path);
+}
+
+/* An application hears of what another program saves, once, and keeps what
+ * its own user changed; a change that could not be saved is saved when the
+ * file is one again. */
+static void
+test_config_followed(void)
+{
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "followed", "config.yaml", NULL);
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GString) keys = g_string_new(" ");
+	g_autofree gchar *failed = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 until;
+
+	g_assert_true(lattice_file_write_atomic(path, "ui:\n  zoom: 100\n  theme: dark\n", -1, 0600, &error));
+	config = lattice_config_new_from_file(path, &error);
+	g_assert_no_error(error);
+	app = lattice_app_new(config);
+	g_signal_connect(config, "changed", G_CALLBACK(on_key), keys);
+	g_signal_connect(config, "save-failed", G_CALLBACK(on_save_failed), &failed);
+	/* not saved yet */
+	g_assert_true(lattice_config_set_int(config, "ui.tab_width", 2, &error));
+	g_string_assign(keys, " ");
+	g_assert_true(g_file_set_contents(path, "ui:\n  zoom: 100\n  theme: nord\n", -1, NULL));
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (g_strcmp0(lattice_theme_get_nick(lattice_app_get_theme(app)), "nord") != 0)
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_main_context_iteration(NULL, TRUE);
+	}
+	g_assert_cmpstr(keys->str, ==, " ui.theme ");
+	g_assert_cmpint(lattice_config_get_int(config, "ui.tab_width"), ==, 2);
+
+	/* broken: nothing changes, and a save says so */
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*was not saved*");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*not read again*");
+	g_assert_true(g_file_set_contents(path, "ui: [", -1, NULL));
+	lattice_config_save_in_background(config);
+	run_for(900);
+	g_test_assert_expected_messages();
+	g_assert_nonnull(failed);
+	g_assert_cmpstr(lattice_theme_get_nick(lattice_app_get_theme(app)), ==, "nord");
+	/* mended: what could not be saved is, without being asked again */
+	g_assert_true(g_file_set_contents(path, "ui:\n  zoom: 110\n  theme: nord\n", -1, NULL));
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	for (;;)
+	{
+		g_clear_pointer(&text, g_free);
+		text = read_all(path);
+		if (strstr(text, "tab_width: 2") != NULL)
+			break;
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_main_context_iteration(NULL, TRUE);
+	}
+	g_assert_nonnull(strstr(text, "zoom: 110"));
+	g_assert_cmpint(lattice_config_get_int(config, "ui.zoom"), ==, 110);
+	/* its own save is no news */
+	g_string_assign(keys, " ");
+	run_for(700);
+	g_assert_cmpstr(keys->str, ==, " ");
 }
 
 /* ── drafts ──────────────────────────────────────────────────────────── */
@@ -270,6 +470,87 @@ test_drafts(void)
 	g_assert_cmpstr(lattice_draft_store_get(third, "!c:example.org"), ==, "from disk c");
 }
 
+static void
+await_saved(
+	LatticeDraftStore *store
+){
+	lattice_draft_store_save_in_background(store);
+	lattice_io_flush();
+	run_for(20);
+	g_assert_false(lattice_draft_store_get_dirty(store));
+}
+
+/* the two clients' drafts of one file: each saves its own rooms, the later
+ * change of a room stays, and one that was sent is gone for both */
+static void
+test_drafts_shared(void)
+{
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "shared-drafts", "drafts.yaml", NULL);
+	g_autoptr(LatticeDraftStore) one = lattice_draft_store_new(path);
+	g_autoptr(LatticeDraftStore) two = lattice_draft_store_new(path);
+	g_autoptr(LatticeDraftStore) disk = lattice_draft_store_new(path);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(lattice_draft_store_set(one, "!both:x", "old", &error));
+	g_assert_true(lattice_draft_store_save(one, &error));
+	g_assert_true(lattice_draft_store_load(two, &error));
+
+	g_assert_true(lattice_draft_store_set(one, "!a:x", "from one", &error));
+	await_saved(one);
+	g_assert_true(lattice_draft_store_set(two, "!b:x", "from two", &error));
+	await_saved(two);
+	g_assert_true(lattice_draft_store_load(disk, &error));
+	g_assert_cmpstr(lattice_draft_store_get(disk, "!a:x"), ==, "from one");
+	g_assert_cmpstr(lattice_draft_store_get(disk, "!b:x"), ==, "from two");
+	g_assert_cmpstr(lattice_draft_store_get(disk, "!both:x"), ==, "old");
+
+	/* a room this client has no draft of: leaving it empty is no change */
+	g_assert_true(lattice_draft_store_set(two, "!a:x", "", &error));
+	g_assert_true(lattice_draft_store_set(two, "!c:x", "more", &error));
+	await_saved(two);
+	g_assert_true(lattice_draft_store_load(disk, &error));
+	g_assert_cmpstr(lattice_draft_store_get(disk, "!a:x"), ==, "from one");
+
+	/* both change one room: the later one, whoever saves last */
+	g_assert_true(lattice_draft_store_set(one, "!both:x", "earlier", &error));
+	g_usleep(1100 * 1000);
+	g_assert_true(lattice_draft_store_set(two, "!both:x", "later", &error));
+	await_saved(two);
+	await_saved(one);
+	g_assert_true(lattice_draft_store_load(disk, &error));
+	g_assert_cmpstr(lattice_draft_store_get(disk, "!both:x"), ==, "later");
+
+	/* sent in one of them */
+	g_assert_true(lattice_draft_store_set(two, "!both:x", NULL, &error));
+	await_saved(two);
+	g_assert_true(lattice_draft_store_set(one, "!a:x", "again", &error));
+	await_saved(one);
+	g_assert_true(lattice_draft_store_load(disk, &error));
+	g_assert_null(lattice_draft_store_get(disk, "!both:x"));
+	g_assert_cmpstr(lattice_draft_store_get(disk, "!a:x"), ==, "again");
+	g_assert_cmpstr(lattice_draft_store_get(disk, "!c:x"), ==, "more");
+
+	/* a save that fails gives nothing up */
+	{
+		g_autofree gchar *dir = g_path_get_dirname(path);
+
+		g_assert_cmpint(g_unlink(path), ==, 0);
+		g_assert_cmpint(g_rmdir(dir), ==, 0);
+		g_assert_true(g_file_set_contents(dir, "in the way", -1, NULL));
+		g_assert_true(lattice_draft_store_set(one, "!d:x", "kept", &error));
+		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "drafts were not saved*");
+		lattice_draft_store_save_in_background(one);
+		lattice_io_flush();
+		run_for(20);
+		g_test_assert_expected_messages();
+		g_assert_true(lattice_draft_store_get_dirty(one));
+		g_assert_cmpint(g_unlink(dir), ==, 0);
+		await_saved(one);
+		g_assert_true(lattice_draft_store_load(disk, &error));
+		g_assert_cmpstr(lattice_draft_store_get(disk, "!d:x"), ==, "kept");
+	}
+}
+
 /* ── sticker packs ───────────────────────────────────────────────────── */
 
 static void
@@ -328,7 +609,10 @@ main(
 	g_test_add_func("/io/write-failure", test_write_failure);
 	g_test_add_func("/io/wipe", test_wipe);
 	g_test_add_func("/io/config-save", test_config_save);
+	g_test_add_func("/io/config-first-save", test_config_first_save);
+	g_test_add_func("/io/config-followed", test_config_followed);
 	g_test_add_func("/io/drafts", test_drafts);
+	g_test_add_func("/io/drafts-shared", test_drafts_shared);
 	g_test_add_func("/io/sticker-packs", test_sticker_packs);
 	return g_test_run();
 }
