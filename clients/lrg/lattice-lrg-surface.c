@@ -233,12 +233,13 @@ take_dropped_files(
 	LatticeLrgBackend *self
 ){
 	FilePathList files;
+	guint i;
 
 	if (!IsFileDropped())
 		return;
 	files = LoadDroppedFiles();
-	if (files.count > 0 && !lattice_lrg_is_locked(self))
-		lattice_lrg_not_yet(self, "Sending files");
+	for (i = 0; i < files.count && !lattice_lrg_is_locked(self); i++)
+		lattice_lrg_attach_path(self, files.paths[i]);
 	UnloadDroppedFiles(files);
 }
 

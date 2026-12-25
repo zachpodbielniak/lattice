@@ -187,6 +187,27 @@ make_item(
 }
 
 /**
+ * lattice_emoji_list:
+ *
+ * Every emoji, in CLDR order, for a picker.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeCompletionItem
+ *   (label and replacement: the glyph; detail: ":code: name")
+ */
+GListModel *
+lattice_emoji_list(void)
+{
+	GListStore *store = g_list_store_new(LATTICE_TYPE_COMPLETION_ITEM);
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	for (i = 0; i < lattice_emoji_n_rows; i++)
+		g_ptr_array_add(all, make_item(i));
+	g_list_store_splice(store, 0, 0, all->pdata, all->len);
+	return G_LIST_MODEL(store);
+}
+
+/**
  * lattice_emoji_search:
  * @query: what was typed after ':' (case-insensitive)
  * @max_results: most results; 0 for %LATTICE_COMPLETION_MAX_RESULTS

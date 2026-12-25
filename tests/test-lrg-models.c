@@ -16,6 +16,7 @@
 #include "lattice-lrg-keys-model.c"
 #include "lattice-lrg-timeline-model.c"
 #include "lattice-lrg-picture-model.c"
+#include "lattice-lrg-picker-model.c"
 
 /* ── colours ──────────────────────────────────────────────────────────── */
 
@@ -631,6 +632,65 @@ test_next_picture(void)
 	g_assert_cmpint(lattice_lrg_next_picture(G_LIST_MODEL(m), "$gone", 1), ==, -1);
 }
 
+/* ── the picker ───────────────────────────────────────────────────────── */
+
+/* Up and down keep the column; nothing leaves the grid. */
+static void
+test_grid(void)
+{
+	gint action;
+	gint n;
+	gint at;
+
+	/* 0 1 2 / 3 4 5 / 6 7 */
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 1, 8, 3, 2), ==, 4);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 5, 8, 3, 2), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 7, 8, 3, 2), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_UP, 1, 8, 3, 2), ==, 1);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_PAGE_DOWN, 1, 8, 3, 9), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_PAGE_UP, 7, 8, 3, 9), ==, 1);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_LEFT, 0, 8, 3, 2), ==, 0);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_RIGHT, 2, 8, 3, 2), ==, 3);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_LAST, 0, 8, 3, 2), ==, 7);
+	g_assert_cmpint(lattice_lrg_grid_move(LATTICE_PICKER_DOWN, 0, 0, 3, 2), ==, -1);
+	for (action = LATTICE_PICKER_PASS; action <= LATTICE_PICKER_CLOSE; action++)
+		for (n = 1; n < 12; n++)
+			for (at = -2; at < n + 2; at++)
+			{
+				gint to = lattice_lrg_grid_move((LatticePickerAction)action, at, n, 3, 2);
+
+				g_assert_cmpint(to, >=, 0);
+				g_assert_cmpint(to, <, n);
+			}
+}
+
+static void
+test_picks(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GPtrArray) all = NULL;
+	g_autoptr(GPtrArray) some = NULL;
+	g_autoptr(GPtrArray) react = NULL;
+	g_autoptr(GPtrArray) none = NULL;
+	guint i;
+
+	lattice_app_activate_demo(app);
+	all = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_EMOJI, "");
+	g_assert_cmpuint(all->len, >=, lattice_emoji_get_n_emoji());
+	some = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_EMOJI, " :Rocket: ");
+	g_assert_cmpuint(some->len, >, 0);
+	g_assert_cmpuint(some->len, <, 10);
+	g_assert_nonnull(strstr(((LatticeLrgPick *)g_ptr_array_index(some, some->len - 1))->name, "rocket"));
+
+	/* a reaction is an emoji every client can show */
+	react = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_REACTION, "");
+	for (i = 0; i < react->len; i++)
+		g_assert_null(((LatticeLrgPick *)g_ptr_array_index(react, i))->sticker);
+	none = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_STICKER, "no such thing at all");
+	g_assert_cmpuint(none->len, ==, 0);
+}
+
 int
 main(
 	int   argc,
@@ -654,5 +714,7 @@ main(
 	g_test_add_func("/lrg/pictures/animation", test_animation);
 	g_test_add_func("/lrg/pictures/viewport", test_viewport);
 	g_test_add_func("/lrg/pictures/next", test_next_picture);
+	g_test_add_func("/lrg/picker/grid", test_grid);
+	g_test_add_func("/lrg/picker/items", test_picks);
 	return g_test_run();
 }

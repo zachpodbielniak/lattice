@@ -70,6 +70,11 @@ lattice_lrg_keys_feed(
 		}
 		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
 	}
+	if (lattice_lrg_picker_key(self, key))
+		return TRUE;
+	/* typed into the picker's search: no key of the room's */
+	if (lattice_lrg_picker_is_open(self))
+		return FALSE;
 	if (lattice_lrg_menu_key(self, key) || (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT &&
 	                                        lattice_lrg_viewer_key(self, key)))
 		return TRUE;
@@ -638,8 +643,7 @@ on_attach_file(
 	gpointer         user_data
 ){
 	(void)commands;
-	(void)path;
-	lattice_lrg_not_yet(user_data, "Sending files");
+	lattice_lrg_attach_path(user_data, path);
 }
 
 static void

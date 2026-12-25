@@ -296,6 +296,11 @@ lattice_lrg_message_action(
 		lattice_minibuffer_message(self->minibuffer, refusal(item, action));
 		return;
 	}
+	if (strcmp(action, "react") == 0)
+	{
+		lattice_lrg_open_picker(self, LATTICE_LRG_PICK_REACTION, id);
+		return;
+	}
 	/* on the composer shown: a thread's has its own controller */
 	if (strcmp(action, "reply") == 0)
 	{

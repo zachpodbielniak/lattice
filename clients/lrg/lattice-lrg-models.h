@@ -330,6 +330,39 @@ lattice_lrg_next_picture(
 	gint         step
 );
 
+/* ── the picker (lattice-lrg-picker-model.c) ─────────────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_PICK_EMOJI,
+	LATTICE_LRG_PICK_STICKER,
+	LATTICE_LRG_PICK_REACTION
+} LatticeLrgPickKind;
+
+typedef struct
+{
+	gchar          *text;      /* the emoji, or :shortcode: */
+	gchar          *name;
+	LatticeSticker *sticker;   /* a picture from a pack, else NULL */
+} LatticeLrgPick;
+
+GPtrArray *
+lattice_lrg_picks(
+	LatticeApp        *app,
+	const gchar       *room_id,
+	LatticeLrgPickKind kind,
+	const gchar       *query
+);
+
+gint
+lattice_lrg_grid_move(
+	LatticePickerAction action,
+	gint                selected,
+	gint                n,
+	gint                columns,
+	gint                rows
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_LRG_MODELS_H */

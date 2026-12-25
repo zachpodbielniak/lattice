@@ -161,6 +161,17 @@ lattice_lrg_view_clicked(
 
 /* ── the backend ─────────────────────────────────────────────────────── */
 
+/* What plays and what is recorded; lattice-lrg-voice.c's own. */
+typedef struct _LatticeLrgVoice LatticeLrgVoice;
+
+/* Signs libregnum has no icon for. */
+typedef enum
+{
+	LATTICE_LRG_GLYPH_MICROPHONE,
+	LATTICE_LRG_GLYPH_SMILE,
+	LATTICE_LRG_GLYPH_STICKER
+} LatticeLrgGlyph;
+
 struct _LatticeLrgBackend
 {
 	LatticeBackend             parent_instance;
@@ -217,6 +228,8 @@ struct _LatticeLrgBackend
 	LrgTextArea               *entry;
 	LatticeLrgView            *popup;          /* completion */
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
+	LatticeLrgView            *picker_view;    /* emoji and stickers */
+	LrgTextInput              *picker_entry;
 	LatticeLrgView            *menu_view;      /* a message's menu, over the panels */
 	LatticeLrgView            *minibuffer_view;
 	LatticeLrgView            *veil;           /* behind a page */
@@ -271,6 +284,8 @@ struct _LatticeLrgBackend
 	GHashTable                *textures;       /* "mxc size" -> LatticeLrgTexture */
 	GCancellable              *media_cancel;
 	guint64                    texture_clock;
+	LatticeLrgVoice           *voice;          /* made on first use */
+	GPtrArray                 *pasted_dirs;    /* wiped at the end */
 	GHashTable                *animations;     /* "mxc size" -> LatticeLrgAnimation */
 	gint64                     frame_due;      /* a moving picture's next frame, 0 none */
 
@@ -430,6 +445,17 @@ lattice_lrg_paint_badge(
 );
 
 gboolean
+lattice_lrg_paint_tool(
+	LatticeLrgView  *view,
+	LrgPaintList    *list,
+	LatticeLrgGlyph  glyph,
+	gfloat           x,
+	gfloat           y,
+	gfloat           size,
+	gint             id
+);
+
+gboolean
 lattice_lrg_paint_button(
 	LatticeLrgView *view,
 	LrgPaintList   *list,
@@ -465,6 +491,13 @@ lattice_lrg_media_get_original(
 	const gchar       *mxc,
 	const gchar       *mime,
 	gboolean          *failed
+);
+
+GrlTexture *
+lattice_lrg_media_get_file(
+	LatticeLrgBackend *self,
+	const gchar       *path,
+	guint              size
 );
 
 GrlTexture *
@@ -585,6 +618,166 @@ lattice_lrg_timeline_seen(
 void
 lattice_lrg_timeline_redraw(
 	LatticeLrgBackend *self
+);
+
+/* ── files to send (lattice-lrg-attach.c) ────────────────────────────── */
+
+guint
+lattice_lrg_attach_count(
+	LatticeLrgBackend *self
+);
+
+gchar *
+lattice_lrg_attach_describe(
+	LatticeLrgBackend *self,
+	guint              index
+);
+
+void
+lattice_lrg_attach_remove(
+	LatticeLrgBackend *self,
+	guint              index
+);
+
+void
+lattice_lrg_attach_path(
+	LatticeLrgBackend *self,
+	const gchar       *path
+);
+
+void
+lattice_lrg_attach_bytes(
+	LatticeLrgBackend *self,
+	GBytes            *bytes,
+	const gchar       *mime
+);
+
+void
+lattice_lrg_attach_choose(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_attach_paste(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_attach_send(
+	LatticeLrgBackend *self,
+	const gchar       *text
+);
+
+void
+lattice_lrg_attach_clear(
+	LatticeLrgBackend *self
+);
+
+/* ── sound (lattice-lrg-voice.c) ─────────────────────────────────────── */
+
+void
+lattice_lrg_voice_toggle(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item
+);
+
+gboolean
+lattice_lrg_voice_seek(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	gdouble              fraction
+);
+
+void
+lattice_lrg_voice_record(
+	LatticeLrgBackend *self,
+	const gchar       *source
+);
+
+gboolean
+lattice_lrg_voice_send(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_voice_is_recording(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_voice_leave(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_voice_clear(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_voice_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+gboolean
+lattice_lrg_voice_bar_clicked(
+	LatticeLrgBackend *self,
+	gint               id
+);
+
+void
+lattice_lrg_voice_paint_bar(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height
+);
+
+void
+lattice_lrg_voice_paint(
+	LatticeLrgView      *view,
+	LatticeTimelineItem *item,
+	LrgPaintList        *list,
+	gfloat               x,
+	gfloat               y,
+	gfloat               width,
+	const GrlColor      *ink,
+	const GrlColor      *soft,
+	gint                 play_hit,
+	gint                 wave_hit
+);
+
+/* ── emoji and stickers (lattice-lrg-picker.c) ───────────────────────── */
+
+void
+lattice_lrg_picker_build(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_picker_is_open(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_picker(
+	LatticeLrgBackend  *self,
+	LatticeLrgPickKind  kind,
+	const gchar        *event_id
+);
+
+void
+lattice_lrg_close_picker(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_picker_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
 );
 
 /* ── the picture viewer (lattice-lrg-viewer.c) ───────────────────────── */
@@ -717,6 +910,17 @@ lattice_lrg_composer_mode_changed(
 void
 lattice_lrg_composer_send(
 	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_sent(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_ask_unverified(
+	LatticeLrgBackend *self,
+	const gchar       *why
 );
 
 gboolean

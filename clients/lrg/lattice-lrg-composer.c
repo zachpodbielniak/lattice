@@ -16,6 +16,9 @@
 #define MARGIN      (14.0f)
 #define MODE_HEIGHT (30.0f)
 #define SEND_SIZE   (40.0f)
+#define TOOL        (34.0f)
+#define CHIP_HEIGHT (30.0f)
+#define NARROW_BAR  (420.0f)
 #define MATCHES     (8)
 #define MATCH_ROW   (30.0f)
 
@@ -23,7 +26,12 @@ enum
 {
 	HIT_CANCEL,
 	HIT_SEND,
-	HIT_LATEST
+	HIT_LATEST,
+	HIT_ATTACH,
+	HIT_EMOJI,
+	HIT_STICKER,
+	HIT_RECORD,
+	HIT_CHIP          /* and up: one for each file */
 };
 
 /* ── completion ───────────────────────────────────────────────────────── */
@@ -165,6 +173,15 @@ mode_text(
 	return self->controller != NULL ? lattice_chat_controller_describe_mode(self->controller) : NULL;
 }
 
+/* What stands to the right of the entry: the tools, unless the window is
+ * too narrow for them, and the way to send. */
+static gfloat
+beside_entry(
+	gfloat width
+){
+	return SEND_SIZE + 10.0f + (width < NARROW_BAR ? TOOL : TOOL * 4.0f);
+}
+
 static gfloat
 bar_measure(
 	LatticeLrgView *view,
@@ -176,9 +193,12 @@ bar_measure(
 
 	if (self->entry == NULL)
 		return 0.0f;
-	lrg_widget_set_width(LRG_WIDGET(self->entry), MAX(60.0f, width - MARGIN * 2.0f - SEND_SIZE - 10.0f));
+	lrg_widget_set_width(LRG_WIDGET(self->entry), MAX(60.0f, width - MARGIN * 2.0f - beside_entry(width)));
 	lrg_widget_get_preferred_size(LRG_WIDGET(self->entry), NULL, &h);
-	return MAX(h, SEND_SIZE) + MARGIN * 1.5f + (mode != NULL ? MODE_HEIGHT : 0.0f);
+	if (lattice_lrg_voice_is_recording(self))
+		h = SEND_SIZE;
+	return MAX(h, SEND_SIZE) + MARGIN * 1.5f + (mode != NULL ? MODE_HEIGHT : 0.0f) +
+	       (lattice_lrg_attach_count(self) > 0 ? CHIP_HEIGHT + 6.0f : 0.0f);
 }
 
 static void
@@ -194,8 +214,50 @@ bar_layout(
 		return;
 	lrg_widget_get_preferred_size(LRG_WIDGET(self->entry), NULL, &h);
 	h = MAX(h, SEND_SIZE);
+	/* a recording takes the entry's place */
+	lrg_widget_set_visible(LRG_WIDGET(self->entry), !lattice_lrg_voice_is_recording(self));
 	lrg_widget_allocate(LRG_WIDGET(self->entry), MARGIN, height - h - MARGIN,
-	                    MAX(60.0f, width - MARGIN * 2.0f - SEND_SIZE - 10.0f), h);
+	                    MAX(60.0f, width - MARGIN * 2.0f - beside_entry(width)), h);
+}
+
+/* The files that wait, each with a way to leave it out. */
+static void
+paint_chips(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width
+){
+	LatticeLrgBackend *self = view->lattice;
+	guint n = lattice_lrg_attach_count(self);
+	GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
+	GrlColor bg = lattice_lrg_color(self->palette.accent, 0.22);
+	GrlColor line = lattice_lrg_color(self->palette.highlight, 0.45);
+	gfloat at = x;
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_autofree gchar *text = lattice_lrg_attach_describe(self, i);
+		gfloat w = MIN(220.0f, lattice_lrg_label_width(self, text, 12.5f, LRG_FACE_REGULAR)) + 56.0f;
+
+		/* no room for the rest: how many there are */
+		if (at + w > x + width && i > 0)
+		{
+			g_autofree gchar *more = g_strdup_printf("+%u", n - i);
+
+			lattice_lrg_paint_label(self, list, more, at + 4.0f, y + 7.0f, 0.0f, 12.5f, LRG_FACE_BOLD, &fg);
+			break;
+		}
+		w = MIN(w, width);
+		lrg_paint_list_rect_ex(list, at, y, w, CHIP_HEIGHT, NULL, &bg, NULL, 1.0f, &line);
+		lrg_paint_list_icon(list, LRG_ICON_FILE, at + 9.0f, y + 8.0f, 14.0f, 1.6f, &fg);
+		lattice_lrg_paint_label(self, list, text, at + 29.0f, y + 7.0f, w - 56.0f, 12.5f, LRG_FACE_REGULAR, &fg);
+		lattice_lrg_paint_button(view, list, LRG_ICON_CROSS, NULL, at + w - 26.0f, y + 3.0f, 24.0f, 24.0f, FALSE,
+		                         HIT_CHIP + (gint)i);
+		at += w + 6.0f;
+	}
 }
 
 static void
@@ -220,9 +282,29 @@ bar_paint(
 		lattice_lrg_paint_button(view, list, LRG_ICON_CLOSE, NULL, x + width - MARGIN - 26.0f, y + 2.0f, 26.0f, 26.0f, FALSE,
 		                         HIT_CANCEL);
 	}
-	lattice_lrg_paint_button(view, list, LRG_ICON_ARROW_RIGHT, NULL, x + width - MARGIN - SEND_SIZE,
-	                         y + height - MARGIN - SEND_SIZE, SEND_SIZE, SEND_SIZE,
-	                         lrg_text_area_get_text(self->entry)[0] != '\0', HIT_SEND);
+	paint_chips(view, list, x + MARGIN, y + (mode != NULL ? MODE_HEIGHT : 0.0f) + 4.0f, width - MARGIN * 2.0f);
+	if (lattice_lrg_voice_is_recording(self))
+		lattice_lrg_voice_paint_bar(view, list, x + MARGIN, y + height - MARGIN - SEND_SIZE, width - MARGIN * 2.0f, SEND_SIZE);
+	else
+	{
+		gfloat top = y + height - MARGIN - (SEND_SIZE + TOOL) * 0.5f;
+		gfloat at = x + width - MARGIN - SEND_SIZE - 5.0f - TOOL;
+
+		if (width >= NARROW_BAR)
+		{
+			lattice_lrg_paint_tool(view, list, LATTICE_LRG_GLYPH_MICROPHONE, at, top, TOOL, HIT_RECORD);
+			at -= TOOL;
+			lattice_lrg_paint_tool(view, list, LATTICE_LRG_GLYPH_STICKER, at, top, TOOL, HIT_STICKER);
+			at -= TOOL;
+			lattice_lrg_paint_tool(view, list, LATTICE_LRG_GLYPH_SMILE, at, top, TOOL, HIT_EMOJI);
+			at -= TOOL;
+		}
+		lattice_lrg_paint_button(view, list, LRG_ICON_PLUS, NULL, at, top, TOOL, TOOL, FALSE, HIT_ATTACH);
+		lattice_lrg_paint_button(view, list, LRG_ICON_ARROW_RIGHT, NULL, x + width - MARGIN - SEND_SIZE,
+		                         y + height - MARGIN - SEND_SIZE, SEND_SIZE, SEND_SIZE,
+		                         lrg_text_area_get_text(self->entry)[0] != '\0' || lattice_lrg_attach_count(self) > 0,
+		                         HIT_SEND);
+	}
 
 	/* scrolled up: the way back down */
 	if (self->timeline != NULL && !lrg_flow_list_get_at_end(self->timeline_list))
@@ -270,7 +352,21 @@ bar_event(
 	case HIT_LATEST:
 		lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
 		break;
+	case HIT_ATTACH:
+		lattice_lrg_attach_choose(self);
+		break;
+	case HIT_EMOJI:
+		lattice_lrg_open_picker(self, LATTICE_LRG_PICK_EMOJI, NULL);
+		break;
+	case HIT_STICKER:
+		lattice_lrg_open_picker(self, LATTICE_LRG_PICK_STICKER, NULL);
+		break;
+	case HIT_RECORD:
+		lattice_lrg_voice_record(self, NULL);
+		break;
 	default:
+		if (!lattice_lrg_voice_bar_clicked(self, hit->id) && hit->id >= HIT_CHIP)
+			lattice_lrg_attach_remove(self, (guint)(hit->id - HIT_CHIP));
 		break;
 	}
 	return TRUE;
@@ -302,6 +398,52 @@ on_unverified_answer(
 	lattice_lrg_composer_send(self);
 }
 
+/* Asks whether to send although not everybody is verified. */
+void
+lattice_lrg_composer_ask_unverified(
+	LatticeLrgBackend *self,
+	const gchar       *why
+){
+	g_set_object(&self->unverified_for, self->controller);
+	lattice_lrg_ask(self, "Send to unverified devices?", why, "Send anyway", on_unverified_answer, NULL);
+}
+
+/* The text went: the entry and the room's draft are empty. */
+static void
+empty_entry(
+	LatticeLrgBackend *self
+){
+	self->loading_draft = TRUE;
+	lrg_text_area_set_text(self->entry, "");
+	self->loading_draft = FALSE;
+	/* a thread keeps no draft: the one stored is the room's */
+	if (self->thread_root == NULL)
+		(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), self->room_id, NULL, NULL);
+	lattice_app_set_typing(self->app, self->room_id, FALSE);
+}
+
+/* To the end of the conversation, with sparks from the send button. */
+static void
+celebrate(
+	LatticeLrgBackend *self
+){
+	LrgWidget *w = LRG_WIDGET(self->bar);
+
+	lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
+	lattice_lrg_burst(self, LRG_BURST_SEND, lrg_widget_get_world_x(w) + lrg_widget_get_width(w) - MARGIN - SEND_SIZE * 0.5f,
+	                  lrg_widget_get_world_y(w) + lrg_widget_get_height(w) - MARGIN - SEND_SIZE * 0.5f);
+}
+
+/* A file went, with what was written as its caption. */
+void
+lattice_lrg_composer_sent(
+	LatticeLrgBackend *self
+){
+	close_matches(self);
+	empty_entry(self);
+	celebrate(self);
+}
+
 /*
  * lattice_lrg_composer_send:
  *
@@ -319,7 +461,12 @@ lattice_lrg_composer_send(
 
 	if (self->controller == NULL || lattice_lrg_is_locked(self))
 		return;
+	if (lattice_lrg_voice_send(self))
+		return;
 	text = g_strdup(lrg_text_area_get_text(self->entry));
+	/* files first; with one the text is its caption */
+	if (lattice_lrg_attach_send(self, text))
+		return;
 	if (*text == '\0')
 		return;
 	close_matches(self);
@@ -327,10 +474,7 @@ lattice_lrg_composer_send(
 	if (!lattice_chat_controller_send_text(self->controller, text, &feedback, &error))
 	{
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-		{
-			g_set_object(&self->unverified_for, self->controller);
-			lattice_lrg_ask(self, "Send to unverified devices?", error->message, "Send anyway", on_unverified_answer, NULL);
-		}
+			lattice_lrg_composer_ask_unverified(self, error->message);
 		else
 			lattice_lrg_set_status(self, error->message);
 		return;
@@ -341,22 +485,9 @@ lattice_lrg_composer_send(
 	/* a command may have opened another room, with a draft of its own */
 	if (g_strcmp0(room, self->room_id) != 0)
 		return;
-	self->loading_draft = TRUE;
-	lrg_text_area_set_text(self->entry, "");
-	self->loading_draft = FALSE;
-	/* a thread keeps no draft: the one stored is the room's */
-	if (self->thread_root == NULL)
-		(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), self->room_id, NULL, NULL);
-	lattice_app_set_typing(self->app, self->room_id, FALSE);
+	empty_entry(self);
 	if (text[0] != '/')
-	{
-		LrgWidget *w = LRG_WIDGET(self->entry);
-
-		lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
-		lattice_lrg_burst(self, LRG_BURST_SEND,
-		                  lrg_widget_get_world_x(w) + lrg_widget_get_width(w) + 10.0f + SEND_SIZE * 0.5f,
-		                  lrg_widget_get_world_y(w) + lrg_widget_get_height(w) - SEND_SIZE * 0.5f);
-	}
+		celebrate(self);
 	lattice_lrg_composer_mode_changed(self);
 }
 
@@ -398,8 +529,13 @@ lattice_lrg_composer_key(
 ){
 	gint n = (gint)n_matches(self);
 
+	if (self->controller != NULL && lattice_lrg_voice_key(self, key))
+		return TRUE;
 	if (lrg_canvas_get_focused_widget(self->canvas) != LRG_WIDGET(self->entry) || self->controller == NULL)
 		return FALSE;
+	/* files or a picture; text is the entry's to paste */
+	if ((strcmp(key, "C-v") == 0 || strcmp(key, "S-Insert") == 0) && lattice_lrg_attach_paste(self))
+		return TRUE;
 	if (n > 0)
 	{
 		if (strcmp(key, "Up") == 0 || strcmp(key, "C-p") == 0)

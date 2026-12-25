@@ -348,6 +348,8 @@ shell_layout(
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->picker_view), 0.0f, 0.0f, width, height);
+	lrg_widget_set_visible(LRG_WIDGET(self->picker_view), !locked && lattice_lrg_picker_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->viewer_view), !locked && lattice_lrg_viewer_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->menu_view), !locked && lattice_lrg_menu_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->veil), 0.0f, 0.0f, width, height);
@@ -441,6 +443,7 @@ lattice_lrg_shell_build(
 	lattice_lrg_timeline_build(self);
 	lattice_lrg_composer_build(self);
 	lattice_lrg_viewer_build(self);
+	lattice_lrg_picker_build(self);
 	lattice_lrg_actions_build(self);
 	/* the minibuffer's view is added by lattice_lrg_keys_init() */
 }

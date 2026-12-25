@@ -47,6 +47,8 @@ enum
 	HIT_IMAGE,
 	HIT_VIEW,
 	HIT_PLAY,
+	HIT_SOUND,
+	HIT_WAVE,
 	HIT_TOOL
 };
 
@@ -392,6 +394,8 @@ row_measure(
 			inner = MAX(inner, MIN(max, 60.0f + MAX(lattice_lrg_label_width(self, row->card, 14.0f, LRG_FACE_BOLD),
 			                                        lattice_lrg_label_width(self, row->card_detail, 12.0f,
 			                                                                LRG_FACE_REGULAR))));
+		if (lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO)
+			inner = MAX(inner, MIN(max, 280.0f));
 		if (reply_height(row) > 0.0f)
 			inner = MAX(inner, MIN(max, 24.0f + lattice_lrg_label_width(self, lattice_timeline_item_get_reply_preview(row->item),
 			                                                           12.0f, LRG_FACE_REGULAR)));
@@ -865,12 +869,17 @@ row_paint(
 		GrlColor disc = lattice_lrg_color(row->own ? p->on_accent : p->highlight, 0.22);
 		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
 
-		(void)lattice_lrg_view_hit(view, bx, at, row->bubble_w, 40.0f, HIT_CARD, NULL);
-		lrg_paint_list_circle(list, bx + PAD_X + 19.0f, at + 19.0f, 19.0f, &disc);
-		lrg_paint_list_icon(list, lrg_paint_icon_from_name(row->card_icon), bx + PAD_X + 10.0f, at + 10.0f, 18.0f, 1.8f, &ink);
-		lattice_lrg_paint_label(self, list, row->card, bx + PAD_X + 50.0f, at + 1.0f, inner - 50.0f, 14.0f, LRG_FACE_BOLD, &ink);
-		lattice_lrg_paint_label(self, list, row->card_detail, bx + PAD_X + 50.0f, at + 21.0f, inner - 50.0f, 12.0f,
-		                        LRG_FACE_REGULAR, &soft);
+		if (lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO)
+			lattice_lrg_voice_paint(view, row->item, list, bx + PAD_X, at, inner, &ink, &soft, HIT_SOUND, HIT_WAVE);
+		else
+		{
+			(void)lattice_lrg_view_hit(view, bx, at, row->bubble_w, 40.0f, HIT_CARD, NULL);
+			lrg_paint_list_circle(list, bx + PAD_X + 19.0f, at + 19.0f, 19.0f, &disc);
+			lrg_paint_list_icon(list, lrg_paint_icon_from_name(row->card_icon), bx + PAD_X + 10.0f, at + 10.0f, 18.0f, 1.8f, &ink);
+			lattice_lrg_paint_label(self, list, row->card, bx + PAD_X + 50.0f, at + 1.0f, inner - 50.0f, 14.0f, LRG_FACE_BOLD, &ink);
+			lattice_lrg_paint_label(self, list, row->card_detail, bx + PAD_X + 50.0f, at + 21.0f, inner - 50.0f, 12.0f,
+			                        LRG_FACE_REGULAR, &soft);
+		}
 		at += 42.0f + (row->text != NULL ? 4.0f : 0.0f);
 	}
 	if (row->text != NULL)
@@ -994,6 +1003,14 @@ act(
 		break;
 	case HIT_IMAGE:
 		(void)lattice_lrg_media_get(self, lattice_timeline_item_get_media_mxc(row->item), IMAGE_SIDE);
+		break;
+	case HIT_SOUND:
+		lattice_lrg_voice_toggle(self, row->item);
+		break;
+	case HIT_WAVE:
+		/* a place in what plays; else it starts */
+		if (!lattice_lrg_voice_seek(self, row->item, hit->width > 0.0f ? (self->pointer_x - hit->x) / hit->width : 0.0))
+			lattice_lrg_voice_toggle(self, row->item);
 		break;
 	case HIT_VIEW:
 		lattice_lrg_view_message(self, row->item);

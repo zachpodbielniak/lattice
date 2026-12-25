@@ -119,8 +119,8 @@ on_room_command(
 	gpointer               user_data
 ){
 	static const gchar *later[] = {
-		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare", "threads", "thread", "voice",
-		"plugins", "acl", "restricted", "upgrade", "pushers", "export", "sticker", "directory", "preview"
+		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare", "threads", "thread",
+		"plugins", "acl", "restricted", "upgrade", "pushers", "export", "directory", "preview"
 	};
 	LatticeLrgBackend *self = user_data;
 	guint i;
@@ -137,6 +137,16 @@ on_room_command(
 	if (strcmp(command, "lockpin") == 0)
 	{
 		lattice_lrg_open_page(self, LRG_PAGE_PIN);
+		return TRUE;
+	}
+	if (strcmp(command, "voice") == 0)
+	{
+		lattice_lrg_voice_record(self, NULL);
+		return TRUE;
+	}
+	if (strcmp(command, "sticker") == 0 && (argument == NULL || *argument == '\0'))
+	{
+		lattice_lrg_open_picker(self, LATTICE_LRG_PICK_STICKER, NULL);
 		return TRUE;
 	}
 	if (lattice_commands_run_slash(self->commands, command, argument))
@@ -164,6 +174,7 @@ leave_room(
 		g_clear_signal_handler(&self->timeline_changed_id, self->timeline);
 	if (self->controller != NULL)
 		g_signal_handlers_disconnect_by_func(self->controller, on_room_command, self);
+	lattice_lrg_voice_leave(self);
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->controller);
 	g_clear_pointer(&self->room_id, g_free);
@@ -171,6 +182,7 @@ leave_room(
 	g_clear_pointer(&self->cursor_id, g_free);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
+	lattice_lrg_close_picker(self);
 }
 
 static void
@@ -442,6 +454,7 @@ lattice_lrg_setup(
 	self->config = lattice_app_get_config(app);
 	self->scale = 1.0f;
 	self->seen_reactions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->pasted_dirs = g_ptr_array_new_with_free_func(g_free);
 	lattice_lrg_media_clear(self);
 	self->canvas = lrg_canvas_new();
 	lrg_canvas_set_paint_background(self->canvas, FALSE);
@@ -483,6 +496,8 @@ lattice_lrg_teardown(
 ){
 	leave_room(self);
 	lattice_lrg_dialog_clear(self);
+	lattice_lrg_voice_clear(self);
+	lattice_lrg_attach_clear(self);
 	lattice_lrg_accounts_stop(self);
 	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(self->app), self);
 	if (self->rooms != NULL)
@@ -495,9 +510,10 @@ lattice_lrg_teardown(
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
 	self->rail = self->side = self->chat = self->header = self->bar = self->popup = NULL;
-	self->menu_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
+	self->menu_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
 	self->room_list = self->timeline_list = NULL;
 	self->room_filter = NULL;
+	self->picker_entry = NULL;
 	self->entry = NULL;
 	self->page = LRG_PAGE_NONE;
 	g_clear_object(&self->sidebar);

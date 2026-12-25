@@ -241,6 +241,61 @@ lattice_lrg_media_get(
 	return get(self, mxc, size, FALSE, NULL);
 }
 
+static void
+on_file_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Request *r = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) data = g_file_load_bytes_finish(G_FILE(source), result, NULL, &error);
+	LatticeLrgTexture *t = r->self->textures != NULL ? g_hash_table_lookup(r->self->textures, r->key) : NULL;
+
+	if (data != NULL && t != NULL)
+	{
+		lattice_media_decode_image_async(data, r->size, r->size, r->self->media_cancel, on_decoded, r);
+		return;
+	}
+	if (t != NULL)
+		t->retry_at = g_get_monotonic_time() + RETRY_US;
+	request_free(r);
+}
+
+/* A sticker of a local pack: a file the pack's reader has checked. */
+GrlTexture *
+lattice_lrg_media_get_file(
+	LatticeLrgBackend *self,
+	const gchar       *path,
+	guint              size
+){
+	g_autofree gchar *key = NULL;
+	g_autoptr(GFile) file = NULL;
+	LatticeLrgTexture *t;
+	Request *r;
+
+	if (path == NULL || self->textures == NULL || lattice_lrg_is_locked(self))
+		return NULL;
+	key = g_strdup_printf("file %s %u", path, size);
+	t = g_hash_table_lookup(self->textures, key);
+	if (t != NULL)
+	{
+		t->used = ++self->texture_clock;
+		return t->texture;
+	}
+	t = g_new0(LatticeLrgTexture, 1);
+	t->used = ++self->texture_clock;
+	g_hash_table_insert(self->textures, g_strdup(key), t);
+	lattice_lrg_media_trim(self);
+	r = g_new0(Request, 1);
+	r->self = g_object_ref(self);
+	r->key = g_steal_pointer(&key);
+	r->size = size;
+	file = g_file_new_for_path(path);
+	g_file_load_bytes_async(file, self->media_cancel, on_file_read, r);
+	return NULL;
+}
+
 /* ── moving pictures ──────────────────────────────────────────────────── */
 
 /* Gives back frames not shown for the longest time, but never @keep's. */

@@ -589,7 +589,10 @@ lattice_voice_play_file(
 		return FALSE;
 	}
 	gst_object_ref_sink(player);
-	g_object_set(player, "uri", uri, NULL);
+	/* sound only: a file that claims to be audio may hold a picture track,
+	 * for which playbin would open a window (GST_PLAY_FLAG_AUDIO,
+	 * GST_PLAY_FLAG_SOFT_VOLUME) */
+	g_object_set(player, "uri", uri, "flags", 0x12, NULL);
 	bus = gst_element_get_bus(player);
 	player_watch = gst_bus_add_watch(bus, on_player_bus, NULL);
 	if (gst_element_set_state(player, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
@@ -634,4 +637,34 @@ gboolean
 lattice_voice_is_playing(void)
 {
 	return player != NULL;
+}
+
+/* Where the playback is, in ms; FALSE while it cannot say. */
+gboolean
+lattice_voice_play_get_position(
+	gint64 *position_ms,
+	gint64 *duration_ms
+){
+	gint64 position = 0;
+	gint64 duration = 0;
+
+	if (player == NULL || !gst_element_query_position(player, GST_FORMAT_TIME, &position) ||
+	    !gst_element_query_duration(player, GST_FORMAT_TIME, &duration) || duration <= 0)
+		return FALSE;
+	*position_ms = CLAMP(position, 0, duration) / GST_MSECOND;
+	*duration_ms = duration / GST_MSECOND;
+	return TRUE;
+}
+
+/* Goes to a share (0..1) of what plays. */
+void
+lattice_voice_play_seek(
+	gdouble fraction
+){
+	gint64 duration = 0;
+
+	if (player == NULL || !gst_element_query_duration(player, GST_FORMAT_TIME, &duration) || duration <= 0)
+		return;
+	(void)gst_element_seek_simple(player, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
+	                              (gint64)(CLAMP(fraction, 0.0, 1.0) * (gdouble)duration));
 }

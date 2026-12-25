@@ -85,6 +85,19 @@ lattice_voice_play_stop(void);
 gboolean
 lattice_voice_is_playing(void);
 
+/* where it is, in ms; FALSE while nothing plays or it cannot say yet */
+gboolean
+lattice_voice_play_get_position(
+	gint64 *position_ms,
+	gint64 *duration_ms
+);
+
+/* goes to a share (0..1) of what plays */
+void
+lattice_voice_play_seek(
+	gdouble fraction
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_VOICE_CLIENT_H */
