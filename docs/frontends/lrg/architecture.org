@@ -33,6 +33,12 @@ Rules first: =clients/lrg/= is presentation only, like every frontend ([[file:..
 | =lattice-lrg-profile.c= | your accounts |
 | =lattice-lrg-room.c= | a room's pages, a member's |
 | =lattice-lrg-find.c= | the directory, a preview, an invitation, a new room, a space's rooms |
+| =lattice-lrg-pane.c= | a conversation and everything that is its own; opening, closing, focus, layout |
+| =lattice-lrg-query.c= | the query pane |
+| =lattice-lrg-chart.c= | charts, from the library's =LatticeWidgetData= |
+| =lattice-lrg-dashboard.c=, =lattice-lrg-widget.c= | the home view; a widget as a card, as a page, its settings, adding one |
+| =lattice-lrg-gif.c= | a plugin's wall of pictures |
+| =lattice-lrg-ai.c= | the agreement before a model is asked, and its answer |
 | =lattice-lrg-groups.c= | the menus of a room and of a group |
 | =lattice-lrg-notify.c= | push rules, keywords, gateways, ignored people |
 | =lattice-lrg-plugins.c=, =lattice-lrg-export.c= | plugins and their consent; a room into a file |
@@ -59,6 +65,10 @@ The loop belongs to GLib as much as to the screen. When nothing is due it sleeps
 * Threads
 
 Everything here runs on the main thread, and nothing here waits. Downloads, decoding, the store, scene files: the library does them on its own threads and calls back. Only textures are uploaded here, because OpenGL lives here.
+
+* Panes
+
+What belongs to one conversation (its room, thread, controller, timeline, entry, popup, cursor, draft) is in a =LatticeLrgPane=. =self->pane= is the focused one: a command or a key means it. An event of a widget means the widget's own, =view->pane=; mixing the two up acts on the wrong room, and the compiler does not see it, because callbacks get a =gpointer=. An answer that comes later looks its pane up by room (=lattice_lrg_pane_showing()=) or controller (=lattice_lrg_pane_with()=): panes close at any time. =lattice_lrg_pane_close()= takes a pane off the list before its widgets go, since removing a widget lays out at once.
 
 * The daemon
 
@@ -98,7 +108,7 @@ The three places where text is worked with are libregnum widgets: =LrgFlowList= 
 1. A value in =LrgPage= (=lattice-lrg-private.h=) and its name in =lattice-lrg-script.c=.
 2. Its decisions in a =*-model.c=, tested in =tests/test-lrg-models.c=.
 3. Its case in =lattice_lrg_open_page()= and =page_accept()= (=lattice-lrg-dialog.c=). Answer from =ask()=, never straight from the event: most answers remove the widget that is still handling it.
-4. A command for it in =lattice-lrg-keys.c=, instead of the "not yet" one.
+4. A command for it in =lattice-lrg-keys.c=.
 5. A case in =tests/test-lrgui.c=, words in =tools/lattice-lrg-drive.sh=, a line in =tools/lattice-lrg-screenshots.sh=, and its row in the [[file:index.org::#parity][table]].
 
 * Tests

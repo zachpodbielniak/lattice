@@ -63,7 +63,7 @@ The sign-in page has "With a QR code": the other device scans it, and nothing ha
 
 [[file:../../screenshots/lrg-room.png]]
 
-- *About*: what it is, favourite, and the way to its threads, pins, link, export, and out of it.
+- *About*: what it is, favourite, and the way to its threads, pins, files, polls, extensions, link, export, and out of it. Its [[file:workspace.org::*The dashboard][widgets]] are a section of their own.
 - *People*: inviting, and the members (the first 500; the search finds among them). One opens a page: role, verifying, removing, banning, ignoring, reporting. The reason typed there goes along with any of them.
 - *Settings*: name, topic, picture, what notifies, encryption, who may join and read. "Who can join" says "Members of chosen spaces" when that is set, and is changed under Moderation then.
 - *Moderation*: which servers may take part, joining from spaces, upgrading, reporting. What is typed about servers and spaces waits for "Apply", and a sync in between does not take it away.

@@ -522,8 +522,6 @@ lattice_lrg_ai_connect(
 	g_signal_connect(self->commands, "ai-delta", G_CALLBACK(on_ai_delta), self);
 	g_signal_connect(self->commands, "ai-failed", G_CALLBACK(on_ai_failed), self);
 	g_signal_connect(self->commands, "ai-result", G_CALLBACK(on_ai_result), self);
-	if (!lattice_ai_is_supported())
-		return;
 	lattice_commands_register(self->commands, "ai-rephrase", "AI: rephrase the composer's text", cmd_rephrase, self, NULL);
 	lattice_commands_register(self->commands, "ai-caption", "AI: a caption for the picture that waits to be sent", cmd_caption, self,
 	                          NULL);

@@ -12,6 +12,7 @@
 
 - =/gif-search penguins= in any room. A picker opens with a tab per provider you turned on; each fills as its provider answers.
 - GTK: a dialog; click a picture to send it, "More" for the next page of a tab. The previews play as =ui.gif_autoplay= says (in =click= mode they stay still: the click there sends).
+- libregnum: a page with a section per provider; a click, or the arrows and Enter, sends one, "More" loads more.
 - Terminal: an overlay listing titles and sizes; Tab and Shift+Tab change provider, j/k or the arrows move, Enter sends, =m= loads more, Esc closes.
 - Web page: the picker replaces the chat pane; a tab per provider, click a picture to send it.
 - The picture goes to the room the command was typed in, as an image from you, the way an attachment does (encrypted in an encrypted room). A provider's GIF is never sent as a link.

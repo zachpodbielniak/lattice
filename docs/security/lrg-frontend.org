@@ -59,6 +59,15 @@ A new recovery key is not a row's text: it is drawn letter by letter from the on
 - What is typed goes to the row it was typed for or nowhere: a search, a click or a sync that takes the row away empties the entry (=/lrgui/form-hands=). When a selected row disappears no button takes its place, so a second Return does not press the next one.
 - Other buttons of a verification take half a second before they answer to a key.
 
+* Several panes, widgets, queries, models
+
+- Only the focused pane of a focused, unlocked window counts as looked at. Another pane marks nothing as read and silences nothing (=/lrgui-live/looking=).
+- A query runs in the library, on its own thread, over this account's history only; while the lock is closed there is no pane to run one from, and what is found is drawn as plain text. The lock closes the page and drops its rows.
+- A room's widget is somebody else's web page: it is never loaded. Its address is shown whole and opens in the browser after a question.
+- A plugin's wall of pictures shows bytes the library fetched from the plugin's approved sites and checked; this program never sees an address. The chosen one goes to the room the command was typed in, whichever is open by then.
+- Whether a model may be asked is the library's to decide, and every step of an agreement is a question of its own here, with no as the answer when the page goes away. An answer is drawn as plain text; "Replace" only into the draft of the room it came from; a query it wrote is shown, not run (=/lrgui/ai-answer=).
+- The draft in your editor is a private file the library makes and wipes. The text comes back to the conversation it was taken from, never to the one that is open by then (=/lrgui/editor=).
+
 * Shaders and scenes
 
 A shader is a program for the graphics card. lattice reads one only from =~/.config/lattice/scenes/=, only when a scene there names it, and never through a link that leaves the folder; at most 64 KiB. Scenes and shaders are never taken from a room, a plugin or the network. A shader computes colours from its place, the time and three colours: it has no way to files, messages or the network. It can be slow enough to make the machine unpleasant to use, which is why a stranger's deserves a look first.

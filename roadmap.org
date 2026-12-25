@@ -166,7 +166,7 @@ Library side done; the frontend presentations remain.
 - [X] A client of the daemon: focus and open room reported, restarts survived, the passphrase in the middle of signing in, tested both ways (0.53.1).
 - [X] Conversation (0.54.0): the message cursor, toolbar and menu; the picture viewer, GIFs that play, emoji pictures; emoji, stickers and reactions to choose from; voting, places, pins, live locations, the list of threads; sound and voice messages; files by chooser, drop and paste; input methods on Wayland.
 - [X] Management (0.56.0): preferences with a live scene editor, verification and recovery, devices, accounts, room info and settings, invitations, the directory, spaces, moderation, plugins, push gateways, export, room groups, the tray icon of a standalone window.
-- [ ] Workspace: several panes, the search pane, the dashboard, widgets, charts, the media picker, the AI pane.
+- [X] Workspace (0.57.0): several panes, the query pane, the dashboard, widgets, charts, a room's files, polls and extensions, the media picker, the AI page, writing in your editor.
 - [ ] Live: calls, screen sharing, video, scanning QR codes, games.
 - [ ] Every GTK file checked against its counterpart; letters joined for Arabic and Indic scripts (HarfBuzz in libregnum).
 - [ ] =--lrg 3d=, =3dvr= and =vr=.

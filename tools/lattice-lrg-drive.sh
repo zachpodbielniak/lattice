@@ -19,6 +19,7 @@
 #            with a mistake in it, and mended
 #   panes    two rooms and the dashboard beside each other, every layout
 #   work     the query pane with a chart, a room's files, a widget, the GIF wall
+#   ai       a draft put another way by a stand-in model
 #   keys     doom keys: M-x, choosing a scene, the next one, the room prompt
 #
 # Fails when any check fails or GLib logs a warning.
@@ -100,6 +101,10 @@ drive () {
 	mkdir -p "${mine}/.config/lattice"
 	"${build}/lattice" --generate-yaml-config | sed "s/^  keymap: none\$/  keymap: ${3}/" \
 		> "${mine}/.config/lattice/config.yaml"
+	if [[ "${subject}" == ai ]]
+	then
+		sed -i '/^ai:/,/^[a-z]/s/^  enabled: false/  enabled: true/' "${mine}/.config/lattice/config.yaml"
+	fi
 	tools/lattice-headless.sh env HOME="${mine}" XDG_CONFIG_HOME="${mine}/.config" \
 		XDG_DATA_HOME="${mine}/.local/share" XDG_STATE_HOME="${mine}/.local/state" \
 		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
@@ -170,6 +175,10 @@ main () {
 		"wait:600 await:form=gif Right Down wait:300 press:Escape await:form=none ${DEV} wait:200 M-x q u e r y RET await:form=query type:messages_|_summarize_n=count(),_by:{sender_name}_|_chart wait:200 press:Return wait:600 press:Escape press:Escape await:form=none M-x r o o m - f i l e s RET await:form=widget wait:200 press:Escape await:form=none M-x d a s h b o a r d RET wait:400 Down Right RET await:form=widget wait:300 press:Escape await:form=none expect:page=none" &
 	pids+=($!)
 	unset LATTICE_SCREENSHOT_GIF_PICKER
+	# the stand-in model of the demo: it echoes, and asks nobody
+	LATTICE_AI_SMOKE_ECHO=1 LATTICE_SCREENSHOT_ROOM='!releases:lattice.demo' drive "${build}" ai emacs \
+		"wait:600 ${ENTRY} type:lets_ship_it wait:200 M-x a i - r e p h r a s e RET wait:300 RET await:form=ai wait:600 press:Escape await:form=none expect:page=none" &
+	pids+=($!)
 	write_scene "${home}/scenes" 1 'fx.uv.x'
 	rm -f -- "${build}/lrg-drive-scenes.log"
 	drive "${build}" scenes doom \

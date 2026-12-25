@@ -55,7 +55,7 @@ Encrypted rooms stay off until you allow a feature there (Preferences → AI →
  clean the answer (no escapes, no control characters, no <think>)
         │
         ▼
- streamed as it is written: the AI pane (GTK), the AI overlay (terminal) — Stop, Copy,
+ streamed as it is written: the AI pane (GTK), the AI page (libregnum), the AI overlay (terminal) — Stop, Copy,
    Replace the draft, Capture to org; nothing is ever sent by itself
 #+end_example
 
