@@ -252,21 +252,28 @@ lattice_lrg_tiles_move_edge(
 
 /*
  * lattice_lrg_info_width:
+ * @layout: how the panes are arranged
+ * @panes: how many there are
  * @width: what the panes and the room's panel have together
- * @panes: how many panes there are
  *
- * Returns: how wide the panel is, or 0 when the panes would be left with too
+ * Returns: how wide the panel is, or 0 when a pane would be left with too
  *   little to be read
  */
 gfloat
 lattice_lrg_info_width(
-	gfloat width,
-	gfloat gap,
-	guint  panes
+	const gchar *layout,
+	guint        panes,
+	gfloat       width,
+	gfloat       gap
 ){
-	gfloat wide = CLAMP(width * 0.28f, LATTICE_LRG_INFO_MIN, LATTICE_LRG_INFO_MAX);
-	gfloat least = panes > 1 ? MAX(LATTICE_LRG_INFO_LEAVE, 2.0f * (gfloat)LATTICE_LRG_PANE_MIN_WIDTH + gap) : LATTICE_LRG_INFO_LEAVE;
+	gfloat wide = (gfloat)(gint)(CLAMP(width * 0.28f, LATTICE_LRG_INFO_MIN, LATTICE_LRG_INFO_MAX) + 0.5f);
+	gdouble rest = (gdouble)(width - wide - gap);
+	guint i;
 
-	wide = (gfloat)(gint)(wide + 0.5f);
-	return width - wide - gap >= least ? wide : 0.0f;
+	if (panes == 0 || panes > LATTICE_LRG_MAX_PANES || rest < (gdouble)LATTICE_LRG_INFO_LEAVE)
+		return 0.0f;
+	for (i = 0; panes > 1 && i < panes; i++)
+		if (lattice_lrg_tiles_place(layout, NULL, panes, i, rest, 1000.0, gap).width < LATTICE_LRG_PANE_MIN_WIDTH)
+			return 0.0f;
+	return wide;
 }

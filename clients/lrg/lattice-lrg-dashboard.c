@@ -36,9 +36,6 @@ enum
 	HIT_SETTINGS
 };
 
-/* A window narrower than this shows the room list or a room, and no home */
-#define NARROW (820)
-
 /* How one pane has it: two may show it, in sizes of their own. */
 typedef struct
 {
@@ -64,7 +61,9 @@ hide(
 	LatticeWidgetInstance *widget
 ){
 	g_signal_handlers_disconnect_by_data(widget, d->self);
-	lattice_widget_instance_set_visible(widget, FALSE);
+	/* a page of it goes on, and says so itself when it closes */
+	if (!lattice_lrg_widget_has_page(d->self, widget))
+		lattice_widget_instance_set_visible(widget, FALSE);
 }
 
 /* The widgets of the last frame are seen, the others are not any more. */
@@ -101,7 +100,7 @@ on_screen(
 
 	if (self->app == NULL || lattice_lrg_is_locked(self))
 		return FALSE;
-	if (self->width < NARROW || (self->has_window && (IsWindowHidden() || IsWindowMinimized())))
+	if (self->width < LATTICE_LRG_NARROW || (self->has_window && (IsWindowHidden() || IsWindowMinimized())))
 		return FALSE;
 	for (i = 0; i < self->panes->len; i++)
 		if (((LatticeLrgPane *)g_ptr_array_index(self->panes, i))->controller == NULL)

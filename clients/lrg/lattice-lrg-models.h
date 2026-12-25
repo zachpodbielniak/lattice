@@ -658,10 +658,14 @@ lattice_lrg_tiles_move_edge(
 
 gfloat
 lattice_lrg_info_width(
-	gfloat width,
-	gfloat gap,
-	guint  panes
+	const gchar *layout,
+	guint        panes,
+	gfloat       width,
+	gfloat       gap
 );
+
+/* A window narrower than this shows the room list or a room, not both */
+#define LATTICE_LRG_NARROW (820)
 
 /* What messages are written in without a size of the user's */
 #define LATTICE_LRG_TEXT_SIZE (14.5f)

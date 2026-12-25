@@ -1589,6 +1589,20 @@ test_banner_and_threads(void)
 	g_assert_cmpstr(c.self->pane->room_id, ==, DEV);
 	g_assert_false(lattice_lrg_leave_thread(c.self));
 
+	/* a pin chosen from beside a thread is in the room, not in the thread */
+	{
+		g_autoptr(LatticeTimelineItem) pin = g_list_model_get_item(lattice_pinned_messages_get_items(c.self->pane->pinned), 0);
+
+		lattice_lrg_show_threads(c.self);
+		frames(&c, 1280, 800, 3);
+		press(&c, "RET");
+		frames(&c, 1280, 800, 4);
+		g_assert_nonnull(c.self->pane->thread_root);
+		lattice_lrg_reveal_event(c.self, DEV, lattice_timeline_item_get_event_id(pin));
+		frames(&c, 1280, 800, 4);
+		g_assert_null(c.self->pane->thread_root);
+		g_assert_cmpstr(c.self->pane->room_id, ==, DEV);
+	}
 	/* a message nobody has ends in words, not in silence */
 	lattice_lrg_reveal_event(c.self, DEV, "$no-such-message");
 	for (i = 0; i < 500 && (c.self->status == NULL || strstr(c.self->status, "Loading") != NULL); i++)
@@ -3013,8 +3027,75 @@ test_room_info(void)
 	frames(&c, 900, 700, 2);
 	g_assert_true(lattice_lrg_form_is_open(c.self));
 	lattice_lrg_close_forms(c.self);
+	/* one pane is wide enough here, but the window shows only one thing */
+	frames(&c, 780, 700, 4);
+	g_assert_true(lattice_commands_run(c.self->commands, "room-info"));
+	frames(&c, 780, 700, 2);
+	g_assert_true(lattice_lrg_form_is_open(c.self));
+	lattice_lrg_close_forms(c.self);
 	frames(&c, 640, 420, 3);
 	g_assert_false(lrg_widget_get_visible(view));
+	frames(&c, 1500, 1600, 4);
+	/* its own page goes on when the panel has to go */
+	lattice_lrg_open_widget(c.self, widget);
+	frames(&c, 900, 700, 4);
+	g_assert_false(lattice_lrg_info_is_shown(c.self));
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+	lattice_lrg_close_forms(c.self);
+	frames(&c, 900, 700, 3);
+	g_assert_false(lattice_widget_instance_get_visible(widget));
+
+	/* it makes way for one more pane, and is there again when that is closed */
+	frames(&c, 1200, 900, 4);
+	g_assert_true(lattice_lrg_info_is_shown(c.self));
+	lattice_lrg_open_beside(c.self, PLAIN, "columns");
+	frames(&c, 1200, 900, 4);
+	g_assert_cmpuint(c.self->panes->len, ==, 2);
+	g_assert_false(lrg_widget_get_visible(view));
+	lattice_lrg_pane_close(c.self->pane);
+	frames(&c, 1200, 900, 4);
+	g_assert_true(lattice_lrg_info_is_shown(c.self));
+	lattice_lrg_open_room(c.self, dev);
+
+	/* pressed on one thing and let go on another: neither */
+	frames(&c, 1280, 800, 4);
+	{
+		LrgCanvasInput input;
+		const LatticeLrgHit *people = NULL;
+		const LatticeLrgHit *invite = NULL;
+		g_autofree gchar *a = g_strdup_printf("%d", (gint)LATTICE_ROOM_SIDEBAR_ENTRY_PEOPLE);
+		g_autofree gchar *b = g_strdup_printf("%d", (gint)LATTICE_ROOM_SIDEBAR_ENTRY_INVITE);
+		gfloat x;
+		gfloat from;
+		gfloat to;
+		guint i;
+
+		for (i = 0; i < c.self->info_view->hits->len; i++)
+		{
+			const LatticeLrgHit *hit = &g_array_index(c.self->info_view->hits, LatticeLrgHit, i);
+
+			if (g_strcmp0(hit->data, a) == 0)
+				people = hit;
+			else if (g_strcmp0(hit->data, b) == 0)
+				invite = hit;
+		}
+		g_assert_true(people != NULL && invite != NULL);
+		x = people->x + 40.0f;
+		from = people->y + 6.0f;
+		to = invite->y + 6.0f;
+		for (i = 0; i < 4; i++)
+		{
+			lrg_canvas_input_init(&input);
+			input.pointer_x = x;
+			input.pointer_y = i < 2 ? from : to;
+			input.buttons_pressed = i == 1 ? LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT) : 0;
+			input.buttons_down = i == 1 || i == 2 ? LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT) : 0;
+			input.buttons_released = i == 3 ? LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT) : 0;
+			lrg_canvas_process_input(c.self->canvas, &input);
+			frames(&c, 1280, 800, 1);
+		}
+		g_assert_false(lattice_lrg_form_is_open(c.self));
+	}
 	frames(&c, 1500, 1600, 4);
 	g_assert_true(lrg_widget_get_visible(view));
 

@@ -26,7 +26,7 @@
 #define SIDE_WIDTH     (296.0f)
 #define SIDE_MIN       (200.0f)
 #define HEADER_HEIGHT  (58.0f)
-#define NARROW         (820.0f)
+#define NARROW         ((gfloat)LATTICE_LRG_NARROW)
 
 enum
 {
@@ -362,6 +362,9 @@ header_event(
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgHit *hit = lattice_lrg_view_clicked(view, event);
 
+	/* the press gives this pane the focus, and the panel follows */
+	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN)
+		view->pane->info_shown = lattice_lrg_info_shows(self, view->pane->room_id);
 	if (hit == NULL)
 		return FALSE;
 	switch (hit->id)
@@ -381,7 +384,7 @@ header_event(
 		return TRUE;
 	}
 	case HIT_INFO:
-		lattice_lrg_info_toggle(self);
+		lattice_lrg_info_set_shown(self, !view->pane->info_shown);
 		return TRUE;
 	case HIT_THREADS:
 		lattice_lrg_show_threads(self);

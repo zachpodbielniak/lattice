@@ -949,19 +949,35 @@ test_room_choices(void)
 static void
 test_info_width(void)
 {
+	static const gchar *names[] = { "columns", "rows", "grid", "main", "no-such-layout" };
 	gfloat width;
+	guint l;
+	guint n;
+	guint i;
 
-	g_assert_cmpfloat(lattice_lrg_info_width(0.0f, 10.0f, 1), ==, 0.0f);
-	g_assert_cmpfloat(lattice_lrg_info_width(700.0f, 10.0f, 1), ==, 0.0f);
-	g_assert_cmpfloat(lattice_lrg_info_width(710.0f, 10.0f, 1), ==, LATTICE_LRG_INFO_MIN);
-	g_assert_cmpfloat(lattice_lrg_info_width(710.0f, 10.0f, 2), ==, 0.0f);
-	g_assert_cmpfloat(lattice_lrg_info_width(4000.0f, 10.0f, 3), ==, LATTICE_LRG_INFO_MAX);
-	for (width = 0.0f; width < 3000.0f; width += 7.0f)
-	{
-		gfloat wide = lattice_lrg_info_width(width, 10.0f, 1);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 1, 0.0f, 10.0f), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 0, 2000.0f, 10.0f), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 99, 2000.0f, 10.0f), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 1, 700.0f, 10.0f), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 1, 710.0f, 10.0f), ==, LATTICE_LRG_INFO_MIN);
+	/* one above another they need no more than one */
+	g_assert_cmpfloat(lattice_lrg_info_width("rows", 3, 710.0f, 10.0f), ==, LATTICE_LRG_INFO_MIN);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 2, 710.0f, 10.0f), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 3, 954.0f, 12.0f), ==, 0.0f);
+	g_assert_cmpfloat(lattice_lrg_info_width("columns", 3, 4000.0f, 10.0f), ==, LATTICE_LRG_INFO_MAX);
+	for (l = 0; l < G_N_ELEMENTS(names); l++)
+		for (n = 1; n <= LATTICE_LRG_MAX_PANES; n++)
+			for (width = 0.0f; width < 3000.0f; width += 13.0f)
+			{
+				gfloat wide = lattice_lrg_info_width(names[l], n, width, 10.0f);
 
-		g_assert_true(wide == 0.0f || width - wide - 10.0f >= LATTICE_LRG_INFO_LEAVE);
-	}
+				if (wide == 0.0f)
+					continue;
+				g_assert_cmpfloat(width - wide - 10.0f, >=, LATTICE_LRG_INFO_LEAVE);
+				for (i = 0; n > 1 && i < n; i++)
+					g_assert_cmpfloat(lattice_lrg_tiles_place(names[l], NULL, n, i, width - wide - 10.0f, 1000.0, 10.0).width, >=,
+					                  LATTICE_LRG_PANE_MIN_WIDTH);
+			}
 }
 
 /* In every layout and number the panes fill the area, inside it, without lying over each other. */

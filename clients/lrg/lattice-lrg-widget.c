@@ -451,6 +451,24 @@ static const LatticeLrgFormFuncs page_funcs = {
 	.name = "widget", .fill = page_fill, .act = page_act, .draw = page_draw, .closed = page_closed
 };
 
+/* Whether a page of @widget is open: somebody looks at it there. */
+gboolean
+lattice_lrg_widget_has_page(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget
+){
+	guint i;
+
+	for (i = 0; self->forms != NULL && i < self->forms->len; i++)
+	{
+		LatticeLrgForm *form = g_ptr_array_index(self->forms, i);
+
+		if (form->funcs == &page_funcs && !form->closed && ((WidgetPage *)form->data)->widget == widget)
+			return TRUE;
+	}
+	return FALSE;
+}
+
 void
 lattice_lrg_open_widget(
 	LatticeLrgBackend     *self,

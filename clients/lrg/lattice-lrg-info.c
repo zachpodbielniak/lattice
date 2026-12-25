@@ -30,6 +30,7 @@
 #define CARD        (150.0f)
 #define CARD_HEAD   (34.0f)
 #define TOPIC_LINES (6)
+#define TOPIC_CHARS (1000)
 
 enum
 {
@@ -49,6 +50,11 @@ struct _LatticeLrgInfo
 	LatticeLrgBackend  *self;        /* not counted */
 	LatticeLrgView     *view;        /* the shell's */
 	LatticeRoomSidebar *room;        /* NULL while it is not shown */
+	GListModel         *rooms;       /* the account's that it is of */
+	LrgTextLayout      *topic;       /* laid out once, for topic_width */
+	gchar              *topic_text;
+	gfloat              topic_width;
+	LrgPaintFont       *topic_face;  /* the layout has it; not counted */
 	gboolean            wanted;      /* the user opened it */
 	gboolean            fits;        /* the last layout had space for it */
 	gboolean            painted;     /* since the widgets were last told */
@@ -72,7 +78,9 @@ settle(
 		if (!g_hash_table_contains(info->drawn, widget))
 		{
 			g_signal_handlers_disconnect_by_data(widget, info);
-			lattice_widget_instance_set_visible(widget, FALSE);
+			/* a page of it goes on, and says so itself when it closes */
+			if (!lattice_lrg_widget_has_page(info->self, widget))
+				lattice_widget_instance_set_visible(widget, FALSE);
 			g_hash_table_iter_remove(&iter);
 		}
 	g_hash_table_iter_init(&iter, info->drawn);
@@ -157,6 +165,8 @@ drop_room(
 	g_signal_handlers_disconnect_by_data(lattice_room_sidebar_get_widgets(info->room), info);
 	g_signal_handlers_disconnect_by_data(info->room, info);
 	g_clear_object(&info->room);
+	g_clear_object(&info->rooms);
+	g_clear_object(&info->topic);
 }
 
 /*
@@ -178,13 +188,16 @@ lattice_lrg_info_follow(
 		return;
 	if (!info->wanted || lattice_lrg_is_locked(self))
 		room_id = NULL;
-	if (g_strcmp0(info->room != NULL ? lattice_room_sidebar_get_room_id(info->room) : NULL, room_id) == 0)
+	/* the same room of another account is another one */
+	if (g_strcmp0(info->room != NULL ? lattice_room_sidebar_get_room_id(info->room) : NULL, room_id) == 0 &&
+	    (info->room == NULL || info->rooms == G_LIST_MODEL(self->rooms)))
 		return;
 	drop_room(info);
 	info->scroll = 0.0f;
 	if (room_id != NULL)
 	{
 		info->room = lattice_room_sidebar_new(self->app, room_id);
+		info->rooms = g_object_ref(G_LIST_MODEL(self->rooms));
 		g_signal_connect_swapped(info->room, "changed", G_CALLBACK(lattice_lrg_info_wake), info);
 		g_signal_connect_swapped(lattice_room_sidebar_get_widgets(info->room), "items-changed", G_CALLBACK(lattice_lrg_info_wake), info);
 		entries = lattice_room_sidebar_get_entries(info->room);
@@ -196,6 +209,17 @@ lattice_lrg_info_follow(
 		}
 	}
 	lattice_lrg_shell_relayout(self);
+}
+
+/* What it would take of @width. */
+static gfloat
+width_of(
+	LatticeLrgBackend *self,
+	gfloat             width
+){
+	g_autofree gchar *layout = lattice_config_get_string(self->config, "ui.tile_layout");
+
+	return lattice_lrg_info_width(layout, self->panes->len, width, self->look_gap);
 }
 
 /*
@@ -214,48 +238,48 @@ lattice_lrg_info_place(
 
 	if (info == NULL)
 		return 0.0f;
-	wide = lattice_lrg_info_width(width, self->look_gap, self->panes->len);
+	wide = width_of(self, width);
 	info->fits = wide > 0.0f;
 	return info->room != NULL ? wide : 0.0f;
 }
 
-/* Whether there is space for it in the window as it is. */
-static gboolean
-has_space(
-	LatticeLrgBackend *self
-){
-	LrgWidget *tiles = LRG_WIDGET(self->tiles);
-	gfloat width = lrg_widget_get_width(tiles);
-
-	if (self->info->room != NULL && self->info->fits)
-		return TRUE;
-	return lrg_widget_get_visible(tiles) && lattice_lrg_info_width(width, self->look_gap, self->panes->len) > 0.0f;
-}
-
 /*
- * lattice_lrg_info_toggle:
+ * lattice_lrg_info_set_shown:
  *
- * The header's button and M-x room-info.
+ * Shows it for the focused pane's room, or not.  Where there is no space for
+ * it the room's page is shown instead.
  */
 void
-lattice_lrg_info_toggle(
-	LatticeLrgBackend *self
+lattice_lrg_info_set_shown(
+	LatticeLrgBackend *self,
+	gboolean           shown
 ){
 	LatticeLrgInfo *info = self->info;
 
-	if (self->pane->room_id == NULL)
+	if (info == NULL)
+		return;
+	if (shown && self->pane->room_id == NULL)
 	{
 		lattice_lrg_set_status(self, "Open a room first");
 		return;
 	}
-	if (!has_space(self))
+	if (shown && !lattice_lrg_info_is_shown(self) &&
+	    (self->width < LATTICE_LRG_NARROW || width_of(self, lrg_widget_get_width(LRG_WIDGET(self->tiles))) <= 0.0f))
 	{
 		lattice_lrg_open_room_page(self, NULL, "about");
 		return;
 	}
-	info->wanted = info->room == NULL;
+	info->wanted = shown;
 	lattice_lrg_info_follow(self);
 	lattice_lrg_wake(self);
+}
+
+/* M-x room-info. */
+void
+lattice_lrg_info_toggle(
+	LatticeLrgBackend *self
+){
+	lattice_lrg_info_set_shown(self, !lattice_lrg_info_is_shown(self));
 }
 
 gboolean
@@ -263,6 +287,14 @@ lattice_lrg_info_is_shown(
 	LatticeLrgBackend *self
 ){
 	return self->info != NULL && self->info->room != NULL && self->info->fits;
+}
+
+gboolean
+lattice_lrg_info_shows(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+){
+	return lattice_lrg_info_is_shown(self) && g_strcmp0(lattice_room_sidebar_get_room_id(self->info->room), room_id) == 0;
 }
 
 /* ── drawing ──────────────────────────────────────────────────────────── */
@@ -371,6 +403,33 @@ paint_facts(
 	return y;
 }
 
+/* The topic is whatever somebody wrote: its beginning, laid out once. */
+static LrgTextLayout *
+topic_layout(
+	LatticeLrgInfo *info,
+	const gchar    *topic,
+	gfloat          width
+){
+	LatticeLrgBackend *self = info->self;
+	g_autofree gchar *start = NULL;
+
+	if (info->topic != NULL && info->topic_width == width && info->topic_face == self->faces[LRG_FACE_REGULAR] &&
+	    strcmp(info->topic_text, topic) == 0)
+		return info->topic;
+	g_clear_object(&info->topic);
+	g_free(info->topic_text);
+	info->topic_text = g_strdup(topic);
+	info->topic_width = width;
+	info->topic_face = self->faces[LRG_FACE_REGULAR];
+	start = g_utf8_strlen(topic, -1) > TOPIC_CHARS ? g_utf8_substring(topic, 0, TOPIC_CHARS) : g_strdup(topic);
+	info->topic = lrg_text_layout_new(start);
+	lrg_text_layout_set_fonts(info->topic, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL, self->faces[LRG_FACE_MONO]);
+	lrg_text_layout_set_font_size(info->topic, 13.0f);
+	lrg_text_layout_set_width(info->topic, width);
+	lrg_text_layout_set_max_lines(info->topic, TOPIC_LINES);
+	return info->topic;
+}
+
 static gfloat
 paint_topic(
 	LatticeLrgInfo *info,
@@ -382,7 +441,7 @@ paint_topic(
 	LatticeLrgBackend *self = info->self;
 	const gchar *topic = lattice_room_sidebar_get_topic(info->room);
 	GrlColor dim = lattice_lrg_color(self->palette.dim, 1.0);
-	g_autoptr(LrgTextLayout) layout = NULL;
+	LrgTextLayout *layout;
 	gfloat w = 0.0f;
 	gfloat h = 0.0f;
 
@@ -392,18 +451,12 @@ paint_topic(
 			return y;
 		topic = "Add a topic";
 	}
-	layout = lrg_text_layout_new(topic);
-	lrg_text_layout_set_fonts(layout, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL, self->faces[LRG_FACE_MONO]);
-	lrg_text_layout_set_font_size(layout, 13.0f);
-	lrg_text_layout_set_width(layout, width);
+	layout = topic_layout(info, topic, width);
 	lrg_text_layout_get_size(layout, &w, &h);
-	h = MIN(h, (gfloat)TOPIC_LINES * 18.0f);
 	if (lattice_lrg_view_hit(info->view, x - 6.0f, y - 2.0f, width + 12.0f, h + 6.0f, HIT_TOPIC, NULL))
 		lattice_lrg_paint_selection(self, list, x - 6.0f, y - 2.0f, width + 12.0f, h + 6.0f, 0.4);
-	lrg_paint_list_push_clip(list, x, y, width, h + 1.0f);
 	/* a short one stands in the middle */
-	lrg_text_layout_paint(layout, list, w < width && h < 20.0f ? x + roundf((width - w) * 0.5f) : x, y, &dim);
-	lrg_paint_list_pop_clip(list);
+	lrg_text_layout_paint(layout, list, w < width && h < 24.0f ? x + roundf((width - w) * 0.5f) : x, y, &dim);
 	return y + h + 12.0f;
 }
 
@@ -615,17 +668,16 @@ on_left(
 		lattice_lrg_set_status(self, error->message);
 }
 
-/* About the room that was asked about, whichever is open by now. */
+/* The room that was asked about, of the account it was asked for. */
 static void
 on_leave(
 	LatticeLrgBackend *self,
 	gboolean           yes,
 	gpointer           user_data
 ){
-	g_autofree gchar *room_id = user_data;
-	LatticeRoom *room = lattice_app_get_room(self->app, room_id);
+	g_autoptr(LatticeRoom) room = user_data;
 
-	if (yes && room != NULL)
+	if (yes)
 		lattice_room_leave_async(room, NULL, on_left, g_object_ref(self));
 }
 
@@ -670,9 +722,15 @@ run_entry(
 		lattice_lrg_open_export(self, room_id, NULL);
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_LEAVE:
-		lattice_lrg_ask_text(self, "Leave this room?", "You will need an invitation to come back to a private room.", "Leave", on_leave,
-		                     g_steal_pointer(&room_id), g_free);
+	{
+		LatticeRoom *room = lattice_app_get_room(self->app, room_id);
+		g_autofree gchar *title = g_strdup_printf("Leave %s?", lattice_room_sidebar_get_name(info->room));
+
+		if (room != NULL)
+			lattice_lrg_ask_text(self, title, "You will need an invitation to come back to a private room.", "Leave", on_leave,
+			                     g_object_ref(room), g_object_unref);
 		break;
+	}
 	default:
 		break;
 	}
@@ -725,7 +783,7 @@ info_event(
 	switch (hit->id)
 	{
 	case HIT_CLOSE:
-		lattice_lrg_info_toggle(self);
+		lattice_lrg_info_set_shown(self, FALSE);
 		break;
 	case HIT_WHO:
 		lattice_lrg_open_room_page(self, room_id, "about");
@@ -809,5 +867,7 @@ lattice_lrg_info_clear(
 	self->info_view = NULL;
 	g_hash_table_unref(info->shown);
 	g_hash_table_unref(info->drawn);
+	g_clear_object(&info->topic);
+	g_free(info->topic_text);
 	g_free(info);
 }

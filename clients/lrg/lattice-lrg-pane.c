@@ -229,7 +229,9 @@ fits(
 	const gchar       *wanted
 ){
 	g_autofree gchar *layout = wanted != NULL ? g_strdup(wanted) : lattice_config_get_string(self->config, "ui.tile_layout");
-	gfloat width = lrg_widget_get_width(LRG_WIDGET(self->tiles));
+	/* the room's panel makes way */
+	gfloat width = lrg_widget_get_width(LRG_WIDGET(self->tiles)) +
+	               (lattice_lrg_info_is_shown(self) ? lrg_widget_get_width(LRG_WIDGET(self->info_view)) + self->look_gap : 0.0f);
 	gfloat height = lrg_widget_get_height(LRG_WIDGET(self->tiles));
 	guint i;
 

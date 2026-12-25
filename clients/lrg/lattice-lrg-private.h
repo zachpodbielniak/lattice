@@ -139,6 +139,7 @@ struct _LatticeLrgView
 	gfloat                     pointer_y;
 	gboolean                   inside;
 	gint                       pressed;    /* id of the hit pressed, -1 none */
+	gchar                     *pressed_data;   /* and which of those with that id */
 	gfloat                     clip_top;   /* while painting something clipped: what of a hit counts */
 	gfloat                     clip_bottom;
 };
@@ -308,6 +309,7 @@ struct _LatticeLrgPane
 	LatticeLrgView            *call_strip;     /* a call going on here, or the user's elsewhere */
 	LatticeCall               *call;           /* the room's; NULL without one */
 	gboolean                   call_aside;     /* the transcript is wanted while in it */
+	gboolean                   info_shown;     /* the room's panel was about it when its button was pressed */
 	gchar                     *room_id;
 	gchar                     *thread_root;
 	LatticeTimelineModel      *timeline;
@@ -1912,6 +1914,12 @@ lattice_lrg_widget_do(
 	LatticeWidgetAction   *action
 );
 
+gboolean
+lattice_lrg_widget_has_page(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget
+);
+
 void
 lattice_lrg_open_widget(
 	LatticeLrgBackend     *self,
@@ -1956,6 +1964,20 @@ lattice_lrg_info_follow(
 void
 lattice_lrg_info_toggle(
 	LatticeLrgBackend *self
+);
+
+/* As lattice_lrg_info_toggle(), and what it is to be then. */
+void
+lattice_lrg_info_set_shown(
+	LatticeLrgBackend *self,
+	gboolean           shown
+);
+
+/* Whether it is there, and about @room_id. */
+gboolean
+lattice_lrg_info_shows(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
 );
 
 gboolean

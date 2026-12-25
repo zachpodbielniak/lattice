@@ -470,8 +470,10 @@ void
 lattice_lrg_reveal_event(
 	LatticeLrgBackend *self,
 	const gchar       *room_id,
-	const gchar       *event_id
+	const gchar       *id
 ){
+	/* a pin's or a widget's, and those may go with what is closed here */
+	g_autofree gchar *event_id = g_strdup(id);
 	guint position = 0;
 	Reveal *r;
 
@@ -484,10 +486,16 @@ lattice_lrg_reveal_event(
 		show_row(self->pane, event_id, position);
 		return;
 	}
+	/* not in the thread that is open: in its room */
 	if (self->pane->thread_root != NULL)
 	{
-		lattice_lrg_set_status(self, "That message is not in this thread");
-		return;
+		if (!lattice_lrg_leave_thread(self) || self->pane->timeline == NULL || self->pane->thread_root != NULL)
+			return;
+		if (lattice_timeline_model_lookup(self->pane->timeline, event_id, &position) != NULL)
+		{
+			show_row(self->pane, event_id, position);
+			return;
+		}
 	}
 	lattice_lrg_set_status(self, "Loading older messages\xe2\x80\xa6");
 	r = g_new0(Reveal, 1);
