@@ -996,6 +996,7 @@ test_viewer(void)
 	g_assert_true(original);
 
 	/* it has the keys: none reaches the composer */
+	lrg_text_area_set_text(c.self->entry, "");
 	press(&c, "+ - 0 1 Up Down x");
 	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "");
 	press(&c, "Left");
