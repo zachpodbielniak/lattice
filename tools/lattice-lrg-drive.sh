@@ -196,7 +196,7 @@ main () {
 		"move:800,400 wheel:3 wait:300 drag:1254,640,1254,300 wait:200 move:1200,740 move:1200,300 move:1200,740" &
 	pids+=($!)
 	drive "${build}" hands-doom doom "wait:3500 await:draft=hello_there await:room=!dm-alice:lattice.demo" \
-		"click:700,725 wait:200 type:hello_there wait:300 key:Escape wait:200 key:space wait:100 key:b wait:100 key:b wait:300 type:alice wait:300 key:Return" &
+		"click:700,725 wait:200 type:hello_there wait:3000 key:Escape wait:200 key:space wait:100 key:b wait:100 key:b wait:300 type:alice wait:300 key:Return" &
 	pids+=($!)
 	# pictures that move, the viewer, the menu and the pickers, in a real window
 	drive "${build}" pictures none \

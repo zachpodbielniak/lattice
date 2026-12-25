@@ -1231,6 +1231,42 @@ test_call_server(void)
 	live_clear(&l);
 }
 
+/* After a night offline a room has its newest messages only: too few to
+ * scroll, so the client asks for what came before by itself. */
+static void
+test_short_room_fills(void)
+{
+	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
+	Live l;
+	JsonArray *events;
+	guint i;
+
+	if (no_font())
+		return;
+	live_init(&l);
+	e2_create_room(l.server, "!night:mock.test", both);
+	events = e2_array(e2_child(l.server->rooms, "!night:mock.test"), "events");
+	for (i = 0; i < 60; i++)
+	{
+		g_autofree gchar *json = g_strdup_printf("{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$night%u\","
+		                                         "\"origin_server_ts\":%" G_GINT64_FORMAT ",\"content\":{\"msgtype\":\"m.text\","
+		                                         "\"body\":\"line %u\"}}", i,
+		                                         g_get_real_time() / 1000 - (gint64)(60 - i) * 1000, i);
+
+		json_array_add_object_element(events, e2_parse(json));
+	}
+	l.server->timeline_limit = 2;
+	ask_server(&l);
+	sign_in(&l, "correct horse");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE && l.c.self->rooms != NULL &&
+	               lattice_room_list_model_lookup(l.c.self->rooms, "!night:mock.test") != NULL);
+	lattice_lrg_open_room(l.c.self, "!night:mock.test");
+	LIVE_UNTIL(&l, find(&l, "line 59") != NULL);
+	/* nobody scrolls */
+	LIVE_UNTIL(&l, find(&l, "line 40") != NULL);
+	live_clear(&l);
+}
+
 int
 main(
 	int   argc,
@@ -1256,6 +1292,7 @@ main(
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
 	g_test_add_func("/lrgui-live/conversation", test_conversation);
+	g_test_add_func("/lrgui-live/short-room-fills", test_short_room_fills);
 	g_test_add_func("/lrgui-live/accounts", test_accounts);
 	g_test_add_func("/lrgui-live/room-page", test_room_page);
 	g_test_add_func("/lrgui-live/find", test_find);
