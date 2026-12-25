@@ -25,6 +25,7 @@ static GTestDBus *test_bus;
 static guint      shown;
 static gchar     *shown_summary;
 static gchar     *shown_body;
+static guint8     shown_urgency;
 
 static void
 on_notify(
@@ -48,6 +49,13 @@ on_notify(
 		g_free(shown_body);
 		g_variant_get_child(parameters, 3, "s", &shown_summary);
 		g_variant_get_child(parameters, 4, "s", &shown_body);
+		{
+			g_autoptr(GVariant) hints = g_variant_get_child_value(parameters, 6);
+
+			/* said, and never critical: that is shown through Do Not Disturb */
+			g_assert_true(g_variant_lookup(hints, "urgency", "y", &shown_urgency));
+			g_assert_cmpuint(shown_urgency, <, 2);
+		}
 		g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", ++shown));
 	}
 	else
@@ -617,6 +625,15 @@ test_looking(void)
 	say(&l, ROOM, "closed");
 	if (test_bus != NULL)
 		LIVE_UNTIL(&l, shown == 4);
+	/* a mention is no emergency either */
+	post(&l, ROOM, "m.room.message", TH_BOB, "{\"msgtype\":\"m.text\",\"body\":\"alice: look\",\"m.mentions\":"
+	     "{\"user_ids\":[\"" TH_ALICE "\"]}}");
+	LIVE_UNTIL(&l, lattice_room_list_item_get_highlight_count(lattice_room_list_model_lookup(l.c.self->rooms, ROOM)) > 0);
+	if (test_bus != NULL)
+	{
+		LIVE_UNTIL(&l, shown == 5);
+		g_assert_cmpuint(shown_urgency, ==, 1);
+	}
 	live_clear(&l);
 }
 
