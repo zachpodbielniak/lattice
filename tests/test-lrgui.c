@@ -3569,6 +3569,151 @@ test_call_frames(void)
 	client_down(&c);
 }
 
+/* The room's first game of @kind. */
+static LatticeGame *
+game_of(
+	Client          *c,
+	LatticeGameKind  kind
+){
+	GListModel *list = G_LIST_MODEL(c->self->pane->timeline);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i);
+		LatticeGame *game = lattice_timeline_item_get_game(item);
+
+		if (game != NULL && lattice_game_get_kind(game) == kind)
+			return game;
+	}
+	g_assert_not_reached();
+}
+
+/* Games: played by keys and by clicks, what is not allowed said, giving up asked about. */
+static void
+test_games(void)
+{
+	Client c;
+	LatticeGame *game;
+	LatticeLrgForm *form;
+	guint before;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "balanced");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_GAMES_ROOM_ID);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(drew(&c, "Chess: Alice Chen vs You"));
+
+	/* chess: black's king's pawn is one step from where the keys begin */
+	game = game_of(&c, LATTICE_GAME_KIND_CHESS);
+	g_assert_true(lattice_game_is_own_turn(game));
+	before = lattice_game_get_n_actions(game);
+	lattice_lrg_open_game(c.self, game, LATTICE_DEMO_GAMES_ROOM_ID);
+	form = lattice_lrg_form_top(c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "game");
+	frames(&c, 1280, 800, 3);
+	/* Enter on a page that just opened chooses no button */
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
+	press(&c, "RET");
+	press(&c, "Up");
+	press(&c, "RET");
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+	/* under the board are the buttons; giving up is asked about, and no is no */
+	for (i = 0; i < 9; i++)
+		press(&c, "Down");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_cmpint(lattice_game_get_status(game), ==, LATTICE_GAME_STATUS_PLAYING);
+	press(&c, "Up");
+	press(&c, "Up");
+	frames(&c, 500, 320, 3);
+	lattice_lrg_close_forms(c.self);
+
+	/* Battleship: a shot by a click on the other's sea */
+	game = game_of(&c, LATTICE_GAME_KIND_BATTLESHIP);
+	g_assert_true(lattice_game_is_own_turn(game));
+	before = lattice_game_get_n_actions(game);
+	lattice_lrg_open_game(c.self, game, LATTICE_DEMO_GAMES_ROOM_ID);
+	form = lattice_lrg_form_top(c.self);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(drew(&c, "Bob Martin's sea (5 afloat)"));
+	{
+		LatticeLrgView *view = c.self->form_view;
+
+		for (i = 0; i < view->hits->len; i++)
+		{
+			const LatticeLrgHit *hit = &g_array_index(view->hits, LatticeLrgHit, i);
+
+			if (hit->id == LATTICE_LRG_FORM_HIT + 44)
+			{
+				click(&c, hit->x + 4.0f, hit->y + 4.0f, GRL_MOUSE_BUTTON_LEFT);
+				break;
+			}
+		}
+	}
+	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+	lattice_lrg_close_forms(c.self);
+
+	/* cards: the buttons are what the library allows now */
+	game = game_of(&c, LATTICE_GAME_KIND_POKER);
+	for (i = 0; i < 4000 && lattice_game_cards_get_actions(game) == LATTICE_CARD_ACTION_NONE; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	lattice_lrg_open_game(c.self, game, LATTICE_DEMO_GAMES_ROOM_ID);
+	form = lattice_lrg_form_top(c.self);
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpint(lattice_lrg_form_find(form->rows, "fold") != NULL, ==,
+	                (lattice_game_cards_get_actions(game) & LATTICE_CARD_ACTION_FOLD) != 0);
+	g_assert_null(lattice_lrg_form_find(form->rows, "hit"));
+	before = lattice_game_get_n_actions(game);
+	(void)form_row(&c, "fold");
+	press(&c, "RET");
+	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+	/* the lock closes the page */
+	lock_it(&c);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	client_down(&c);
+}
+
+/* A new game: with somebody who is no user the reason is said, else it is in the room. */
+static void
+test_new_game(void)
+{
+	Client c;
+	GListModel *list;
+	LatticeLrgForm *form;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_GAMES_ROOM_ID);
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	before = g_list_model_get_n_items(list);
+	g_assert_true(lattice_commands_run(c.self->commands, "new-game"));
+	form = lattice_lrg_form_top(c.self);
+	form_type(&c, "who", "nobody");
+	(void)form_row(&c, "start");
+	press(&c, "RET");
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+	g_assert_nonnull(form->note);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, before);
+	form_type(&c, "who", "@alice:lattice.demo");
+	(void)form_row(&c, "start");
+	press(&c, "RET");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_cmpuint(g_list_model_get_n_items(list), >, before);
+	client_down(&c);
+}
+
 int
 main(
 	int   argc,
@@ -3630,6 +3775,8 @@ main(
 	g_test_add_func("/lrgui/records-in-its-pane", test_records_in_its_pane);
 	g_test_add_func("/lrgui/pane-goes", test_pane_goes_under_the_pointer);
 	g_test_add_func("/lrgui/call", test_call);
+	g_test_add_func("/lrgui/games", test_games);
+	g_test_add_func("/lrgui/new-game", test_new_game);
 	g_test_add_func("/lrgui/call/video", test_call_video);
 	g_test_add_func("/lrgui/call/rings", test_call_rings);
 	g_test_add_func("/lrgui/call/frames", test_call_frames);

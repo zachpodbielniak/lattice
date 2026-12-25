@@ -832,6 +832,17 @@ cmd_edit_in_editor(
 }
 
 static void
+cmd_new_game(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_new_game(owner(commands));
+}
+
+static void
 cmd_call(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -937,6 +948,7 @@ register_commands(
 	lattice_commands_register(c, "quit", "Quit lattice", cmd_quit, NULL, NULL);
 	for (i = 0; i < G_N_ELEMENTS(calls); i++)
 		lattice_commands_register(c, calls[i].name, calls[i].what, cmd_call, (gpointer)calls[i].slash, NULL);
+	lattice_commands_register(c, "new-game", "Start a game in this room: chess, Battleship, blackjack, hold'em", cmd_new_game, NULL, NULL);
 	lattice_commands_register(c, "return-to-call", "Show the call you are in", cmd_call, "return", NULL);
 	lattice_commands_register(c, "edit-in-editor", "Write the message in your editor (composer.editor)", cmd_edit_in_editor, NULL,
 	                          NULL);

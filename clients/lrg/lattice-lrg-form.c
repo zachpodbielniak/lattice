@@ -153,6 +153,22 @@ select_place(
 	form->reveal = TRUE;
 }
 
+gboolean
+lattice_lrg_form_is_first(
+	LatticeLrgForm *form
+){
+	guint i;
+
+	for (i = 0; i < form->visible->len; i++)
+	{
+		const LatticeLrgFormRow *row = row_at(form, i);
+
+		if (row->kind != LATTICE_LRG_FORM_TEXT && row->kind != LATTICE_LRG_FORM_HEADING && row->kind != LATTICE_LRG_FORM_DRAWN && row->enabled)
+			return g_strcmp0(row->id, form->selected) == 0;
+	}
+	return TRUE;
+}
+
 /* For a page with keys of its own: they are at the row @id now. */
 void
 lattice_lrg_form_select(

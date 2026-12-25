@@ -190,6 +190,71 @@ lattice_game_chess_engine(void)
 }
 
 /**
+ * lattice_game_chess_pick:
+ * @self: a chess #LatticeGame
+ * @selected: (inout): the square (0 to 63) of the piece that is picked up, or -1
+ * @square: the square that was chosen now
+ * @out_uci: (out) (optional) (nullable) (transfer full): the move this makes, for
+ *   lattice_game_chess_move(), or %NULL when it only picks up or puts back
+ * @out_promotion: (out) (optional): whether a pawn reaches the last rank with it: the
+ *   piece it becomes (one of `q`, `r`, `b`, `n`) is asked for and appended to @out_uci
+ *
+ * Moving a piece by two choices, a click or a key each: the first picks up
+ * one of the own pieces, the second puts it down.  Where it cannot go it is
+ * put back, or another own piece is picked up instead.  Nothing is sent.
+ *
+ * Returns: %TRUE when @out_uci is a legal move
+ */
+gboolean
+lattice_game_chess_pick(
+	LatticeGame  *self,
+	gint         *selected,
+	guint         square,
+	gchar       **out_uci,
+	gboolean     *out_promotion
+){
+	LatticeChessPosition *position;
+	gint own;
+	gint from;
+	gchar piece;
+
+	g_return_val_if_fail(LATTICE_IS_GAME(self), FALSE);
+	g_return_val_if_fail(selected != NULL, FALSE);
+
+	if (out_uci != NULL)
+		*out_uci = NULL;
+	if (out_promotion != NULL)
+		*out_promotion = FALSE;
+	position = lattice_game_chess_get_position(self);
+	own = lattice_game_get_own_seat(self);
+	from = *selected;
+	*selected = -1;
+	if (position == NULL || own < 0 || square > 63 || !lattice_game_is_own_turn(self))
+		return FALSE;
+	if (from >= 0 && from < 64 && (guint)from != square)
+	{
+		g_autofree gchar *a = lattice_chess_square_name((guint)from);
+		g_autofree gchar *b = lattice_chess_square_name(square);
+		g_autofree gchar *uci = g_strconcat(a, b, NULL);
+		g_autofree gchar *queen = g_strconcat(uci, "q", NULL);
+		gboolean promotion = lattice_chess_position_is_legal(position, queen);
+
+		if (promotion || lattice_chess_position_is_legal(position, uci))
+		{
+			if (out_uci != NULL)
+				*out_uci = g_steal_pointer(&uci);
+			if (out_promotion != NULL)
+				*out_promotion = promotion;
+			return TRUE;
+		}
+	}
+	piece = lattice_chess_position_get_piece(position, square);
+	if (piece != '\0' && from != (gint)square && (own == 0 ? g_ascii_isupper(piece) : g_ascii_islower(piece)))
+		*selected = (gint)square;
+	return FALSE;
+}
+
+/**
  * lattice_game_chess_get_position:
  * @self: a chess #LatticeGame
  *

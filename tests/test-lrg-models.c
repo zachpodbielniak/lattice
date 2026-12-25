@@ -1051,6 +1051,32 @@ test_picture_cover(void)
 	g_assert_cmpfloat(lattice_lrg_picture_cover(10.0, 10.0, 0.0, 5.0).width, ==, 10.0);
 }
 
+/* Every square is in one place, whoever sits below, and back again. */
+static void
+test_chess_squares(void)
+{
+	guint flip;
+	guint row;
+	guint col;
+
+	for (flip = 0; flip < 2; flip++)
+		for (row = 0; row < 8; row++)
+			for (col = 0; col < 8; col++)
+			{
+				guint r = 9;
+				guint c = 9;
+				guint sq = lattice_lrg_chess_square(flip == 1, row, col);
+
+				g_assert_cmpuint(sq, <, 64);
+				lattice_lrg_chess_place(flip == 1, sq, &r, &c);
+				g_assert_cmpuint(r, ==, row);
+				g_assert_cmpuint(c, ==, col);
+			}
+	/* a1 is at the bottom left for white, at the top right for black */
+	g_assert_cmpuint(lattice_lrg_chess_square(FALSE, 7, 0), ==, 0);
+	g_assert_cmpuint(lattice_lrg_chess_square(TRUE, 0, 7), ==, 0);
+}
+
 int
 main(
 	int   argc,
@@ -1083,6 +1109,7 @@ main(
 	g_test_add_func("/lrg/room/choices", test_room_choices);
 	g_test_add_func("/lrg/panes/tiles", test_tiles);
 	g_test_add_func("/lrg/call/tiles", test_call_tiles);
+	g_test_add_func("/lrg/game/squares", test_chess_squares);
 	g_test_add_func("/lrg/call/cover", test_picture_cover);
 	return g_test_run();
 }

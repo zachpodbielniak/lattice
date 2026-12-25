@@ -769,7 +769,10 @@ enum
 	LATTICE_LRG_HIT_VOTE = 100,
 	LATTICE_LRG_HIT_END_POLL,
 	LATTICE_LRG_HIT_MAP,
-	LATTICE_LRG_HIT_GEO
+	LATTICE_LRG_HIT_GEO,
+	LATTICE_LRG_HIT_GAME,
+	LATTICE_LRG_HIT_GAME_JOIN,
+	LATTICE_LRG_HIT_GAME_DECLINE
 };
 
 gfloat
@@ -1283,6 +1286,63 @@ lattice_lrg_paint_chart(
 	gfloat             y,
 	gfloat             width,
 	gfloat             height
+);
+
+/* games: lattice-lrg-game.c */
+gfloat
+lattice_lrg_game_height(
+	LatticeGame *game,
+	gfloat       width
+);
+
+void
+lattice_lrg_game_paint(
+	LatticeLrgView *view,
+	LatticeGame    *game,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	const GrlColor *ink,
+	const GrlColor *soft
+);
+
+gboolean
+lattice_lrg_game_clicked(
+	LatticeLrgPane *pane,
+	LatticeGame    *game,
+	gint            id
+);
+
+void
+lattice_lrg_open_game(
+	LatticeLrgBackend *self,
+	LatticeGame       *game,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_new_game(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_paint_ink_button(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	const gchar    *label,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height,
+	const GrlColor *ink,
+	gint            id
+);
+
+/* Whether the selected row is the first that can be. */
+gboolean
+lattice_lrg_form_is_first(
+	LatticeLrgForm *form
 );
 
 /* calls: lattice-lrg-call.c */

@@ -403,7 +403,8 @@ row_measure(
 		if (preview_height(row) > 0.0f)
 			inner = MAX(inner, MIN(max, 340.0f));
 		row->panel_h = 0.0f;
-		if (lattice_timeline_item_get_poll(row->item) != NULL || lattice_timeline_item_get_location(row->item) != NULL)
+		if (lattice_timeline_item_get_poll(row->item) != NULL || lattice_timeline_item_get_location(row->item) != NULL ||
+		    lattice_timeline_item_get_game(row->item) != NULL)
 		{
 			inner = MIN(max, 380.0f);
 			row->panel_h = lattice_lrg_card_height(self, row->item, inner);

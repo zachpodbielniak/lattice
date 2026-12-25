@@ -356,6 +356,15 @@ lattice_game_chess_dup_moves(
 );
 
 gboolean
+lattice_game_chess_pick(
+	LatticeGame  *self,
+	gint         *selected,
+	guint         square,
+	gchar       **out_uci,
+	gboolean     *out_promotion
+);
+
+gboolean
 lattice_game_chess_move(
 	LatticeGame *self,
 	const gchar *uci,

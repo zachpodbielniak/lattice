@@ -1,4 +1,4 @@
-/* lattice-lrg-call-model.c - where the pictures of a call go
+/* lattice-lrg-call-model.c - where the pictures of a call and the squares of a board go
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -102,4 +102,28 @@ lattice_lrg_picture_cover(
 	t.x = (width - t.width) * 0.5;
 	t.y = (height - t.height) * 0.5;
 	return t;
+}
+
+/* ── the squares of a chess board ─────────────────────────────────────── */
+
+/* The square drawn at a row from the top and a column; @flip for black, who sits below. */
+guint
+lattice_lrg_chess_square(
+	gboolean flip,
+	guint    row,
+	guint    col
+){
+	return flip ? row * 8 + (7 - col) : (7 - row) * 8 + col;
+}
+
+/* Where @square is drawn. */
+void
+lattice_lrg_chess_place(
+	gboolean  flip,
+	guint     square,
+	guint    *row,
+	guint    *col
+){
+	*row = flip ? square / 8 : 7 - square / 8;
+	*col = flip ? 7 - square % 8 : square % 8;
 }

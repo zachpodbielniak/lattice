@@ -625,6 +625,21 @@ lattice_lrg_call_place(
 	gdouble  gap
 );
 
+guint
+lattice_lrg_chess_square(
+	gboolean flip,
+	guint    row,
+	guint    col
+);
+
+void
+lattice_lrg_chess_place(
+	gboolean  flip,
+	guint     square,
+	guint    *row,
+	guint    *col
+);
+
 LatticeLrgTile
 lattice_lrg_picture_cover(
 	gdouble width,
