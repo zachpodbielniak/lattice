@@ -36,6 +36,7 @@ typedef struct
 	guint        n_actions;    /* when it was drawn: more of them, something moved */
 	gdouble      moved_at;
 	gboolean     below;        /* the keys are in the rows under the board */
+	gfloat       board;        /* the side of the board the page was filled for */
 } Play;
 
 /* The members' name for a player; "You" for the user. */
@@ -579,13 +580,14 @@ play_fill(
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "join", "You are invited", NULL, "Join");
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "decline", "Not this time", NULL, "Decline");
 	}
+	g->board = board_width(form);
 	if (has_board(game))
 	{
 		row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_DRAWN, NULL, "board", NULL, NULL);
-		row->height = is_table(game) ? table_height(game) + 10.0 : (gdouble)board_width(form) + 14.0;
+		row->height = is_table(game) ? table_height(game) + 10.0 : (gdouble)g->board + 14.0;
 		if (kind == LATTICE_GAME_KIND_BATTLESHIP)
-			row->height = lattice_game_battleship_needs_layout(game) ? (gdouble)board_width(form) + 34.0
-			              : MIN((gdouble)board_width(form), SEAS) + 34.0;
+			row->height = lattice_game_battleship_needs_layout(game) ? (gdouble)g->board + 34.0
+			              : MIN((gdouble)g->board, SEAS) + 34.0;
 	}
 	if (kind == LATTICE_GAME_KIND_BATTLESHIP && lattice_game_battleship_needs_layout(game))
 	{
@@ -655,9 +657,13 @@ play_draw(
 	Play *g = form->data;
 	GrlColor dim = lattice_lrg_color(self->palette.dim, 1.0);
 	guint n = lattice_game_get_n_actions(g->game);
-	gfloat size = MIN(board_width(form), width);
+	/* never larger than its row, or it covers the ones under it */
+	gfloat size = MIN(g->board, width);
 
 	(void)id;
+	/* the window has another height now: the row is made for it */
+	if (board_width(form) != g->board)
+		lattice_lrg_form_update_later(form);
 	if (n != g->n_actions)
 	{
 		/* the first time nothing moved: it was so already */

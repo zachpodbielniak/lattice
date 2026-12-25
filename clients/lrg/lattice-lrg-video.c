@@ -56,6 +56,7 @@ typedef struct
 	GBytes               *bytes;        /* the file, decrypted: in memory only */
 	GCancellable         *cancel;
 	gboolean              poster_asked;
+	gboolean              poster_came;  /* it was given to the textures, which give the oldest back */
 	gboolean              wanted;       /* Play was pressed before it was there */
 	gboolean              outside;      /* and it was for the external player */
 	gboolean              gone;         /* the frontend closed meanwhile */
@@ -549,7 +550,10 @@ on_poster(
 
 	(void)source;
 	if (bytes != NULL && !f->gone)
+	{
 		lattice_lrg_media_adopt(f->self, f->key, bytes, 960);
+		f->poster_came = TRUE;
+	}
 	film_unref(f);
 }
 
@@ -767,6 +771,34 @@ clock_text(
 	return lattice_video_format_duration(ns / NS);
 }
 
+/*
+ * poster_again:
+ *
+ * A poster that came once and whose texture was given back meanwhile is asked
+ * for again, as it was the first time.  One that never came is not (that would
+ * be a request a frame), nor one that came and could not be decoded: that one
+ * keeps its place among the textures, empty.
+ */
+static void
+poster_again(
+	Film *f
+){
+	LatticeLrgBackend *self = f->self;
+	g_autofree gchar *poster = NULL;
+
+	if (!f->poster_came || self->textures == NULL || g_hash_table_contains(self->textures, f->key))
+		return;
+	f->poster_came = FALSE;
+	if (f->info != NULL && lattice_video_info_get_thumbnail_url(f->info) != NULL)
+	{
+		lattice_video_fetch_thumbnail_async(self->app, f->info, NULL, on_poster, film_ref(f));
+		return;
+	}
+	poster = lattice_video_link_thumbnail_url(f->url);
+	if (poster != NULL)
+		lattice_video_fetch_thumbnail_url_async(self->app, poster, NULL, on_poster, film_ref(f));
+}
+
 /* The bar: play, where it is, the sound, and what else can be done with it. */
 static void
 paint_bar(
@@ -867,6 +899,8 @@ paint_picture(
 
 	f->seen = TRUE;
 	lrg_paint_list_rect(list, x, y, width, height, radius, &black);
+	if (texture == NULL)
+		poster_again(f);
 	if (texture == NULL)
 		texture = lattice_lrg_media_adopted(self, f->key, FALSE);
 	if (texture == NULL && item != NULL && f->file)
@@ -1379,8 +1413,8 @@ lattice_lrg_video_describe(
 
 	if (f == NULL)
 		return NULL;
-	return g_strdup_printf("%s%s%s%s", states[f->state], f->playback == NULL ? "" : f->playback->playing ? " playing" : " paused",
-	                       f->pixels != NULL ? " picture" : "", f->bytes != NULL ? " bytes" : "");
+	return g_strdup_printf("%s%s%s%s%s", states[f->state], f->playback == NULL ? "" : f->playback->playing ? " playing" : " paused",
+	                       f->pixels != NULL ? " picture" : "", f->bytes != NULL ? " bytes" : "", f->poster_came ? " poster" : "");
 }
 
 /* For scripted runs: whether some video is "playing", or "paused". */
