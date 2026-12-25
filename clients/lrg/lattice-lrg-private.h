@@ -39,10 +39,11 @@
  * 0.35.2: a password entry that wipes the texts it held
  * 0.35.4: input methods and clipboard pictures
  * 0.36.1: joined scripts, tab width, copying pictures
- * 0.37.0: keys and characters in their order, input methods for a prompt */
-#if LRG_CHECK_VERSION(0, 37, 0)
+ * 0.37.0: keys and characters in their order, input methods for a prompt
+ * 0.37.1: the frame of the window, text by the clipboard's reader */
+#if LRG_CHECK_VERSION(0, 37, 1)
 #else
-#error "clients/lrg needs libregnum 0.37.0 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.37.1 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
@@ -392,6 +393,17 @@ struct _LatticeLrgBackend
 	gboolean                   method_in_prompt;
 	gchar                     *preedit;        /* composed for the prompt, not entered yet */
 	gchar                     *font_names;     /* the fonts that are loaded */
+	/* the window's own title bar (lattice-lrg-frame.c) */
+	LatticeLrgView            *frame_view;
+	LatticeLrgFrameLayout      frame_layout;
+	gboolean                   frame_bar;      /* there is one */
+	gboolean                   frame_held;     /* pressed, and not moved yet */
+	gint64                     frame_pressed_at;
+	gfloat                     frame_x;
+	gfloat                     frame_y;
+	guint                      frame_edges;    /* the window's edge under the pointer */
+	gboolean                   close_asked;    /* its close button */
+
 	gboolean                   side_at_top;    /* the room list shows its first row whole */
 
 	/* what is dragged: the room list's edge, a divider, a room */
@@ -2547,6 +2559,34 @@ lattice_lrg_teardown(
 void
 lattice_lrg_finish(
 	LatticeLrgBackend *self
+);
+
+/* ── the title bar (lattice-lrg-frame.c) ─────────────────────────────── */
+
+void
+lattice_lrg_frame_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_frame_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_frame_refresh(
+	LatticeLrgBackend *self
+);
+
+gfloat
+lattice_lrg_frame_height(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_frame_edges(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
 );
 
 G_END_DECLS

@@ -62,7 +62,7 @@ static const LatticeConfigOption schema[] = {
 	  "How many columns a tab advances in messages and code blocks (GTK, terminal, web, libregnum). The text keeps its tabs: "
 	  "copying gives them back." },
 	{ "ui.window_buttons", E, NF, "auto", "auto|show|hide", 0, 0, NULL,
-	  "The window's minimize, maximize and close buttons (GTK): auto hides them under a tiling window manager "
+	  "The window's minimize, maximize and close buttons (GTK), and the whole title bar (libregnum): auto hides them under a tiling window manager "
 	  "(gowl, cmacs --gowl, sway, Hyprland, niri, river, i3, ...), which places and closes windows from the "
 	  "keyboard, and shows them everywhere else; show and hide say so outright." },
 	{ "ui.tile_layout", E, NF, "columns", "columns|rows|grid|main", 0, 0, NULL,

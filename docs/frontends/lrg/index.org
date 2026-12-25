@@ -149,5 +149,4 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 - *Copying a picture* works on Wayland. On X11 a line says so; "Save…" writes the file.
 - *Own windows.* Video, sound and games stay in this window; GTK can move them into one of their own. With =split-right= a room stays beside them.
 - *A font for the interface.* =ui.font= names the font of everything, but its size is that of messages and of what you write; =ui.zoom= makes all of it larger.
-- *GNOME's title bar* is a plain one, see [[file:troubleshooting.org::*The title bar is plain][troubleshooting]].
 - *Linux only.* The build refuses on macOS.

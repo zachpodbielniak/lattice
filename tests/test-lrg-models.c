@@ -13,6 +13,7 @@
 
 #include "lattice-lrg-look-model.c"
 #include "lattice-lrg-sidebar-model.c"
+#include "lattice-lrg-frame-model.c"
 #include "lattice-lrg-keys-model.c"
 #include "lattice-lrg-timeline-model.c"
 #include "lattice-lrg-picture-model.c"
@@ -1199,6 +1200,43 @@ test_poll_answers(void)
 	g_assert_cmpstr(answers->pdata[answers->len - 1], !=, "");
 }
 
+/* The desktop's button layout, and which edge the pointer is on. */
+static void
+test_frame(void)
+{
+	LatticeLrgFrameLayout l;
+
+	lattice_lrg_frame_layout("close,minimize,maximize:appmenu", &l);
+	g_assert_cmpuint(l.n_left, ==, 3);
+	g_assert_cmpuint(l.n_right, ==, 0);
+	g_assert_cmpint(l.left[0], ==, LATTICE_LRG_FRAME_CLOSE);
+	g_assert_cmpint(l.left[2], ==, LATTICE_LRG_FRAME_MAXIMIZE);
+	lattice_lrg_frame_layout("appmenu:close", &l);
+	g_assert_cmpuint(l.n_left, ==, 0);
+	g_assert_cmpuint(l.n_right, ==, 1);
+	lattice_lrg_frame_layout(NULL, &l);
+	g_assert_cmpuint(l.n_right, ==, 3);
+	/* the same button again and again does not run over */
+	lattice_lrg_frame_layout(" close , close,close,close,close:close,icon,minimize", &l);
+	g_assert_cmpuint(l.n_left, ==, 1);
+	g_assert_cmpuint(l.n_right, ==, 1);
+	lattice_lrg_frame_layout("", &l);
+	g_assert_cmpuint(l.n_left + l.n_right, ==, 0);
+
+	g_assert_cmpuint(lattice_lrg_frame_edge(500, 300, 1000, 600), ==, 0);
+	g_assert_cmpuint(lattice_lrg_frame_edge(500, 2, 1000, 600), ==, 1);
+	g_assert_cmpuint(lattice_lrg_frame_edge(500, 598, 1000, 600), ==, 2);
+	g_assert_cmpuint(lattice_lrg_frame_edge(2, 300, 1000, 600), ==, 4);
+	g_assert_cmpuint(lattice_lrg_frame_edge(998, 300, 1000, 600), ==, 8);
+	g_assert_cmpuint(lattice_lrg_frame_edge(12, 2, 1000, 600), ==, 1 | 4);
+	g_assert_cmpuint(lattice_lrg_frame_edge(998, 588, 1000, 600), ==, 2 | 8);
+	g_assert_cmpuint(lattice_lrg_frame_edge(12, 12, 1000, 600), ==, 0);
+	g_assert_cmpuint(lattice_lrg_frame_edge(-5, 300, 1000, 600), ==, 0);
+	/* a window smaller than its corners never asks for opposite edges */
+	g_assert_cmpuint(lattice_lrg_frame_edge(3, 3, 8, 8) & 3u, !=, 3);
+	g_assert_cmpuint(lattice_lrg_frame_edge(3, 3, 8, 8) & 12u, !=, 12);
+}
+
 int
 main(
 	int   argc,
@@ -1236,5 +1274,6 @@ main(
 	g_test_add_func("/lrg/game/squares", test_chess_squares);
 	g_test_add_func("/lrg/call/cover", test_picture_cover);
 	g_test_add_func("/lrg/call/frames", test_frame_is_sound);
+	g_test_add_func("/lrg/frame", test_frame);
 	return g_test_run();
 }

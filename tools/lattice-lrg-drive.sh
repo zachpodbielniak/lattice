@@ -26,7 +26,8 @@
 #   zoom     made larger from the keyboard, and rooms clicked where they are then
 #   hands-*  a real keyboard and pointer (tests/gi/real-input.py), which the
 #            others put in past the window library: quick typing, a room
-#            clicked, the scrollbar let go, doom's modes
+#            clicked, the scrollbar let go, copying and pasting, doom's modes
+#   frame-*  the same hands on the window's own title bar and edges
 #   keys     doom keys: M-x, choosing a scene, the next one, the room prompt
 #
 # Fails when any check fails, GLib logs a warning or the picture is empty.
@@ -36,8 +37,8 @@
 
 set -euo pipefail
 
-# Where things are in the demo's 1280x800 window (maximized by the
-# headless display, which keeps a margin: 1272x772)
+# Where things are in the demo's 1272x772 window, without a title bar of its
+# own (ui.window_buttons: hide); the frame-* runs are those with one
 readonly ALICE='click:230,375'
 readonly DEV='click:230,225'
 readonly HOME_SPACE='click:43,44'
@@ -112,12 +113,23 @@ drive () {
 	local log="${build}/lrg-drive-${subject}.log"
 	local out="${build}/lrg-drive-${subject}.png"
 	local colours
+	local size=1272x772
+	local display=1272x772
+	local buttons=hide
+	if [[ "${subject}" == frame-* ]]
+	then
+		# a window that is not maximized, in the middle of the display
+		size=1100x700
+		display=1280x800
+		buttons=show
+	fi
 	local -a command=("${build}/lattice" --lrg --demo)
 	local rc=0
 
 	rm -f -- "${out}"
 	mkdir -p "${mine}/.config/lattice"
-	"${build}/lattice" --generate-yaml-config | sed "s/^  keymap: none\$/  keymap: ${3}/" \
+	"${build}/lattice" --generate-yaml-config \
+		| sed -e "s/^  keymap: none\$/  keymap: ${3}/" -e "s/^  window_buttons: auto\$/  window_buttons: ${buttons}/" \
 		> "${mine}/.config/lattice/config.yaml"
 	if [[ "${subject}" == ai ]]
 	then
@@ -128,9 +140,10 @@ drive () {
 	then
 		command=(python3 -I tests/gi/real-input.py "${5}" -- "${command[@]}")
 	fi
-	tools/lattice-headless.sh env HOME="${mine}" XDG_CONFIG_HOME="${mine}/.config" \
+	tools/lattice-headless.sh --size "${display}" env HOME="${mine}" XDG_CONFIG_HOME="${mine}/.config" \
 		XDG_DATA_HOME="${mine}/.local/share" XDG_STATE_HOME="${mine}/.local/state" \
-		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
+		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE="${size}" \
+		REAL_INPUT_AT="$(( (${display%x*} - ${size%x*}) / 2 )),$(( (${display#*x} - ${size#*x}) / 2 ))" \
 		LATTICE_GUI_SMOKE_KEYS="${4}" LATTICE_SCREENSHOT="$(realpath -m "${out}")" \
 		"${command[@]}" > "${log}" 2>&1 || rc=$?
 	# the scenes run makes a mistake on purpose, and must be told about it
@@ -194,6 +207,20 @@ main () {
 	pids+=($!)
 	drive "${build}" hands-scroll none "await:rows=5 await:newest=no wait:3500 expect:newest=no" \
 		"move:800,400 wheel:3 wait:300 drag:1254,640,1254,300 wait:200 move:1200,740 move:1200,300 move:1200,740" &
+	pids+=($!)
+	# the title bar: the window carried off, made smaller, maximized
+	drive "${build}" frame-move none "await:rows=5 expect:bar=yes await:room=!dm-alice:lattice.demo expect:drag=none" \
+		"wait:500 move:500,15 wait:300 drag:500,15,560,45 wait:400 click:290,430" &
+	pids+=($!)
+	drive "${build}" frame-size none "await:rows=5 expect:size=1100x700 await:size=1020x640" \
+		"wait:500 move:1096,696 wait:400 drag:1096,696,1016,636 wait:300" &
+	pids+=($!)
+	drive "${build}" frame-maximize none "await:rows=5 expect:maximized=no await:maximized=yes await:size=1280x800" \
+		"wait:500 double:500,15" &
+	pids+=($!)
+	# copied and pasted: what is selected by itself, then once more behind it
+	drive "${build}" hands-paste none "await:rows=5 await:draft=twicetwice" \
+		"click:700,725 wait:200 type:twice wait:200 chord:Control,a wait:200 chord:Control,c wait:300 chord:Control,v wait:300 chord:Control,v" &
 	pids+=($!)
 	drive "${build}" hands-doom doom "await:rows=5 await:draft=hello_there await:room=!dm-alice:lattice.demo" \
 		"click:700,725 wait:200 type:hello_there wait:1000 key:Escape wait:200 key:space wait:100 key:b wait:100 key:b wait:300 type:alice wait:300 key:Return" &

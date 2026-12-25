@@ -98,6 +98,8 @@ A feature that does not work through the daemon is mended in the library, never 
 
 raylib's =EndDrawing()= polls the input, and a poll throws away what the one before it found. The loop therefore looks at that poll's input before it polls again; two polls in a row lose keys and the release of a button.
 
+The window is opened without a frame, and =lattice-lrg-frame.c= decides who draws it: the desktop, lattice, or nobody (=lrg_window_frame_is_ours()=, =ui.window_buttons=). The bar is a view on top of the shell, and =shell_layout()= starts everything else below it; the window's edges are looked at before the canvas sees the pointer. =lattice-lrg-frame-model.c= has the button layout and the edges, without libregnum. libdecor stays off: its plugin loads GTK 3.
+
 The scene is drawn before =ui.zoom= is pushed on raylib's matrix stack, and scales itself. Its bloom draws into a texture, and changing the render target under a pushed matrix makes raylib leave the scale behind for the next frame, so nothing that binds a target may run between =rlPushMatrix()= and =rlPopMatrix()=.
 
 A texture updated in place needs a real window to go wrong: =test-lrgui= has none, so =lrg-drive= opens a room with a GIF.

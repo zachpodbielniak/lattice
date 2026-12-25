@@ -42,9 +42,9 @@ If even =off= is slow, OpenGL is probably computed by the processor: =glxinfo -B
 - *Messages too small, the rest is fine.* A size in =ui.font=, such as ="Inter 13"=, is that of messages.
 - *Everything too small or too large.* =ui.zoom=, or =M-x zoom-in= and =zoom-out=. The desktop's own scale is followed.
 
-* The title bar is plain
+* The window has no title bar, or two
 
-On GNOME programs draw their own title bars, and the library that would do it well here uses GTK 3, which cannot be in one program with GTK 4. lattice turns it off and gets a simple one. Other desktops draw the bar themselves.
+Where the desktop leaves the frame to the program, as GNOME does, lattice draws a bar of its own, with the buttons where the desktop's settings have them (=org.gnome.desktop.wm.preferences button-layout=, read at the start). Drag it to move the window, double-click it to maximize, right-click it for the desktop's menu; the edges of the window resize it. Under a tiling window manager there is none; =ui.window_buttons: show= brings it back, =hide= takes it away everywhere. Desktops that draw frames themselves (KDE, gowl, everything on X11) go on doing so. A tiling window manager that lattice does not know by name is treated as a desktop: =ui.window_buttons: hide=.
 
 * Wayland and X11
 

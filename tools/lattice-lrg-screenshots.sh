@@ -42,6 +42,7 @@ readonly -a SHOTS=(
 	'call|deep-space|catppuccin-mocha|emacs|1360x860|wait:900 M-x v i d e o - c a l l RET wait:3500|LATTICE_SCREENSHOT_ROOM=!design:lattice.demo'
 	'video|aurora|dracula|emacs|1360x860|wait:900 click:712,162 wait:3000|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
 	'chess|underwater|tokyo-night|emacs|1360x1000|wait:900 wheel:700,500,30 wait:900 click:560,360 await:form=game RET RET wait:600|LATTICE_SCREENSHOT_ROOM=!games:lattice.demo'
+	'titlebar|deep-space|catppuccin-mocha|none|1360x860||LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'trust|holographic|tokyo-night|emacs|1360x860|wait:900|LATTICE_SCREENSHOT_ROOM=!dm-bob:lattice.demo'
 	'poll|aurora|catppuccin-mocha|emacs|1360x860|wait:600 M-x n e w - p o l l RET await:form=new-poll press:Return type:Where_shall_we_eat? press:Return Down press:Return type:Thai press:Return Down press:Return type:Pizza press:Return wait:300|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'narrow|holographic|catppuccin-mocha|none|560x760||'
@@ -92,6 +93,13 @@ shoot () {
 	if [[ -n "${keys}" ]]
 	then
 		vars+=("LATTICE_GUI_SMOKE_KEYS=${keys}")
+	fi
+	# the bar only where it is what the picture is about: the places in the
+	# lines above are those of a window without one
+	if [[ "${name}" != titlebar ]]
+	then
+		sed -i 's/^  window_buttons: auto$/  window_buttons: hide/' "${mine}/.config/lattice/config.yaml"
+		size="$(( ${size%x*} - 8 ))x$(( ${size#*x} - 28 ))"
 	fi
 	if ! tools/lattice-headless.sh --size "${size}" env HOME="${mine}" XDG_CONFIG_HOME="${mine}/.config" \
 		XDG_DATA_HOME="${mine}/.local/share" XDG_STATE_HOME="${mine}/.local/state" \

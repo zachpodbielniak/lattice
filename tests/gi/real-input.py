@@ -6,14 +6,16 @@
 # Usage: python3 -I tests/gi/real-input.py STEPS -- COMMAND [ARGS...]
 #
 # Run inside tools/lattice-headless.sh (never the real display), with a
-# maximized window: X and Y are the window's, whose frame (GLFW's own, 4
-# wide with a title of 24) is added here.  Starts COMMAND, waits for its window, then does STEPS (space-separated)
+# maximized window: X and Y are the window's.  For one that is not, its place
+# on the screen comes in REAL_INPUT_AT ("90,50").  Starts COMMAND, waits for its window, then does STEPS (space-separated)
 # through the headless mutter's org.gnome.Mutter.RemoteDesktop API:
 #
 #   type:TEXT      types it, _ for a space, as fast as a quick typist's
 #                  overlapping fingers (a key every 12 ms)
 #   key:NAME       one key: Escape, Return, BackSpace, Down, Up, or a character
+#   chord:MOD,NAME a key with Control, Shift or Alt
 #   hold:NAME,MS   a key held down that long (it repeats)
+#   double:X,Y     a double click
 #   click:X,Y      a click as short as a touchpad's tap
 #   drag:X,Y,X2,Y2 pressed, moved and let go
 #   move:X,Y       the pointer goes there, in steps, with no button down
@@ -37,9 +39,10 @@ from gi.repository import Gio, GLib  # noqa: E402
 
 DEST: str = 'org.gnome.Mutter.RemoteDesktop'
 BTN_LEFT: int = 0x110
-FRAME: tuple[float, float] = (4.0, 24.0)
+FRAME: tuple[float, ...] = tuple(float(n) for n in os.environ.get('REAL_INPUT_AT', '0,0').split(','))
 NAMED: dict[str, int] = {
     'Escape': 0xff1b, 'Return': 0xff0d, 'BackSpace': 0xff08, 'Down': 0xff54, 'Up': 0xff52, 'space': 0x20, 'Shift': 0xffe1,
+    'Control': 0xffe3, 'Alt': 0xffe9,
 }
 
 
@@ -97,6 +100,14 @@ class Input:
             self.key(rest, True)
             time.sleep(0.005)
             self.key(rest, False)
+        elif word == 'chord':
+            mod, name = rest.split(',')
+            self.key(mod, True)
+            time.sleep(0.02)
+            self.key(name, True)
+            time.sleep(0.02)
+            self.key(name, False)
+            self.key(mod, False)
         elif word == 'hold':
             name, ms = rest.split(',')
             self.key(name, True)
@@ -110,12 +121,18 @@ class Input:
             self.button(True)
             time.sleep(0.013)
             self.button(False)
+        elif word == 'double':
+            self.move_to(*(float(n) for n in rest.split(',')))
+            for down in (True, False, True, False):
+                time.sleep(0.05)
+                self.button(down)
         elif word == 'drag':
             x, y, to_x, to_y = (float(n) for n in rest.split(','))
             self.move_to(x, y)
             time.sleep(0.05)
             self.button(True)
-            self.move_to(to_x, to_y, 20)
+            self.move_to(to_x, to_y, 40)
+            time.sleep(0.15)
             self.button(False)
         elif word == 'move':
             self.move_to(*(float(n) for n in rest.split(',')), 20)
