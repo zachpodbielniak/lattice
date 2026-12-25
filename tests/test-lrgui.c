@@ -4719,6 +4719,44 @@ test_many_reactions(void)
 	client_down(&c);
 }
 
+/* The names of who read a message follow the member list, which behind the
+ * daemon comes after the messages. */
+static void
+test_readers_follow(void)
+{
+	Client c;
+	LatticeLrgBackend *self;
+	GListModel *members;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	self = c.self;
+	lattice_lrg_open_room(self, DEV);
+	frames(&c, 1280, 800, 3);
+	members = lattice_app_get_members(c.app, DEV);
+	g_assert_nonnull(members);
+	g_assert_true(self->pane->members_from == members);
+	g_assert_cmpuint(g_hash_table_size(self->pane->members), ==, g_list_model_get_n_items(members));
+	g_list_model_items_changed(members, 0, 0, 0);
+	g_list_model_items_changed(members, 0, 0, 0);
+	g_assert_cmpuint(self->pane->members_due, !=, 0);
+	for (i = 0; i < 1000 && self->pane->members_due != 0; i++)
+	{
+		g_usleep(1000);
+		frames(&c, 1280, 800, 1);
+	}
+	g_assert_cmpuint(self->pane->members_due, ==, 0);
+	g_assert_nonnull(self->pane->members);
+	/* nothing of it outlives the room */
+	g_list_model_items_changed(members, 0, 0, 0);
+	lattice_lrg_open_room(self, NULL);
+	g_assert_cmpuint(self->pane->members_due, ==, 0);
+	g_assert_null(self->pane->members_from);
+	client_down(&c);
+}
+
 int
 main(
 	int   argc,
@@ -4774,6 +4812,7 @@ main(
 	g_test_add_func("/lrgui/theme-file", test_theme_file);
 	g_test_add_func("/lrgui/spelling", test_spelling);
 	g_test_add_func("/lrgui/many-reactions", test_many_reactions);
+	g_test_add_func("/lrgui/readers-follow", test_readers_follow);
 	g_test_add_func("/lrgui/find", test_find);
 	g_test_add_func("/lrgui/export", test_export);
 	g_test_add_func("/lrgui/plugins", test_plugins);
