@@ -251,11 +251,11 @@ live_init(
 	live_init_store(l, FALSE);
 }
 
+/* What is behind a client that is gone. */
 static void
-live_clear(
+live_clear_server(
 	Live *l
 ){
-	client_down(&l->c);
 	g_clear_object(&l->link);
 	if (l->daemon != NULL)
 		daemon_down(l);
@@ -263,6 +263,14 @@ live_clear(
 	g_free(l->dir);
 	th_spin(20);
 	e2_server_free(l->server);
+}
+
+static void
+live_clear(
+	Live *l
+){
+	client_down(&l->c);
+	live_clear_server(l);
 }
 
 /* Lets the main loop run until @cond, drawing on. */
@@ -1495,6 +1503,47 @@ test_short_room_fills(void)
 	live_clear(&l);
 }
 
+/* liblattice's own (this is linked with its objects): a call as GStreamer would have it */
+void
+lattice_call_set_state_internal(
+	LatticeCall      *self,
+	LatticeCallState  state,
+	const gchar      *error_message
+);
+
+/* A window that closes does not end the daemon's call: another one may show
+ * it.  The daemon hangs up when nobody does. */
+static void
+test_call_outlives_window(void)
+{
+	Live l;
+	LatticeCall *real;
+
+	if (no_font() || no_daemon())
+		return;
+	live_ready(&l);
+	lattice_lrg_open_room(l.c.self, OTHER);
+	g_assert_nonnull(l.c.self->pane->call);
+	frames(&l.c, 1280, 800, 5);
+	real = g_object_ref(lattice_app_get_call(l.app, OTHER));
+	g_assert_true(real != l.c.self->pane->call);
+	lattice_call_set_state_internal(real, LATTICE_CALL_STATE_CONNECTED, NULL);
+	LIVE_UNTIL(&l, lattice_app_get_active_call(l.c.app) == l.c.self->pane->call);
+	lattice_lrg_teardown(l.c.self);
+	/* nothing to wait for either: this process is in no call */
+	g_assert_cmpuint(l.c.self->leaving, ==, 0);
+	lattice_lrg_finish(l.c.self);
+	th_spin(300);
+	g_assert_true(lattice_call_get_joined(real));
+	g_clear_object(&l.c.self);
+	g_clear_object(&l.c.app);
+	g_clear_object(&l.c.config);
+	g_clear_object(&l.link);
+	TH_WAIT_UNTIL(!lattice_call_get_joined(real));
+	g_object_unref(real);
+	live_clear_server(&l);
+}
+
 int
 main(
 	int   argc,
@@ -1517,6 +1566,7 @@ main(
 	g_test_add_func("/lrgui-live/browser-back", test_browser_back);
 	g_test_add_func("/lrgui-live/looking", test_looking);
 	g_test_add_func("/lrgui-live/call-server", test_call_server);
+	g_test_add_func("/lrgui-live/call-outlives-window", test_call_outlives_window);
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
 	g_test_add_func("/lrgui-live/conversation", test_conversation);

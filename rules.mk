@@ -74,6 +74,15 @@ $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(TUI
 $(OUTDIR)/tests/test-locate-client: clients/lattice-locate-client.c clients/lattice-locate-client.h
 $(OUTDIR)/tests/test-locate-client: TEST_EXTRA_CFLAGS = -Iclients
 
+# the frontends' GStreamer clients, as the binary has them, on generated
+# sound and pictures: never a microphone, a camera or the network
+ifeq ($(GST),1)
+MEDIA_CLIENT_OBJECTS = $(patsubst %,$(OBJDIR)/clients/lattice-%-client.o,voice video scan)
+$(OUTDIR)/tests/test-media-clients: $(MEDIA_CLIENT_OBJECTS)
+$(OUTDIR)/tests/test-media-clients: TEST_EXTRA_CFLAGS = -Iclients $(MEDIA_CLIENT_OBJECTS)
+$(OUTDIR)/tests/test-media-clients: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(GST_PKG_DEPS))
+endif
+
 # test-lrg-models #includes clients/lrg/*-model.c: no libregnum, every build
 LRG_MODEL_FILES = $(wildcard clients/lrg/*-model.c) clients/lrg/lattice-lrg-models.h
 $(OUTDIR)/tests/test-lrg-models: $(LRG_MODEL_FILES)
@@ -86,7 +95,7 @@ $(OUTDIR)/tests/test-lrg-models: TEST_EXTRA_CFLAGS = -Iclients/lrg
 ifeq ($(LRG_BACKEND),1)
 LRG_TEST_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,clients/lattice-locate-client.c $(wildcard clients/lrg/*.c) \
 	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c clients/lattice-video-client.c clients/lattice-scan-client.c))
-$(OUTDIR)/tests/test-lrgui $(OUTDIR)/tests/test-lrgui-live: $(OUTDIR)/tests/%: tests/%.c $(LRG_TEST_OBJECTS) $(LIB_STATIC) $(LRG_LIB) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP) $(BIN_TARGET)
+$(OUTDIR)/tests/test-lrgui $(OUTDIR)/tests/test-lrgui-live $(OUTDIR)/tests/test-lrgui-media: $(OUTDIR)/tests/%: tests/%.c $(LRG_TEST_OBJECTS) $(LIB_STATIC) $(LRG_LIB) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP) $(BIN_TARGET)
 	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) $(TEST_MATRIX_CFLAGS) -Iclients/lrg -Itests -MMD -MP -o $@ $< $(LRG_TEST_OBJECTS) $(LDFLAGS_SAN) \
 		$(HARDEN_LDFLAGS) $(BIN_PIE) $(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) \
 		$(CLIENT_LIBS) $(MVZ_NATIVE_LIBS) -lm)

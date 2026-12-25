@@ -628,6 +628,7 @@ play_fill(
 		g->amount = CLAMP(g->amount, low, high);
 		value = g_strdup_printf("%u", g->amount);
 		row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_NUMBER, NULL, "amount", blackjack ? "Your bet" : "Raise to", NULL, value);
+		row->draft = TRUE;
 		row->min = (gdouble)low;
 		row->max = (gdouble)MAX(high, low + 1);
 		row->step = blackjack ? 10.0 : 20.0;
@@ -1013,8 +1014,8 @@ fresh_fill(
 		row->choices[i] = g_strdup(lattice_game_kind_to_string(kinds[i]));
 		row->labels[i] = g_strdup(lattice_game_kind_get_title(kinds[i]));
 	}
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "who", "With whom", "@user:server, several with spaces; nobody needs "
-	                           "naming in a direct chat.", f->who);
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "who", "With whom", "@user:server, several with spaces; nobody needs "
+	                     "naming in a direct chat.", f->who)->draft = TRUE;
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "start", "Invite them", "Moves are messages in this room, encrypted "
 	                           "like the rest. Cards are dealt fairly by everybody together; chips are play money.", "Start");
 }
