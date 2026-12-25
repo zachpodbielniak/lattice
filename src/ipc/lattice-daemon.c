@@ -318,6 +318,7 @@ update_active(
 	LatticeDaemon *self
 ){
 	gboolean active = FALSE;
+	gboolean library = FALSE;
 	guint i;
 
 	for (i = 0; i < self->peers->len; i++)
@@ -325,9 +326,30 @@ update_active(
 		LatticePeer *peer = self->peers->pdata[i];
 
 		active = active || (peer->greeted && peer->active);
+		library = library || (peer->greeted && peer->library);
 	}
 	for (i = 0; i < self->watches->len; i++)
 		lattice_account_set_user_active(lattice_watch_get_account(self->watches->pdata[i]), active);
+	if (self->notifier != NULL)
+		lattice_daemon_notifier_set_watched(self->notifier, library);
+}
+
+gboolean
+lattice_daemon_is_shown_internal(
+	LatticeDaemon         *self,
+	LatticeHost           *but,
+	LatticeWidgetInstance *widget
+){
+	guint i;
+
+	for (i = 0; i < self->peers->len; i++)
+	{
+		LatticePeer *peer = self->peers->pdata[i];
+
+		if (peer->host != but && lattice_daemon_host_shows(peer->host, widget))
+			return TRUE;
+	}
+	return FALSE;
 }
 
 void
@@ -347,6 +369,7 @@ peer_free(
 	g_signal_handlers_disconnect_by_data(peer->link, peer);
 	lattice_ipc_link_close(peer->link);
 	g_object_unref(peer->link);
+	lattice_daemon_host_free(peer->host);
 	g_hash_table_unref(peer->media);
 	g_hash_table_unref(peer->reaches);
 	g_hash_table_remove_all(peer->attempts);
@@ -428,6 +451,7 @@ on_incoming(
 	lattice_ipc_link_set_before_answer(peer->link, flush_watches, self);
 	peer->attempts = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, lattice_daemon_qr_free);
 	peer->reaches = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, lattice_daemon_reach_free);
+	peer->host = lattice_daemon_host_new(peer);
 	g_ptr_array_add(self->peers, peer);
 	g_signal_connect(peer->link, "call", G_CALLBACK(on_peer_call), peer);
 	g_signal_connect(peer->link, "closed", G_CALLBACK(on_peer_closed), peer);

@@ -651,6 +651,8 @@ say_hello(
 	json_object_set_int_member(params, "protocol", LATTICE_IPC_VERSION);
 	lattice_ipc_set_string(params, "name", self->name);
 	json_object_set_boolean_member(params, "window", self->window);
+	/* the smart folders, plugins and games here are our own */
+	json_object_set_boolean_member(params, "library", TRUE);
 	lattice_daemon_client_request_internal(self, NULL, "hello", params, self->cancellable, on_hello,
 	                                       g_object_ref(self));
 }

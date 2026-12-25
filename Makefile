@@ -65,6 +65,7 @@ LIB_SOURCES = \
 	src/ipc/lattice-daemon-account.c \
 	src/ipc/lattice-daemon-search.c \
 	src/ipc/lattice-daemon-calls.c \
+	src/ipc/lattice-daemon-host.c \
 	src/ipc/lattice-daemon-qr.c \
 	src/ipc/lattice-daemon-desktop.c \
 	src/ipc/lattice-daemon-client.c \

@@ -113,6 +113,7 @@ m_hello(
 	peer->name = g_strndup(lattice_ipc_get_string(params, "name") != NULL ? lattice_ipc_get_string(params, "name")
 	                                                                       : "client", 64);
 	peer->window = lattice_ipc_get_bool(params, "window");
+	peer->library = lattice_ipc_get_bool(params, "library");
 	peer->active = TRUE;
 	lattice_ipc_call_return(call, lattice_daemon_greet_internal(peer->daemon, peer));
 	/* from the answer on, not a turn of the loop later: what happens in
@@ -640,6 +641,33 @@ m_chat_send(
 	}
 	g_signal_emit_by_name(controller, "outgoing", data, lattice_ipc_get_string(params, "path"));
 	lattice_ipc_call_return(call, NULL);
+}
+
+/* A failed message, again as it was. */
+static void
+m_chat_retry(
+	LatticePeer    *peer,
+	LatticeWatch   *watch,
+	LatticeIpcCall *call,
+	JsonObject     *params
+){
+	LatticeChatController *controller = controller_of(watch, call, params);
+	const gchar *txn_id = lattice_ipc_get_string(params, "txn_id");
+	GError *error = NULL;
+
+	(void)peer;
+	if (controller == NULL)
+		return;
+	if (txn_id == NULL)
+	{
+		refuse(call, LATTICE_ERROR_INVALID, "no message named");
+		return;
+	}
+	/* in this order: the error is read after the call that sets it */
+	if (lattice_chat_controller_retry(controller, txn_id, &error))
+		answer(call, TRUE, NULL);
+	else
+		answer(call, FALSE, error);
 }
 
 static void
@@ -1308,6 +1336,66 @@ on_queried(
 
 /* An LQL query over the accounts and the search index.  What it may read
  * is the engine's to say (docs/search/privacy-security.org). */
+/* What an editor of queries needs; it reads no message. */
+static void
+m_query_describe(
+	LatticePeer    *peer,
+	LatticeWatch   *watch,
+	LatticeIpcCall *call,
+	JsonObject     *params
+){
+	g_autofree gchar *text =
+		lattice_query_engine_describe(lattice_app_get_query_engine(lattice_daemon_get_app_internal(peer->daemon)));
+	JsonObject *object = json_object_new();
+
+	(void)watch;
+	(void)params;
+	lattice_ipc_set_string(object, "description", text);
+	lattice_ipc_call_return(call, object);
+}
+
+static void
+m_query_complete(
+	LatticePeer    *peer,
+	LatticeWatch   *watch,
+	LatticeIpcCall *call,
+	JsonObject     *params
+){
+	LatticeQueryEngine *engine = lattice_app_get_query_engine(lattice_daemon_get_app_internal(peer->daemon));
+	const gchar *query = lattice_ipc_get_string(params, "query");
+	g_autoptr(GPtrArray) found = NULL;
+	JsonObject *object;
+	JsonArray *list;
+	guint i;
+
+	(void)watch;
+	if (query == NULL)
+	{
+		refuse(call, LATTICE_ERROR_INVALID, "no query");
+		return;
+	}
+	/* bytes, as the offsets of the answer */
+	found = lattice_query_engine_complete(engine, query,
+	                                      (guint)CLAMP(lattice_ipc_get_int(params, "cursor", 0), 0,
+	                                                   (gint64)strlen(query)));
+	object = json_object_new();
+	list = json_array_new();
+	for (i = 0; found != NULL && i < found->len && i < 200; i++)
+	{
+		LatticeQueryCompletion *one = found->pdata[i];
+		JsonObject *o = json_object_new();
+
+		lattice_ipc_set_string(o, "label", lattice_query_completion_get_label(one));
+		lattice_ipc_set_string(o, "detail", lattice_query_completion_get_detail(one));
+		lattice_ipc_set_string(o, "text", lattice_query_completion_get_insert_text(one));
+		json_object_set_int_member(o, "offset", lattice_query_completion_get_offset(one));
+		json_object_set_int_member(o, "length", lattice_query_completion_get_length(one));
+		json_array_add_object_element(list, o);
+	}
+	json_object_set_array_member(object, "completions", list);
+	lattice_ipc_call_return(call, object);
+}
+
 static void
 m_query_run(
 	LatticePeer    *peer,
@@ -1618,6 +1706,7 @@ static const struct
 	{ "chat.redact", m_chat_redact, TRUE },
 	{ "chat.send", m_chat_send, TRUE },
 	{ "chat.discard", m_chat_discard, TRUE },
+	{ "chat.retry", m_chat_retry, TRUE },
 	{ "chat.command", m_chat_command, TRUE },
 	{ "chat.schedule", m_chat_schedule, TRUE },
 	{ "chat.poll", m_chat_poll, TRUE },
@@ -1650,6 +1739,16 @@ static const struct
 	{ "account.report_user", m_account, TRUE },
 	{ "account.ignore_user", m_account, TRUE },
 	{ "query.run", m_query_run, FALSE },
+	{ "query.describe", m_query_describe, FALSE },
+	{ "query.complete", m_query_complete, FALSE },
+	{ "play.*", lattice_daemon_host_run, TRUE },
+	{ "board.*", lattice_daemon_host_run, FALSE },
+	{ "folders.*", lattice_daemon_host_run, FALSE },
+	{ "plugins.*", lattice_daemon_host_run, FALSE },
+	{ "picker.*", lattice_daemon_host_run, FALSE },
+	{ "config.*", lattice_daemon_host_run, FALSE },
+	{ "text.*", lattice_daemon_host_run, FALSE },
+	{ "account.probe", lattice_daemon_host_run, FALSE },
 	{ "media.get", m_media_get, TRUE },
 	{ "media.read", m_media_read, FALSE },
 };

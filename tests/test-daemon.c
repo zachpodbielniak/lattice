@@ -1593,6 +1593,379 @@ test_settings_followed(void)
 	th_server_free(th);
 }
 
+/* ── what the daemon runs for a client without the library ───────────── */
+
+/* The answer to @method, which has to have worked and to say @has. */
+static void
+raw_says(
+	Raw         *raw,
+	guint       *id,
+	const gchar *method,
+	const gchar *params,
+	const gchar *has
+){
+	g_autofree gchar *line = raw_ask(raw, ++*id, method, params);
+
+	if (strstr(line, "\"error\":{") != NULL || (has != NULL && strstr(line, has) == NULL))
+		g_error("%s %s: wanted %s, got %s", method, params, has != NULL ? has : "an answer", line);
+}
+
+static void
+raw_refuses(
+	Raw         *raw,
+	guint       *id,
+	const gchar *method,
+	const gchar *params,
+	const gchar *has
+){
+	g_autofree gchar *line = raw_ask(raw, ++*id, method, params);
+
+	if (strstr(line, "\"error\":{") == NULL || (has != NULL && strstr(line, has) == NULL))
+		g_error("%s %s: wanted the refusal %s, got %s", method, params, has != NULL ? has : "", line);
+}
+
+/* An event @method that says @has came, or comes. */
+static void
+raw_hears(
+	Raw         *raw,
+	const gchar *method,
+	const gchar *has
+){
+	g_autofree gchar *mark = g_strdup_printf("\"method\":\"%s\"", method);
+	gint64 deadline = g_get_monotonic_time() + TH_WAIT_US;
+
+	for (;;)
+	{
+		g_auto(GStrv) lines = g_strsplit(raw->seen->str, "\n", -1);
+		guint i;
+
+		for (i = 0; lines[i] != NULL; i++)
+			if (strstr(lines[i], mark) != NULL && strstr(lines[i], has) != NULL)
+				return;
+		if (g_get_monotonic_time() > deadline)
+			g_error("no %s with %s", method, has);
+		g_main_context_iteration(NULL, TRUE);
+	}
+}
+
+#define HOST_SYNC(batch, events) \
+	"{\"next_batch\":\"" batch "\",\"rooms\":{\"join\":{\"" ROOM "\":{\"timeline\":{\"events\":[" events \
+	"],\"limited\":false}}}}}"
+#define HOST_START(id, ts, game) \
+	"{\"type\":\"org.lattice.game.start\",\"event_id\":\"" id "\",\"sender\":\"" TH_ALICE "\"," \
+	"\"origin_server_ts\":" ts ",\"content\":{\"body\":\"Started a game.\",\"game\":\"" game "\"," \
+	"\"version\":1,\"players\":[\"" TH_ALICE "\",\"" TH_BOB "\"]}}"
+#define HOST_ACTION(id, sender, ts, target, fields) \
+	"{\"type\":\"org.lattice.game.action\",\"event_id\":\"" id "\",\"sender\":\"" sender "\"," \
+	"\"origin_server_ts\":" ts ",\"content\":{\"body\":\"move\",\"m.relates_to\":{\"rel_type\":" \
+	"\"m.reference\",\"event_id\":\"" target "\"}," fields "}}"
+#define HOST_GAME(id) "{\"room\":\"" ROOM "\",\"event_id\":\"" id "\"}"
+
+static void
+test_host_games(void)
+{
+	Side side;
+	Raw raw;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	guint id = 1;
+
+	side_init(&side, th);
+	real = side_alice(&side);
+	raw_open(&raw, &side);
+	raw_refuses(&raw, &id, "play.open", HOST_GAME("$chess"), "hello");
+	raw_says(&raw, &id, "hello", "{\"protocol\":1,\"name\":\"raw\"}", NULL);
+	raw_refuses(&raw, &id, "play.open", HOST_GAME("$chess"), "no such game");
+	th_push_sync(th, TH_ALICE_TOKEN,
+	             HOST_SYNC("h1", HOST_START("$chess", "90000000000001", "chess") ","
+	                       HOST_ACTION("$cj", TH_BOB, "90000000000002", "$chess", "\"action\":\"join\"") ","
+	                       HOST_START("$sea", "90000000000003", "battleship") ","
+	                       HOST_ACTION("$sj", TH_BOB, "90000000000004", "$sea", "\"action\":\"join\"") ","
+	                       HOST_START("$cards", "90000000000005", "poker")));
+	TH_WAIT_UNTIL(lattice_timeline_model_lookup_game(lattice_account_get_timeline(real, ROOM), "$cards") != NULL);
+	th_spin(20);
+
+	/* a message that failed goes again when asked to, from here too */
+	{
+		LatticeTimelineModel *timeline = lattice_account_get_timeline(real, ROOM);
+		LatticeTimelineItem *item;
+		g_autofree gchar *params = NULL;
+
+		th->fail_sends = 1;
+		raw_says(&raw, &id, "chat.text", "{\"room\":\"" ROOM "\",\"text\":\"once more\"}", NULL);
+		TH_WAIT_UNTIL((item = find_body(timeline, "once more", NULL)) != NULL &&
+		              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED);
+		raw_refuses(&raw, &id, "chat.retry", "{\"room\":\"" ROOM "\",\"txn_id\":\"none\"}", "no failed");
+		params = g_strdup_printf("{\"room\":\"" ROOM "\",\"txn_id\":\"%s\"}",
+		                         lattice_timeline_item_get_txn_id(item));
+		raw_says(&raw, &id, "chat.retry", params, NULL);
+		TH_WAIT_UNTIL((item = find_body(timeline, "once more", NULL)) != NULL &&
+		              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);
+	}
+
+	/* chess: the board, whose turn, and only what the rules allow */
+	raw_says(&raw, &id, "play.open", HOST_GAME("$chess"), "\"own_turn\":true");
+	raw_says(&raw, &id, "play.open", HOST_GAME("$chess"), "\"e2e4\"");
+	raw_refuses(&raw, &id, "play.act",
+	            "{\"room\":\"" ROOM "\",\"event_id\":\"$chess\",\"action\":\"move\",\"text\":\"e2e5\"}", NULL);
+	raw_refuses(&raw, &id, "play.act",
+	            "{\"room\":\"" ROOM "\",\"event_id\":\"$chess\",\"action\":\"fire\",\"number\":3}", "not possible");
+	raw_says(&raw, &id, "play.act",
+	         "{\"room\":\"" ROOM "\",\"event_id\":\"$chess\",\"action\":\"move\",\"text\":\"e2e4\"}", NULL);
+	TH_WAIT_UNTIL(th_last_prefix(th, "PUT", "/_matrix/client/v3/rooms/" ROOM "/send/org.lattice.game.action") != NULL);
+	th_push_sync(th, TH_ALICE_TOKEN,
+	             HOST_SYNC("h2", HOST_ACTION("$c1", TH_ALICE, "90000000000010", "$chess",
+	                                         "\"action\":\"move\",\"move\":\"e2e4\"")));
+	raw_hears(&raw, "play.changed", "\"last_move\":\"e2e4\"");
+
+	/* a fleet: a layout to look at, then placed */
+	raw_says(&raw, &id, "play.layout", "{}", "\"ships\"");
+	raw_says(&raw, &id, "play.open", HOST_GAME("$sea"), "\"needs_layout\":true");
+	raw_refuses(&raw, &id, "play.act",
+	            "{\"room\":\"" ROOM "\",\"event_id\":\"$sea\",\"action\":\"place\",\"text\":\"nonsense\"}", NULL);
+	raw_refuses(&raw, &id, "play.act",
+	            "{\"room\":\"" ROOM "\",\"event_id\":\"$sea\",\"action\":\"fire\",\"number\":100}", "not possible");
+	{
+		g_autofree gchar *layout = lattice_battleship_layout_random(NULL);
+		g_autofree gchar *params = g_strdup_printf("{\"room\":\"" ROOM "\",\"event_id\":\"$sea\",\"action\":"
+		                                           "\"place\",\"text\":\"%s\"}", layout);
+
+		raw_says(&raw, &id, "play.act", params, NULL);
+	}
+
+	/* cards: nothing to do before everybody joined */
+	raw_says(&raw, &id, "play.open", HOST_GAME("$cards"), "\"seats\"");
+	raw_refuses(&raw, &id, "play.act",
+	            "{\"room\":\"" ROOM "\",\"event_id\":\"$cards\",\"action\":\"raise\",\"number\":50}", "not possible");
+	raw_says(&raw, &id, "play.close", HOST_GAME("$chess"), NULL);
+	raw_says(&raw, &id, "play.close", HOST_GAME("$chess"), NULL);
+
+	/* behind the lock there is none of it */
+	raw_says(&raw, &id, "client.state", "{\"locked\":true}", NULL);
+	raw_refuses(&raw, &id, "play.open", HOST_GAME("$sea"), "locked");
+	raw_refuses(&raw, &id, "config.list", "{}", "locked");
+	raw_close(&raw);
+	th_spin(20);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+static void
+test_host_board(void)
+{
+	Side side;
+	Raw raw;
+	Raw other;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	LatticeDashboard *dashboard;
+	LatticeWidgetInstance *widget;
+	g_autofree gchar *params = NULL;
+	guint id = 1;
+
+	side_init(&side, th);
+	real = side_alice(&side);
+	raw_open(&raw, &side);
+	raw_open(&other, &side);
+	raw_says(&raw, &id, "hello", "{\"protocol\":1,\"name\":\"raw\"}", NULL);
+	raw_says(&other, &id, "hello", "{\"protocol\":1,\"name\":\"other\"}", NULL);
+	raw_says(&raw, &id, "board.types", "{}", "\"fields\"");
+	raw_says(&raw, &id, "board.open", "{}", "\"boards\"");
+	raw_says(&raw, &id, "board.new", "{\"name\":\"Mine\"}", NULL);
+	raw_hears(&raw, "board.changed", "\"Mine\"");
+	raw_says(&raw, &id, "board.pin", "{\"query\":\"messages | limit 3\",\"name\":\"Newest\"}", NULL);
+	raw_hears(&raw, "board.changed", "\"Newest\"");
+	raw_refuses(&raw, &id, "board.add", "{\"type\":\"no-such-widget\"}", NULL);
+	raw_refuses(&raw, &id, "board.refresh", "{\"id\":\"none\"}", "no such widget");
+
+	/* a widget runs while somebody looks at it, and only then */
+	dashboard = lattice_app_get_dashboard(side.app);
+	widget = lattice_dashboard_pin_query(dashboard, "messages | limit 2", "Second", NULL);
+	g_assert_nonnull(widget);
+	raw_says(&raw, &id, "board.open", "{}", "\"Second\"");
+	raw_says(&other, &id, "board.open", "{}", "\"Second\"");
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+	raw_hears(&raw, "widget.changed", "\"data\"");
+	raw_says(&raw, &id, "board.close", "{}", NULL);
+	g_assert_true(lattice_widget_instance_get_visible(widget));
+	raw_close(&other);
+	TH_WAIT_UNTIL(!lattice_widget_instance_get_visible(widget));
+	raw_says(&raw, &id, "board.open", "{}", NULL);
+	params = g_strdup_printf("{\"id\":\"%s\",\"title\":\"Renamed\"}", lattice_widget_instance_get_id(widget));
+	raw_says(&raw, &id, "board.change", params, NULL);
+	raw_hears(&raw, "widget.changed", "\"Renamed\"");
+	raw_says(&raw, &id, "board.drop", params, NULL);
+	raw_refuses(&raw, &id, "board.drop", params, "no such widget");
+	raw_says(&raw, &id, "board.room", "{\"room\":\"" ROOM "\"}", "\"widgets\"");
+	raw_says(&raw, &id, "board.types", "{\"room\":\"" ROOM "\"}", "\"lql.query\"");
+	raw_says(&raw, &id, "board.add", "{\"room\":\"" ROOM "\",\"type\":\"lql.query\",\"config\":"
+	         "{\"query\":\"messages | limit 1\"}}", NULL);
+	raw_hears(&raw, "board.room_changed", "messages | limit 1");
+
+	/* an editor of queries */
+	raw_says(&raw, &id, "query.describe", "{}", "sender_name");
+	raw_says(&raw, &id, "query.complete", "{\"query\":\"messages | filt\",\"cursor\":15}", "\"filter\"");
+
+	/* smart folders */
+	raw_says(&raw, &id, "folders.open", "{}", "\"folders\"");
+	raw_refuses(&raw, &id, "folders.add", "{\"name\":\"Bad\",\"query\":\"messages | nonsense\"}", NULL);
+	raw_says(&raw, &id, "folders.add", "{\"name\":\"Mentions\",\"query\":\"messages | limit 5\"}", NULL);
+	raw_hears(&raw, "folders.changed", "\"Mentions\"");
+	{
+		LatticeSmartFolder *folder = lattice_smart_folders_find(lattice_app_get_smart_folders(side.app), "Mentions");
+		g_autofree gchar *which = g_strdup_printf("{\"id\":\"%s\",\"enabled\":true,\"quiet\":true}",
+		                                          lattice_smart_folder_get_id(folder));
+
+		raw_says(&raw, &id, "folders.watch", which, NULL);
+		/* its row in the daemon's own room list is no room of anybody's */
+		th_spin(50);
+		g_assert_null(strstr(raw.seen->str, "\"smart-folder\""));
+		g_assert_true(lattice_smart_folder_get_watch(folder));
+		raw_says(&raw, &id, "folders.seen", which, NULL);
+		raw_says(&raw, &id, "folders.remove", which, NULL);
+		raw_refuses(&raw, &id, "folders.remove", which, "no such");
+	}
+	raw_close(&raw);
+	th_spin(20);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+static void
+test_host_settings(void)
+{
+	static const gchar manifest[] =
+		"id: host-test\nname: Host\nversion: \"1.0.0\"\ndescription: For the test\nruntime: lua\nentry: main.lua\n"
+		"capabilities:\n  - notify\n  - network\nsettings:\n  - key: word\n    type: text\n    label: Word\n    default: hello\n"
+		"  - key: site\n    type: text\n    label: Site\n    default: https://host.test\n    origin: true\n"
+		"  - key: token\n    type: secret\n    label: Token\n    for: site\n    as: query:key\n";
+	static const gchar script[] = "-- nothing\n";
+	Side side;
+	Raw raw;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	g_autofree gchar *plugins = th_fresh_dir();
+	g_autofree gchar *dir = g_build_filename(plugins, "host-test", NULL);
+	g_autofree gchar *yaml = g_build_filename(dir, "plugin.yaml", NULL);
+	g_autofree gchar *lua = g_build_filename(dir, "main.lua", NULL);
+	const gchar *const path[] = { plugins, NULL };
+	LatticePluginManager *manager;
+	guint id = 1;
+
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(yaml, manifest, -1, NULL));
+	g_assert_true(g_file_set_contents(lua, script, -1, NULL));
+	side_init(&side, th);
+	real = side_alice(&side);
+	manager = lattice_app_get_plugins(side.app);
+	lattice_plugin_manager_set_search_path(manager, path);
+	lattice_plugin_manager_reload(manager);
+	{
+		g_auto(GStrv) warnings = lattice_plugin_manager_get_warnings(manager);
+		guint i;
+
+		for (i = 0; warnings != NULL && warnings[i] != NULL; i++)
+			g_test_message("plugin: %s", warnings[i]);
+		g_assert_nonnull(lattice_plugin_manager_lookup(manager, "host-test"));
+	}
+	raw_open(&raw, &side);
+	raw_says(&raw, &id, "hello", "{\"protocol\":1,\"name\":\"raw\"}", NULL);
+
+	/* the options: read, checked, and a protection is not lowered unasked */
+	raw_says(&raw, &id, "config.list", "{}", "\"notifications.show_content\"");
+	raw_refuses(&raw, &id, "config.set", "{\"key\":\"no.such\",\"value\":\"1\"}", "no such option");
+	raw_refuses(&raw, &id, "config.set", "{\"key\":\"notifications.sound\",\"value\":\"perhaps\"}", NULL);
+	raw_says(&raw, &id, "config.set", "{\"key\":\"notifications.sound\",\"value\":\"false\"}", NULL);
+	g_assert_false(lattice_config_get_boolean(side.config, "notifications.sound"));
+	{
+		gboolean asked = FALSE;
+		guint i;
+
+		for (i = 0; i < lattice_config_schema_get_n_options() && !asked; i++)
+		{
+			const LatticeConfigOption *option = lattice_config_schema_get_option(i);
+			const gchar *other;
+			g_autofree gchar *params = NULL;
+
+			if (option->type != LATTICE_CONFIG_TYPE_BOOLEAN || !(option->flags & LATTICE_CONFIG_FLAG_SECURITY))
+				continue;
+			other = lattice_config_get_boolean(side.config, option->key) ? "false" : "true";
+			if (!lattice_config_needs_confirmation(side.config, option->key, other))
+				continue;
+			params = g_strdup_printf("{\"key\":\"%s\",\"value\":\"%s\"}", option->key, other);
+			raw_refuses(&raw, &id, "config.set", params, "lowers a protection");
+			g_clear_pointer(&params, g_free);
+			params = g_strdup_printf("{\"key\":\"%s\",\"value\":\"%s\",\"confirmed\":true}", option->key, other);
+			raw_says(&raw, &id, "config.set", params, NULL);
+			g_assert_cmpint(lattice_config_get_boolean(side.config, option->key), ==, g_str_equal(other, "true"));
+			asked = TRUE;
+		}
+		g_assert_true(asked);
+	}
+
+	/* encrypted messages to a remote model: every question by itself */
+	raw_says(&raw, &id, "config.set", "{\"key\":\"ai.enabled\",\"value\":\"true\"}", NULL);
+	raw_refuses(&raw, &id, "config.set",
+	            "{\"key\":\"ai.features.summarize.encrypted\",\"value\":\"true\",\"confirmed\":true}",
+	            "encrypted rooms");
+	raw_says(&raw, &id, "config.set",
+	         "{\"key\":\"ai.features.summarize.encrypted\",\"value\":\"true\",\"confirmed\":true,\"agreed\":1}",
+	         NULL);
+	raw_refuses(&raw, &id, "config.set",
+	            "{\"key\":\"ai.encrypted.provider\",\"value\":\"claude\",\"confirmed\":true}", NULL);
+	raw_refuses(&raw, &id, "config.set",
+	            "{\"key\":\"ai.encrypted.provider\",\"value\":\"claude\",\"confirmed\":true,\"agreed\":1}", NULL);
+	{
+		g_autofree gchar *before = lattice_config_get_string(side.config, "ai.encrypted.provider");
+		g_autofree gchar *after = NULL;
+
+		g_assert_cmpstr(before, ==, "ollama");
+		raw_says(&raw, &id, "config.set",
+		         "{\"key\":\"ai.encrypted.provider\",\"value\":\"claude\",\"confirmed\":true,\"agreed\":2}", NULL);
+		after = lattice_config_get_string(side.config, "ai.encrypted.provider");
+		g_assert_cmpstr(after, ==, "claude");
+	}
+
+	/* a plugin: what it wants is asked for, a secret is never shown */
+	raw_says(&raw, &id, "plugins.open", "{}", "host-test");
+	raw_refuses(&raw, &id, "plugins.grant",
+	            "{\"id\":\"host-test\",\"capability\":\"notify\",\"on\":true}", "Allow");
+	g_assert_false(lattice_plugin_manager_is_granted(manager, "host-test", "notify"));
+	raw_says(&raw, &id, "plugins.grant",
+	         "{\"id\":\"host-test\",\"capability\":\"notify\",\"on\":true,\"confirmed\":true}", NULL);
+	g_assert_true(lattice_plugin_manager_is_granted(manager, "host-test", "notify"));
+	raw_says(&raw, &id, "plugins.set", "{\"id\":\"host-test\",\"key\":\"word\",\"value\":\"bye\"}", NULL);
+	raw_says(&raw, &id, "plugins.set", "{\"id\":\"host-test\",\"key\":\"token\",\"value\":\"hush-1234\"}", NULL);
+	raw_says(&raw, &id, "plugins.open", "{}", "\"bye\"");
+	g_assert_null(strstr(raw.seen->str, "hush-1234"));
+	raw_refuses(&raw, &id, "plugins.set", "{\"id\":\"host-test\",\"key\":\"none\",\"value\":\"x\"}", NULL);
+	raw_refuses(&raw, &id, "plugins.enable", "{\"id\":\"org.none\",\"on\":true}", "no such plugin");
+	raw_refuses(&raw, &id, "picker.more", "{\"id\":\"none\"}", "closed");
+
+	/* texts */
+	raw_says(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "\"modules\"");
+	raw_says(&raw, &id, "text.qr", "{\"payload\":\"TUFUUklYAgD/\"}", "\"modules\"");
+	raw_refuses(&raw, &id, "text.scan", "{\"data\":\"bm90IGEgcGljdHVyZQ==\"}", NULL);
+	raw_says(&raw, &id, "text.copy", "{\"text\":\"a b\",\"html\":\"a <strong>b</strong>\",\"format\":\"markdown\"}",
+	         "a **b**");
+	raw_says(&raw, &id, "text.copy", "{\"text\":\"a b\",\"html\":\"a <strong>b</strong>\",\"format\":\"org\"}",
+	         "a *b*");
+
+	/* which ways of signing in the server has */
+	{
+		g_autofree gchar *params = g_strdup_printf("{\"homeserver\":\"%s\"}", th_url(th));
+
+		raw_says(&raw, &id, "account.probe", params, "\"password\":true");
+	}
+	raw_close(&raw);
+	th_spin(20);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
 int
 main(
 	int   argc,
@@ -1611,5 +1984,8 @@ main(
 	g_test_add_func("/daemon/socket", test_socket);
 	g_test_add_func("/daemon/attach-refused", test_attach_refused);
 	g_test_add_func("/daemon/present", test_present);
+	g_test_add_func("/daemon/host/games", test_host_games);
+	g_test_add_func("/daemon/host/board", test_host_board);
+	g_test_add_func("/daemon/host/settings", test_host_settings);
 	return g_test_run();
 }

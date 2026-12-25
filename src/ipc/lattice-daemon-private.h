@@ -16,6 +16,8 @@
 
 G_BEGIN_DECLS
 
+typedef struct _LatticeHost LatticeHost;
+
 /* One connected client. */
 typedef struct
 {
@@ -25,6 +27,7 @@ typedef struct
 	gboolean        greeted;     /* it was told what there is: every event from now on */
 	gboolean        settled;     /* and what waited for it (on_greeted()) */
 	gboolean        window;      /* it can show itself (window.show) */
+	gboolean        library;     /* it has liblattice: it runs what lattice-daemon-host.c does itself */
 	gboolean        locked;      /* its app lock is closed */
 	gboolean        active;      /* the user is at it */
 	gchar          *focus;       /* "account\nroom" on its screen, or NULL */
@@ -32,6 +35,7 @@ typedef struct
 	guint           next_media;
 	GHashTable     *attempts;    /* id -> its QR sign-ins (lattice-daemon-qr.c) */
 	GHashTable     *reaches;     /* id -> its searches (lattice-daemon-search.c) */
+	LatticeHost    *host;        /* what it has us run for it (lattice-daemon-host.c) */
 } LatticePeer;
 
 typedef struct _LatticeWatch LatticeWatch;
@@ -59,6 +63,14 @@ lattice_daemon_broadcast_internal(
 	LatticeDaemon *self,
 	const gchar   *event,
 	JsonObject    *params
+);
+
+/* Whether a client other than @but's looks at @widget. */
+G_GNUC_INTERNAL gboolean
+lattice_daemon_is_shown_internal(
+	LatticeDaemon         *self,
+	LatticeHost           *but,
+	LatticeWidgetInstance *widget
 );
 
 /* What a client changed about itself: locks, focus, activity. */
@@ -340,6 +352,33 @@ lattice_daemon_search_run(
 	JsonObject     *params
 );
 
+/* ── lattice-daemon-host.c: for clients without the library ──────────── */
+
+G_GNUC_INTERNAL LatticeHost *
+lattice_daemon_host_new(
+	LatticePeer *peer
+);
+
+G_GNUC_INTERNAL void
+lattice_daemon_host_free(
+	LatticeHost *self
+);
+
+/* Whether its client looks at @widget. */
+G_GNUC_INTERNAL gboolean
+lattice_daemon_host_shows(
+	LatticeHost           *self,
+	LatticeWidgetInstance *widget
+);
+
+G_GNUC_INTERNAL void
+lattice_daemon_host_run(
+	LatticePeer    *peer,
+	LatticeWatch   *watch,
+	LatticeIpcCall *call,
+	JsonObject     *params
+);
+
 /* ── lattice-daemon-desktop.c: notifications and the passphrase ──────── */
 
 #define LATTICE_TYPE_DAEMON_NOTIFIER (lattice_daemon_notifier_get_type ())
@@ -355,6 +394,13 @@ lattice_daemon_notifier_new(
 	LatticeDaemonShowsRoom  shows,
 	LatticeDaemonOpenRoom   open,
 	gpointer                user_data
+);
+
+/* Whether a client tells of the smart folders' watches itself: said once. */
+G_GNUC_INTERNAL void
+lattice_daemon_notifier_set_watched(
+	LatticeDaemonNotifier *self,
+	gboolean               watched
 );
 
 /* The owner goes: no callback is called any more. */

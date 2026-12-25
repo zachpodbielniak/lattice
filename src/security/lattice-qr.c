@@ -306,6 +306,7 @@ decode_pgm(
 	guint maxval;
 	gsize n;
 	gsize i;
+	guint colors;
 	guint8 *scaled;
 	GBytes *payload;
 
@@ -326,17 +327,25 @@ decode_pgm(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image is empty or too large");
 		return NULL;
 	}
+	/* P6, a camera's frame: three bytes a pixel */
+	colors = data[1] == '6' ? 3 : 1;
 	n = (gsize)width * (gsize)height;
-	if (length - pos < n)
+	if (length - pos < n * colors)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the PGM image is truncated");
 		return NULL;
 	}
-	if (maxval == 255)
+	if (maxval == 255 && colors == 1)
 		return lattice_qr_decode_gray(data + pos, n, width, height, width, error);
 	scaled = g_malloc(n);
 	for (i = 0; i < n; i++)
-		scaled[i] = (guint8)(MIN((guint)data[pos + i], maxval) * 255u / maxval);
+	{
+		const guint8 *px = data + pos + i * colors;
+		/* ITU-R BT.601 luma, as below */
+		guint lum = colors == 1 ? px[0] : (px[0] * 299u + px[1] * 587u + px[2] * 114u) / 1000u;
+
+		scaled[i] = (guint8)(MIN(lum, maxval) * 255u / maxval);
+	}
 	payload = lattice_qr_decode_gray(scaled, n, width, height, width, error);
 	matrix_secure_wipe(scaled, n);
 	g_free(scaled);
@@ -393,7 +402,7 @@ lattice_qr_decode_image(
 		                    "this build cannot read QR codes (built without zbar)");
 		return NULL;
 	}
-	if (length >= 3 && data[0] == 'P' && data[1] == '5' && g_ascii_isspace(data[2]))
+	if (length >= 3 && data[0] == 'P' && (data[1] == '5' || data[1] == '6') && g_ascii_isspace(data[2]))
 		return decode_pgm(data, length, error);
 
 	/* every other format: the bounded display decoder, then luminance */

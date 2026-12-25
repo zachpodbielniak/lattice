@@ -61,7 +61,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 
 ** Start
 
-=hello {protocol: 1, name, window}= comes first; =window= says the client can show itself. The answer has =version=, =accounts=, =active= and =loaded=; while =loaded= is false the stored accounts are still being opened, and =accounts.loaded= follows. Then =rooms.changed= brings every account's rooms. Only =daemon.*= works before =hello=.
+=hello {protocol: 1, name, window, library}= comes first; =window= says the client can show itself, =library= that it has liblattice (and so does itself what [[*For a client without the library]] lists). The answer has =version=, =accounts=, =active= and =loaded=; while =loaded= is false the stored accounts are still being opened, and =accounts.loaded= follows. Then =rooms.changed= brings every account's rooms. Only =daemon.*= works before =hello=.
 
 ** Methods
 
@@ -78,6 +78,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =chat.text= | =room, thread, text, reply_to, edits= | sends text as typed: Markdown or org, mentions, slash commands |
 | =chat.attach=, =chat.react=, =chat.redact= | =room=, ... | |
 | =chat.accept_unverified= | =room, unverified= | "send anyway", for exactly that description |
+| =chat.retry= | =room, thread, txn_id= | sends a failed message again |
 | =chat.send=, =.discard=, =.command=, =.schedule=, =.poll=, =.location= | | what a client's =LatticeChatController= emits; liblattice uses these |
 | =room.shown=, =.mark_read=, =.typing=, =.tag=, =.create=, =.create_dm=, =.join=, =.action= | =room=, ... | =room.action= has an =action= (=set_name=, =invite=, =kick=, =leave=, =pin=, ...) |
 | =rooms.groups= | =order, collapsed= | the room list's groups |
@@ -100,7 +101,35 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =qr.start=, =.confirm=, =.cancel= | | signing in with a QR code, and signing another device in |
 | =secrets.lookup=, =.store=, =.clear= | =owner, name, value= | see Security |
 | =query.run= | =query, room, server= | an LQL query; what it may read is in [[file:../search/privacy-security.org][search/privacy-security.org]] |
+| =query.describe=, =query.complete= | =query, cursor= (a byte) | the query language as JSON (=description=), and what may come at the cursor (=label, detail, text, offset, length=) |
 | =media.get=, =media.read= | =mxc, width, height=; =handle, offset= | decrypted media as base64, in pieces of 512 KiB |
+
+** For a client without the library
+
+A frontend that links liblattice has the game engines, the dashboard, the plugins and the options itself. For one that does not (cmacs, a script), the daemon runs its own and describes them (=src/ipc/lattice-daemon-host.c=). Behind a closed app lock none of these answers.
+
+| Method | Parameters | Does |
+|--------+------------+------|
+| =play.open=, =play.close= | =room, event_id= | a game as it stands, now and from now on (=play.changed=): =game, state, status, result, seat, turn, own_turn, busy, players=, and for chess =fen, moves, legal, last_move, check=, for Battleship =needs_layout, seas, ships_left=, for cards =hand, table, seats, pot, to_call, min_raise, button, actions= |
+| =play.act= | =room, event_id, action, text, number= | =join=, =decline=, =resign=; =move= (=text=: "e2e4"); =place= (=text=: a layout), =fire= (=number=: row * 10 + column); one of a card game's =actions= (=number=: how much to raise to) |
+| =play.layout= | | a random fleet: =layout=, and =ships=, which ship is on each cell (-1: none) |
+| =board.open=, =board.close= | | the dashboard: =boards, active, columns, widgets=; then =board.changed= and =widget.changed=. A widget runs while a client shows it |
+| =board.room= | =room= | a room's sidebar widgets, and =board.room_changed=; without =room= no more |
+| =board.types= | =room= | the widgets there are, with their fields; =room= set: those for a room |
+| =board.add=, =.change=, =.drop=, =.refresh=, =.move=, =.resize=, =.pin= | =id, type, config, title, refresh, room, every_room=; =column, row=; =width, height=; =query, name= | |
+| =board.act= | =id, room, action, payload= | a plugin's action; the client carries out the other kinds itself (and asks first where =confirm= is set) |
+| =board.new=, =.select=, =.rename=, =.remove=, =.reset= | =id, name= | the dashboards themselves |
+| =folders.open=, =.add=, =.change=, =.watch=, =.seen=, =.remove= | =id, name, query, enabled, quiet= | smart folders; =folders.changed= |
+| =plugins.open=, =.reload=, =.enable=, =.grant=, =.approve=, =.set= | =id, on, capability, key, value= | plugins, what they may do, their settings; =plugins.changed=, =plugins.show= (text a command wants shown). A secret is written and never read back |
+| =picker.more=, =.preview=, =.choose=, =.close= | =id, group, position= | a plugin's media picker (a GIF search); =picker.changed= opens it and says what is new |
+| =config.list=, =config.set= | =key, value= (as text), =values= (a list) | the options by the schema, with their documentation |
+| =text.qr=, =text.scan= | =text=, or =payload= (base64); =data= (a picture, base64) | a QR code (=modules, width=), and what one says (=payload=, base64) |
+| =text.copy= | =text, html, format= | a message as =plain=, =markdown= or =org= |
+| =account.probe= | =homeserver= | how one can sign in there: =password, sso, oidc, qr, providers= |
+
+Giving a plugin a capability, accepting what an update of it asks for, and an option that lowers a protection are refused with =NEEDS_CONFIRMATION= and the question; the client asks its user and sends the same again with =confirmed: true=. An option that sends messages to an AI provider can ask twice: =agreed= says how many of its questions were answered with yes.
+
+A player's duties in a game (answering a shot, shuffling, handing out a card's key) are done by the daemon for every client, once. The watches of the smart folders are told of by a client with the library when one is connected, and by the daemon otherwise.
 
 ** Events
 
@@ -142,6 +171,7 @@ Everything =lattice --standalone= does works through the daemon. These run somew
 * Tests
 
 - =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why.
+- =tests/test-daemon.c=, =/daemon/host/*=: a bare client plays, edits the dashboard, sets options and plugins.
 - =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up.
 - =tests/test-plugin-lua.c=, =storage-shared=: two processes' worth of plugins on one storage file.
 - =tests/test-daemon.c=: daemon and clients in one process against the mock homeserver: snapshots against live, two clients, signing in, reconnecting, the gate, the passphrase, settings, the socket, hostile input.
