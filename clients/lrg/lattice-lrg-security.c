@@ -428,6 +428,9 @@ grouped(
 	GString *out = g_string_new(NULL);
 	guint i;
 
+	/* it may come in groups already */
+	if (text != NULL && strchr(text, ' ') != NULL)
+		return g_string_free(g_string_assign(out, text), FALSE);
 	for (i = 0; text != NULL && text[i] != '\0'; i++)
 	{
 		if (i > 0 && i % 4 == 0)
@@ -859,11 +862,7 @@ security_fill(
 	offline = lattice_security_center_get_dehydrated_state(s);
 	summary = lattice_security_center_dup_summary(s);
 	print = grouped(lattice_security_center_get_fingerprint(s));
-	line = g_strdup_printf("%s\n%s\nSession %s\nFingerprint %s", summary,
-	                       identity == LATTICE_CROSS_SIGNING_TRUSTED ? "This session is verified."
-	                       : identity == LATTICE_CROSS_SIGNING_UNTRUSTED ? "This session is not verified."
-	                       : identity == LATTICE_CROSS_SIGNING_NOT_SET_UP ? "You have no cross-signing identity yet."
-	                       : "Checking this session\xe2\x80\xa6",
+	line = g_strdup_printf("%s\nSession %s\nFingerprint %s", summary,
 	                       lattice_security_center_get_device_id(s) != NULL ? lattice_security_center_get_device_id(s) : "(none)",
 	                       *print != '\0' ? print : "(none)");
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, NULL, line, NULL);
@@ -915,7 +914,8 @@ security_fill(
 	heading(form, "Offline messages", NULL);
 	kept = lattice_security_center_dup_dehydrated_summary(s);
 	row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "offline", "Keep receiving keys while offline", kept);
-	row->value = g_strdup(lattice_config_get_boolean(self->config, "security.dehydrated_device") ? "true" : "false");
+	row->value = g_strdup(offline == LATTICE_DEHYDRATED_ACTIVE || offline == LATTICE_DEHYDRATED_REHYDRATED ||
+	                      lattice_config_get_boolean(self->config, "security.dehydrated_device") ? "true" : "false");
 	row->enabled = offline != LATTICE_DEHYDRATED_UNAVAILABLE;
 	row->protects = TRUE;
 
