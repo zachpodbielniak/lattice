@@ -489,6 +489,17 @@ cmd_reload_scenes(
 }
 
 static void
+cmd_threads(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_show_threads(owner(commands));
+}
+
+static void
 cmd_not_yet(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -505,7 +516,7 @@ register_commands(
 	/* said openly instead of being missing: another frontend has them */
 	static const struct { const gchar *name; const gchar *what; } later[] = {
 		{ "preferences", "The preferences dialog" }, { "room-info", "Room info" },
-		{ "room-settings", "Room settings" }, { "threads", "The list of threads" }, { "dashboard", "The dashboard" },
+		{ "room-settings", "Room settings" }, { "dashboard", "The dashboard" },
 		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
 		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
 		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
@@ -518,6 +529,7 @@ register_commands(
 
 	g_object_set_data(G_OBJECT(c), "lattice-lrg-backend", self);
 	lattice_lrg_actions_register(self);
+	lattice_commands_register(c, "threads", "The room's threads: choose one to open it", cmd_threads, NULL, NULL);
 	lattice_commands_register(c, "send-message", "Send what is written", cmd_send, NULL, NULL);
 	lattice_commands_register(c, "focus-composer", "Write a message", cmd_focus_composer, NULL, NULL);
 	lattice_commands_register(c, "select-none", "Leave the field that has the focus", cmd_select_none, NULL, NULL);

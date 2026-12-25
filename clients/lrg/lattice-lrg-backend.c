@@ -119,7 +119,7 @@ on_room_command(
 	gpointer               user_data
 ){
 	static const gchar *later[] = {
-		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare", "threads", "thread",
+		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare",
 		"plugins", "acl", "restricted", "upgrade", "pushers", "export", "directory", "preview"
 	};
 	LatticeLrgBackend *self = user_data;
@@ -137,6 +137,11 @@ on_room_command(
 	if (strcmp(command, "lockpin") == 0)
 	{
 		lattice_lrg_open_page(self, LRG_PAGE_PIN);
+		return TRUE;
+	}
+	if (strcmp(command, "threads") == 0)
+	{
+		lattice_lrg_show_threads(self);
 		return TRUE;
 	}
 	if (strcmp(command, "voice") == 0)
@@ -214,6 +219,7 @@ open_view(
 		self->controller = g_object_ref(controller);
 		g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), self);
 	}
+	lattice_lrg_banner_room_changed(self);
 	lattice_lrg_timeline_rebind(self);
 	lattice_lrg_composer_room_changed(self);
 	lattice_lrg_media_trim(self);
@@ -287,7 +293,55 @@ lattice_lrg_open_thread(
 	open_view(self, room_id, root_id);
 }
 
-/* Goes to a message, when it is among those loaded. */
+/* A message is loaded now: to its row, which lights up. */
+static void
+show_row(
+	LatticeLrgBackend *self,
+	const gchar       *event_id,
+	guint              position
+){
+	g_free(self->reveal_id);
+	self->reveal_id = g_strdup(event_id);
+	/* a row that exists already is lit by being made again */
+	g_list_model_items_changed(G_LIST_MODEL(self->timeline), position, 0, 0);
+	lrg_flow_list_scroll_to(self->timeline_list, position, 0.4f, TRUE);
+	lattice_lrg_wake(self);
+}
+
+typedef struct
+{
+	LatticeLrgBackend *self;
+	gchar             *room_id;
+	gchar             *event_id;
+} Reveal;
+
+static void
+on_revealed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Reveal *r = user_data;
+	LatticeLrgBackend *self = r->self;
+	g_autoptr(GError) error = NULL;
+	guint position = 0;
+	gboolean loaded = lattice_app_reveal_event_finish(LATTICE_APP(source), result, &error) >= 0;
+
+	/* closed, or somewhere else by now: nobody waits for it */
+	if (self->app != NULL && self->thread_root == NULL && g_strcmp0(self->room_id, r->room_id) == 0)
+	{
+		if (loaded && lattice_timeline_model_lookup(self->timeline, r->event_id, &position) != NULL)
+			show_row(self, r->event_id, position);
+		else
+			lattice_lrg_set_status(self, error != NULL ? error->message : "That message could not be found");
+	}
+	g_object_unref(r->self);
+	g_free(r->room_id);
+	g_free(r->event_id);
+	g_free(r);
+}
+
+/* Goes to a message, loading the history it is in when that is needed. */
 void
 lattice_lrg_reveal_event(
 	LatticeLrgBackend *self,
@@ -295,22 +349,28 @@ lattice_lrg_reveal_event(
 	const gchar       *event_id
 ){
 	guint position = 0;
+	Reveal *r;
 
 	if (room_id != NULL && g_strcmp0(room_id, self->room_id) != 0)
 		lattice_lrg_open_room(self, room_id);
 	if (self->timeline == NULL || event_id == NULL)
 		return;
-	if (lattice_timeline_model_lookup(self->timeline, event_id, &position) == NULL)
+	if (lattice_timeline_model_lookup(self->timeline, event_id, &position) != NULL)
 	{
-		lattice_lrg_set_status(self, "That message is further back than what is loaded");
+		show_row(self, event_id, position);
 		return;
 	}
-	g_free(self->reveal_id);
-	self->reveal_id = g_strdup(event_id);
-	/* a row that exists already is lit by being made again */
-	g_list_model_items_changed(G_LIST_MODEL(self->timeline), position, 0, 0);
-	lrg_flow_list_scroll_to(self->timeline_list, position, 0.4f, TRUE);
-	lattice_lrg_wake(self);
+	if (self->thread_root != NULL)
+	{
+		lattice_lrg_set_status(self, "That message is not in this thread");
+		return;
+	}
+	lattice_lrg_set_status(self, "Loading older messages\xe2\x80\xa6");
+	r = g_new0(Reveal, 1);
+	r->self = g_object_ref(self);
+	r->room_id = g_strdup(self->room_id);
+	r->event_id = g_strdup(event_id);
+	lattice_app_reveal_event_async(self->app, self->room_id, event_id, 0, NULL, on_revealed, r);
 }
 
 static void apply_start_page(LatticeLrgBackend *self);
@@ -495,6 +555,7 @@ lattice_lrg_teardown(
 	LatticeLrgBackend *self
 ){
 	leave_room(self);
+	lattice_lrg_banner_room_changed(self);
 	lattice_lrg_dialog_clear(self);
 	lattice_lrg_voice_clear(self);
 	lattice_lrg_attach_clear(self);
@@ -509,7 +570,7 @@ lattice_lrg_teardown(
 	lattice_lrg_close_menu(self);
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
-	self->rail = self->side = self->chat = self->header = self->bar = self->popup = NULL;
+	self->rail = self->side = self->chat = self->banner = self->header = self->bar = self->popup = NULL;
 	self->menu_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
 	self->room_list = self->timeline_list = NULL;
 	self->room_filter = NULL;

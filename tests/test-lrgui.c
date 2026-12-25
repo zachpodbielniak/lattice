@@ -1193,6 +1193,122 @@ test_recording(void)
 }
 #endif
 
+static LatticeTimelineItem *
+first_of(
+	Client                  *c,
+	LatticeTimelineItemKind  kind
+){
+	GListModel *list = G_LIST_MODEL(c->self->timeline);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i);
+
+		if (lattice_timeline_item_get_kind(item) == kind)
+			return item;
+	}
+	return NULL;
+}
+
+/* A click on an answer votes; a place opens nothing by itself. */
+static void
+test_cards(void)
+{
+	Client c;
+	LatticeTimelineItem *item;
+	LatticePoll *poll;
+	LatticeLrgView *row;
+	g_autoptr(LatticePollAnswer) answer = NULL;
+	const LatticeLrgHit *hit;
+	g_autofree gchar *id = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, DEV);
+	frames(&c, 1280, 800, 2);
+	item = first_of(&c, LATTICE_TIMELINE_ITEM_KIND_POLL);
+	g_assert_nonnull(item);
+	id = g_strdup(lattice_timeline_item_get_event_id(item));
+	poll = g_object_ref(lattice_timeline_item_get_poll(item));
+	answer = g_list_model_get_item(lattice_poll_get_answers(poll), 1);
+	row = row_of(&c, id);
+	hit = hit_with(row, lattice_poll_answer_get_id(answer));
+	g_assert_cmpint(hit->id, ==, LATTICE_LRG_HIT_VOTE);
+	if (!lattice_poll_answer_get_selected(answer))
+		click(&c, hit->x + 20.0f, hit->y + 10.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_true(lattice_poll_answer_get_selected(answer));
+	g_object_unref(poll);
+
+	/* a place: its coordinates as text, and the link in a button */
+	item = first_of(&c, LATTICE_TIMELINE_ITEM_KIND_LOCATION);
+	g_assert_nonnull(item);
+	(void)row_of(&c, lattice_timeline_item_get_event_id(item));
+	g_assert_true(drew(&c, "Open map"));
+
+	/* every width */
+	frames(&c, LRG_MIN_WIDTH, 700, 3);
+	frames(&c, 1280, 800, 2);
+	client_down(&c);
+}
+
+/* Pins under the header, threads from it, back to the room. */
+static void
+test_banner_and_threads(void)
+{
+	Client c;
+	g_autofree gchar *shown = NULL;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	/* a room with pins, whichever the demo gives them */
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(c.self->rooms)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(c.self->rooms), i);
+		g_autofree gchar *id = g_strdup(lattice_room_list_item_get_room_id(room));
+
+		lattice_lrg_open_room(c.self, id);
+		frames(&c, 1280, 800, 3);
+		if (c.self->pinned != NULL && g_list_model_get_n_items(lattice_pinned_messages_get_items(c.self->pinned)) > 0)
+			break;
+	}
+	g_assert_nonnull(c.self->pinned);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_pinned_messages_get_items(c.self->pinned)), >, 0);
+	g_assert_cmpfloat(lrg_widget_get_height(LRG_WIDGET(c.self->banner)), >, 0.0f);
+	click(&c, lrg_widget_get_world_x(LRG_WIDGET(c.self->banner)) + 100.0f,
+	      lrg_widget_get_world_y(LRG_WIDGET(c.self->banner)) + 15.0f, GRL_MOUSE_BUTTON_LEFT);
+	/* a window too low for it gives the room to the messages */
+	frames(&c, 900, 260, 3);
+	g_assert_cmpfloat(lrg_widget_get_height(LRG_WIDGET(c.self->banner)), ==, 0.0f);
+	frames(&c, 1280, 800, 3);
+
+	lattice_lrg_open_room(c.self, DEV);
+	lattice_lrg_show_threads(c.self);
+	g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(c.self->minibuffer), >, 0);
+	press(&c, "RET");
+	g_assert_nonnull(c.self->thread_root);
+	/* a thread has no banner of its own */
+	g_assert_cmpfloat(lrg_widget_get_height(LRG_WIDGET(c.self->banner)), ==, 0.0f);
+	g_assert_true(lattice_lrg_leave_thread(c.self));
+	g_assert_null(c.self->thread_root);
+	g_assert_cmpstr(c.self->room_id, ==, DEV);
+	g_assert_false(lattice_lrg_leave_thread(c.self));
+
+	/* a message nobody has ends in words, not in silence */
+	lattice_lrg_reveal_event(c.self, DEV, "$no-such-message");
+	for (i = 0; i < 500 && (c.self->status == NULL || strstr(c.self->status, "Loading") != NULL); i++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_null(strstr(c.self->status, "Loading"));
+	client_down(&c);
+}
+
 /* Reduced motion: once laid out, nothing moves and nothing flies. */
 static void
 test_still(void)
@@ -1381,6 +1497,8 @@ main(
 #ifdef LATTICE_HAVE_GST
 	g_test_add_func("/lrgui/recording", test_recording);
 #endif
+	g_test_add_func("/lrgui/cards", test_cards);
+	g_test_add_func("/lrgui/banner-and-threads", test_banner_and_threads);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

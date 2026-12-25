@@ -75,6 +75,7 @@ typedef struct
 	gdouble              image_w;
 	gdouble              image_h;
 	gboolean             has_image;
+	gfloat               panel_h;     /* a poll or a place, 0 without */
 	gboolean             own;
 	gboolean             head;        /* first of a run: avatar and name */
 	gboolean             reveal;      /* spoilers opened */
@@ -401,6 +402,12 @@ row_measure(
 			                                                           12.0f, LRG_FACE_REGULAR)));
 		if (preview_height(row) > 0.0f)
 			inner = MAX(inner, MIN(max, 340.0f));
+		row->panel_h = 0.0f;
+		if (lattice_timeline_item_get_poll(row->item) != NULL || lattice_timeline_item_get_location(row->item) != NULL)
+		{
+			inner = MIN(max, 380.0f);
+			row->panel_h = lattice_lrg_card_height(self, row->item, inner);
+		}
 		row->bubble_w = ceilf(inner + PAD_X * 2.0f);
 		row->bubble_x = row->own ? width - SIDE_PADDING - row->bubble_w : SIDE_PADDING + GUTTER;
 		row->laid_width = width;
@@ -411,7 +418,9 @@ row_measure(
 	y += reply_height(row);
 	if (row->has_image)
 		y += (gfloat)row->image_h + (row->text != NULL ? 6.0f : 0.0f);
-	if (row->card != NULL)
+	if (row->panel_h > 0.0f)
+		y += row->panel_h;
+	else if (row->card != NULL)
 		y += 42.0f + (row->text != NULL ? 4.0f : 0.0f);
 	if (row->text != NULL)
 		y += row->text_h;
@@ -864,7 +873,14 @@ row_paint(
 		paint_image(view, row, list, bx + PAD_X, at);
 		at += (gfloat)row->image_h + (row->text != NULL ? 6.0f : 0.0f);
 	}
-	if (row->card != NULL)
+	if (row->panel_h > 0.0f)
+	{
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
+
+		lattice_lrg_card_paint(view, row->item, list, bx + PAD_X, at, inner, &ink, &soft);
+		at += row->panel_h;
+	}
+	else if (row->card != NULL)
 	{
 		GrlColor disc = lattice_lrg_color(row->own ? p->on_accent : p->highlight, 0.22);
 		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
@@ -972,6 +988,8 @@ act(
 	const gchar *id = lattice_timeline_item_get_event_id(row->item);
 	const gchar *txn = lattice_timeline_item_get_txn_id(row->item);
 
+	if (lattice_lrg_card_clicked(self, row->item, hit))
+		return;
 	switch (hit->id)
 	{
 	case HIT_REACTION:

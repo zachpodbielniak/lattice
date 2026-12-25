@@ -223,6 +223,7 @@ struct _LatticeLrgBackend
 	LrgTextInput              *room_filter;
 	LatticeLrgView            *header;
 	LatticeLrgView            *chat;           /* the conversation panel */
+	LatticeLrgView            *banner;         /* pins and live locations, under the header */
 	LrgFlowList               *timeline_list;
 	LatticeLrgView            *bar;            /* the composer with its bar */
 	LrgTextArea               *entry;
@@ -252,6 +253,9 @@ struct _LatticeLrgBackend
 	guint                      unseen;
 	gint64                     opened_at;      /* rows older than this do not fly in */
 	gchar                     *reveal_id;
+	LatticePinnedMessages     *pinned;
+	guint                      pinned_index;   /* the pin the banner shows */
+	guint                      banner_lines;
 	gchar                     *cursor_id;      /* key of the selected message */
 	GHashTable                *seen_reactions; /* event id -> count drawn */
 
@@ -617,6 +621,58 @@ lattice_lrg_timeline_seen(
 
 void
 lattice_lrg_timeline_redraw(
+	LatticeLrgBackend *self
+);
+
+/* ── polls, places, the banner (lattice-lrg-cards.c) ─────────────────── */
+
+/* What a card's places are for; above a row's own. */
+enum
+{
+	LATTICE_LRG_HIT_VOTE = 100,
+	LATTICE_LRG_HIT_END_POLL,
+	LATTICE_LRG_HIT_MAP,
+	LATTICE_LRG_HIT_GEO
+};
+
+gfloat
+lattice_lrg_card_height(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	gfloat               width
+);
+
+void
+lattice_lrg_card_paint(
+	LatticeLrgView      *view,
+	LatticeTimelineItem *item,
+	LrgPaintList        *list,
+	gfloat               x,
+	gfloat               y,
+	gfloat               width,
+	const GrlColor      *ink,
+	const GrlColor      *soft
+);
+
+gboolean
+lattice_lrg_card_clicked(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	const LatticeLrgHit *hit
+);
+
+void
+lattice_lrg_banner_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_banner_room_changed(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_show_threads(
 	LatticeLrgBackend *self
 );
 
