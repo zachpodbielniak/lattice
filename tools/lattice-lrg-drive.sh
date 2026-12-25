@@ -186,17 +186,17 @@ main () {
 	drive "${build}" zoom emacs \
 		"${DEV} wait:200 M-x z o o m - i n RET wait:200 M-x z o o m - i n RET wait:600 ${ALICE_120} wait:300 ${room} ${DEV_120} wait:300 expect:room=!lattice-dev:lattice.demo ${ALICE_120} wait:600 ${room}" &
 	pids+=($!)
-	drive "${build}" hands-type none "wait:5000 await:draft=${QUICK} expect:drag=none" \
+	drive "${build}" hands-type none "await:rows=5 await:draft=${QUICK} expect:drag=none" \
 		"click:700,725 wait:200 type:${QUICK}" &
 	pids+=($!)
-	drive "${build}" hands-room none "wait:5000 await:room=!dm-alice:lattice.demo wait:1500 expect:drag=none" \
+	drive "${build}" hands-room none "await:rows=5 await:room=!dm-alice:lattice.demo wait:2500 expect:drag=none" \
 		"${ALICE} wait:300 move:600,500 move:300,200" &
 	pids+=($!)
-	drive "${build}" hands-scroll none "wait:5000 await:newest=no wait:2500 expect:newest=no" \
+	drive "${build}" hands-scroll none "await:rows=5 await:newest=no wait:3500 expect:newest=no" \
 		"move:800,400 wheel:3 wait:300 drag:1254,640,1254,300 wait:200 move:1200,740 move:1200,300 move:1200,740" &
 	pids+=($!)
-	drive "${build}" hands-doom doom "wait:3500 await:draft=hello_there await:room=!dm-alice:lattice.demo" \
-		"click:700,725 wait:200 type:hello_there wait:3000 key:Escape wait:200 key:space wait:100 key:b wait:100 key:b wait:300 type:alice wait:300 key:Return" &
+	drive "${build}" hands-doom doom "await:rows=5 await:draft=hello_there await:room=!dm-alice:lattice.demo" \
+		"click:700,725 wait:200 type:hello_there wait:1000 key:Escape wait:200 key:space wait:100 key:b wait:100 key:b wait:300 type:alice wait:300 key:Return" &
 	pids+=($!)
 	# pictures that move, the viewer, the menu and the pickers, in a real window
 	drive "${build}" pictures none \

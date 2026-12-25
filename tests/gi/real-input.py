@@ -27,6 +27,7 @@
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import gi
@@ -122,6 +123,14 @@ class Input:
             raise ValueError(f'real-input: no step {step!r}')
 
 
+def pass_on(proc: subprocess.Popen, ready: threading.Event) -> None:
+    """Hands the program's output on, and looks for its first word."""
+    for line in proc.stdout:
+        print(line, end='', flush=True)
+        if line.startswith('lrg-smoke:'):
+            ready.set()
+
+
 def main() -> int:
     # real input goes to whatever session bus this is: only the private
     # headless one (tools/lattice-headless.sh), never the developer's display
@@ -131,13 +140,20 @@ def main() -> int:
     if len(sys.argv) < 4 or sys.argv[2] != '--':
         print('usage: real-input.py STEPS -- COMMAND [ARGS...]', file=sys.stderr)
         return 2
-    proc: subprocess.Popen = subprocess.Popen(sys.argv[3:])
-    # the window: up, laid out and focused
-    time.sleep(3.0)
+    proc: subprocess.Popen = subprocess.Popen(sys.argv[3:], stdout=subprocess.PIPE, text=True, bufsize=1)
+    # its script says when the window is up and has rooms ("lrg-smoke: ...",
+    # the first thing it waits for); a loaded machine takes its time
+    ready: threading.Event = threading.Event()
+    reader: threading.Thread = threading.Thread(target=pass_on, args=(proc, ready), daemon=True)
+    reader.start()
+    ready.wait(40.0)
+    time.sleep(0.7)
     hands: Input = Input()
     for step in sys.argv[1].split():
         hands.step(step)
-    return proc.wait()
+    status: int = proc.wait()
+    reader.join(5.0)
+    return status
 
 
 if __name__ == '__main__':
