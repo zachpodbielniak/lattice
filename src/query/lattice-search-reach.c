@@ -1061,12 +1061,27 @@ on_store_flushed(
 	lattice_io_run_in_thread(task, reach_in_thread);
 }
 
+/* Asks for the store's word that everything is written, once whatever
+ * started the probe has returned (probe_start()). */
+static gboolean
+on_probe_idle(
+	gpointer user_data
+){
+	GTask *task = user_data;
+	ReachJob *job = g_task_get_task_data(task);
+
+	matrix_store_flush_async(job->store, NULL, on_store_flushed, g_object_ref(task));
+	return G_SOURCE_REMOVE;
+}
+
 /*
  * probe_start:
  *
  * Reads the room's stored events and records off the main loop, once the
  * store has written what the sync queued (a hole just found must be in
- * what is read).
+ * what is read).  The timeline says that it was emptied while the sync's
+ * batch is still open, and a flush asked for then does not include it: the
+ * batch is queued when it is committed, before the main loop turns again.
  */
 static void
 probe_start(
@@ -1095,7 +1110,7 @@ probe_start(
 		return;
 	}
 	job->store = g_object_ref(store);
-	matrix_store_flush_async(store, NULL, on_store_flushed, task);
+	g_idle_add_full(G_PRIORITY_DEFAULT, on_probe_idle, task, g_object_unref);
 }
 
 /* ── fetching ────────────────────────────────────────────────────────── */
