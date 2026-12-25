@@ -39,10 +39,10 @@
  * 0.35.2: a password entry that wipes the texts it held
  * 0.35.4: input methods and clipboard pictures
  * 0.36.1: joined scripts, tab width, copying pictures
- * 0.36.4: keys and characters in their order, input methods for a prompt */
-#if LRG_CHECK_VERSION(0, 36, 4)
+ * 0.37.0: keys and characters in their order, input methods for a prompt */
+#if LRG_CHECK_VERSION(0, 37, 0)
 #else
-#error "clients/lrg needs libregnum 0.36.4 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.37.0 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS

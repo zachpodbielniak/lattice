@@ -343,8 +343,9 @@ test_sync_threads(void)
 	g_assert_cmpstr(ids, ==, "$root $r1 $r2");
 	g_clear_pointer(&ids, g_free);
 	g_assert_false(timeline_has(main_tl, "$r2"));
+	/* through the daemon the row and the summary are two messages */
+	TH_WAIT_UNTIL(lattice_thread_get_latest_timestamp(thread) == 4000);
 	g_assert_cmpstr(lattice_thread_get_latest_preview(thread), ==, "Bob: and a checksum file");
-	g_assert_cmpint(lattice_thread_get_latest_timestamp(thread), ==, 4000);
 
 	/* /threads asked of the server */
 	lattice_app_refresh_threads(f.app, THR_ROOM);
