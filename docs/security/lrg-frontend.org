@@ -29,7 +29,7 @@ A message is marked as read only while its end is on the screen of a focused, un
 
 The accounts, keys and the store are the daemon's; this program gets decrypted messages over its socket and nothing it could sign in with ([[file:../architecture/daemon.org::*Security][what crosses it]]). "Send anyway" is checked again there. A password, or the store's passphrase, is typed here and crosses once.
 
-It tells the daemon honestly who looks: a room counts as seen only while it is open in a focused, unlocked window. The notification of everything else is the daemon's to give or to keep quiet about.
+It tells the daemon honestly who looks: a room counts as seen only while it, or a thread of it, is open in a focused, unlocked window (what arrives in the room meanwhile shows on its badge in the list). The notification of everything else is the daemon's to give or to keep quiet about.
 
 * Secrets
 

@@ -24,6 +24,7 @@
 static GTestDBus *test_bus;
 static guint      shown;
 static gchar     *shown_summary;
+static gchar     *shown_body;
 
 static void
 on_notify(
@@ -44,7 +45,9 @@ on_notify(
 	if (g_strcmp0(method, "Notify") == 0)
 	{
 		g_free(shown_summary);
+		g_free(shown_body);
 		g_variant_get_child(parameters, 3, "s", &shown_summary);
+		g_variant_get_child(parameters, 4, "s", &shown_body);
 		g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", ++shown));
 	}
 	else
@@ -366,14 +369,12 @@ test_sign_in(void)
 
 /*
  * A daemon with a passphrase store asks in the middle of signing in.  The
- * sign-in page waits under the question: a wrong password is said there, and
- * under the lock nothing of it is lost either.
+ * sign-in page waits under the question: a wrong password is said there.
  */
 static void
 test_sign_in_store(void)
 {
 	Live l;
-	LatticeAppLock *lock;
 	guint i;
 
 	if (no_font() || no_daemon())
@@ -393,8 +394,75 @@ test_sign_in_store(void)
 	fill(&l.c, "correct horse");
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
 	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
+	live_clear(&l);
+}
+
+static void
+pin(
+	Live *l
+){
+	gboolean set = FALSE;
+
+	lattice_app_lock_set_secret_async(lattice_app_get_app_lock(l->c.app), "1234-secret", NULL, on_secret_set, &set);
+	LIVE_UNTIL(l, set);
+}
+
+/* The lock over the sign-in page: it goes on where it was, a sign-in that
+ * fails meanwhile says so afterwards, and one that succeeds is done. */
+static void
+test_sign_in_locked(void)
+{
+	Live l;
+	LatticeAppLock *lock;
+	guint i;
+
+	if (no_font())
+		return;
+	live_init(&l);
+	pin(&l);
 	lock = lattice_app_get_app_lock(l.c.app);
-	g_assert_false(lattice_app_lock_get_locked(lock));
+
+	/* while the server is asked how to sign in */
+	frames(&l.c, 1280, 800, 2);
+	fill(&l.c, th_url(l.server->th));
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	for (i = 0; i < 50; i++)
+	{
+		frames(&l.c, 1280, 800, 1);
+		g_usleep(2000);
+	}
+	fill(&l.c, "1234-secret");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_LOGIN && lattice_lrg_dialog_n_choices(l.c.self) == 2);
+
+	/* while it refuses the password */
+	sign_in(&l, "not it");
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	for (i = 0; i < 100; i++)
+	{
+		frames(&l.c, 1280, 800, 1);
+		g_usleep(2000);
+	}
+	g_assert_false(drew(&l.c, "Invalid username or password"));
+	fill(&l.c, "1234-secret");
+	until_page(&l.c, LRG_PAGE_LOGIN, 2);
+	frames(&l.c, 1280, 800, 3);
+	g_assert_true(drew(&l.c, "Invalid username or password"));
+
+	/* while it takes it */
+	fill(&l.c, "alice");
+	fill(&l.c, "correct horse");
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	LIVE_UNTIL(&l, l.c.self->account != NULL && lattice_account_get_signed_in(l.c.self->account));
+	fill(&l.c, "1234-secret");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_NONE);
 	live_clear(&l);
 }
 
@@ -450,13 +518,14 @@ test_looking(void)
 	g_assert_false(lattice_lrg_shows_room(l.c.self, ROOM));
 	th_spin(50);
 	say(&l, ROOM, "behind");
-	LIVE_UNTIL(&l, find(&l, "behind") != NULL);
+	LIVE_UNTIL(&l, find(&l, "behind") != NULL && unread(&l, ROOM) > 0);
 	if (test_bus != NULL)
 	{
 		LIVE_UNTIL(&l, shown == 1);
 		g_assert_nonnull(strstr(shown_summary, "Kitchen"));
 	}
 	lattice_lrg_set_focused(l.c.self, TRUE);
+	LIVE_UNTIL(&l, unread(&l, ROOM) == 0);
 	th_spin(50);
 
 	/* the room closed: it is on nobody's screen any more */
@@ -468,21 +537,22 @@ test_looking(void)
 	live_clear(&l);
 }
 
-/* The lock is this client's: what arrives is not read behind it, and the
- * daemon says nothing about it. */
+/* The lock is this client's: what arrives is not read behind it, and its
+ * notification says nothing about it.  A room that opens behind the lock is
+ * the one on screen afterwards. */
 static void
 test_lock(void)
 {
 	Live l;
 	LatticeAppLock *lock;
-	gboolean set = FALSE;
 
 	if (no_font())
 		return;
 	live_ready(&l);
 	lock = lattice_app_get_app_lock(l.c.app);
-	lattice_app_lock_set_secret_async(lock, "1234-secret", NULL, on_secret_set, &set);
-	LIVE_UNTIL(&l, set);
+	pin(&l);
+	th_spin(50);
+	shown = 0;
 	g_assert_true(lattice_app_lock_lock(lock, NULL));
 	until_page(&l.c, LRG_PAGE_LOCK, 1);
 	g_hash_table_remove_all(l.c.self->labels);
@@ -491,9 +561,25 @@ test_lock(void)
 	frames(&l.c, 1280, 800, 5);
 	g_assert_false(drew(&l.c, "Kitchen"));
 	g_assert_false(drew(&l.c, "while locked"));
+	if (test_bus != NULL)
+	{
+		LIVE_UNTIL(&l, shown == 1);
+		g_assert_null(strstr(shown_summary, "Kitchen"));
+		g_assert_null(strstr(shown_body, "while locked"));
+	}
+	lattice_lrg_open_room(l.c.self, OTHER);
 	fill(&l.c, "1234-secret");
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
-	LIVE_UNTIL(&l, unread(&l, ROOM) == 0);
+	th_spin(50);
+	shown = 0;
+	say(&l, OTHER, "here now");
+	LIVE_UNTIL(&l, find(&l, "here now") != NULL && unread(&l, OTHER) == 0);
+	th_spin(100);
+	g_assert_cmpuint(shown, ==, 0);
+	/* and the one left is not */
+	say(&l, ROOM, "over there");
+	if (test_bus != NULL)
+		LIVE_UNTIL(&l, shown == 1);
 	live_clear(&l);
 }
 
@@ -561,12 +647,20 @@ test_signed_in_elsewhere(void)
 	if (no_font() || no_daemon())
 		return;
 	live_init(&l);
+	/* the page is under the lock meanwhile */
+	pin(&l);
+	g_assert_true(lattice_app_lock_lock(lattice_app_get_app_lock(l.c.app), NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	frames(&l.c, 1280, 800, 2);
 	account = lattice_account_manager_new_account(lattice_app_get_accounts(l.app), th_url(l.server->th), &error);
 	g_assert_no_error(error);
 	lattice_account_login_password_async(account, "alice", "correct horse", NULL, mock_store_result, &result);
 	mock_await(&result);
 	g_assert_true(lattice_account_login_finish(account, result, &error));
 	g_clear_object(&result);
+	/* unlocked, there is nobody left to ask for */
+	th_spin(100);
+	fill(&l.c, "1234-secret");
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
 	/* its icon was clicked for a room */
 	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, OTHER) != NULL);
@@ -632,6 +726,7 @@ main(
 	}
 	g_test_add_func("/lrgui-live/sign-in", test_sign_in);
 	g_test_add_func("/lrgui-live/sign-in-store", test_sign_in_store);
+	g_test_add_func("/lrgui-live/sign-in-locked", test_sign_in_locked);
 	g_test_add_func("/lrgui-live/browser-back", test_browser_back);
 	g_test_add_func("/lrgui-live/looking", test_looking);
 	g_test_add_func("/lrgui-live/lock", test_lock);

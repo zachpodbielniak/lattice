@@ -827,6 +827,10 @@ lattice_lrg_lock_changed(
 	{
 		if (self->page == LRG_PAGE_LOCK)
 			lattice_lrg_close_page(self);
+		/* a room opened behind the lock was kept from the account */
+		if (self->room_untold && self->room_id != NULL)
+			lattice_app_open_room(self->app, self->room_id);
+		self->room_untold = FALSE;
 		lattice_lrg_accounts_check(self);
 		return;
 	}
@@ -889,8 +893,8 @@ probe(
 /*
  * on_store_unlocked:
  *
- * The secret store is open, or not.  Asking for its passphrase took the
- * place of the sign-in page, which comes back here with what was typed.
+ * The secret store is open, or not: only then is the server asked.  Asking
+ * for the passphrase may have put the sign-in page aside.
  */
 static void
 on_store_unlocked(
@@ -902,27 +906,30 @@ on_store_unlocked(
 	g_autoptr(GError) error = NULL;
 	gboolean ok = lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
 	g_autofree gchar *address = g_steal_pointer(&self->login_address);
-	Page *page;
+	Page *page = self->parked != NULL ? self->parked : page_of(self);
 
-	/* closing, locked meanwhile (the sign-in page returns with the lock's
-	 * end), or gone back */
-	if (self->app == NULL || lattice_lrg_is_locked(self) || address == NULL)
+	/* closing, or gone back */
+	if (self->app != NULL && address != NULL && page != NULL && page->page == LRG_PAGE_LOGIN &&
+	    page->step == LOGIN_PROBING)
 	{
-		g_object_unref(self);
-		return;
-	}
-	if (self->page == LRG_PAGE_NONE)
-		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
-	page = page_of(self);
-	if (page != NULL && page->page == LRG_PAGE_LOGIN)
-	{
-		g_free(page->address);
-		page->address = g_steal_pointer(&address);
-		login_step(self, ok ? LOGIN_PROBING : LOGIN_SERVER);
-		if (ok)
-			probe(self, page);
+		/* put aside: it goes on, or says why not, when it comes back */
+		if (page == self->parked)
+		{
+			if (!ok)
+			{
+				page->step = LOGIN_SERVER;
+				g_free(page->late_error);
+				page->late_error = g_strdup(error->message);
+			}
+		}
 		else
-			set_error(self, error->message);
+		{
+			login_step(self, ok ? LOGIN_PROBING : LOGIN_SERVER);
+			if (ok)
+				probe(self, page);
+			else
+				set_error(self, error->message);
+		}
 	}
 	g_object_unref(self);
 }
@@ -1225,6 +1232,10 @@ lattice_lrg_leave_login(
 	Page *page = page_of(self);
 	g_autofree gchar *typed = NULL;
 
+	/* under the lock or a question: nothing typed there was kept */
+	if (self->parked != NULL && ((Page *)self->parked)->step == LOGIN_SERVER &&
+	    ((Page *)self->parked)->address == NULL)
+		g_clear_pointer(&self->parked, page_free);
 	if (page == NULL || page->page != LRG_PAGE_LOGIN || page->step != LOGIN_SERVER || page->n_fields == 0)
 		return;
 	typed = field_text(page->fields[0]);

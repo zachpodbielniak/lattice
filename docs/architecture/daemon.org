@@ -32,7 +32,7 @@ The daemon is a =LatticeApp= without a frontend (=LatticeDaemon=, =src/ipc/latti
 
 ** When it goes
 
-A client whose daemon went shows its accounts offline with "The lattice daemon is not running", keeps what was on screen, and connects again by itself when there is one. It does not start one: somebody may just have stopped it. A message written meanwhile fails and stays, to be sent again: only that client has it, and it puts it back below the rows the daemon sends after a reconnect.
+A client whose daemon went shows its accounts offline with "The lattice daemon is not running", keeps what was on screen, and connects again by itself when there is one. It does not start one: somebody may just have stopped it. A message written meanwhile fails and stays, to be sent again: only that client has it, and it puts it back below the rows the daemon sends after a reconnect, with its file and mentions. (If a daemon dies in the moment between sending a message and saying so, the message is shown twice, once as not sent: look before sending it again.)
 
 A daemon whose socket was removed (the runtime directory is cleared at the end of a session) cannot be reached any more, and ends by itself.
 

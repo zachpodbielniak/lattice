@@ -255,6 +255,7 @@ struct _LatticeLrgBackend
 	GObject                   *prompt;
 	GObject                   *notifier;
 	gpointer                   parked;         /* a sign-in page under the lock or a question */
+	gboolean                   room_untold;    /* opened while locked: the account does not know */
 	gboolean                   accounts_loaded;
 	gboolean                   accounts_again; /* loading was cut short by the lock */
 	gchar                     *login_address;  /* while the store is being unlocked */

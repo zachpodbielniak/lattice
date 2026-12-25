@@ -680,6 +680,7 @@ test_reconnect(void)
 	LatticeTimelineModel *timeline;
 	LatticeChatController *controller;
 	LatticeTimelineItem *item;
+	g_autofree gchar *file = NULL;
 	guint rows;
 
 	side_init(&side, th);
@@ -701,6 +702,28 @@ test_reconnect(void)
 	g_assert_true(lattice_chat_controller_send_text(controller, "nobody there", NULL, &error));
 	TH_WAIT_UNTIL((item = find_body(timeline, "nobody there", NULL)) != NULL &&
 	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED);
+	g_assert_true(lattice_chat_controller_send_text(controller, "never mind", NULL, &error));
+	TH_WAIT_UNTIL((item = find_body(timeline, "never mind", NULL)) != NULL &&
+	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED);
+	{
+		g_autofree gchar *txn_id = g_strdup(lattice_timeline_item_get_txn_id(item));
+
+		g_assert_true(lattice_chat_controller_discard(controller, txn_id, &error));
+	}
+	/* discarded while it is on its way */
+	g_assert_true(lattice_chat_controller_send_text(controller, "gone at once", NULL, &error));
+	{
+		g_autofree gchar *txn_id = g_strdup(lattice_timeline_item_get_txn_id(find_body(timeline, "gone at once", NULL)));
+
+		g_assert_true(lattice_chat_controller_discard(controller, txn_id, &error));
+	}
+	/* a file: tried again it is that file, not its name as a message */
+	file = g_build_filename(side.dir, "notes.txt", NULL);
+	g_assert_true(g_file_set_contents(file, "bread, milk", -1, &error));
+	g_assert_true(lattice_chat_controller_send_attachment(controller, file, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(timeline, "notes.txt", NULL)) != NULL &&
+	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED);
 
 	side_start(&side);
 	TH_WAIT_UNTIL(lattice_daemon_client_get_connected(c.client));
@@ -721,6 +744,30 @@ test_reconnect(void)
 	}
 	TH_WAIT_UNTIL((item = find_body(timeline, "nobody there", NULL)) != NULL &&
 	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);
+	g_assert_null(find_body(timeline, "never mind", NULL));
+	g_assert_null(find_body(timeline, "gone at once", NULL));
+	item = find_body(timeline, "notes.txt", &rows);
+	g_assert_nonnull(item);
+	g_assert_cmpuint(rows, ==, 1);
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_FILE);
+	{
+		g_autofree gchar *txn_id = g_strdup(lattice_timeline_item_get_txn_id(item));
+		guint uploads = mock_homeserver_count(th->mock, "/_matrix/media/v3/upload");
+
+		g_assert_true(lattice_chat_controller_retry(controller, txn_id, &error));
+		TH_WAIT_UNTIL((item = find_body(timeline, "notes.txt", NULL)) != NULL &&
+		              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);
+		g_assert_cmpuint(mock_homeserver_count(th->mock, "/_matrix/media/v3/upload"), ==, uploads + 1);
+	}
+	/* once each, also after another restart */
+	side_stop(&side);
+	TH_WAIT_UNTIL(!lattice_daemon_client_get_connected(c.client));
+	side_start(&side);
+	TH_WAIT_UNTIL(lattice_daemon_client_get_connected(c.client));
+	TH_WAIT_UNTIL(lattice_account_get_error(account) == NULL);
+	th_spin(200);
+	(void)find_body(timeline, "nobody there", &rows);
+	g_assert_cmpuint(rows, <=, 1);
 	g_assert_true(lattice_chat_controller_send_text(controller, "back again", NULL, &error));
 	TH_WAIT_UNTIL((item = find_body(timeline, "back again", NULL)) != NULL &&
 	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);

@@ -211,6 +211,8 @@ open_view(
 			lattice_app_mark_thread_read(self->app, room, root);
 		else if (!lattice_lrg_is_locked(self))
 			lattice_app_open_room(self->app, room);
+		else
+			self->room_untold = TRUE;
 		lattice_lrg_sidebar_reveal(self);
 		if (!lattice_keymap_is_modal(self->keymap) && self->page == LRG_PAGE_NONE)
 			lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
