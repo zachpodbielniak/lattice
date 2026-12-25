@@ -25,7 +25,7 @@
  * choices=N (ways to sign in, at least), room=ID (empty for none), rooms=N and rows=N (at least N), message=WORD, sent=WORD (it is on
  * the server), draft=TEXT, scene=NAME, background=EFFECT, scale=N,
  * prompt=TEXT and matches=N (at least),
- * open=menu|viewer|picker|none, form=NAME (none without one), playing=yes|no (a moving picture is on
+ * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, playing=yes|no (a moving picture is on
  * screen), files=N, locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
  *
  * What is typed and clicked goes in as the frame's input, so it takes the
@@ -157,6 +157,10 @@ holds(
 		              : lattice_lrg_viewer_is_open(self) ? "viewer" : "none", value) == 0;
 	if (strcmp(name, "form") == 0)
 		return strcmp(lattice_lrg_form_is_open(self) ? lattice_lrg_form_top(self)->funcs->name : "none", value) == 0;
+	if (strcmp(name, "row") == 0)
+		return lattice_lrg_form_is_open(self) && lattice_lrg_form_find(lattice_lrg_form_top(self)->rows, value) != NULL;
+	if (strcmp(name, "panes") == 0)
+		return self->panes->len == (guint)g_ascii_strtoull(value, NULL, 10);
 	if (strcmp(name, "playing") == 0)
 		return (self->frame_due != 0) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "files") == 0)

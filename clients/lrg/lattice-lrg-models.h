@@ -400,6 +400,7 @@ typedef struct
 	guint                  lines;     /* an entry of several lines, across the whole width */
 	GStrv                  cells;     /* an item that is a row of a table: form->weights has the columns */
 	gboolean               strong;    /* a paragraph that is what the page is about, not a word beside it */
+	gboolean               mono;      /* its columns mean something: an error with a caret under the place */
 	gboolean               picks;     /* always chosen from the list: no step to the next one takes effect */
 	gboolean               enabled;
 	gboolean               protects;  /* loosening it is asked about */

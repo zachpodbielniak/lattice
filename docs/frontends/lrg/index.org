@@ -135,7 +135,7 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-plugins.c= | plugins | yes |
 | =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; a =--standalone= window its own |
 | =lattice-gtk-tiles.c= | several panes | [[file:workspace.org::*Several rooms at once][yes]]; their borders cannot be dragged |
-| =lattice-gtk-query.c= | the search pane | [[file:workspace.org::*The query pane][yes]]; the query is not coloured while you type |
+| =lattice-gtk-query.c= | the search pane | [[file:workspace.org::*The query pane][yes]] |
 | =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | [[file:workspace.org::*The dashboard][yes]] |
 | =lattice-gtk-ai.c= | the AI pane | [[file:workspace.org::*The AI page][yes]] |
 | =lattice-gtk-call.c= | calls | not yet |

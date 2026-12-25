@@ -118,7 +118,7 @@ query_fill(
 	                           "DESC. Enter runs it, Shift+Enter is a new line, Tab completes, Alt+P has the one before.",
 	                           lattice_query_pane_get_text(q->pane));
 	row->lines = 2;
-	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, "query", NULL, error != NULL ? error : status, NULL);
+	lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, "query", NULL, error != NULL ? error : status, NULL)->mono = error != NULL;
 	if (q->charted != result)
 	{
 		g_clear_object(&q->chart);

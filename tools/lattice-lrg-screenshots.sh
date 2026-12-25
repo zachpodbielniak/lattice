@@ -37,7 +37,7 @@ readonly -a SHOTS=(
 	'room|underwater|catppuccin-mocha|emacs|1360x860|wait:600 M-x r o o m - s e t t i n g s RET await:form=room wait:400|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'panes|deep-space|catppuccin-mocha|emacs|1600x900|wait:600 M-x s p l i t - r i g h t RET wait:200 a l i c e await:matches=1 RET wait:600|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'dashboard|aurora|dracula|emacs|1360x860|wait:900 M-x d a s h b o a r d RET wait:900|'
-	'query|holographic|tokyo-night|emacs|1360x860|wait:600 M-x q u e r y RET await:form=query type:messages_%_summarize_n=count(),_by:{sender_name}_%_sort_n_DESC_%_chart_hbar,_x:sender_name,_y:n wait:300 press:Return wait:900|'
+	'query|holographic|tokyo-night|emacs|1360x860|wait:600 M-x q u e r y RET await:form=query type:messages_%_summarize_n=count(),_by:{sender}_%_sort_n_DESC_%_chart_hbar,_x:sender,_y:n wait:300 press:Return await:row=chart wait:300|'
 	'ai|underwater|catppuccin-mocha|emacs|1360x860|wait:900 click:700,790 type:lets_ship_it_on_friday wait:200 M-x a i - r e p h r a s e RET wait:300 RET await:form=ai wait:900|LATTICE_AI_SMOKE_ECHO=1 LATTICE_SCREENSHOT_ROOM=!releases:lattice.demo'
 	'narrow|holographic|catppuccin-mocha|none|560x760||'
 	'login|deep-space|catppuccin-mocha|none|1100x760||LATTICE_SCREENSHOT_LOGIN=1'

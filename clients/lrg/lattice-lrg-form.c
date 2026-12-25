@@ -1069,7 +1069,7 @@ row_height(
 		if (layout == NULL)
 		{
 			layout = lrg_text_layout_new(text);
-			lrg_text_layout_set_fonts(layout, form->self->faces[LRG_FACE_REGULAR], form->self->faces[LRG_FACE_BOLD], NULL,
+			lrg_text_layout_set_fonts(layout, form->self->faces[row->mono ? LRG_FACE_MONO : LRG_FACE_REGULAR], form->self->faces[LRG_FACE_BOLD], NULL,
 			                          form->self->faces[LRG_FACE_MONO]);
 			lrg_text_layout_set_font_size(layout, row->kind == LATTICE_LRG_FORM_TEXT ? 13.5f : 12.0f);
 			lrg_text_layout_set_max_lines(layout, beside ? 4 : 0);

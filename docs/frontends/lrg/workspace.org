@@ -20,7 +20,7 @@ One pane has the focus, with a bright edge: keys, commands and the room list act
 
 * The query pane
 
-=M-x query=, =/query=, a saved query, or a search whose rows are not messages open it: an entry that completes LQL (it is not coloured as in GTK), and below it the answer. The language is in [[file:../../search/index.org][search]]; words alone are a quick search.
+=M-x query=, =/query=, a saved query, or a search whose rows are not messages open it: an entry that colours and completes LQL, and below it the answer, or what is wrong with a mark under the place. The language is in [[file:../../search/index.org][search]]; words alone are a quick search.
 
 [[file:../../screenshots/lrg-query.png]]
 
