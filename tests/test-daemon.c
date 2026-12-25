@@ -1966,6 +1966,50 @@ test_host_settings(void)
 	th_server_free(th);
 }
 
+/*
+ * The daemon ends while it still works on something a client asked: the
+ * answer comes late, to a connection that is closed, and must not look for
+ * the daemon.  The daemon goes a little later in every round, so that some
+ * of them hit the time between the question and its answer.
+ */
+static void
+test_gone_while_asked(void)
+{
+	Side side;
+	Client c;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	guint round;
+	guint i;
+
+	side_init(&side, th);
+	real = side_alice(&side);
+	g_clear_object(&real);
+	client_init(&c, &side, "test");
+	for (round = 0; round < 5; round++)
+	{
+		GAsyncResult *result = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeQueryResult) found = NULL;
+
+		TH_WAIT_UNTIL(lattice_daemon_client_get_connected(c.client));
+		lattice_query_engine_run_async(lattice_app_get_query_engine(c.app), "rooms | sort name", NULL, mock_store_result, &result);
+		for (i = 0; i < round; i++)
+			g_main_context_iteration(NULL, FALSE);
+		side_stop(&side);
+		/* who asked hears something, in any case */
+		mock_await(&result);
+		found = lattice_query_engine_run_finish(lattice_app_get_query_engine(c.app), result, &error);
+		g_assert_true((found != NULL) != (error != NULL));
+		g_clear_object(&result);
+		th_spin(20);
+		side_start(&side);
+	}
+	client_clear(&c);
+	side_clear(&side);
+	th_server_free(th);
+}
+
 int
 main(
 	int   argc,
@@ -1979,6 +2023,7 @@ main(
 	g_test_add_func("/daemon/send", test_send);
 	g_test_add_func("/daemon/login", test_login);
 	g_test_add_func("/daemon/reconnect", test_reconnect);
+	g_test_add_func("/daemon/gone-while-asked", test_gone_while_asked);
 	g_test_add_func("/daemon/trust-gate", test_trust_gate);
 	g_test_add_func("/daemon/security", test_security);
 	g_test_add_func("/daemon/socket", test_socket);
