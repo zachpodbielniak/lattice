@@ -103,8 +103,9 @@ profile_fill(
 		g_autoptr(LatticeAccount) account = g_list_model_get_item(all, i);
 		const gchar *user_id = lattice_account_get_user_id(account);
 		g_autofree gchar *id = g_strconcat("account:", user_id != NULL ? user_id : "", NULL);
+		g_autofree gchar *label = lattice_account_get_label(account);
 
-		row = add(form, LATTICE_LRG_FORM_ITEM, id, lattice_account_get_label(account), user_id,
+		row = add(form, LATTICE_LRG_FORM_ITEM, id, label, user_id,
 		          account == p->account ? "shown" : lattice_account_get_signed_in(account) ? "switch to it" : "signed out");
 		row->mxc = g_strdup(lattice_account_get_avatar_mxc(account) != NULL ? lattice_account_get_avatar_mxc(account) : "");
 	}

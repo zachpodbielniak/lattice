@@ -166,6 +166,7 @@ prefs_fill(
 	LatticeLrgForm *form
 ){
 	LatticeLrgBackend *self = form->self;
+	g_autoptr(GListModel) themes = lattice_app_list_themes(self->app);
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(pages); i++)
@@ -174,7 +175,7 @@ prefs_fill(
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, "lrg", NULL, "Scene", NULL);
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ITEM, "lrg", "edit-scene", "Edit the scene",
 	                           "Colours, glass, light, motion and particles, while you watch.");
-	lattice_lrg_prefs_rows(form->rows, self->config, lattice_app_list_themes(self->app));
+	lattice_lrg_prefs_rows(form->rows, self->config, themes);
 	/* the rest of the schema's pages, under their own names */
 	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
 	{

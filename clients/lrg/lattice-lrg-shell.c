@@ -84,12 +84,13 @@ rail_paint(
 	if (height > 260.0f)
 	{
 		const gchar *user_id = self->account != NULL ? lattice_account_get_user_id(self->account) : lattice_app_get_own_user_id(self->app);
+		g_autofree gchar *label = self->account != NULL ? lattice_account_get_label(self->account) : NULL;
 		gfloat top = y + height - size * 2.0f - 22.0f;
 
 		if (lattice_lrg_view_hit(view, left, top, size, size, HIT_ACCOUNT, NULL))
 			lattice_lrg_paint_selection(self, list, left - 4.0f, top - 4.0f, size + 8.0f, size + 8.0f, 0.5);
 		lattice_lrg_paint_avatar(self, list, user_id != NULL ? user_id : "?",
-		                         self->account != NULL ? lattice_account_get_label(self->account) : user_id != NULL ? user_id + 1 : "?",
+		                         label != NULL ? label : user_id != NULL ? user_id + 1 : "?",
 		                         self->account != NULL ? lattice_account_get_avatar_mxc(self->account) : NULL, left + 4.0f, top + 4.0f,
 		                         size - 8.0f);
 	}
