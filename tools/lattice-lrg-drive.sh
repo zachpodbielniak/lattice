@@ -127,6 +127,7 @@ drive () {
 		buttons=show
 	fi
 	local -a command=("${build}/lattice" --lrg --demo)
+	local -a debug=()
 	local rc=0
 
 	rm -f -- "${out}"
@@ -138,6 +139,11 @@ drive () {
 	then
 		sed -i '/^ai:/,/^[a-z]/s/^  enabled: false/  enabled: true/' "${mine}/.config/lattice/config.yaml"
 	fi
+	# what the window tells the desktop is looked at below
+	if [[ "${subject}" == frame-maximize ]]
+	then
+		debug=(WAYLAND_DEBUG=client)
+	fi
 	# with steps for real hands, they start the program
 	if [[ -n "${5:-}" ]]
 	then
@@ -148,7 +154,17 @@ drive () {
 		XDG_CACHE_HOME="${mine}/.cache" LATTICE_SCREENSHOT_SIZE="${size}" \
 		REAL_INPUT_AT="$(( (${display%x*} - ${size%x*}) / 2 )),$(( (${display#*x} - ${size#*x}) / 2 ))" \
 		LATTICE_GUI_SMOKE_KEYS="${4}" LATTICE_SCREENSHOT="$(realpath -m "${out}")" \
-		"${command[@]}" > "${log}" 2>&1 || rc=$?
+		"${debug[@]}" "${command[@]}" > "${log}" 2>&1 || rc=$?
+	# whose window it is: the name of its desktop entry, or the dock does not know it
+	if [[ "${subject}" == frame-maximize ]]
+	then
+		if ! grep -qF 'set_app_id("org.lattice.Client.lrg2d")' "${log}" || [[ ! -f data/org.lattice.Client.lrg2d.desktop.in ]]
+		then
+			echo "lrg-drive: the window does not name its desktop entry" >&2
+			rc=1
+		fi
+		sed -i '/^\[ *[0-9:.]*\]/d' "${log}"
+	fi
 	# the scenes run makes a mistake on purpose, and must be told about it
 	if [[ "${subject}" == scenes ]]
 	then

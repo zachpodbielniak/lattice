@@ -11,3 +11,4 @@ Terminal=false
 Categories=Network;InstantMessaging;Chat;
 Keywords=matrix;chat;messaging;encrypted;e2ee;libregnum;lrg;
 StartupNotify=false
+StartupWMClass=lattice
