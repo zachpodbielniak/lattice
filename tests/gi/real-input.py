@@ -124,7 +124,7 @@ class Input:
         elif word == 'double':
             self.move_to(*(float(n) for n in rest.split(',')))
             for down in (True, False, True, False):
-                time.sleep(0.05)
+                time.sleep(0.08)
                 self.button(down)
         elif word == 'drag':
             x, y, to_x, to_y = (float(n) for n in rest.split(','))

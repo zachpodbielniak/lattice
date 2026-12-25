@@ -212,15 +212,19 @@ main () {
 	drive "${build}" frame-move none "await:rows=5 expect:bar=yes await:room=!dm-alice:lattice.demo expect:drag=none" \
 		"wait:500 move:500,15 wait:300 drag:500,15,560,45 wait:400 click:290,430" &
 	pids+=($!)
+	# the keyboard stays where it was when the window is moved: in the entry, and in a prompt
+	drive "${build}" frame-focus emacs "await:rows=5 await:draft=before_after await:prompt=M-x wait:1500 expect:prompt=M-x" \
+		"wait:500 click:640,640 wait:300 type:before_ wait:200 move:500,15 wait:300 drag:500,15,540,35 wait:300 type:after wait:300 chord:Alt,x wait:400 move:500,15 wait:200 drag:500,15,480,25" &
+	pids+=($!)
 	drive "${build}" frame-size none "await:rows=5 expect:size=1100x700 await:size=1020x640" \
 		"wait:500 move:1096,696 wait:400 drag:1096,696,1016,636 wait:300" &
 	pids+=($!)
 	drive "${build}" frame-maximize none "await:rows=5 expect:maximized=no await:maximized=yes await:size=1280x800" \
-		"wait:500 double:500,15" &
+		"wait:500 move:500,15 wait:300 double:500,15" &
 	pids+=($!)
 	# copied and pasted: what is selected by itself, then once more behind it
-	drive "${build}" hands-paste none "await:rows=5 await:draft=twicetwice" \
-		"click:700,725 wait:200 type:twice wait:200 chord:Control,a wait:200 chord:Control,c wait:300 chord:Control,v wait:300 chord:Control,v" &
+	drive "${build}" hands-paste none "await:rows=5 await:draft=twicetwice." \
+		"click:700,725 wait:200 type:twice wait:200 chord:Control,a wait:200 chord:Control,c wait:300 chord:Control,v wait:300 chord:Control,v type:." &
 	pids+=($!)
 	drive "${build}" hands-doom doom "await:rows=5 await:draft=hello_there await:room=!dm-alice:lattice.demo" \
 		"click:700,725 wait:200 type:hello_there wait:1000 key:Escape wait:200 key:space wait:100 key:b wait:100 key:b wait:300 type:alice wait:300 key:Return" &
