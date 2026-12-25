@@ -717,6 +717,8 @@ main(
 ){
 	gint status;
 
+	/* with a session bus GIO would load gvfs, for files that are all here */
+	g_setenv("GIO_USE_VFS", "local", TRUE);
 	g_test_init(&argc, &argv, NULL);
 	{
 		g_autofree gchar *program = g_find_program_in_path("dbus-daemon");
