@@ -1009,7 +1009,9 @@ lattice_config_set_string_list(
  * The security rule every frontend applies before writing: an option
  * flagged %LATTICE_CONFIG_FLAG_SECURITY needs the user's explicit
  * confirmation when the change moves it away from its (secure) schema
- * default.  Moving back to the default never needs confirmation.
+ * default.  Moving back to the default never needs confirmation, and
+ * neither does taking lines out of a list that is empty by default
+ * (@new_value has its entries one to a line).
  *
  * Returns: %TRUE if the frontend must ask before calling the setter
  */
@@ -1031,6 +1033,19 @@ lattice_config_needs_confirmation(
 		return TRUE;
 	if (opt->type == LATTICE_CONFIG_TYPE_BOOLEAN)
 		return g_ascii_strcasecmp(new_value, opt->default_value) != 0;
+	/* a list that is empty by default allows something with each line: one
+	 * with nothing in it that is not there already allows no more */
+	if (opt->type == LATTICE_CONFIG_TYPE_STRING_LIST && *opt->default_value == '\0')
+	{
+		g_auto(GStrv) now = lattice_config_get_string_list(self, key);
+		g_auto(GStrv) next = g_strsplit(new_value, "\n", -1);
+		guint i;
+
+		for (i = 0; next[i] != NULL; i++)
+			if (*next[i] != '\0' && (now == NULL || !g_strv_contains((const gchar * const *)now, next[i])))
+				return TRUE;
+		return FALSE;
+	}
 	return g_strcmp0(new_value, opt->default_value) != 0;
 }
 

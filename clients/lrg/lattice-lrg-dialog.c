@@ -8,7 +8,7 @@
  * opened and thrown away when it closes, so no field outlives its page.
  *
  * Secrets: password, PIN and passphrase fields are masked, their text is
- * overwritten as soon as it is handed over (take_secret()), and none is
+ * overwritten as soon as it is handed over (lattice_lrg_lattice_lrg_take_secret()), and none is
  * ever shown, logged or kept.
  *
  * Locked, the lock page is all there is: the shell hides every panel, the
@@ -29,7 +29,8 @@ enum
 	HIT_NO,
 	HIT_METHOD_PASSWORD,
 	HIT_METHOD_SSO,
-	HIT_METHOD_OIDC
+	HIT_METHOD_OIDC,
+	HIT_METHOD_QR
 };
 
 typedef enum
@@ -56,9 +57,12 @@ typedef struct
 	LrgTextArea      *reader;
 	LatticeLrgAnswer  answer;
 	gpointer          answer_data;
+	GDestroyNotify    answer_destroy; /* when it was not answered with yes */
+	LatticeLrgForm   *about;          /* the form that asked, or NULL; counted */
 	GTask            *task;           /* a passphrase being asked for */
 	gboolean          create;
 	gboolean          busy;
+	gboolean          can_leave;      /* a sign-in with somebody signed in already */
 	gchar            *late_error;     /* of a sign-in that ended while the page was put aside */
 	gint              asked;          /* the button answered next, see ask() */
 
@@ -77,13 +81,13 @@ page_of(
 }
 
 /*
- * take_secret:
+ * lattice_lrg_take_secret:
  *
  * The text of a field, whose own copy is overwritten and emptied.  Free
  * with lattice_secret_free().
  */
-static gchar *
-take_secret(
+gchar *
+lattice_lrg_take_secret(
 	LrgTextInput *field
 ){
 	const gchar *text = lrg_text_input_get_text(field);
@@ -116,6 +120,10 @@ page_free(
 ){
 	Page *page = data;
 
+	if (page->answer_destroy != NULL)
+		page->answer_destroy(page->answer_data);
+	if (page->about != NULL)
+		lattice_lrg_form_unref(page->about);
 	g_free(page->title);
 	g_free(page->text);
 	g_free(page->yes);
@@ -154,7 +162,8 @@ n_choices(
 		return 0;
 	return (lattice_homeserver_supports_password(page->server) ? 1 : 0) +
 	       (lattice_homeserver_supports_sso(page->server) ? 1 : 0) +
-	       (lattice_homeserver_supports_oidc(page->server) ? 1 : 0);
+	       (lattice_homeserver_supports_oidc(page->server) ? 1 : 0) +
+	       (lattice_homeserver_supports_qr_login(page->server) ? 1 : 0);
 }
 
 static gfloat
@@ -247,7 +256,7 @@ no_label(
 	case LRG_PAGE_PASSPHRASE:
 		return "Cancel";
 	case LRG_PAGE_LOGIN:
-		return page->step == LOGIN_SERVER ? NULL : "Back";
+		return page->step != LOGIN_SERVER ? "Back" : page->can_leave ? "Cancel" : NULL;
 	default:
 		return NULL;
 	}
@@ -281,7 +290,8 @@ page_paint(
 	{
 		static const struct { gint id; const gchar *label; } ways[] = {
 			{ HIT_METHOD_PASSWORD, "With a password" }, { HIT_METHOD_SSO, "Single sign-on, in your browser" },
-			{ HIT_METHOD_OIDC, "With your account page, in your browser" }
+			{ HIT_METHOD_OIDC, "With your account page, in your browser" },
+			{ HIT_METHOD_QR, "With a QR code, from another device" }
 		};
 		guint i;
 		gboolean first = TRUE;
@@ -290,7 +300,8 @@ page_paint(
 		{
 			gboolean offered = ways[i].id == HIT_METHOD_PASSWORD ? lattice_homeserver_supports_password(page->server)
 			                   : ways[i].id == HIT_METHOD_SSO ? lattice_homeserver_supports_sso(page->server)
-			                   : lattice_homeserver_supports_oidc(page->server);
+			                   : ways[i].id == HIT_METHOD_OIDC ? lattice_homeserver_supports_oidc(page->server)
+			                   : lattice_homeserver_supports_qr_login(page->server);
 
 			if (!offered)
 				continue;
@@ -332,6 +343,7 @@ static void page_accept(LatticeLrgBackend *self, Page *page);
 static void probe(LatticeLrgBackend *self, Page *page);
 static void login_step(LatticeLrgBackend *self, LoginStep step);
 static void login_browser(LatticeLrgBackend *self, Page *page, gboolean oidc);
+static void login_qr(LatticeLrgBackend *self, Page *page);
 
 /* Does what the page was last asked for, see ask(). */
 static gboolean
@@ -350,7 +362,7 @@ on_asked(
 		page_accept(self, page);
 		break;
 	case HIT_NO:
-		if (page->page == LRG_PAGE_LOGIN)
+		if (page->page == LRG_PAGE_LOGIN && page->step != LOGIN_SERVER)
 			login_step(self, LOGIN_SERVER);
 		else
 			lattice_lrg_close_page(self);
@@ -363,6 +375,9 @@ on_asked(
 		break;
 	case HIT_METHOD_OIDC:
 		login_browser(self, page, TRUE);
+		break;
+	case HIT_METHOD_QR:
+		login_qr(self, page);
 		break;
 	default:
 		break;
@@ -492,7 +507,7 @@ drop_fields(
 		LrgTextInput *field = g_steal_pointer(&page->fields[i]);
 
 		if (lrg_text_input_get_password_mode(field))
-			lattice_secret_free(take_secret(field));
+			lattice_secret_free(lattice_lrg_take_secret(field));
 		lrg_container_remove_child(LRG_CONTAINER(self->page_view), LRG_WIDGET(field));
 	}
 }
@@ -555,6 +570,16 @@ lattice_lrg_dialog_n_fields(
 	return page != NULL ? page->n_fields : 0;
 }
 
+/* What the page in front says, or NULL; for tests. */
+const gchar *
+lattice_lrg_dialog_get_text(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	return page != NULL && page->layout != NULL ? lrg_text_layout_get_text(page->layout) : NULL;
+}
+
 /* How many ways to sign in the page offers; for the headless scripts. */
 guint
 lattice_lrg_dialog_n_choices(
@@ -590,7 +615,8 @@ lattice_lrg_dialog_key(
 		const gint ways[] = {
 			lattice_homeserver_supports_password(page->server) ? HIT_METHOD_PASSWORD : 0,
 			lattice_homeserver_supports_sso(page->server) ? HIT_METHOD_SSO : 0,
-			lattice_homeserver_supports_oidc(page->server) ? HIT_METHOD_OIDC : 0
+			lattice_homeserver_supports_oidc(page->server) ? HIT_METHOD_OIDC : 0,
+			lattice_homeserver_supports_qr_login(page->server) ? HIT_METHOD_QR : 0
 		};
 		gint left = key[0] - '0';
 		guint i;
@@ -651,7 +677,7 @@ lattice_lrg_close_page(
 			set_error(self, late);
 		return;
 	}
-	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap))
+	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap) && !lattice_lrg_form_is_open(self))
 		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
 	else
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
@@ -699,6 +725,36 @@ lattice_lrg_show_text(
 	focus_first(self, page);
 }
 
+static void
+open_question(
+	LatticeLrgBackend *self,
+	LatticeLrgForm    *about,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data,
+	GDestroyNotify     destroy
+){
+	Page *page;
+
+	/* the page that asks went away meanwhile: with it, what it asks about */
+	if (lattice_lrg_is_locked(self) || (about != NULL && about->closed))
+	{
+		if (destroy != NULL)
+			destroy(user_data);
+		return;
+	}
+	page = new_page(self, LRG_PAGE_CONFIRM);
+	set_text(self, page, title, text);
+	page->yes = g_strdup(yes);
+	page->answer = answer;
+	page->answer_data = user_data;
+	page->answer_destroy = destroy;
+	page->about = about != NULL ? lattice_lrg_form_ref(about) : NULL;
+	focus_first(self, page);
+}
+
 /* A question; @answer runs only when it is answered with yes. */
 void
 lattice_lrg_ask(
@@ -709,16 +765,40 @@ lattice_lrg_ask(
 	LatticeLrgAnswer   answer,
 	gpointer           user_data
 ){
-	Page *page;
+	open_question(self, NULL, title, text, yes, answer, user_data, NULL);
+}
 
-	if (lattice_lrg_is_locked(self))
-		return;
-	page = new_page(self, LRG_PAGE_CONFIRM);
-	set_text(self, page, title, text);
-	page->yes = g_strdup(yes);
-	page->answer = answer;
-	page->answer_data = user_data;
-	focus_first(self, page);
+/*
+ * lattice_lrg_ask_full:
+ * @about: the form that asks
+ * @destroy: frees @user_data when it is not answered with yes (then @answer
+ *   has it)
+ *
+ * A question of a form's.  It goes when the form does: after another account
+ * was chosen, say, a yes would be about that one.
+ */
+void
+lattice_lrg_ask_full(
+	LatticeLrgForm   *about,
+	const gchar      *title,
+	const gchar      *text,
+	const gchar      *yes,
+	LatticeLrgAnswer  answer,
+	gpointer          user_data,
+	GDestroyNotify    destroy
+){
+	open_question(about->self, about, title, text, yes, answer, user_data, destroy);
+}
+
+/* Forms were closed: a question of one of them is withdrawn. */
+void
+lattice_lrg_dialog_forms_closed(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	if (page != NULL && page->page == LRG_PAGE_CONFIRM && page->about != NULL && page->about->closed)
+		lattice_lrg_close_page(self);
 }
 
 /* A question that was withdrawn: its page goes, if it is still there. */
@@ -838,6 +918,7 @@ lattice_lrg_lock_changed(
 	lattice_minibuffer_cancel(self->minibuffer);
 	/* nobody is recorded behind a lock */
 	lattice_lrg_voice_leave(self);
+	lattice_lrg_close_forms(self);
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
@@ -1035,6 +1116,26 @@ login_browser(
 		lattice_account_login_sso_async(account, NULL, page->cancel, on_signed_in, g_object_ref(self));
 }
 
+/* The form with the code takes over; without an account at its end the
+ * sign-in page comes back (lattice_lrg_accounts_check()). */
+static void
+login_qr(
+	LatticeLrgBackend *self,
+	Page              *page
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeQrLogin) login = lattice_qr_login_new_sign_in(lattice_app_get_accounts(self->app),
+	                                                               lattice_homeserver_get_base_url(page->server), &error);
+
+	if (login == NULL)
+	{
+		set_error(self, error->message);
+		return;
+	}
+	lattice_lrg_close_page(self);
+	lattice_lrg_open_qr_login(self, login);
+}
+
 /* Shows one step of signing in, with its fields. */
 static void
 login_step(
@@ -1055,6 +1156,7 @@ login_step(
 	drop_fields(self, page);
 	g_clear_pointer(&page->error, g_free);
 	page->step = step;
+	page->can_leave = self->account != NULL && lattice_account_get_signed_in(self->account);
 	switch (step)
 	{
 	case LOGIN_SERVER:
@@ -1107,6 +1209,7 @@ page_accept(
 
 		/* the answer may open the next page */
 		page->answer = NULL;
+		page->answer_destroy = NULL;
 		lattice_lrg_close_page(self);
 		if (answer != NULL)
 			answer(self, TRUE, data);
@@ -1116,7 +1219,7 @@ page_accept(
 		lattice_lrg_close_page(self);
 		break;
 	case LRG_PAGE_LOCK:
-		first = take_secret(page->fields[0]);
+		first = lattice_lrg_take_secret(page->fields[0]);
 		if (*first != '\0')
 		{
 			set_error(self, NULL);
@@ -1126,8 +1229,8 @@ page_accept(
 		break;
 	case LRG_PAGE_PIN:
 	case LRG_PAGE_PASSPHRASE:
-		first = take_secret(page->fields[0]);
-		second = page->n_fields > 1 ? take_secret(page->fields[1]) : NULL;
+		first = lattice_lrg_take_secret(page->fields[0]);
+		second = page->n_fields > 1 ? lattice_lrg_take_secret(page->fields[1]) : NULL;
 		if (*first == '\0')
 			set_error(self, "Enter something first");
 		else if (second != NULL && strcmp(first, second) != 0)
@@ -1170,7 +1273,7 @@ page_accept(
 			g_autofree gchar *user = field_text(page->fields[0]);
 			LatticeAccount *account;
 
-			first = take_secret(page->fields[1]);
+			first = lattice_lrg_take_secret(page->fields[1]);
 			if (*user == '\0' || *first == '\0')
 			{
 				set_error(self, "Enter your user name and password");
@@ -1249,4 +1352,11 @@ lattice_lrg_leave_login(
 	typed = field_text(page->fields[0]);
 	if (page->address == NULL && (*typed == '\0' || strcmp(typed, "matrix.org") == 0))
 		lattice_lrg_close_page(self);
+}
+
+gboolean
+lattice_lrg_is_covered(
+	LatticeLrgBackend *self
+){
+	return self->page != LRG_PAGE_NONE || lattice_lrg_form_is_open(self);
 }

@@ -1830,6 +1830,18 @@ test_rtc_call_server_join(void)
 	g_tls_backend_set_default_database(backend, previous_db);
 }
 
+/* The call went away: on which thread. */
+static void
+on_call_gone(
+	gpointer  data,
+	GObject  *where_the_object_was
+){
+	GThread **thread = data;
+
+	(void)where_the_object_was;
+	g_atomic_pointer_set(thread, g_thread_self());
+}
+
 /*
  * The device lists are probed on a worker thread: asking returns at once
  * with lists that fill later (here, with no devices, stay empty), and
@@ -1842,6 +1854,7 @@ test_rtc_devices_async(void)
 	LatticeCall *call;
 	GListModel *microphones;
 	GListModel *cameras;
+	GThread *gone = NULL;
 	gint64 started;
 
 	if (!lattice_call_is_supported())
@@ -1862,11 +1875,12 @@ test_rtc_devices_async(void)
 	g_assert_cmpuint(g_list_model_get_n_items(cameras), ==, 0);
 	g_assert_cmpint(g_get_monotonic_time() - started, <, 2 * G_USEC_PER_SEC);
 	/* gone at once, the probe perhaps still running: the probe holds the
-	 * call until it has answered, then lets it go (nothing touched after) */
-	g_object_add_weak_pointer(G_OBJECT(call), (gpointer *)&call);
+	 * call until it has answered, then lets it go (nothing touched after),
+	 * here and never on the worker's thread */
+	g_object_weak_ref(G_OBJECT(call), on_call_gone, &gone);
 	fixture_clear(&f);
-	while (call != NULL)
-		g_main_context_iteration(NULL, TRUE);
+	TH_WAIT_UNTIL(g_atomic_pointer_get(&gone) != NULL);
+	g_assert_true(gone == g_thread_self());
 }
 
 /* calls.enabled off: no call buttons, nothing watched. */

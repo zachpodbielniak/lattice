@@ -1,0 +1,105 @@
+#+title: Settings, rooms and people
+#+description: The pages of the libregnum frontend: preferences, the scene editor, security, accounts, rooms, finding rooms, spaces, notifications, plugins, export
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+What GTK has as dialogs is here one kind of page: a sheet of glass with rows, over the window. Every page has a command, so =M-x= (or the button at the foot of the rail) finds it by name. The decisions, and what a row may do, are the library's; these pages only ask for it.
+
+[[file:../../screenshots/lrg-preferences.png]]
+
+* Moving in a page
+
+| Key | Does |
+|-----+------|
+| =Up=, =Down= (=k=, =j= in every profile) | the row before, the next |
+| =Enter= | flips a switch, opens an entry, a list or a button |
+| =Left=, =Right= | the value before, the next; a slider one step. Where each step would count (a role, who may join) they open the list instead |
+| =Tab=, =Shift+Tab= | the next section, the one before |
+| =/=, =Ctrl+F= | search every section of the page |
+| =Escape= | leaves the entry, then the search, then the page |
+
+The mouse does all of it too; a slider can be dragged. While a page is open no key reaches the room behind it. An entry is applied with =Enter=; leaving it with =Escape= changes nothing. The line at the foot of the page says how the last thing went, in the server's words when the server refused.
+
+A greyed row shows its value and takes nothing: you are not allowed to change it, or it does not apply. The page follows what happens meanwhile: a row turns on by itself when somebody makes you an admin.
+
+* Preferences
+
+=M-x preferences= has every option of the configuration, drawn from the same table as the documentation, with a search over all of them. =M-x preferences lrg.effects= opens at one. A change is applied and saved at once.
+
+- An option that protects you is only loosened after a question that says what it exposes. Tightening it asks nothing.
+- Leaving the computer with an AI feature asks as GTK does ([[file:../../ai/settings.org][AI settings]]).
+- API keys go to the secret store. A row says nothing about a key but its title.
+- Which plugins are on and what they may do is only shown here: their own page changes it, and asks.
+
+** The scene editor
+
+=M-x edit-scene= changes the look while you watch. It lies at the right edge and dims nothing. Every key of a scene is there, with a slider where it is a number; a change to =send=, =receive=, =react= or =mention= fires that burst once.
+
+What you see is a draft. Leaving the page puts the old look back. "Save as this name" writes =~/.config/lattice/scenes/<name>.yaml= with only what you changed, on top of the scene you started from, and switches to it. The name of a scene that came with lattice is refused, and a file you have already is only replaced after a question (your comments in it would be lost). The file is an ordinary scene ([[file:custom-scenes.org][a scene of your own]]).
+
+[[file:../../screenshots/lrg-scene-editor.png]]
+
+* Security
+
+=M-x security= ([[file:../../e2ee-ux/index.org][what the words mean]]):
+
+- whether this session is verified, and verifying it against another one of yours, by comparing emoji or numbers, or by showing a QR code to a phone. A code is only shown here, not scanned: that needs a camera, which comes with calls.
+- recovery: setting it up, using the key or passphrase, resetting it. A new recovery key is shown once. The page cannot be left until you say that you saved it; the app lock may close over it, and then it is there again.
+- the key backup, and keeping keys while offline;
+- your sessions: their names, verifying one, signing one out;
+- linking a new device by QR code.
+
+Another person's sessions are behind "Verify them" on their page (below).
+
+* Accounts
+
+=M-x accounts=, or your picture at the foot of the rail: switch, add one, name, picture, status, email addresses, password, sign out, deactivate. A new password is typed twice. Deactivating needs the account's own id typed out, and the library checks it, not this page.
+
+The sign-in page has "With a QR code": the other device scans it, and nothing happens before the check code it shows is confirmed.
+
+* A room
+
+=M-x room-info=, =room-people=, =room-settings= and =room-moderation= are four sections of one page.
+
+[[file:../../screenshots/lrg-room.png]]
+
+- *About*: what it is, favourite, and the way to its threads, pins, link, export, and out of it.
+- *People*: inviting, and the members (the first 500; the search finds among them). One opens a page: role, verifying, removing, banning, ignoring, reporting. The reason typed there goes along with any of them.
+- *Settings*: name, topic, picture, what notifies, encryption, who may join and read. "Who can join" says "Members of chosen spaces" when that is set, and is changed under Moderation then.
+- *Moderation*: which servers may take part, joining from spaces, upgrading, reporting. What is typed about servers and spaces waits for "Apply", and a sync in between does not take it away.
+
+What cannot be taken back or shuts somebody out is asked about first, and so are letting anyone join and making somebody an admin. Nothing can be changed before the room's settings have come from the daemon.
+
+A *right click* on a room, or =M-x room-menu=, has the short things: read, its group, what notifies, leaving. A right click on a group's heading moves, renames or deletes the group; =M-x room-groups= lists them.
+
+* Finding and making rooms
+
+| Command | |
+|---------+--|
+| =room-directory= (=/directory words=) | the public rooms your homeserver lists; or go to an address |
+| =new-room=, =new-space=, =new-chat= | make one |
+| =explore-space= | what is in the space that is shown, joined or not; a click on a space that is shown already does the same |
+| =/preview #room:server= | what a room is |
+| =/space name=, =/space all= | shows one space's rooms |
+
+A room is looked at before it is joined: its name, topic, how many are in it, whether it is encrypted. Where one has to ask, the page asks for a reason and sends the request. An *invitation* opens the same page with "Accept" and "Decline"; the room itself opens once you are in it. A new room is encrypted unless it is public.
+
+Who may change a space also gets "Manage": putting a room in, taking one out.
+
+A room that was replaced says so under its header, with the way to the new one.
+
+* Notifications
+
+=M-x notification-rules=, =push-gateways= and =ignored-people=: the rules and words that notify on every device, where your homeserver forwards them to, and the people you do not hear. What a notification shows on this computer is in the preferences.
+
+* Plugins
+
+=M-x plugins= (=/plugins=) lists what is installed. Turning one on, or allowing it one more thing, asks with every permission in words and the folders and sites it reaches ([[file:../../plugins/index.org::*Consent][consent]]); taking something back asks nothing. A plugin that wants more than you agreed to says so and waits. Its settings are on its page; a secret one goes to the secret store and is never shown.
+
+* Export
+
+=M-x export-room= (=/export=): format, how far back, files, and where to. A full path is offered; one you type may begin with =~/=. An encrypted room and a file that exists are each asked about ([[file:../../export/index.org][export]]). With a daemon, the daemon writes the file, on this computer.
+
+* The tray icon
+
+The daemon has one, and closing this window leaves lattice there. A =--standalone= window has its own: with =ui.close_to_tray= closing hides it, as in GTK, and the icon brings it back. A hidden window records and plays nothing, and what arrives counts as unread.

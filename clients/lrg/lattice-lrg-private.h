@@ -172,6 +172,53 @@ typedef enum
 	LATTICE_LRG_GLYPH_STICKER
 } LatticeLrgGlyph;
 
+typedef struct _LatticeLrgForm LatticeLrgForm;
+
+/* What a form is made of; closed may be NULL, and so may set and act. */
+typedef struct
+{
+	const gchar *name;                                                  /* for scripts and tests */
+	void       (*fill)(LatticeLrgForm *form);                           /* adds the rows */
+	void       (*set)(LatticeLrgForm *form, const gchar *id, const gchar *value);
+	void       (*act)(LatticeLrgForm *form, const gchar *id);           /* a button or an item */
+	void       (*closed)(LatticeLrgForm *form);
+	gboolean   (*may_close)(LatticeLrgForm *form);                      /* FALSE keeps it open, the lock aside */
+	void       (*draw)(LatticeLrgView *view, LatticeLrgForm *form, const gchar *id, LrgPaintList *list, gfloat x, gfloat y,
+	                   gfloat width);                                   /* a drawn row */
+	gboolean     live;                                                  /* a slider gives every value on its way */
+} LatticeLrgFormFuncs;
+
+struct _LatticeLrgForm
+{
+	LatticeLrgBackend         *self;       /* a reference */
+	const LatticeLrgFormFuncs *funcs;
+	gpointer                   data;
+	GDestroyNotify             destroy;
+	guint                      refs;
+	gboolean                   closed;     /* it is off the screen for good */
+	GCancellable              *cancel;     /* cancelled with the last reference */
+
+	gchar                     *title;
+	gchar                     *note;       /* a line at the bottom */
+	GPtrArray                 *rows;       /* LatticeLrgFormRow */
+	GPtrArray                 *layouts;    /* LrgTextLayout of each row's detail, or NULL */
+	GPtrArray                 *sections;   /* id, title, id, title ... */
+	gchar                     *section;
+	GArray                    *visible;    /* indices into rows */
+	gchar                     *selected;   /* a row's id */
+	gboolean                   chosen;     /* some row was selected in what is shown: see refresh_visible() */
+	gboolean                   reveal;     /* scroll to it */
+	gboolean                   editing;    /* the entry lies over a row */
+	gchar                     *editing_id; /* that row's id: what is typed goes there or nowhere */
+	gboolean                   clear;      /* nothing dims what is behind */
+	gboolean                   small;      /* no search */
+	gfloat                     scroll;
+	gfloat                     width;
+	gint                       sliding;    /* a slider being dragged: its place + 1 */
+	gfloat                     slide_x;
+	gfloat                     slide_width;
+};
+
 struct _LatticeLrgBackend
 {
 	LatticeBackend             parent_instance;
@@ -199,6 +246,7 @@ struct _LatticeLrgBackend
 	GFileMonitor              *scenes_watch;
 	guint                      scenes_due;
 	LatticeScene              *scene;
+	LatticeScene              *scene_draft;    /* the scene editor's, shown instead */
 	LatticeLrgPalette          palette;
 	LatticeLrgEffects          effects;
 	LrgTheme                  *theme;
@@ -231,6 +279,10 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
 	LatticeLrgView            *picker_view;    /* emoji and stickers */
 	LrgTextInput              *picker_entry;
+	LatticeLrgView            *form_view;      /* settings and other forms */
+	LrgTextInput              *form_search;
+	LrgTextInput              *form_editor;    /* over the row being edited */
+	GPtrArray                 *forms;          /* LatticeLrgForm, the one shown last */
 	LatticeLrgView            *menu_view;      /* a message's menu, over the panels */
 	LatticeLrgView            *minibuffer_view;
 	LatticeLrgView            *veil;           /* behind a page */
@@ -275,6 +327,10 @@ struct _LatticeLrgBackend
 
 	/* accounts */
 	LatticeAccount            *account;
+	LatticeSecurityCenter     *security;       /* the active account's */
+	LatticeVerificationSession *asked;         /* a request that waits until nothing is in the way */
+	LatticeTray               *tray;           /* only without a daemon */
+	gchar                     *recovery_key;   /* shown once; wiped when it was saved */
 	GObject                   *prompt;
 	GObject                   *notifier;
 	gpointer                   parked;         /* a sign-in page under the lock or a question */
@@ -861,6 +917,256 @@ lattice_lrg_picker_key(
 	const gchar       *key
 );
 
+/* ── forms (lattice-lrg-form.c) ──────────────────────────────────────── */
+
+void
+lattice_lrg_form_build(
+	LatticeLrgBackend *self
+);
+
+LatticeLrgForm *
+lattice_lrg_open_form(
+	LatticeLrgBackend         *self,
+	const LatticeLrgFormFuncs *funcs,
+	const gchar               *title,
+	gpointer                   data,
+	GDestroyNotify             destroy
+);
+
+void
+lattice_lrg_close_form(
+	LatticeLrgForm *form
+);
+
+void
+lattice_lrg_close_forms(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_form_is_open(
+	LatticeLrgBackend *self
+);
+
+LatticeLrgForm *
+lattice_lrg_form_top(
+	LatticeLrgBackend *self
+);
+
+LatticeLrgForm *
+lattice_lrg_form_ref(
+	LatticeLrgForm *form
+);
+
+void
+lattice_lrg_form_unref(
+	LatticeLrgForm *form
+);
+
+void
+lattice_lrg_form_section(
+	LatticeLrgForm *form,
+	const gchar    *id,
+	const gchar    *title
+);
+
+void
+lattice_lrg_form_update(
+	LatticeLrgForm *form
+);
+
+void
+lattice_lrg_form_say(
+	LatticeLrgForm *form,
+	const gchar    *text
+);
+
+void
+lattice_lrg_form_choose(
+	LatticeLrgForm      *form,
+	const gchar         *id,
+	const gchar * const *choices,
+	const gchar * const *labels,
+	gboolean             typed
+);
+
+gboolean
+lattice_lrg_form_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+/* ── encryption (lattice-lrg-security.c) ─────────────────────────────── */
+
+void
+lattice_lrg_open_security(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_verification(
+	LatticeLrgBackend          *self,
+	LatticeVerificationSession *session
+);
+
+void
+lattice_lrg_open_devices_of(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *user_id
+);
+
+void
+lattice_lrg_open_qr_login(
+	LatticeLrgBackend *self,
+	LatticeQrLogin    *login
+);
+
+void
+lattice_lrg_security_follow(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_security_poll(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_security_stop(
+	LatticeLrgBackend *self
+);
+
+const gchar *
+lattice_lrg_security_hint(
+	LatticeLrgBackend *self
+);
+
+/* ── accounts (lattice-lrg-profile.c) ────────────────────────────────── */
+
+void
+lattice_lrg_open_accounts(
+	LatticeLrgBackend *self
+);
+
+/* ── a room's pages (lattice-lrg-room.c) ─────────────────────────────── */
+
+void
+lattice_lrg_open_room_page(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *section
+);
+
+/* ── finding and making rooms (lattice-lrg-find.c) ───────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_NEW_ROOM,
+	LATTICE_LRG_NEW_SPACE,
+	LATTICE_LRG_NEW_CHAT
+} LatticeLrgNew;
+
+void
+lattice_lrg_open_when_there(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_preview(
+	LatticeLrgBackend *self,
+	const gchar       *target
+);
+
+void
+lattice_lrg_open_invitation(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_directory(
+	LatticeLrgBackend *self,
+	const gchar       *term
+);
+
+void
+lattice_lrg_open_new(
+	LatticeLrgBackend *self,
+	LatticeLrgNew      kind
+);
+
+void
+lattice_lrg_open_space(
+	LatticeLrgBackend *self,
+	const gchar       *space_id
+);
+
+/* ── the room list's menus (lattice-lrg-groups.c) ────────────────────── */
+
+void
+lattice_lrg_open_room_menu(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_group_menu(
+	LatticeLrgBackend *self,
+	const gchar       *group_id
+);
+
+void
+lattice_lrg_open_groups(
+	LatticeLrgBackend *self
+);
+
+/* ── notifications, export, plugins ──────────────────────────────────── */
+
+void
+lattice_lrg_open_notifications(
+	LatticeLrgBackend *self,
+	const gchar       *section
+);
+
+void
+lattice_lrg_open_export(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *arguments
+);
+
+void
+lattice_lrg_open_plugins(
+	LatticeLrgBackend *self
+);
+
+/* ── settings (lattice-lrg-settings.c) ───────────────────────────────── */
+
+void
+lattice_lrg_open_preferences(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+void
+lattice_lrg_open_scene_editor(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_change_setting(
+	LatticeLrgForm *form,
+	const gchar    *key,
+	const gchar    *value
+);
+
+void
+lattice_lrg_settings_watch(
+	LatticeLrgBackend *self
+);
+
 /* ── the picture viewer (lattice-lrg-viewer.c) ───────────────────────── */
 
 void
@@ -984,6 +1290,11 @@ lattice_lrg_composer_save_draft(
 );
 
 void
+lattice_lrg_composer_settings(
+	LatticeLrgBackend *self
+);
+
+void
 lattice_lrg_composer_mode_changed(
 	LatticeLrgBackend *self
 );
@@ -1027,6 +1338,11 @@ lattice_lrg_keys_init(
 );
 
 void
+lattice_lrg_keys_refresh(
+	LatticeLrgBackend *self
+);
+
+void
 lattice_lrg_keys_clear(
 	LatticeLrgBackend *self
 );
@@ -1050,6 +1366,11 @@ lattice_lrg_open_page(
 
 guint
 lattice_lrg_dialog_n_fields(
+	LatticeLrgBackend *self
+);
+
+const gchar *
+lattice_lrg_dialog_get_text(
 	LatticeLrgBackend *self
 );
 
@@ -1103,12 +1424,39 @@ lattice_lrg_ask(
 );
 
 void
+lattice_lrg_ask_full(
+	LatticeLrgForm   *about,
+	const gchar      *title,
+	const gchar      *text,
+	const gchar      *yes,
+	LatticeLrgAnswer  answer,
+	gpointer          user_data,
+	GDestroyNotify    destroy
+);
+
+void
+lattice_lrg_dialog_forms_closed(
+	LatticeLrgBackend *self
+);
+
+gchar *
+lattice_lrg_take_secret(
+	LrgTextInput *field
+);
+
+void
 lattice_lrg_ask_passphrase(
 	LatticeLrgBackend *self,
 	const gchar       *title,
 	const gchar       *detail,
 	gboolean           create,
 	GTask             *task
+);
+
+/* Whether something lies over the room: a page or a form. */
+gboolean
+lattice_lrg_is_covered(
+	LatticeLrgBackend *self
 );
 
 gboolean
@@ -1123,6 +1471,28 @@ lattice_lrg_lock_changed(
 
 void
 lattice_lrg_accounts_start(
+	LatticeLrgBackend *self
+);
+
+/* ── the icon of a --standalone window (lattice-lrg-tray.c) ──────────── */
+
+void
+lattice_lrg_tray_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_tray_stop(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_tray_close_hides(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_hide(
 	LatticeLrgBackend *self
 );
 

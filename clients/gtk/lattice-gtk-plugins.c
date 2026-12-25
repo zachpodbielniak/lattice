@@ -21,50 +21,6 @@
 
 /* ── consent ─────────────────────────────────────────────────────────── */
 
-/*
- * consent_text:
- *
- * What @plugin may do once allowed @capabilities (all it requests when
- * NULL), one paragraph per capability, the folders and sites listed.
- */
-static gchar *
-consent_text(
-	LatticePlugin       *plugin,
-	const gchar * const *capabilities
-){
-	g_auto(GStrv) requested = NULL;
-	g_autoptr(GString) text = g_string_new(NULL);
-	const gchar * const *list;
-	guint i;
-
-	if (capabilities == NULL)
-	{
-		requested = lattice_plugin_get_requested_capabilities(plugin);
-		list = (const gchar * const *)requested;
-	}
-	else
-		list = capabilities;
-	if (lattice_plugin_get_description(plugin) != NULL && *lattice_plugin_get_description(plugin) != '\0')
-		g_string_append_printf(text, "%s\n\n", lattice_plugin_get_description(plugin));
-	if (list == NULL || list[0] == NULL)
-	{
-		g_string_append(text, "It asks for nothing: it can only run its own code, sandboxed.");
-		return g_string_free(g_steal_pointer(&text), FALSE);
-	}
-	g_string_append(text, "It will be able to:\n");
-	for (i = 0; list[i] != NULL; i++)
-	{
-		g_auto(GStrv) scope = lattice_plugin_get_capability_scope(plugin, list[i]);
-		guint j;
-
-		g_string_append_printf(text, "\n\xe2\x80\xa2 %s", lattice_plugin_capability_describe(list[i]));
-		for (j = 0; scope != NULL && scope[j] != NULL; j++)
-			g_string_append_printf(text, "\n      %s", scope[j]);
-	}
-	g_string_append(text, "\n\nNothing else: anything it tries outside this is refused.");
-	return g_string_free(g_steal_pointer(&text), FALSE);
-}
-
 /* The page, rebuilt after every change (states and grants moved). */
 typedef struct
 {
@@ -234,7 +190,7 @@ ask_consent_full(
 	heading = capability == NULL
 	          ? g_strdup_printf("Turn on \xe2\x80\x9c%s\xe2\x80\x9d?", lattice_plugin_get_name(plugin))
 	          : g_strdup_printf("Allow \xe2\x80\x9c%s\xe2\x80\x9d to do this?", lattice_plugin_get_name(plugin));
-	body = consent_text(plugin, capability == NULL ? NULL : one);
+	body = lattice_plugin_describe_consent(plugin, capability == NULL ? NULL : one);
 	dialog = adw_alert_dialog_new(heading, body);
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "allow",
 	                               capability == NULL ? "Turn on and allow" : "Allow", NULL);

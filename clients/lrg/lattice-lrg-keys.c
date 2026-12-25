@@ -70,6 +70,8 @@ lattice_lrg_keys_feed(
 		}
 		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
 	}
+	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_form_is_open(self))
+		return lattice_lrg_form_key(self, key);
 	if (lattice_lrg_picker_key(self, key))
 		return TRUE;
 	/* typed into the picker's search: no key of the room's */
@@ -489,6 +491,124 @@ cmd_reload_scenes(
 }
 
 static void
+cmd_preferences(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	lattice_lrg_open_preferences(owner(commands), argument != NULL && *argument != '\0' ? argument : NULL);
+}
+
+static void
+cmd_edit_scene(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_scene_editor(owner(commands));
+}
+
+static void
+cmd_room_page(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	lattice_lrg_open_room_page(owner(commands), NULL, user_data);
+}
+
+/* The pages that are not about the open room; @user_data says which. */
+static void
+cmd_page(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *which = user_data;
+	const gchar *space;
+
+	if (strcmp(which, "directory") == 0)
+		lattice_lrg_open_directory(self, argument);
+	else if (strcmp(which, "room") == 0)
+		lattice_lrg_open_new(self, LATTICE_LRG_NEW_ROOM);
+	else if (strcmp(which, "space") == 0)
+		lattice_lrg_open_new(self, LATTICE_LRG_NEW_SPACE);
+	else if (strcmp(which, "chat") == 0)
+		lattice_lrg_open_new(self, LATTICE_LRG_NEW_CHAT);
+	else if (strcmp(which, "plugins") == 0)
+		lattice_lrg_open_plugins(self);
+	else if (strcmp(which, "export") == 0)
+		lattice_lrg_open_export(self, self->room_id, argument);
+	else if (strcmp(which, "groups") == 0)
+		lattice_lrg_open_groups(self);
+	else if (strcmp(which, "explore") == 0)
+	{
+		if ((space = lattice_room_list_model_get_space(self->rooms)) != NULL)
+			lattice_lrg_open_space(self, space);
+		else
+			lattice_lrg_set_status(self, "Choose a space on the left first");
+	}
+	else if (strcmp(which, "room-menu") == 0)
+	{
+		if (self->room_id != NULL)
+			lattice_lrg_open_room_menu(self, self->room_id);
+		else
+			lattice_lrg_set_status(self, "Open a room first");
+	}
+	else
+		lattice_lrg_open_notifications(self, which);
+}
+
+static void
+cmd_copy_room_link(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	g_autoptr(LatticeRoomSidebar) info = NULL;
+	g_autofree gchar *link = NULL;
+
+	(void)argument;
+	(void)user_data;
+	if (self->room_id != NULL)
+	{
+		info = lattice_room_sidebar_new(self->app, self->room_id);
+		link = lattice_room_sidebar_get_permalink(info);
+	}
+	if (link != NULL)
+		g_signal_emit_by_name(commands, "copy-text", link);
+	lattice_lrg_set_status(self, link != NULL ? "Link copied" : "No room to link to");
+}
+
+static void
+cmd_accounts(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_accounts(owner(commands));
+}
+
+static void
+cmd_security(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_security(owner(commands));
+}
+
+static void
 cmd_threads(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -515,13 +635,12 @@ register_commands(
 ){
 	/* said openly instead of being missing: another frontend has them */
 	static const struct { const gchar *name; const gchar *what; } later[] = {
-		{ "preferences", "The preferences dialog" }, { "room-info", "Room info" },
-		{ "room-settings", "Room settings" }, { "dashboard", "The dashboard" },
+		{ "dashboard", "The dashboard" },
 		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
 		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
 		{ "other-pane", "Split panes" }, { "close-other-panes", "Split panes" },
-		{ "edit-in-editor", "Writing in your editor" }, { "room-people", "Room info" }, { "room-files", "Room info" },
-		{ "room-polls", "Room info" }, { "room-extensions", "Room info" }, { "copy-room-link", "Room info" },
+		{ "edit-in-editor", "Writing in your editor" }, { "room-files", "Room info" },
+		{ "room-polls", "Room info" }, { "room-extensions", "Room info" },
 		{ "split-right", "Split panes" }, { "split-below", "Split panes" }
 	};
 	LatticeCommands *c = self->commands;
@@ -550,6 +669,28 @@ register_commands(
 	lattice_commands_register(c, "zoom-in", "Make everything larger", cmd_zoom, GINT_TO_POINTER(1), NULL);
 	lattice_commands_register(c, "zoom-out", "Make everything smaller", cmd_zoom, GINT_TO_POINTER(-1), NULL);
 	lattice_commands_register(c, "zoom-reset", "Back to the usual size", cmd_zoom, GINT_TO_POINTER(0), NULL);
+	lattice_commands_register(c, "preferences", "Every setting (with a name: that one)", cmd_preferences, NULL, NULL);
+	lattice_commands_register(c, "accounts", "Your accounts: switch, add, profile, password, sign out", cmd_accounts, NULL, NULL);
+	lattice_commands_register(c, "security", "Verification, recovery, key backup, your sessions", cmd_security, NULL, NULL);
+	lattice_commands_register(c, "room-info", "About the room: people, threads, pins, settings", cmd_room_page, "about", NULL);
+	lattice_commands_register(c, "room-people", "The room's members", cmd_room_page, "people", NULL);
+	lattice_commands_register(c, "room-settings", "The room's settings", cmd_room_page, "settings", NULL);
+	lattice_commands_register(c, "room-moderation", "Server access, spaces, upgrading and reporting the room", cmd_room_page,
+	                          "moderation", NULL);
+	lattice_commands_register(c, "room-directory", "Find public rooms, or go to an address", cmd_page, "directory", NULL);
+	lattice_commands_register(c, "new-room", "Make a room", cmd_page, "room", NULL);
+	lattice_commands_register(c, "new-space", "Make a space", cmd_page, "space", NULL);
+	lattice_commands_register(c, "new-chat", "Start a chat with somebody", cmd_page, "chat", NULL);
+	lattice_commands_register(c, "explore-space", "What is in the space shown, joined or not", cmd_page, "explore", NULL);
+	lattice_commands_register(c, "room-menu", "The open room's group, notifications, and leaving it", cmd_page, "room-menu", NULL);
+	lattice_commands_register(c, "room-groups", "The groups of the room list", cmd_page, "groups", NULL);
+	lattice_commands_register(c, "notification-rules", "What notifies, on every device", cmd_page, "rules", NULL);
+	lattice_commands_register(c, "push-gateways", "Where notifications are forwarded to", cmd_page, "gateways", NULL);
+	lattice_commands_register(c, "ignored-people", "Whom you do not hear", cmd_page, "ignored", NULL);
+	lattice_commands_register(c, "plugins", "Plugins, and what they may do", cmd_page, "plugins", NULL);
+	lattice_commands_register(c, "export-room", "Write the room's messages to a file", cmd_page, "export", NULL);
+	lattice_commands_register(c, "copy-room-link", "Copy a matrix.to link to the room", cmd_copy_room_link, NULL, NULL);
+	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);
 	lattice_commands_register(c, "next-scene", "Show the next look", cmd_next_scene, NULL, NULL);
 	lattice_commands_register(c, "reload-scenes", "Read your scene files again", cmd_reload_scenes, NULL, NULL);
@@ -967,7 +1108,10 @@ apply_profile(
 	g_auto(GStrv) lines = lattice_config_get_string_list(self->config, "keys.bindings");
 	guint i;
 
-	self->keymap = lattice_keymap_new(lattice_keymap_profile_from_string(profile));
+	if (self->keymap != NULL)
+		lattice_keymap_set_profile(self->keymap, lattice_keymap_profile_from_string(profile));
+	else
+		self->keymap = lattice_keymap_new(lattice_keymap_profile_from_string(profile));
 	lattice_keymap_bind_messages(self->keymap);
 	/* what a desktop application has, in every profile that leaves it free */
 	if (lattice_keymap_lookup(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-k") == NULL)
@@ -991,6 +1135,16 @@ apply_profile(
 			lattice_lrg_set_status(self, text);
 		}
 	}
+}
+
+/* Another profile, or other keys of the user's.  A key that was taken out
+ * of the list works until the next start. */
+void
+lattice_lrg_keys_refresh(
+	LatticeLrgBackend *self
+){
+	apply_profile(self);
+	lattice_lrg_wake(self);
 }
 
 void

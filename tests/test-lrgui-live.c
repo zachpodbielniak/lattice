@@ -165,7 +165,9 @@ post(
 	json_object_set_string_member(event, "event_id", id);
 	json_object_set_string_member(event, "sender", sender);
 	json_object_set_int_member(event, "origin_server_ts", g_get_real_time() / 1000);
-	if (g_str_has_prefix(type, "m.room.name"))
+	/* the room's state, as against what is said in it */
+	if (g_str_has_prefix(type, "m.room.") && strcmp(type, "m.room.message") != 0 && strcmp(type, "m.room.redaction") != 0 &&
+	    strcmp(type, "m.room.encrypted") != 0)
 		json_object_set_string_member(event, "state_key", "");
 	json_object_set_object_member(event, "content", e2_parse(content));
 	json_array_add_object_element(e2_array(json_object_get_object_member(l->server->rooms, room), "events"), event);
@@ -669,6 +671,68 @@ test_conversation(void)
 	live_clear(&l);
 }
 
+/* The row @id of the form on top, given @text through its entry. */
+static void
+form_give(
+	Live        *l,
+	const gchar *id,
+	const gchar *text
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(l->c.self);
+
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, id));
+	g_free(form->selected);
+	form->selected = g_strdup(id);
+	press(&l->c, "RET");
+	g_assert_true(lrg_canvas_get_focused_widget(l->c.self->canvas) == LRG_WIDGET(l->c.self->form_editor));
+	fill(&l->c, text);
+	frames(&l->c, 1280, 800, 2);
+}
+
+/* Profile, a refused deactivation, two passwords that differ, another
+ * account begun and left, and signing out: on an account, both ways. */
+static void
+test_accounts(void)
+{
+	Live l;
+	LatticeLrgForm *form;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	g_assert_true(lattice_commands_run(l.c.self->commands, "accounts"));
+	form = lattice_lrg_form_top(l.c.self);
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "account:" TH_ALICE));
+
+	form_give(&l, "deactivate", "yes please");
+	g_assert_nonnull(strstr(form->note, "nothing was done"));
+	form_give(&l, "password", "one new password");
+	form_give(&l, "password-again", "another one");
+	g_assert_nonnull(strstr(form->note, "not the same"));
+	g_assert_false(lattice_lrg_form_find(form->rows, "password-again")->enabled);
+
+	/* the sign-in page can be left while somebody is signed in */
+	g_free(form->selected);
+	form->selected = g_strdup("add");
+	press(&l.c, "RET");
+	until_page(&l.c, LRG_PAGE_LOGIN, 1);
+	lattice_lrg_dialog_back(l.c.self);
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+
+	/* signed out: the room is gone, and the page is there without a way out */
+	lattice_lrg_open_accounts(l.c.self);
+	form = lattice_lrg_form_top(l.c.self);
+	g_free(form->selected);
+	form->selected = g_strdup("sign-out");
+	press(&l.c, "RET");
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&l.c, "y");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_LOGIN);
+	g_assert_null(l.c.self->room_id);
+	live_clear(&l);
+}
+
 /* The daemon gone while a file waits: it stays, says so, and goes later. */
 static void
 test_file_waits_for_daemon(void)
@@ -838,6 +902,234 @@ test_question_withdrawn(void)
 	live_clear(&l);
 }
 
+/* Chooses a row of the page in front, in whichever section it is. */
+static LatticeLrgFormRow *
+choose_row(
+	Live        *l,
+	const gchar *id
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(l->c.self);
+	LatticeLrgFormRow *row = lattice_lrg_form_find(form->rows, id);
+
+	if (row == NULL)
+		g_error("no row %s in %s", id, form->funcs->name);
+	g_free(form->section);
+	form->section = g_strdup(row->section);
+	lattice_lrg_form_update(form);
+	g_free(form->selected);
+	form->selected = g_strdup(id);
+	frames(&l->c, 1280, 800, 2);
+	return lattice_lrg_form_find(form->rows, id);
+}
+
+/* The body of the newest request to @path of the room, or NULL. */
+static const gchar *
+sent_to_room(
+	Live        *l,
+	const gchar *method,
+	const gchar *what
+){
+	g_autofree gchar *path = g_strconcat("/_matrix/client/v3/rooms/" ROOM "/", what, NULL);
+	const MockRequest *request = th_last_prefix(l->server->th, method, path);
+
+	return request != NULL ? request->body : NULL;
+}
+
+/* The row of @id shows @value by now (the rows are made anew all the time). */
+static gboolean
+row_shows(
+	Live        *l,
+	const gchar *id,
+	const gchar *value
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(l->c.self);
+	LatticeLrgFormRow *row = form != NULL ? lattice_lrg_form_find(form->rows, id) : NULL;
+
+	return row != NULL && g_strcmp0(row->value, value) == 0;
+}
+
+/*
+ * The room's pages: what may not be changed takes nothing, what cannot be
+ * taken back is asked about, and what is shown is what the room has.
+ */
+static void
+test_room_page(void)
+{
+	Live l;
+	LatticeLrgForm *form;
+	LatticeRoom *room;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	room = lattice_app_get_room(l.c.app, ROOM);
+	g_assert_true(lattice_commands_run(l.c.self->commands, "room-settings"));
+	form = lattice_lrg_form_top(l.c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "room");
+	g_assert_cmpstr(form->section, ==, "settings");
+	LIVE_UNTIL(&l, lattice_room_get_ready(room) && row_shows(&l, "name", "Kitchen"));
+	post(&l, ROOM, "m.room.power_levels", TH_BOB, "{\"users\":{\"" TH_BOB "\":100},\"state_default\":50}");
+	LIVE_UNTIL(&l, !lattice_lrg_form_find(form->rows, "name")->enabled);
+	(void)choose_row(&l, "name");
+	press(&l.c, "RET");
+	g_assert_false(form->editing);
+
+	/* now the user is an admin, and the open page says so by itself */
+	post(&l, ROOM, "m.room.power_levels", TH_BOB,
+	     "{\"users\":{\"" TH_ALICE "\":100,\"" TH_BOB "\":50},\"state_default\":50}");
+	LIVE_UNTIL(&l, lattice_lrg_form_find(form->rows, "name") != NULL && lattice_lrg_form_find(form->rows, "name")->enabled);
+	(void)choose_row(&l, "name");
+	form_give(&l, "name", "Pantry");
+	LIVE_UNTIL(&l, sent_to_room(&l, "PUT", "state/m.room.name") != NULL);
+	g_assert_nonnull(strstr(sent_to_room(&l, "PUT", "state/m.room.name"), "Pantry"));
+	/* the room is still called what the server says */
+	g_assert_true(row_shows(&l, "name", "Kitchen"));
+	post(&l, ROOM, "m.room.name", TH_BOB, "{\"name\":\"Larder\"}");
+	LIVE_UNTIL(&l, row_shows(&l, "name", "Larder"));
+
+	/* server access: a bad name is refused here, a good one is asked about */
+	(void)choose_row(&l, "acl-deny");
+	form_give(&l, "acl-deny", "evil.example, not a server!");
+	(void)choose_row(&l, "acl-allow");
+	form_give(&l, "acl-allow", "*");
+	(void)choose_row(&l, "acl-apply");
+	press(&l.c, "RET");
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&l.c, "y");
+	LIVE_UNTIL(&l, form->note != NULL && l.c.self->page == LRG_PAGE_NONE);
+	g_assert_null(sent_to_room(&l, "PUT", "state/m.room.server_acl"));
+	/* a sync in between does not take away what was typed */
+	post(&l, ROOM, "m.room.topic", TH_BOB, "{\"topic\":\"jars\"}");
+	LIVE_UNTIL(&l, row_shows(&l, "topic", "jars"));
+	g_assert_true(row_shows(&l, "acl-deny", "evil.example, not a server!"));
+	(void)choose_row(&l, "spaces");
+	form_give(&l, "spaces", "!club:mock.test");
+	(void)choose_row(&l, "acl-deny");
+	form_give(&l, "acl-deny", "evil.example");
+	(void)choose_row(&l, "acl-apply");
+	press(&l.c, "RET");
+	press(&l.c, "y");
+	LIVE_UNTIL(&l, sent_to_room(&l, "PUT", "state/m.room.server_acl") != NULL);
+	g_assert_nonnull(strstr(sent_to_room(&l, "PUT", "state/m.room.server_acl"), "evil.example"));
+
+	/* that was about servers: what was typed about spaces waits on */
+	LIVE_UNTIL(&l, g_strcmp0(form->note, "Done") == 0);
+	g_assert_true(row_shows(&l, "spaces", "!club:mock.test"));
+
+	/* the row at the top is the room's link */
+	(void)choose_row(&l, "who");
+	press(&l.c, "RET");
+	g_assert_nonnull(strstr(form->note, "copied"));
+
+	/* one member: never without a question; the reason goes along */
+	(void)choose_row(&l, "member:" TH_BOB);
+	press(&l.c, "RET");
+	form = lattice_lrg_form_top(l.c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "member");
+	g_assert_true(row_shows(&l, "role", "50"));
+	/* an equal cannot be demoted again: asked about */
+	form->funcs->set(form, "role", "100");
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&l.c, "ESC");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	g_assert_null(sent_to_room(&l, "PUT", "state/m.room.power_levels"));
+	(void)choose_row(&l, "reason");
+	form_give(&l, "reason", "ate the soup");
+	(void)choose_row(&l, "kick");
+	press(&l.c, "RET");
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&l.c, "ESC");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	g_assert_null(sent_to_room(&l, "POST", "kick"));
+	(void)choose_row(&l, "kick");
+	press(&l.c, "RET");
+	press(&l.c, "y");
+	LIVE_UNTIL(&l, sent_to_room(&l, "POST", "kick") != NULL);
+	g_assert_nonnull(strstr(sent_to_room(&l, "POST", "kick"), "ate the soup"));
+
+	/* oneself: nothing to do to */
+	press(&l.c, "ESC");
+	(void)choose_row(&l, "member:" TH_ALICE);
+	press(&l.c, "RET");
+	form = lattice_lrg_form_top(l.c.self);
+	g_assert_null(lattice_lrg_form_find(form->rows, "kick"));
+	g_assert_null(lattice_lrg_form_find(form->rows, "ban"));
+	g_assert_null(lattice_lrg_form_find(form->rows, "report"));
+
+	/* somebody met in another room is asked there, not in the one that is open */
+	lattice_lrg_close_forms(l.c.self);
+	{
+		guint here = th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" ROOM "/send/");
+		guint there = th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" OTHER "/send/");
+
+		lattice_lrg_open_devices_of(l.c.self, OTHER, TH_BOB);
+		(void)choose_row(&l, "verify");
+		press(&l.c, "RET");
+		LIVE_UNTIL(&l, th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" OTHER "/send/") > there);
+		g_assert_cmpuint(th_count_prefix(l.server->th, "PUT", "/_matrix/client/v3/rooms/" ROOM "/send/"), ==, here);
+	}
+
+	/* closed with a change still on its way */
+	lattice_lrg_close_forms(l.c.self);
+	post(&l, ROOM, "m.room.name", TH_BOB, "{\"name\":\"Cellar\"}");
+	LIVE_UNTIL(&l, g_strcmp0(lattice_room_get_name(room), "Cellar") == 0);
+	live_clear(&l);
+}
+
+/* The directory, a preview, a new room: what the server is asked for, and what comes back. */
+static void
+test_find(void)
+{
+	Live l;
+	LatticeLrgForm *form;
+	const MockRequest *request;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	lattice_lrg_open_directory(l.c.self, "square");
+	form = lattice_lrg_form_top(l.c.self);
+	LIVE_UNTIL(&l, lattice_lrg_form_find(form->rows, "room:0") != NULL);
+	/* the entry without a room id is dropped, the control character too, and no picture from the web is kept */
+	g_assert_null(lattice_lrg_form_find(form->rows, "room:1"));
+	g_assert_null(strchr(lattice_lrg_form_find(form->rows, "room:0")->title, '\a'));
+	g_assert_cmpstr(lattice_lrg_form_find(form->rows, "room:0")->mxc, ==, "");
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "more"));
+	request = th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/publicRooms");
+	g_assert_nonnull(strstr(request->body, "square"));
+
+	/* the server has no preview: that is said, and joining may still be tried */
+	(void)choose_row(&l, "room:0");
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, lattice_lrg_form_find(lattice_lrg_form_top(l.c.self)->rows, "join") != NULL);
+	(void)choose_row(&l, "join");
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/join/") != NULL);
+	/* it opens once it is in the room list, not before */
+	LIVE_UNTIL(&l, !lattice_lrg_form_is_open(l.c.self));
+	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	{
+		const gchar *both[] = { TH_ALICE, TH_BOB, NULL };
+
+		e2_create_room(l.server, "!joined:mock.test", both);
+	}
+	LIVE_UNTIL(&l, g_strcmp0(l.c.self->room_id, "!joined:mock.test") == 0);
+
+	/* a new room, encrypted because nothing else was said */
+	lattice_lrg_open_new(l.c.self, LATTICE_LRG_NEW_ROOM);
+	form_give(&l, "name", "Cellar");
+	form_give(&l, "people", TH_BOB);
+	(void)choose_row(&l, "make");
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/createRoom") != NULL);
+	request = th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/createRoom");
+	g_assert_nonnull(strstr(request->body, "Cellar"));
+	g_assert_nonnull(strstr(request->body, "m.room.encryption"));
+	g_assert_nonnull(strstr(request->body, TH_BOB));
+	LIVE_UNTIL(&l, !lattice_lrg_form_is_open(l.c.self));
+	live_clear(&l);
+}
+
 int
 main(
 	int   argc,
@@ -862,6 +1154,9 @@ main(
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
 	g_test_add_func("/lrgui-live/conversation", test_conversation);
+	g_test_add_func("/lrgui-live/accounts", test_accounts);
+	g_test_add_func("/lrgui-live/room-page", test_room_page);
+	g_test_add_func("/lrgui-live/find", test_find);
 	g_test_add_func("/lrgui-live/file-waits-for-daemon", test_file_waits_for_daemon);
 	g_test_add_func("/lrgui-live/daemon-restarts", test_daemon_restarts);
 	g_test_add_func("/lrgui-live/signed-in-elsewhere", test_signed_in_elsewhere);

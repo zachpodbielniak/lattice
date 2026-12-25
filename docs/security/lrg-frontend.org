@@ -47,6 +47,18 @@ Passwords, PINs and passphrases are typed into masked entries. Their memory is o
 
 An input method could learn what is typed, so masked entries never have one: it is switched off while one has the focus, and what it sends all the same is dropped. Elsewhere it gets the place of the caret, not the text around it.
 
+A new recovery key is not a row's text: it is drawn letter by letter from the one copy there is, never reaches a cache of drawn texts, and is wiped when you say that you saved it. The app lock may close the page; the key is then shown again after it, not lost. API keys and a plugin's secrets are typed masked into rows that never show a value. =/lrgui/recovery-key= looks for the key in everything the client keeps.
+
+* What a page may change
+
+- An option marked as a protection is loosened only after a question (=lattice_lrg_change_setting()=, for the preferences and for the scene editor alike). =/lrgui/preferences= checks it.
+- Turning a plugin on or allowing it more lists every permission with the folders and sites, in the library's words (=lattice_plugin_describe_consent()=, shared with GTK). Without the answer nothing is granted (=/lrgui/plugins=).
+- Encryption, server access, upgrading, removing, banning, reporting, leaving, deactivating, resetting and exporting plaintext are asked about. A question is answered with =y= or a click, never with Enter.
+- A room's settings cannot be changed before they have come from the daemon, or blanks would be saved over them. Every change is checked again by the library and by the server; a row that is on is an offer, not a right.
+- What an answer does, it does to the room, person or file the question was about. A question goes away with the page that asked it: after another account was chosen, or the lock closed, a yes finds nothing to say yes to.
+- What is typed goes to the row it was typed for or nowhere: a search, a click or a sync that takes the row away empties the entry (=/lrgui/form-hands=). When a selected row disappears no button takes its place, so a second Return does not press the next one.
+- Other buttons of a verification take half a second before they answer to a key.
+
 * Shaders and scenes
 
 A shader is a program for the graphics card. lattice reads one only from =~/.config/lattice/scenes/=, only when a scene there names it, and never through a link that leaves the folder; at most 64 KiB. Scenes and shaders are never taken from a room, a plugin or the network. A shader computes colours from its place, the time and three colours: it has no way to files, messages or the network. It can be slow enough to make the machine unpleasant to use, which is why a stranger's deserves a look first.

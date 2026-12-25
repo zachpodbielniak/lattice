@@ -650,6 +650,9 @@ lattice_lrg_look_refresh(
 	g_autofree gchar *wanted = lattice_config_get_string(self->config, "lrg.scene");
 	g_autoptr(LatticeScene) scene = lattice_scene_find(self->scenes, wanted);
 
+	/* one being edited is shown instead */
+	if (self->scene_draft != NULL)
+		g_set_object(&scene, self->scene_draft);
 	g_set_object(&self->scene, scene);
 	lattice_lrg_effects_init(&self->effects, self->config);
 	lattice_lrg_palette_init(&self->palette, lattice_app_get_theme(self->app), self->scene);

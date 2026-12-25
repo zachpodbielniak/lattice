@@ -71,6 +71,7 @@ Sending, receiving, reactions and mentions each have their particles; here the u
 * Make it yours
 
 - [[file:scenes.org][Scenes]]: the four that ship, and every key of a scene file.
+- [[file:pages.org::*The scene editor][The scene editor]]: =M-x edit-scene=, with sliders, while you watch.
 - [[file:custom-scenes.org][Your own scene]]: a tutorial, up to a shader of your own.
 - [[file:effects.org][Effects]]: how much moves and glows, frame rates, battery, reduced motion.
 - [[file:../../themes/index.org][Themes]]: the colours, shared with every frontend.
@@ -78,6 +79,7 @@ Sending, receiving, reactions and mentions each have their particles; here the u
 * The other pages
 
 - [[file:conversation.org][conversation.org]]: messages and everything that can be done with them.
+- [[file:pages.org][pages.org]]: preferences, the scene editor, security, accounts, rooms, finding rooms, notifications, plugins, export.
 - [[file:building.org][building.org]]: the build, its packages, how it ends up in one binary.
 - [[file:keys-and-minibuffer.org][keys-and-minibuffer.org]]: keys, mouse, commands.
 - [[file:architecture.org][architecture.org]]: the code, for who changes it.
@@ -94,7 +96,7 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | GTK file | What it is | Here |
 |----------+------------+------|
 | =lattice-gtk-backend.c= | the window | yes |
-| =lattice-gtk-sidebar.c= | the room list | yes; no context menu yet |
+| =lattice-gtk-sidebar.c= | the room list | yes, a right click has the menu ([[file:pages.org::*A room][pages]]) |
 | =lattice-gtk-sidebar-width.c= | dragging the room list wider | not yet; =ui.sidebar_width= is followed |
 | =lattice-gtk-chat.c= | the conversation and its header | yes |
 | =lattice-gtk-timeline.c= | messages | yes |
@@ -115,23 +117,23 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-audio.c= | playing sound | yes |
 | =lattice-gtk-voice.c= | voice messages | yes |
 | =lattice-gtk-video.c=, =lattice-gtk-player.c= | video | shown as a card; its menu saves it |
-| =lattice-gtk-accounts.c= | accounts, notifications, the passphrase prompt | yes; behind the daemon the notifications are its; switching accounts not yet |
-| =lattice-gtk-login.c= | signing in | password, single sign-on, account page; by QR code not yet |
+| =lattice-gtk-accounts.c= | accounts, notifications, the passphrase prompt | yes; behind the daemon the notifications are its |
+| =lattice-gtk-login.c= | signing in | password, single sign-on, account page, a QR code that the other device scans |
 | =lattice-gtk-lock.c= | the app lock | yes |
-| =lattice-gtk-spaces.c= | spaces | the rail; browsing and managing not yet |
-| =lattice-gtk-room-groups.c= | your own groups of rooms | not yet |
-| =lattice-gtk-prefs.c= | preferences | not yet; the configuration file and the commands |
-| =lattice-gtk-security.c= | verification, devices, recovery | badges and the question before sending; the pages not yet |
+| =lattice-gtk-spaces.c= | spaces | yes |
+| =lattice-gtk-room-groups.c= | your own groups of rooms | yes; by menu, not by dragging |
+| =lattice-gtk-prefs.c= | preferences | yes, and the [[file:pages.org::*The scene editor][scene editor]]; installing a theme from a file not yet |
+| =lattice-gtk-security.c= | verification, devices, recovery | yes |
 | =lattice-gtk-scan.c= | scanning a QR code | not yet |
-| =lattice-gtk-account-admin.c= | password, devices, deactivation | not yet |
-| =lattice-gtk-notifications.c= | notification settings | not yet |
-| =lattice-gtk-pushers.c= | push gateways | not yet |
-| =lattice-gtk-room-info.c=, =lattice-gtk-room-settings.c= | room info and settings | not yet |
-| =lattice-gtk-moderation.c= | moderation | the slash commands only |
-| =lattice-gtk-directory.c= | the room directory | not yet; =/join= works |
-| =lattice-gtk-export.c= | exporting a chat | not yet |
-| =lattice-gtk-plugins.c= | plugins | those turned on run; the page to turn them on not yet |
-| =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; with =--standalone= not yet |
+| =lattice-gtk-account-admin.c= | password, devices, deactivation | yes |
+| =lattice-gtk-notifications.c= | notification settings | yes |
+| =lattice-gtk-pushers.c= | push gateways | yes |
+| =lattice-gtk-room-info.c=, =lattice-gtk-room-settings.c= | yes; the lists of files, polls and extensions, and widgets, not yet |
+| =lattice-gtk-moderation.c= | moderation | yes |
+| =lattice-gtk-directory.c= | yes |
+| =lattice-gtk-export.c= | exporting a chat | yes; the path is typed |
+| =lattice-gtk-plugins.c= | plugins | yes |
+| =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; a =--standalone= window its own |
 | =lattice-gtk-tiles.c= | several panes | not yet |
 | =lattice-gtk-query.c= | the search pane | searching from the minibuffer only |
 | =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | not yet |

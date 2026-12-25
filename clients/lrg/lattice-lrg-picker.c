@@ -180,7 +180,7 @@ lattice_lrg_open_picker(
 	Picker *p;
 
 	lattice_lrg_close_picker(self);
-	if (self->controller == NULL || lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
+	if (self->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
 	lattice_lrg_close_menu(self);
 	p = g_new0(Picker, 1);

@@ -17,6 +17,8 @@
 #include "lattice-lrg-timeline-model.c"
 #include "lattice-lrg-picture-model.c"
 #include "lattice-lrg-picker-model.c"
+#include "lattice-lrg-form-model.c"
+#include "lattice-lrg-room-model.c"
 
 /* ── colours ──────────────────────────────────────────────────────────── */
 
@@ -691,6 +693,251 @@ test_picks(void)
 	g_assert_cmpuint(none->len, ==, 0);
 }
 
+/* ── forms ────────────────────────────────────────────────────────────── */
+
+/* Every option of the schema has a row, with a value it would take back. */
+static void
+test_prefs_rows(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GListModel) themes = lattice_app_list_themes(app);
+	g_autoptr(GPtrArray) rows = lattice_lrg_form_rows_new();
+	guint i;
+
+	lattice_lrg_prefs_rows(rows, config, themes);
+	g_assert_cmpuint(rows->len, ==, lattice_config_schema_get_n_options());
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+	{
+		const LatticeConfigOption *option = lattice_config_schema_get_option(i);
+		LatticeLrgFormRow *row;
+		g_autoptr(GError) error = NULL;
+
+		if (option->type == LATTICE_CONFIG_TYPE_SECTION)
+			continue;
+		row = lattice_lrg_form_find(rows, option->key);
+		g_assert_nonnull(row);
+		g_assert_cmpstr(row->title, !=, "");
+		g_assert_cmpint(row->protects, ==, (option->flags & LATTICE_CONFIG_FLAG_SECURITY) != 0);
+		if (row->kind == LATTICE_LRG_FORM_CHOICE)
+			g_assert_true(g_strv_contains((const gchar * const *)row->choices, row->value));
+		/* writing back what is shown changes nothing and never fails */
+		if (*row->value != '\0')
+		{
+			g_assert_true(lattice_lrg_option_write(config, option->key, row->value, &error));
+			g_assert_no_error(error);
+		}
+	}
+	{
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(lattice_lrg_option_write(config, "ui.zoom", "1O0", &error));
+		g_assert_nonnull(error);
+		g_clear_error(&error);
+		g_assert_false(lattice_lrg_option_write(config, "ui.no_such_option", "1", &error));
+		g_assert_nonnull(error);
+	}
+}
+
+/* What a search finds, and where the keys go among it. */
+static void
+test_form_moves(void)
+{
+	g_autoptr(GPtrArray) rows = lattice_lrg_form_rows_new();
+	g_autoptr(GArray) one = NULL;
+	g_autoptr(GArray) found = NULL;
+	g_autoptr(GArray) none = NULL;
+	LatticeLrgFormRow *row;
+	g_autofree gchar *moved = NULL;
+
+	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "a", NULL, "Colours", NULL);
+	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_ENTRY, "a", "a.one", "Ground", "what is behind");
+	row = lattice_lrg_form_add(rows, LATTICE_LRG_FORM_BUTTON, "a", "a.off", "Not now", NULL);
+	row->enabled = FALSE;
+	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_SWITCH, "a", "a.two", "Glow", NULL);
+	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "b", NULL, "Motion", NULL);
+	row = lattice_lrg_form_add(rows, LATTICE_LRG_FORM_NUMBER, "b", "b.speed", "Speed", "how fast the ground moves");
+	row->value = g_strdup("0.95");
+	row->min = 0;
+	row->max = 1;
+	row->step = 0.1;
+
+	one = lattice_lrg_form_visible(rows, "a", NULL);
+	g_assert_cmpuint(one->len, ==, 4);
+	/* not on a heading, not on what is switched off */
+	g_assert_cmpint(lattice_lrg_form_step(rows, one, -1, 1), ==, 1);
+	g_assert_cmpint(lattice_lrg_form_step(rows, one, 1, 1), ==, 3);
+	g_assert_cmpint(lattice_lrg_form_step(rows, one, 3, 1), ==, 3);
+	g_assert_cmpint(lattice_lrg_form_step(rows, one, 3, -9), ==, 1);
+	g_assert_cmpint(lattice_lrg_form_step(rows, one, 0, -1), ==, 1);
+	g_assert_cmpint(lattice_lrg_form_step(rows, one, 99, -1), ==, 3);
+
+	/* across sections, each find under its heading */
+	found = lattice_lrg_form_visible(rows, "a", "GROUND");
+	g_assert_cmpuint(found->len, ==, 4);
+	g_assert_cmpuint(g_array_index(found, guint, 2), ==, 4);
+	none = lattice_lrg_form_visible(rows, "a", "nothing like it");
+	g_assert_cmpuint(none->len, ==, 0);
+	g_assert_cmpint(lattice_lrg_form_step(rows, none, 0, 1), ==, -1);
+
+	moved = lattice_lrg_form_nudge(row, 1);
+	g_assert_cmpstr(moved, ==, "1.0");
+	g_free(row->value);
+	row->value = g_strdup("1.0");
+	g_assert_null(lattice_lrg_form_nudge(row, 1));
+	g_free(moved);
+	moved = lattice_lrg_form_slide(row, 0.52);
+	g_assert_cmpstr(moved, ==, "0.5");
+	g_free(moved);
+	moved = lattice_lrg_format_number(-0.001, 0.01);
+	g_assert_cmpstr(moved, ==, "0.00");
+}
+
+/* What the scene editor writes is a scene that reads back the same. */
+static void
+test_scene_yaml(void)
+{
+	g_autoptr(GListModel) scenes = lattice_scene_list("/nonexistent");
+	g_autoptr(LatticeScene) parent = lattice_scene_find(scenes, "deep-space");
+	g_autoptr(GHashTable) changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autoptr(GPtrArray) rows = lattice_lrg_form_rows_new();
+	g_autoptr(LatticeScene) made = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *yaml = NULL;
+	g_autofree gchar *nick = NULL;
+	g_auto(GStrv) warnings = NULL;
+
+	lattice_lrg_scene_rows(rows, parent, NULL);
+	g_assert_cmpuint(rows->len, ==, lattice_scene_get_n_keys());
+	g_hash_table_insert(changed, g_strdup("background.color2"), g_strdup("#ff5fa2"));
+	g_hash_table_insert(changed, g_strdup("background.effect"), g_strdup("caustics"));
+	g_hash_table_insert(changed, g_strdup("panel.opacity"), g_strdup("0.90"));
+	yaml = lattice_lrg_scene_yaml("My \"loud\": space", "deep-space", changed);
+	made = lattice_scene_new_from_yaml("mine", yaml, -1, parent, NULL, &error);
+	g_assert_no_error(error);
+	warnings = lattice_scene_get_warnings(made);
+	g_assert_null(warnings[0]);
+	g_assert_cmpstr(lattice_scene_get_label(made), ==, "My \"loud\": space");
+	g_assert_cmpstr(lattice_scene_get_text(made, "background.color2"), ==, "#ff5fa2");
+	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(made, "panel.opacity"), 0.9, 1e-6);
+	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(made, "panel.blur"),
+	                               lattice_scene_get_number(parent, "panel.blur"), 1e-6);
+
+	/* a name becomes a file name that stays in the folder */
+	nick = lattice_lrg_scene_nick("../../My \"loud\": space ");
+	g_assert_cmpstr(nick, ==, "my-loud-space");
+	g_assert_null(lattice_lrg_scene_nick("../.."));
+}
+
+/*
+ * A room's pages in the demo, where the user is an admin: every row is
+ * there and on (what the demo cannot do, it says when asked to).  Rows that
+ * are off are /lrgui-live/room-page's.
+ */
+static void
+test_room_rows(void)
+{
+	static const gchar *all[] = {
+		"name", "topic", "avatar", "encryption", "join", "history", "guests", "invite", "acl-allow", "acl-deny", "acl-ip",
+		"acl-apply", "spaces", "spaces-knock", "spaces-apply", "version", "upgrade"
+	};
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GPtrArray) rows = lattice_lrg_form_rows_new();
+	LatticeLrgRoomDraft draft = { (gchar *)"*", (gchar *)"", (gchar *)"", (gchar *)"", (gchar *)"", FALSE, FALSE };
+	GListModel *rooms;
+	LatticeRoom *room = NULL;
+	GListModel *members;
+	guint i;
+
+	lattice_app_activate_demo(app);
+	rooms = G_LIST_MODEL(lattice_app_get_rooms(app));
+	for (i = 0; room == NULL && i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(rooms, i);
+
+		room = lattice_app_get_room(app, lattice_room_list_item_get_room_id(item));
+		if (room != NULL && (lattice_room_get_membership(room) != LATTICE_MEMBERSHIP_JOIN ||
+		                     g_list_model_get_n_items(lattice_room_get_members(room)) < 2))
+			room = NULL;
+	}
+	g_assert_nonnull(room);
+	lattice_lrg_room_settings_rows(rows, room, NULL);
+	lattice_lrg_room_people_rows(rows, room);
+	lattice_lrg_room_moderation_rows(rows, room, &draft);
+	for (i = 0; i < G_N_ELEMENTS(all); i++)
+	{
+		LatticeLrgFormRow *row = lattice_lrg_form_find(rows, all[i]);
+		gboolean on = strcmp(all[i], "encryption") != 0 || !lattice_room_get_encrypted(room);
+
+		if (row == NULL || row->enabled != on)
+			g_error("row %s is %s", all[i], row == NULL ? "missing" : on ? "off" : "on");
+	}
+	/* signed out: no notification level to show */
+	g_assert_null(lattice_lrg_form_find(rows, "notify"));
+	for (i = 0; i < rows->len; i++)
+	{
+		const LatticeLrgFormRow *row = g_ptr_array_index(rows, i);
+
+		if (row->kind == LATTICE_LRG_FORM_CHOICE)
+			g_assert_true(g_strv_contains((const gchar * const *)row->choices, row->value));
+		g_assert_cmpstr(row->section, !=, "");
+	}
+
+	members = lattice_room_get_members(room);
+	for (i = 0; i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(LatticeMember) member = g_list_model_get_item(members, i);
+		const gchar *user_id = lattice_member_get_user_id(member);
+		g_autoptr(GPtrArray) one = lattice_lrg_form_rows_new();
+		g_autoptr(GPtrArray) me = lattice_lrg_form_rows_new();
+
+		lattice_lrg_member_rows(one, room, member, "@somebody:else.example", TRUE, "why");
+		g_assert_cmpstr(lattice_lrg_form_find(one, "ignore")->value, ==, "true");
+		g_assert_cmpstr(lattice_lrg_form_find(one, "reason")->value, ==, "why");
+		if (lattice_member_get_membership(member) == LATTICE_MEMBERSHIP_BAN)
+		{
+			g_assert_nonnull(lattice_lrg_form_find(one, "unban"));
+			g_assert_null(lattice_lrg_form_find(one, "kick"));
+			g_assert_null(lattice_lrg_form_find(one, "ban"));
+		}
+		else
+		{
+			/* taking somebody out is marked as what it is */
+			g_assert_true(lattice_lrg_form_find(one, "kick")->danger);
+			g_assert_true(lattice_lrg_form_find(one, "ban")->danger);
+			g_assert_null(lattice_lrg_form_find(one, "unban"));
+			g_assert_true(g_strv_contains((const gchar * const *)lattice_lrg_form_find(one, "role")->choices,
+			                              lattice_lrg_form_find(one, "role")->value));
+		}
+		/* nobody does anything to oneself */
+		lattice_lrg_member_rows(me, room, member, user_id, FALSE, NULL);
+		g_assert_null(lattice_lrg_form_find(me, "ignore"));
+		g_assert_null(lattice_lrg_form_find(me, "kick"));
+		g_assert_null(lattice_lrg_form_find(me, "role"));
+		g_assert_null(lattice_lrg_form_find(me, "report"));
+	}
+}
+
+static void
+test_room_choices(void)
+{
+	LatticeJoinRule rule = LATTICE_JOIN_RULE_UNKNOWN;
+	LatticeHistoryVisibility history = LATTICE_HISTORY_VISIBILITY_SHARED;
+
+	g_assert_true(lattice_lrg_join_rule_from_id("knock", &rule));
+	g_assert_cmpint(rule, ==, LATTICE_JOIN_RULE_KNOCK);
+	/* what is only shown cannot be set */
+	g_assert_false(lattice_lrg_join_rule_from_id("as-is", &rule));
+	g_assert_false(lattice_lrg_join_rule_from_id(NULL, &rule));
+	g_assert_true(lattice_lrg_history_from_id("joined", &history));
+	g_assert_cmpint(history, ==, LATTICE_HISTORY_VISIBILITY_JOINED);
+	g_assert_false(lattice_lrg_history_from_id("everyone", &history));
+	g_assert_cmpstr(lattice_lrg_role_label(100), ==, "Admin");
+	g_assert_cmpstr(lattice_lrg_role_label(99), ==, "Moderator");
+	g_assert_null(lattice_lrg_role_label(49));
+}
+
 int
 main(
 	int   argc,
@@ -716,5 +963,10 @@ main(
 	g_test_add_func("/lrg/pictures/next", test_next_picture);
 	g_test_add_func("/lrg/picker/grid", test_grid);
 	g_test_add_func("/lrg/picker/items", test_picks);
+	g_test_add_func("/lrg/form/preferences", test_prefs_rows);
+	g_test_add_func("/lrg/form/moves", test_form_moves);
+	g_test_add_func("/lrg/form/scene", test_scene_yaml);
+	g_test_add_func("/lrg/room/rows", test_room_rows);
+	g_test_add_func("/lrg/room/choices", test_room_choices);
 	return g_test_run();
 }

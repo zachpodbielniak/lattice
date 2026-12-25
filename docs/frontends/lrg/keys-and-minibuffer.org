@@ -60,6 +60,12 @@ It rises over the bottom of the window: the matches, then the line you type in. 
 | =next-scene= | the next look; saved |
 | =reload-scenes= | read your scene files again |
 | =effects-level= | =off=, =subtle=, =balanced= or =full=; saved |
+| =edit-scene= | change the look while you watch, and save it as yours |
+| =preferences=, =security=, =accounts=, =plugins= | the pages of those names |
+| =room-info=, =room-people=, =room-settings=, =room-moderation=, =room-menu= | the open room |
+| =room-directory=, =new-room=, =new-space=, =new-chat=, =explore-space=, =room-groups= | finding and making rooms |
+| =notification-rules=, =push-gateways=, =ignored-people= | what notifies, and whom you do not hear |
+| =export-room=, =copy-room-link= | the room as a file; its link |
 
 Bind them like any other:
 
@@ -95,3 +101,5 @@ What is open over the room takes the keys until it closes, so nothing typed ther
 * Pages
 
 Questions, signing in and the lock are pages over the window. On the sign-in page a digit chooses the way with that number. =Tab= moves, =Enter= goes on, =Escape= closes what may be closed. A question is answered with =y= or a click, never with =Enter=, which may still have been meant for the composer.
+
+Everything with rows (preferences, a room, the directory, ...) has keys of its own: [[file:pages.org::*Moving in a page][moving in a page]].

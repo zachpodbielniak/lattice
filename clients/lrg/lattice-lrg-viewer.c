@@ -94,7 +94,7 @@ lattice_lrg_view_picture(
 ){
 	Viewer *v;
 
-	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
 	lattice_lrg_close_viewer(self);
 	lattice_lrg_close_menu(self);

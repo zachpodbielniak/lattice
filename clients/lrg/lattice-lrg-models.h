@@ -363,6 +363,223 @@ lattice_lrg_grid_move(
 	gint                rows
 );
 
+/* ── forms (lattice-lrg-form-model.c) ────────────────────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_FORM_HEADING,
+	LATTICE_LRG_FORM_TEXT,      /* a paragraph */
+	LATTICE_LRG_FORM_SWITCH,
+	LATTICE_LRG_FORM_CHOICE,    /* one of choices, and with typed anything */
+	LATTICE_LRG_FORM_NUMBER,
+	LATTICE_LRG_FORM_ENTRY,
+	LATTICE_LRG_FORM_SECRET,    /* typed masked, never shown, never kept */
+	LATTICE_LRG_FORM_LIST,      /* a line for each entry */
+	LATTICE_LRG_FORM_ASK,       /* its choices are looked up when opened */
+	LATTICE_LRG_FORM_BUTTON,
+	LATTICE_LRG_FORM_ITEM,      /* a thing that opens: a device, a member */
+	LATTICE_LRG_FORM_DRAWN      /* the form draws it itself, height tall */
+} LatticeLrgFormRowKind;
+
+typedef struct
+{
+	LatticeLrgFormRowKind  kind;
+	gchar                 *section;
+	gchar                 *id;
+	gchar                 *title;
+	gchar                 *detail;    /* NULL for none */
+	gchar                 *value;
+	gchar                 *mxc;       /* a picture for an item */
+	GStrv                  choices;
+	GStrv                  labels;    /* beside choices, or NULL */
+	gdouble                min;
+	gdouble                max;
+	gdouble                step;
+	gdouble                height;    /* of a drawn row */
+	gboolean               typed;     /* a choice that may be typed, too */
+	gboolean               picks;     /* always chosen from the list: no step to the next one takes effect */
+	gboolean               enabled;
+	gboolean               protects;  /* loosening it is asked about */
+	gboolean               danger;    /* a button that takes something away */
+} LatticeLrgFormRow;
+
+GPtrArray *
+lattice_lrg_form_rows_new(void);
+
+LatticeLrgFormRow *
+lattice_lrg_form_add(
+	GPtrArray             *rows,
+	LatticeLrgFormRowKind  kind,
+	const gchar           *section,
+	const gchar           *id,
+	const gchar           *title,
+	const gchar           *detail
+);
+
+LatticeLrgFormRow *
+lattice_lrg_form_row(
+	GPtrArray             *rows,
+	LatticeLrgFormRowKind  kind,
+	const gchar           *section,
+	const gchar           *id,
+	const gchar           *title,
+	const gchar           *detail,
+	const gchar           *value
+);
+
+LatticeLrgFormRow *
+lattice_lrg_form_find(
+	GPtrArray   *rows,
+	const gchar *id
+);
+
+gboolean
+lattice_lrg_form_accepts(
+	const LatticeLrgFormRow *row
+);
+
+GArray *
+lattice_lrg_form_visible(
+	GPtrArray   *rows,
+	const gchar *section,
+	const gchar *query
+);
+
+gint
+lattice_lrg_form_step(
+	GPtrArray *rows,
+	GArray    *visible,
+	gint       from,
+	gint       count
+);
+
+gchar *
+lattice_lrg_format_number(
+	gdouble value,
+	gdouble step
+);
+
+gchar *
+lattice_lrg_form_nudge(
+	const LatticeLrgFormRow *row,
+	gint                     dir
+);
+
+gchar *
+lattice_lrg_form_slide(
+	const LatticeLrgFormRow *row,
+	gdouble                  fraction
+);
+
+const gchar *
+lattice_lrg_form_label(
+	const LatticeLrgFormRow *row
+);
+
+gchar *
+lattice_lrg_option_text(
+	LatticeConfig             *config,
+	const LatticeConfigOption *option
+);
+
+gboolean
+lattice_lrg_option_write(
+	LatticeConfig  *config,
+	const gchar    *key,
+	const gchar    *value,
+	GError        **error
+);
+
+void
+lattice_lrg_prefs_rows(
+	GPtrArray     *rows,
+	LatticeConfig *config,
+	GListModel    *themes
+);
+
+void
+lattice_lrg_scene_rows(
+	GPtrArray    *rows,
+	LatticeScene *scene,
+	GHashTable   *changed
+);
+
+gchar *
+lattice_lrg_scene_yaml(
+	const gchar *name,
+	const gchar *parent,
+	GHashTable  *changed
+);
+
+gchar *
+lattice_lrg_scene_nick(
+	const gchar *name
+);
+
 G_END_DECLS
+
+/* ── rooms (lattice-lrg-room-model.c) ────────────────────────────────── */
+
+/* The most members a page lists. */
+#define LATTICE_LRG_MEMBERS_MAX (500)
+
+/* What was typed into a room's moderation page and not applied yet. */
+typedef struct
+{
+	gchar    *allow;      /* server names, with commas between */
+	gchar    *deny;
+	gchar    *spaces;     /* room ids */
+	gchar    *version;
+	gchar    *reason;
+	gboolean  ip;
+	gboolean  knock;
+} LatticeLrgRoomDraft;
+
+const gchar *
+lattice_lrg_role_label(
+	gint64 level
+);
+
+gboolean
+lattice_lrg_join_rule_from_id(
+	const gchar     *id,
+	LatticeJoinRule *rule
+);
+
+gboolean
+lattice_lrg_history_from_id(
+	const gchar              *id,
+	LatticeHistoryVisibility *value
+);
+
+void
+lattice_lrg_room_settings_rows(
+	GPtrArray                   *rows,
+	LatticeRoom                 *room,
+	LatticeNotificationSettings *notifications
+);
+
+void
+lattice_lrg_room_people_rows(
+	GPtrArray   *rows,
+	LatticeRoom *room
+);
+
+void
+lattice_lrg_member_rows(
+	GPtrArray     *rows,
+	LatticeRoom   *room,
+	LatticeMember *member,
+	const gchar   *own,
+	gboolean       ignored,
+	const gchar   *reason
+);
+
+void
+lattice_lrg_room_moderation_rows(
+	GPtrArray                 *rows,
+	LatticeRoom               *room,
+	const LatticeLrgRoomDraft *draft
+);
 
 #endif /* LATTICE_LRG_MODELS_H */

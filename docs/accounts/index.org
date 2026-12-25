@@ -82,7 +82,7 @@ The result, a =LatticeHomeserver=, carries the base URL and the login types of =
 - *Deactivation*: =lattice_account_deactivate_async(confirmation, erase)= sends nothing unless =confirmation= is the user id the user typed (=lattice_account_deactivation_confirmed()=); then the account is signed out here and its local data deleted.
 - *Sessions*: list, rename and sign out through =LatticeSecurityCenter= ([[file:../e2ee-ux/index.org][e2ee-ux]]), now on matrix-glib's device API.
 
-GTK: "Account settings…" in the account menu (email addresses, password, "Deactivate…" behind the typed user id). Terminal: =M= in Security & Privacy (=a= add email, =c= confirm, =x= forget, =d= remove, =P= password, =o= sign out others, =D= deactivate, =e= erase).
+libregnum: =M-x accounts= ([[file:../frontends/lrg/pages.org::*Accounts][pages]]). GTK: "Account settings…" in the account menu (email addresses, password, "Deactivate…" behind the typed user id). Terminal: =M= in Security & Privacy (=a= add email, =c= confirm, =x= forget, =d= remove, =P= password, =o= sign out others, =D= deactivate, =e= erase).
 
 * Restoring and signing out
 
