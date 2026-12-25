@@ -15,9 +15,19 @@ A link carries only an address the sanitizer let through, is not followed while 
 
 Only the library fetches (=mxc://=, authenticated, through =matrix.proxy=) and only the library decodes, bounded in size and off the main thread. The frontend gets pixels, checks that their number fits the size they claim, and uploads them. An address in a message is never loaded. A picture larger than =media.auto_download_max_mb=, or any when that is 0, waits for a click on "Load".
 
+The viewer asks for the original of a picture the room sent, by its =mxc://= address and nothing else. Frames of a moving picture are decoded by the library within its limits, and played only while on screen. Custom emoji are pictures under the same rules. A place never loads a map.
+
+* Files and sound
+
+A file is sent because its path was chosen, dropped, pasted or typed by the user, and to the conversation that was open then: the files wait with that conversation and do not follow into another. A pasted picture is written to a directory of its own (=0700=, the file =0600=) and wiped when the frontend closes.
+
+A sound is downloaded on a click, written to such a directory, and wiped when it stops. It is played as sound only: a stranger's "audio" with a video track opens no window.
+
+The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs. =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
+
 * The app lock
 
-While locked the panels are not laid out, not blurred behind the page, not there: only the scene and the lock page are drawn. Textures of avatars and pictures are dropped from the graphics card's memory, and none is loaded until it opens. No particle tells that something arrived. Keys reach the lock's entry and nothing else; no command, no minibuffer, no other page. Nothing is marked as read. =/lrgui/lock= checks each of these.
+A menu, a picker, a picture and a recording close with it. While locked the panels are not laid out, not blurred behind the page, not there: only the scene and the lock page are drawn. Textures of avatars and pictures are dropped from the graphics card's memory, and none is loaded until it opens. No particle tells that something arrived. Keys reach the lock's entry and nothing else; no command, no minibuffer, no other page. Nothing is marked as read. =/lrgui/lock= checks each of these.
 
 * What is asked, and of whom
 
@@ -35,7 +45,7 @@ It tells the daemon honestly who looks: a room counts as seen only while it, or 
 
 Passwords, PINs and passphrases are typed into masked entries. Their memory is overwritten with every key (libregnum's entry does that from 0.35.2 on), when they are taken, when the page changes and when it closes. They are not written anywhere and not logged. =make lrg-smoke= signs in with two accounts and then searches every file and log of the run for the passwords and access tokens.
 
-The input goes to masked entries as ordinary key presses. No input method is asked for help with any text in this version.
+An input method could learn what is typed, so masked entries never have one: it is switched off while one has the focus, and what it sends all the same is dropped. Elsewhere it gets the place of the caret, not the text around it.
 
 * Shaders and scenes
 
@@ -45,7 +55,7 @@ Each is compiled by itself before it is used. libregnum builds all of them into 
 
 * The clipboard
 
-Marking text in a message copies it, by your own action. Nothing reads the clipboard but =Ctrl+V= in an entry.
+Marking text in a message copies it, by your own action. Nothing reads the clipboard but =Ctrl+V= in an entry. A picture is taken from it at 64 MiB at most.
 
 * The process
 

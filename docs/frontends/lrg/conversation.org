@@ -1,0 +1,77 @@
+#+title: The conversation in the libregnum frontend
+#+description: Acting on messages, pictures and GIFs, emoji and stickers, files, voice messages, polls, places, pins and threads in lattice --lrg
+#+authors: Zach Podbielniak
+#+created: 2026-12-24
+
+What can be done with a message, and everything a message can be besides text. Which actions there are, who may do them and what is asked first is the library's to say, so it is the same in every frontend and behind [[file:../../architecture/daemon.org][the daemon]].
+
+* Acting on a message
+
+Three ways to the same actions:
+
+- Rest the pointer on it: a small toolbar beside it reacts, replies, opens a thread, or shows the rest.
+- Click it with the right button: the menu.
+- With doom or vim keys, select it with =j= and =k= and press one key ([[file:keys-and-minibuffer.org][the keys]]).
+
+[[file:../../screenshots/lrg-menu.png]]
+
+The menu lists only what you may do with that message in that room: "Edit" on your own, "Pin" with the power to, "Save…" on what has a file. Forwarding, removing and reporting ask in the minibuffer. If the message was removed while its menu was open, nothing happens to any other.
+
+A jump to a message (a reply's target, a pin, a search result) loads the history it is in, then lights it up. When it cannot be found, a line says so.
+
+* Pictures
+
+[[file:../../screenshots/lrg-viewer.png]]
+
+A click opens a picture as large as the window: the original, not the server's small copy. The wheel zooms at the pointer, a drag moves it, the arrows at the sides go to the room's other pictures. "Save" asks where to.
+
+*GIFs, animated WebP and PNG* play as =ui.gif_autoplay= says: =always=, =hover=, =click= (a button starts it) or =never=; in the viewer always. With =ui.animations: false= none starts by itself. One plays only while its row is on screen: scrolled away it costs nothing. The decoder and its limits: [[file:../../media/animated-images.org][animated images]].
+
+*Custom emoji* stand in the line at the height of the text. Until one is loaded its =:shortcode:= is there. Copying the text gives the shortcode.
+
+* Emoji, stickers, reactions
+
+[[file:../../screenshots/lrg-picker.png]]
+
+The buttons beside the entry open a grid with a search. Emoji go into what you write, with the custom ones of the room's packs first; a sticker is sent at once, and what you were writing stays. The heart in a message's toolbar opens the same grid for a reaction; it offers only emoji every client can show.
+
+=/sticker= opens the stickers, =/sticker NAME= sends one. Packs: [[file:../../stickers/index.org][stickers]].
+
+* Files
+
+Four ways to put a file with your message:
+
+- *The plus button* opens the desktop's file chooser (its FileChooser portal). Without one, the minibuffer asks for the path, with completion.
+- *Drop* files on the window.
+- *Paste* (=Ctrl+V=) files copied in a file manager, or a picture. If the clipboard has text too, the text is pasted: an office program offers its text as a picture as well. Pictures come from the clipboard on Wayland only.
+- =attach-file= in the minibuffer, =C-x C-f= with Emacs keys.
+
+They wait above the entry, each with a cross to leave it out, and stay with their conversation when you open another. Enter sends them. With one file, what is written is its caption; with several, it follows as a message. A file that could not be sent stays there, with the reason.
+
+What is done to it first (metadata taken out, the server's size limit) is [[file:../../media/index.org][the library's]].
+
+* Voice messages and sound
+
+The microphone button, or =/voice=, opens the microphone; nothing else does. A red light, the time and the level stand where you write. Stop, listen to it, send it or throw it away. Opening another room, the app lock and closing the window end the recording and throw it away.
+
+Sounds in messages have a play button and their waveform; a click in the waveform goes there. One plays at a time.
+
+Both need a build with GStreamer (=GST=1=, found by itself); without it they say so.
+
+* Polls and places
+
+[[file:../../screenshots/lrg-cards.png]]
+
+Click an answer to vote; click another to change your mind, or, where several are allowed, to add it. Counts show when the poll allows it. "End poll" is there for whoever may, and asks first. =/poll Question? | Answer | Answer= starts one.
+
+A place shows its name and coordinates. No map is ever fetched: "Open map" opens OpenStreetMap in the browser when you click it. =/location 52.5,13.4 Name= sends one, =/location live 30= shares yours for half an hour. More: [[file:../../models/polls-location.org][polls and places]].
+
+* Pins, live locations, threads
+
+Under the header, one line has the pinned messages: a click goes to the one shown, and the next click to the next. Its button lists them all. Each running live location has a line too, with "Stop" on your own. A window too low for these lines does without.
+
+The button with three lines in the header lists the room's threads, those with something new first; =/threads= does the same. A thread opens in place of the room; the arrow (=h=) goes back.
+
+* Writing Chinese, Japanese, Korean
+
+On Wayland the input method works in every entry but the masked ones: what is composed is underlined at the caret and becomes text when you accept it. It needs a compositor with =zwp_text_input_manager_v3= (GNOME, KDE, wlroots) and an input method that is running. Passwords and PINs are never offered to it.

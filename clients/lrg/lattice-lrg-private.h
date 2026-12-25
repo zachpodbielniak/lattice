@@ -303,6 +303,7 @@ struct _LatticeLrgBackend
 	gsize                      script_offset;
 	gint                       script_key;
 	gint                       script_button;
+	gboolean                   script_right;   /* the right one */
 	gfloat                     script_x;
 	gfloat                     script_y;
 	gfloat                     script_wheel;

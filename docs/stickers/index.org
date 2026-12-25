@@ -138,6 +138,8 @@ Publishing builds a =MatrixEmotePack= image by image: an image with an =mxc://= 
 - Terminal: =/sticker NAME= sends the best match; =/sticker= opens the picker, a list (shortcode, description, pack) with a filter and the keys of =ui.keymap=. Custom emoji are completed and drawn as their shortcode.
 - Both: =M-x sticker-picker= (=C-c i s=, doom =SPC i s=) offers the same stickers in the minibuffer, with their images in GTK. The keys of all of these: [[file:../keys/index.org::*Stickers][keys]].
 
+- libregnum ([[file:../frontends/lrg/conversation.org][lattice --lrg]]): a grid with a search over it for stickers, another for emoji with the packs' custom ones first; the same picker keys. Publishing and turning packs on or off not yet.
+
 * Not yet
 
 - Recent stickers; custom emoji as reactions; a TUI picker with image previews (kitty or sixel).

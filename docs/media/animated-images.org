@@ -12,6 +12,7 @@ An =m.image= whose type is =image/gif= (or =image/apng=, =image/webp=) plays in 
 |-------+---------------|
 | GTK timeline | the animation, played as =ui.gif_autoplay= says; paused while scrolled out of view |
 | GTK image viewer | the animation, always playing (the viewer was opened on purpose); any image type is tried, so an animated PNG sent as =image/png= plays here too |
+| libregnum timeline, viewer | the same as GTK: as =ui.gif_autoplay= says and only while painted; always playing in the viewer |
 | terminal | the first frame (kitty/sixel) and the word =GIF= in the marker: =[GIF: name.gif 437.8 kB]= |
 | web page | under =always=, the original as the inline =<img>= (the browser plays it); any other mode, the still thumbnail, with the original one click away |
 
@@ -71,6 +72,10 @@ Animated images are still subject to =media.auto_download_max_mb=: one larger th
 - *Cache.* Animations are cached apart from still textures (=mxc@anim@WxH=), decoded at the size drawn times the display's scale, up to 256 MiB of decoded frames; the cache is emptied when that would be exceeded (widgets keep what they show).
 - *Viewer.* =lattice_gtk_media_load_original()= tries the frames first and plays them whatever =ui.gif_autoplay= says; Copy image copies the frame on screen.
 - *Preferences.* Interface > "Gif autoplay", a drop-down the schema makes (no GTK code of its own); the terminal's settings (=S=) list it the same way.
+
+* The libregnum frontend
+
+=lattice_lrg_media_animate()= (=clients/lrg/lattice-lrg-media.c=) decodes at 480 pixels a side in the timeline and 2400 in the viewer, keeps 256 MiB of frames for all pictures together (the ones unused for longest go first), and gives one texture the pixels of the frame that is due. A row is painted only while it is in sight, and painting is what asks for a frame, so nothing else has to stop it. Skipping and catching up is =lattice_lrg_animation_step()=. With =never= the original is not even downloaded.
 
 * Terminal
 

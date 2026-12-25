@@ -18,12 +18,18 @@ Rules first: =clients/lrg/= is presentation only, like every frontend ([[file:..
 | =lattice-lrg-sidebar.c= | the room list |
 | =lattice-lrg-timeline.c= | messages |
 | =lattice-lrg-composer.c= | writing, replies, completion, the question before sending |
-| =lattice-lrg-media.c= | pictures as textures |
+| =lattice-lrg-actions.c= | the message cursor, the toolbar's actions, the menu |
+| =lattice-lrg-cards.c= | polls and places in rows; the banner; the threads' list |
+| =lattice-lrg-attach.c= | files on their way: the portal, drops, pastes, sending in turn |
+| =lattice-lrg-voice.c= | playing and recording, over =clients/lattice-voice-client.c= |
+| =lattice-lrg-picker.c= | emoji, stickers, reactions |
+| =lattice-lrg-viewer.c= | one picture, as large as the window |
+| =lattice-lrg-media.c= | pictures as textures, moving ones too |
 | =lattice-lrg-keys.c= | keys, commands, the minibuffer |
 | =lattice-lrg-dialog.c= | pages: questions, sign-in, the lock |
 | =lattice-lrg-accounts.c= | accounts, notifications, the passphrase prompt |
 | =lattice-lrg-script.c= | headless runs driven by a script |
-| =*-model.c=, =lattice-lrg-models.h= | decisions without libregnum: colours, sections, rows, key names |
+| =*-model.c=, =lattice-lrg-models.h= | decisions without libregnum: colours, sections, rows, key names, frames, zoom, the grid |
 
 A =*-model.c= never includes libregnum. That is what lets =test-lrg-models= compile and test them in every build, with or without =LRG_BACKEND=1=.
 
@@ -60,6 +66,16 @@ A feature that does not work through the daemon is mended in the library, never 
 * Pictures
 
 =lattice_lrg_media_get(self, mxc, size)= returns a texture or =NULL= while it is on its way; ask again in the next frame. Pictures come decoded at the size they are drawn at. At most 400 are kept; the one unused for longest goes first. All are dropped when the lock closes.
+
+=lattice_lrg_media_animate()= gives a moving picture's frame. Its frames stay in memory (256 MiB for all, the oldest go first) and one texture gets the pixels of the frame that is due. Painting a row is what asks, and =LrgFlowList= paints only rows in sight, so nothing has to be told that a GIF is off screen. Each call leaves in =frame_due= when it wants to be painted again, and =wait_for_next()= wakes for the earliest. Playing sound and recording use the same.
+
+A texture updated in place needs a real window to go wrong: =test-lrgui= has none, so =lrg-drive= opens a room with a GIF.
+
+* Over the room
+
+The menu, the picker and the viewer are views over the whole shell, each hidden until its =data= is set. They take the pointer everywhere, and =lattice_lrg_keys_feed()= offers them each key before the key map. What they keep of a message is its key (=lattice_timeline_cursor_key()=), never a row or an item: rows are used again, and a message may be gone. =leave_room()= and the lock close them all.
+
+Actions on messages go through =lattice_lrg_message_action()=. It asks =lattice_commands_message_actions()= whether the library offers the action, then runs =message-actions EVENT ACTION=. Only reply, edit and react are done here, because they need this frontend's composer or picker.
 
 * Views
 

@@ -103,7 +103,7 @@ Everything else is gone: event handlers (=on*=), =style=, =id=, =name=, =srcset=
 
 A remote image is never fetched. =<img>= survives only with an =mxc://= source, which a frontend loads through matrix-glib's authenticated media path, size-bounded (=media.auto_download_max_mb=) and decoded at display size. In the text and markup every image, mxc or not, is the placeholder =[image: alt]= (or =[image]= without alt text), dimmed. An =http(s)= image keeps only its alt text in the HTML.
 
-Custom emoji (=data-mx-emoticon=) are the exception to the placeholder: their shortcode is the text, as an =EMOTE= run carrying the =mxc://= URI, so a frontend can draw the image inline at text height (GTK) or the shortcode (terminal). The same mxc-only rule applies; a link around an emoji does not survive on its run.
+Custom emoji (=data-mx-emoticon=) are the exception to the placeholder: their shortcode is the text, as an =EMOTE= run carrying the =mxc://= URI, so a frontend can draw the image inline at text height (GTK, libregnum) or the shortcode (terminal). The same mxc-only rule applies; a link around an emoji does not survive on its run.
 
 ** Links and the anti-phishing rule
 

@@ -83,6 +83,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - Scenes and shaders come only from the user's scenes folder: paths through `lattice_path_resolve_inside()`, sizes capped, never from a room, a plugin or the network. A shader from a file is compiled by itself (`lrg_paint_renderer_check_effect()`) before it joins the others.
 - It tells the daemon who looks: `lattice_lrg_set_focused()` from every turn of the loop, `lattice_app_open_room()` with the room shown or `NULL`. Missing either swallows notifications (`/lrgui-live/looking`). A sign-in page covered by the lock or the passphrase question is parked, never dropped.
 - Masked entries are emptied with `take_secret()`; a page answers from the main loop (`ask()` in `lattice-lrg-dialog.c`), never while the canvas still hands an event to a widget the answer removes.
+- What acts on a message goes through `lattice_lrg_message_action()`, which asks `lattice_commands_message_actions()` first; menus, pickers and the viewer keep a message's key, never a row or an item, and `leave_room()` and the lock close them. Files wait on the chat controller of the conversation they were meant for. The microphone opens only in `lattice_lrg_voice_record()`, from a button or a command, and `lattice_lrg_voice_leave()` closes it with the room and the lock.
 - The headless script (`LATTICE_GUI_SMOKE_KEYS`, `lattice-lrg-script.c`) does nothing without `LATTICE_SCREENSHOT`, and never prints what `USER` and `PASSWORD` type.
 
 ### Microphones, editors and other local hand-offs
@@ -260,7 +261,8 @@ clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-
                              call,media-picker,stickers}.c
 clients/web/                 LatticeWebBackend (htmx-glib): lattice-web-{backend (server, guard, sessions, SSE),render,routes,picker}.c
 clients/lrg/                 LatticeLrgBackend (libregnum, LRG_BACKEND=1): lattice-lrg-{backend,surface (window, frame loop),scene,shaders,view,
-                             shell,sidebar,timeline,composer,media,keys,dialog,accounts,script}.c; *-model.c without libregnum
+                             shell,sidebar,timeline,composer,actions,cards,attach,voice,picker,viewer,media,keys,dialog,accounts,script}.c;
+                             *-model.c without libregnum
 clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
                              account,overlay,security,export,qr-login,notifications,threads,poll,spaces,stickers,
                              lock,voice,plugins,pushers,moderation,call,media-picker}.c

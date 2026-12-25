@@ -26,6 +26,10 @@ readonly -a SHOTS=(
 	'minibuffer|deep-space|catppuccin-mocha|doom|1360x860|M-x s c e n e await:matches=1|'
 	'burst|underwater|tokyo-night|none|1360x860|click:700,790 type:Look_at_the_bubbles press:Return|LATTICE_SCREENSHOT_WAIT_MS=450'
 	'pictures|aurora|catppuccin-mocha|none|1360x860||LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
+	'menu|deep-space|catppuccin-mocha|vim|1360x860|ESC ESC k k k RET await:open=menu j j wait:300|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
+	'viewer|holographic|tokyo-night|none|1360x860|await:playing=yes click:560,490 await:open=viewer wait:600|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
+	'picker|underwater|dracula|none|1360x860|click:1196,790 await:open=picker wait:600|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
+	'cards|aurora|catppuccin-mocha|none|1360x1000||LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'narrow|holographic|catppuccin-mocha|none|560x760||'
 	'login|deep-space|catppuccin-mocha|none|1100x760||LATTICE_SCREENSHOT_LOGIN=1'
 )

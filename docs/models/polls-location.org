@@ -99,6 +99,7 @@ lattice has no background positioning: positions are sent when the user sends th
 
 - GTK ([[file:../frontends/gtk.org][gtk.org]]): the poll card (answer buttons with the library's labels and bars, the summary, "End poll" behind a confirmation), the location card ("Open map", "Copy geo: link"), the live-location bar above the transcript ("Stop sharing" on the own share), and the composer's "New poll" and "Share location" dialogs.
 - Terminal ([[file:../frontends/tui.org][tui.org]]): numbered answers with the own vote marked and bars, the summary and the commands that apply; coordinates and the map link under a location; the live shares on the line above the composer; =/poll=, =/vote=, =/endpoll=, =/location=.
+- libregnum ([[file:../frontends/lrg/conversation.org][lattice --lrg]]): the poll card with its answers as buttons and bars, the place card ("Open map", "Copy geo: link"), and running live locations under the header. Polls and places are made with =/poll= and =/location=.
 
 * Tests
 

@@ -127,7 +127,7 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =C-c s= | search-room | search the open room as you type; RET jumps to the message ([[file:../search/quick-search.org][quick search]]); in GTK also =C-f=, in every profile |
 | =C-c S= | search-all | the same, over every room |
 | =C-c f= | find-attachments | the same, attachments only (starts with =has:media=) |
-| =C-c m= | message-actions | a message, then what to do with it: react, reply, thread, edit, pin, forward, share, copy as, source, report, remove (doom =SPC r m=, vim =g m=) |
+| =C-c m= | message-actions | a message, then what to do with it: react, reply, thread, edit, pin, forward, share, save, copy as, source, report, remove (doom =SPC r m=, vim =g m=) |
 | =C-c i s= | sticker-picker | the room's stickers, each with its image (GTK), its name, description and pack; type to narrow, =RET= sends (doom =SPC i s=; see [[*Stickers][Stickers]]) |
 | =C-c p= | pinned-messages | the room's pinned messages; Enter shows one (doom =SPC r p=, vim =g p=); =pin-message=, =unpin-message= by M-x |
 | =C-c v= | open-video | one of the room's video links in your video player ([[file:../media/video.org][videos]]); doom =SPC o v=, vim =g v= |
