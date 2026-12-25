@@ -809,15 +809,18 @@ lattice_lrg_teardown(
  * After the window closed: what still writes or reads private files comes
  * to its end (a recording being stopped, a sound being written, a pasted
  * picture being uploaded), so that they can be wiped.  Six seconds at most.
+ * A call being left has three: the server is told that the user is gone.
  */
 void
 lattice_lrg_finish(
 	LatticeLrgBackend *self
 ){
-	gint64 until = g_get_monotonic_time() + 6 * G_USEC_PER_SEC;
+	gint64 now = g_get_monotonic_time();
+	gint64 until = now + 6 * G_USEC_PER_SEC;
+	gint64 left_until = now + 3 * G_USEC_PER_SEC;
 
-	while ((self->cleanups > 0 || lattice_lrg_attach_is_busy(self) || lattice_lrg_voice_is_busy(self)) &&
-	       g_get_monotonic_time() < until)
+	while (((self->cleanups > 0 || lattice_lrg_attach_is_busy(self) || lattice_lrg_voice_is_busy(self)) &&
+	        g_get_monotonic_time() < until) || (self->leaving > 0 && g_get_monotonic_time() < left_until))
 	{
 		if (!g_main_context_iteration(NULL, FALSE))
 			g_usleep(2000);

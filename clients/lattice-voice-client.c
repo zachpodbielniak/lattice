@@ -10,11 +10,14 @@
  * cleanly (EOS, so the Ogg file is complete) and hands the result to
  * lattice_chat_controller_send_voice_async(), which also wipes the
  * recording once it has been read.  Nothing here waits on the UI thread:
- * the end of stream is watched for from the 50 ms bus poll, and the
- * pipeline is shut down (and a discarded recording wiped) on a worker.  The microphone is opened only when the user
- * starts a recording (lattice_voice_recorder_start()) and closed when it
- * stops; nothing records in the background.  Recordings longer than
- * LATTICE_VOICE_MAX_DURATION_MS stop by themselves.
+ * GStreamer starts, the private directory is made and the microphone opens
+ * on a worker, the end of stream is watched for from the 50 ms bus poll, and
+ * the pipeline is shut down (and a discarded recording wiped) on a worker.
+ * The microphone is opened only when the user starts a recording
+ * (lattice_voice_recorder_start()) and closed when it stops; nothing records
+ * in the background.  Recordings longer than LATTICE_VOICE_MAX_DURATION_MS
+ * stop by themselves, and so does one whose microphone goes away: what was
+ * said until then is kept.
  *
  * Playback (the terminal; GTK plays through GtkMediaFile) is one
  * `playbin` at a time on a local, already decrypted file.
@@ -34,7 +37,7 @@ struct _LatticeVoiceRecorder
 	gpointer                  user_data;
 	guint                     poll_id;     /* bus messages while recording */
 	guint                     limit_id;    /* the maximum duration */
-	gint64                    started;     /* monotonic us */
+	gint64                    started;     /* monotonic us, 0 until the source is open */
 	gint64                    duration;    /* ms, once stopped */
 	gboolean                  stopped;     /* stopped and shut down */
 	gboolean                  stopping;    /* EOS sent, waiting for it */
@@ -44,7 +47,8 @@ struct _LatticeVoiceRecorder
 	gboolean                  starting;    /* the source is being opened on a worker */
 	gboolean                  stop_asked;  /* stop asked for while starting */
 	gboolean                  free_pending;/* freed while stopping or sending */
-	gchar                    *error;       /* a pipeline error, for stop() */
+	gchar                    *error;       /* why there is no recording, for stop() */
+	gchar                    *broken;      /* why it ended by itself; there may be a recording all the same */
 	gboolean                  sent;
 };
 
@@ -65,12 +69,18 @@ static GMutex teardown_lock;
 static GCond teardown_cond;
 static guint teardowns;
 
-static void
-ensure_gst(void)
-{
-	if (!gst_is_initialized())
-		gst_init(NULL, NULL);
+/* Workers only: the first gst_init() of a profile scans every plugin and
+ * waits for the programs that do it, for seconds.  Any thread may ask, and
+ * all but the first find it done. */
+static gboolean
+ensure_gst(
+	GError **error
+){
+	return gst_init_check(NULL, NULL, error);
 }
+
+/* how long a recording that broke off has to finish its file */
+#define BROKEN_US (2 * G_USEC_PER_SEC)
 
 /* Level reports and errors, read from the bus (no watch, so stop() can wait). */
 static gboolean
@@ -91,33 +101,63 @@ poll_bus(
 			    self->func != NULL)
 				self->func(self, FALSE, self->user_data);
 		}
-		else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR && self->error == NULL)
+		else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR && self->broken == NULL && self->error == NULL)
 		{
 			g_autoptr(GError) error = NULL;
 
 			gst_message_parse_error(message, &error, NULL);
-			self->error = g_strdup(error != NULL ? (self->stopping ? "the recording failed" : error->message)
-			                                     : "the recording failed");
 			if (self->stopping)
 			{
+				self->error = g_strdup("the recording failed");
 				gst_message_unref(message);
 				finish_stop(self);
 				return G_SOURCE_REMOVE;
 			}
+			/* it ends here, not when somebody presses Stop: the file is
+			 * finished with what it has.  Elements further down say the
+			 * same again; only the first is heard */
+			self->broken = g_strdup(error != NULL ? error->message : "the recording failed");
+			lattice_voice_recorder_stop_async(self, NULL, NULL);
+			self->deadline = g_get_monotonic_time() + BROKEN_US;
+			/* nothing was heard: no file worth waiting for */
+			if (lattice_waveform_builder_get_n_levels(self->builder) == 0)
+			{
+				self->error = g_strdup(self->broken);
+				self->deadline = 0;
+			}
+			/* stopping: it outlives a frontend that frees it here */
+			if (self->func != NULL && !self->free_pending)
+				self->func(self, TRUE, self->user_data);
 		}
 		else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS && self->stopping)
 		{
 			gst_message_unref(message);
+			/* the file is whole, but nothing was heard before it broke off */
+			if (self->broken != NULL && lattice_waveform_builder_get_n_levels(self->builder) == 0)
+				self->error = g_strdup(self->broken);
 			finish_stop(self);
+			return G_SOURCE_REMOVE;
+		}
+		else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS)
+		{
+			gst_message_unref(message);
+			/* a source that ended without an error: the file is whole */
+			self->broken = g_strdup("the microphone went away");
+			lattice_voice_recorder_stop_async(self, NULL, NULL);
+			if (lattice_waveform_builder_get_n_levels(self->builder) == 0)
+				self->error = g_strdup(self->broken);
+			finish_stop(self);
+			if (self->func != NULL)
+				self->func(self, TRUE, self->user_data);
 			return G_SOURCE_REMOVE;
 		}
 		gst_message_unref(message);
 	}
-	/* no end of stream within five seconds: the file is incomplete */
+	/* no end of stream in time: the file is incomplete */
 	if (self->stopping && g_get_monotonic_time() >= self->deadline)
 	{
 		if (self->error == NULL)
-			self->error = g_strdup("the recording did not finish");
+			self->error = g_strdup(self->broken != NULL ? self->broken : "the recording did not finish");
 		finish_stop(self);
 		return G_SOURCE_REMOVE;
 	}
@@ -137,6 +177,27 @@ on_limit(
 	return G_SOURCE_REMOVE;
 }
 
+/* What a worker makes for a recording */
+typedef struct
+{
+	gchar      *source;
+	gchar      *path;
+	GstElement *pipeline;
+} Start;
+
+static void
+start_free(
+	gpointer data
+){
+	Start *s = data;
+
+	g_clear_object(&s->pipeline);
+	g_free(s->source);
+	g_free(s->path);
+	g_free(s);
+}
+
+/* the private directory, the pipeline and the source, all of which may wait */
 static void
 start_thread(
 	GTask        *task,
@@ -144,9 +205,27 @@ start_thread(
 	gpointer      data,
 	GCancellable *cancellable
 ){
+	Start *s = data;
+	g_autofree gchar *description = NULL;
+	GError *error = NULL;
+
 	(void)source;
 	(void)cancellable;
-	if (gst_element_set_state(GST_ELEMENT(data), GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+	if (!ensure_gst(&error) || (s->path = lattice_voice_recording_path_new(&error)) == NULL ||
+	    (description = lattice_voice_pipeline_description(s->source, s->path, &error)) == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	s->pipeline = gst_parse_launch(description, &error);
+	if (s->pipeline != NULL)
+		gst_object_ref_sink(s->pipeline);
+	if (error != NULL)
+	{
+		g_clear_object(&s->pipeline);
+		g_task_return_error(task, error);
+	}
+	else if (gst_element_set_state(s->pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the microphone could not be opened");
 	else
 		g_task_return_boolean(task, TRUE);
@@ -160,16 +239,26 @@ on_started(
 	gpointer      user_data
 ){
 	LatticeVoiceRecorder *self = user_data;
+	Start *s = g_task_get_task_data(G_TASK(result));
 	g_autoptr(GError) error = NULL;
 
 	(void)source;
 	self->starting = FALSE;
-	if (!g_task_propagate_boolean(G_TASK(result), &error) && self->error == NULL)
+	self->path = g_steal_pointer(&s->path);
+	self->pipeline = g_steal_pointer(&s->pipeline);
+	self->started = g_get_monotonic_time();
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
 		self->error = g_strdup(error->message);
 	if (self->free_pending)
 	{
 		recorder_destroy(self);
 		return;
+	}
+	if (self->error == NULL)
+	{
+		self->bus = gst_element_get_bus(self->pipeline);
+		self->poll_id = g_timeout_add(50, poll_bus, self);
+		self->limit_id = g_timeout_add((guint)LATTICE_VOICE_MAX_DURATION_MS, on_limit, self);
 	}
 	if (self->stop_asked)
 	{
@@ -186,55 +275,29 @@ on_started(
  * lattice_voice_recorder_start:
  *
  * Opens @source (NULL: the microphone through `autoaudiosrc`) and starts
- * recording into a fresh private file.  @func hears every level report.
+ * recording into a fresh private file, on a worker thread.  @func hears
+ * every level report, and the end when it comes by itself: the longest
+ * recording, a source that does not open, one that goes away.  The stop then
+ * says what there is.
  */
 LatticeVoiceRecorder *
 lattice_voice_recorder_start(
 	const gchar              *source,
 	LatticeVoiceRecorderFunc  func,
-	gpointer                  user_data,
-	GError                  **error
+	gpointer                  user_data
 ){
-	LatticeVoiceRecorder *self;
-	g_autofree gchar *description = NULL;
+	LatticeVoiceRecorder *self = g_new0(LatticeVoiceRecorder, 1);
+	g_autoptr(GTask) task = g_task_new(NULL, NULL, on_started, self);
+	Start *s = g_new0(Start, 1);
 
-	ensure_gst();
-	self = g_new0(LatticeVoiceRecorder, 1);
 	live_recorders++;
 	self->func = func;
 	self->user_data = user_data;
 	self->builder = lattice_waveform_builder_new();
-	self->path = lattice_voice_recording_path_new(error);
-	if (self->path == NULL)
-	{
-		lattice_voice_recorder_free(self);
-		return NULL;
-	}
-	description = lattice_voice_pipeline_description(source != NULL ? source : "autoaudiosrc", self->path, error);
-	if (description == NULL)
-	{
-		lattice_voice_recorder_free(self);
-		return NULL;
-	}
-	self->pipeline = gst_parse_launch(description, error);
-	if (self->pipeline == NULL)
-	{
-		lattice_voice_recorder_free(self);
-		return NULL;
-	}
-	self->bus = gst_element_get_bus(self->pipeline);
-	/* the microphone is opened on a worker thread: a sound server that is
-	 * slow to answer never stalls the UI */
 	self->starting = TRUE;
-	self->started = g_get_monotonic_time();
-	self->poll_id = g_timeout_add(50, poll_bus, self);
-	self->limit_id = g_timeout_add((guint)LATTICE_VOICE_MAX_DURATION_MS, on_limit, self);
-	{
-		g_autoptr(GTask) task = g_task_new(NULL, NULL, on_started, self);
-
-		g_task_set_task_data(task, gst_object_ref(self->pipeline), gst_object_unref);
-		g_task_run_in_thread(task, start_thread);
-	}
+	s->source = g_strdup(source != NULL ? source : "autoaudiosrc");
+	g_task_set_task_data(task, s, start_free);
+	g_task_run_in_thread(task, start_thread);
 	return self;
 }
 
@@ -248,7 +311,8 @@ shutdown_thread(
 ){
 	(void)source;
 	(void)cancellable;
-	gst_element_set_state(GST_ELEMENT(data), GST_STATE_NULL);
+	if (data != NULL)
+		gst_element_set_state(GST_ELEMENT(data), GST_STATE_NULL);
 	g_task_return_boolean(task, TRUE);
 }
 
@@ -296,8 +360,35 @@ finish_stop(
 		g_source_remove(self->poll_id);
 	self->poll_id = 0;
 	task = g_task_new(NULL, NULL, on_shut_down, self);
-	g_task_set_task_data(task, gst_object_ref(self->pipeline), gst_object_unref);
+	/* one that never started has none */
+	if (self->pipeline != NULL)
+		g_task_set_task_data(task, gst_object_ref(self->pipeline), gst_object_unref);
 	g_task_run_in_thread(task, shutdown_thread);
+}
+
+/*
+ * eos_thread:
+ *
+ * Sending the end of stream holds the pipeline's state and waits for the
+ * source, which may wait for the file, which may wait for the pipeline to get
+ * to its state: for ever, when it is sent before all of it plays (a stop right
+ * after the start).  So that is waited for first, and all of it on a worker.
+ * What never plays gets no end; the deadline of the stop ends it.
+ */
+static void
+eos_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	GstState state = GST_STATE_NULL;
+
+	(void)source;
+	(void)cancellable;
+	if (gst_element_get_state(GST_ELEMENT(data), &state, NULL, 4 * GST_SECOND) != GST_STATE_CHANGE_FAILURE && state == GST_STATE_PLAYING)
+		(void)gst_element_send_event(GST_ELEMENT(data), gst_event_new_eos());
+	g_task_return_boolean(task, TRUE);
 }
 
 /*
@@ -354,11 +445,26 @@ lattice_voice_recorder_stop_async(
 		finish_stop(self);
 		return;
 	}
-	gst_element_send_event(self->pipeline, gst_event_new_eos());
+	{
+		g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
+
+		g_task_set_task_data(task, gst_object_ref(self->pipeline), gst_object_unref);
+		g_task_run_in_thread(task, eos_thread);
+	}
 	if (self->poll_id == 0)
 		self->poll_id = g_timeout_add(50, poll_bus, self);
 }
 
+/* Why the recording ended by itself (the microphone went away), or NULL;
+ * what was recorded until then is there when the stop had no error. */
+const gchar *
+lattice_voice_recorder_get_broken(
+	LatticeVoiceRecorder *self
+){
+	return self->broken;
+}
+
+/* NULL while the source is being opened. */
 const gchar *
 lattice_voice_recorder_get_path(
 	LatticeVoiceRecorder *self
@@ -373,7 +479,7 @@ lattice_voice_recorder_get_duration(
 ){
 	if (self->stopped || self->stopping)
 		return self->duration;
-	return (g_get_monotonic_time() - self->started) / 1000;
+	return self->started != 0 ? (g_get_monotonic_time() - self->started) / 1000 : 0;
 }
 
 /* The newest level (0..1), for a meter. */
@@ -550,6 +656,7 @@ recorder_destroy(
 	g_clear_object(&self->builder);
 	g_free(self->path);
 	g_free(self->error);
+	g_free(self->broken);
 	g_free(self);
 }
 
@@ -597,79 +704,13 @@ lattice_voice_client_flush(void)
 
 /* ── playback ────────────────────────────────────────────────────────── */
 
-static GstElement *player;
+static GstElement *player;          /* NULL while it starts, too */
+static gboolean player_starting;
+static guint player_turn;           /* tells a start that was stopped from the current one */
 static gdouble player_volume = 1.0;
 static guint player_watch;
-static void (*player_ended)(gpointer user_data);
+static LatticeVoicePlayEnded player_ended;
 static gpointer player_ended_data;
-
-static gboolean
-on_player_bus(
-	GstBus     *bus,
-	GstMessage *message,
-	gpointer    user_data
-){
-	if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS || GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
-	{
-		void (*ended)(gpointer user_data) = player_ended;
-		gpointer data = player_ended_data;
-
-		lattice_voice_play_stop();
-		if (ended != NULL)
-			ended(data);
-		return G_SOURCE_REMOVE;
-	}
-	return G_SOURCE_CONTINUE;
-}
-
-/* Plays a local file (stopping whatever played). */
-gboolean
-lattice_voice_play_file(
-	const gchar  *path,
-	GError      **error
-){
-	return lattice_voice_play_file_full(path, NULL, NULL, error);
-}
-
-/* Plays a local file; @ended hears when it stopped by itself. */
-gboolean
-lattice_voice_play_file_full(
-	const gchar  *path,
-	void        (*ended)(gpointer user_data),
-	gpointer      user_data,
-	GError      **error
-){
-	g_autofree gchar *uri = NULL;
-	g_autoptr(GstBus) bus = NULL;
-
-	ensure_gst();
-	lattice_voice_play_stop();
-	uri = g_filename_to_uri(path, NULL, error);
-	if (uri == NULL)
-		return FALSE;
-	player = gst_element_factory_make("playbin", NULL);
-	if (player == NULL)
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "GStreamer's playbin is missing");
-		return FALSE;
-	}
-	gst_object_ref_sink(player);
-	/* sound only: a file that claims to be audio may hold a picture track,
-	 * for which playbin would open a window (GST_PLAY_FLAG_AUDIO,
-	 * GST_PLAY_FLAG_SOFT_VOLUME) */
-	g_object_set(player, "uri", uri, "flags", 0x12, "volume", player_volume, NULL);
-	bus = gst_element_get_bus(player);
-	player_watch = gst_bus_add_watch(bus, on_player_bus, NULL);
-	if (gst_element_set_state(player, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
-	{
-		lattice_voice_play_stop();
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the recording cannot be played");
-		return FALSE;
-	}
-	player_ended = ended;
-	player_ended_data = user_data;
-	return TRUE;
-}
 
 /* the player shut down (its threads joined, the device closed) on a worker */
 static void
@@ -685,27 +726,197 @@ player_shutdown_thread(
 	g_task_return_boolean(task, TRUE);
 }
 
+static void
+shut_down(
+	GstElement *element   /* taken */
+){
+	g_autoptr(GTask) task = g_task_new(NULL, NULL, NULL, NULL);
+
+	g_task_set_task_data(task, element, gst_object_unref);
+	g_task_run_in_thread(task, player_shutdown_thread);
+}
+
+/* it stopped by itself: at its end, or with @error */
+static void
+play_over(
+	const GError *error
+){
+	LatticeVoicePlayEnded ended = player_ended;
+	gpointer data = player_ended_data;
+
+	lattice_voice_play_stop();
+	if (ended != NULL)
+		ended(error, data);
+}
+
+static gboolean
+on_player_bus(
+	GstBus     *bus,
+	GstMessage *message,
+	gpointer    user_data
+){
+	(void)bus;
+	(void)user_data;
+	if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
+	{
+		g_autoptr(GError) why = NULL;
+		g_autoptr(GError) error = NULL;
+
+		gst_message_parse_error(message, &why, NULL);
+		error = g_error_new(LATTICE_ERROR, LATTICE_ERROR_FAILED, "The sound cannot be played: %s",
+		                    why != NULL ? why->message : "GStreamer stopped");
+		player_watch = 0;
+		play_over(error);
+		return G_SOURCE_REMOVE;
+	}
+	if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS)
+	{
+		player_watch = 0;
+		play_over(NULL);
+		return G_SOURCE_REMOVE;
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+typedef struct
+{
+	gchar      *path;
+	guint       turn;
+	gdouble     volume;
+	GstElement *element;
+} PlayStart;
+
+static void
+play_start_free(
+	gpointer data
+){
+	PlayStart *p = data;
+
+	g_clear_object(&p->element);
+	g_free(p->path);
+	g_free(p);
+}
+
+static void
+play_start_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	PlayStart *p = data;
+	g_autofree gchar *uri = NULL;
+	GError *error = NULL;
+
+	(void)source;
+	(void)cancellable;
+	if (!ensure_gst(&error) || (uri = g_filename_to_uri(p->path, NULL, &error)) == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	p->element = gst_element_factory_make("playbin", NULL);
+	if (p->element == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "GStreamer's playbin is missing");
+		return;
+	}
+	gst_object_ref_sink(p->element);
+	/* sound only: a file that claims to be audio may hold a picture track,
+	 * for which playbin would open a window (GST_PLAY_FLAG_AUDIO,
+	 * GST_PLAY_FLAG_SOFT_VOLUME) */
+	g_object_set(p->element, "uri", uri, "flags", 0x12, "volume", p->volume, NULL);
+	if (gst_element_set_state(p->element, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+	{
+		(void)gst_element_set_state(p->element, GST_STATE_NULL);
+		g_clear_object(&p->element);
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "The sound cannot be played");
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_play_started(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	PlayStart *p = g_task_get_task_data(G_TASK(result));
+	g_autoptr(GError) error = NULL;
+	gboolean ok = g_task_propagate_boolean(G_TASK(result), &error);
+
+	(void)source;
+	(void)user_data;
+	/* stopped meanwhile, or something else plays */
+	if (p->turn != player_turn)
+	{
+		if (p->element != NULL)
+			shut_down(g_steal_pointer(&p->element));
+		return;
+	}
+	player_starting = FALSE;
+	if (!ok)
+	{
+		play_over(error);
+		return;
+	}
+	player = g_steal_pointer(&p->element);
+	g_object_set(player, "volume", player_volume, NULL);
+	{
+		g_autoptr(GstBus) bus = gst_element_get_bus(player);
+
+		player_watch = gst_bus_add_watch(bus, on_player_bus, NULL);
+	}
+}
+
+/*
+ * lattice_voice_play_file:
+ *
+ * Plays a local file (stopping whatever played), started on a worker
+ * thread.  @ended hears when it stopped by itself: with NULL at its end,
+ * with why when it could not be played or broke off.
+ */
+void
+lattice_voice_play_file(
+	const gchar           *path,
+	LatticeVoicePlayEnded  ended,
+	gpointer               user_data
+){
+	g_autoptr(GTask) task = NULL;
+	PlayStart *p = g_new0(PlayStart, 1);
+
+	lattice_voice_play_stop();
+	player_starting = TRUE;
+	player_ended = ended;
+	player_ended_data = user_data;
+	p->path = g_strdup(path);
+	p->turn = player_turn;
+	p->volume = player_volume;
+	task = g_task_new(NULL, NULL, on_play_started, NULL);
+	g_task_set_task_data(task, p, play_start_free);
+	g_task_run_in_thread(task, play_start_thread);
+}
+
 void
 lattice_voice_play_stop(void)
 {
-	g_autoptr(GTask) task = NULL;
-
+	/* a start still on its way finds that it is not wanted */
+	player_turn++;
+	player_starting = FALSE;
 	player_ended = NULL;
 	player_ended_data = NULL;
-	if (player == NULL)
-		return;
 	if (player_watch != 0)
 		g_source_remove(player_watch);
 	player_watch = 0;
-	task = g_task_new(NULL, NULL, NULL, NULL);
-	g_task_set_task_data(task, g_steal_pointer(&player), gst_object_unref);
-	g_task_run_in_thread(task, player_shutdown_thread);
+	if (player != NULL)
+		shut_down(g_steal_pointer(&player));
 }
 
 gboolean
 lattice_voice_is_playing(void)
 {
-	return player != NULL;
+	return player != NULL || player_starting;
 }
 
 /* Where the playback is, in ms; FALSE while it cannot say. */

@@ -17,15 +17,16 @@ G_BEGIN_DECLS
 typedef struct _LatticeVoiceRecorder LatticeVoiceRecorder;
 
 /* Called on every level report (for a live meter) and once when the
- * recording stopped by itself (the maximum duration). */
+ * recording ended by itself: the maximum duration, a source that did not
+ * open, one that went away (lattice_voice_recorder_get_broken()).  The stop
+ * then tells what there is. */
 typedef void (*LatticeVoiceRecorderFunc)(LatticeVoiceRecorder *recorder, gboolean finished, gpointer user_data);
 
 LatticeVoiceRecorder *
 lattice_voice_recorder_start(
 	const gchar              *source,
 	LatticeVoiceRecorderFunc  func,
-	gpointer                  user_data,
-	GError                  **error
+	gpointer                  user_data
 );
 
 /* What a stop or a send came to: @error is NULL on success. */
@@ -36,6 +37,12 @@ lattice_voice_recorder_stop_async(
 	LatticeVoiceRecorder     *self,
 	LatticeVoiceRecorderDone  done,
 	gpointer                  user_data
+);
+
+/* why it ended by itself, or NULL */
+const gchar *
+lattice_voice_recorder_get_broken(
+	LatticeVoiceRecorder *self
 );
 
 const gchar *
@@ -72,21 +79,17 @@ lattice_voice_recorder_free(
 	LatticeVoiceRecorder *self
 );
 
-/* playback of a local file (the terminal; GTK uses GtkMediaFile) */
-gboolean
-lattice_voice_play_file(
-	const gchar  *path,
-	GError      **error
-);
+/* Played to its end (@error is NULL), or why it could not be. */
+typedef void (*LatticeVoicePlayEnded)(const GError *error, gpointer user_data);
 
-/* the same; @ended is told when it stops by itself (played to its end, or
- * it broke off), not after lattice_voice_play_stop() */
-gboolean
-lattice_voice_play_file_full(
-	const gchar  *path,
-	void        (*ended)(gpointer user_data),
-	gpointer      user_data,
-	GError      **error
+/* playback of a local file (the terminal and libregnum; GTK uses
+ * GtkMediaFile); @ended is told when it stops by itself, never from here and
+ * not after lattice_voice_play_stop() */
+void
+lattice_voice_play_file(
+	const gchar           *path,
+	LatticeVoicePlayEnded  ended,
+	gpointer               user_data
 );
 
 void

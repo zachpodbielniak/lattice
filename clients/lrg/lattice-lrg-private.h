@@ -478,6 +478,9 @@ struct _LatticeLrgBackend
 	LatticeCall               *incoming_call;
 	LatticeCall               *active_call;    /* the one the user is in, as the panes know it */
 	gchar                     *call_told;      /* the room a notification of a call is about */
+	LatticeCall               *call_joining;   /* its join says how it went; not counted */
+	gboolean                   call_end_told;  /* why the active call failed was said already */
+	guint                      leaving;        /* calls being left while the window goes */
 	gboolean                   share_pending;  /* the desktop asks which screen */
 
 	/* media */
@@ -1020,6 +1023,13 @@ lattice_lrg_voice_send(
 void
 lattice_lrg_voice_in_sight(
 	LatticeLrgBackend *self
+);
+
+/* The same, for a pane that shows a call, or will: that of @room_id (nullable). */
+void
+lattice_lrg_voice_covered(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
 );
 
 gboolean

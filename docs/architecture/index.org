@@ -264,7 +264,8 @@ The main loop draws, handles keys and runs plugin and sync callbacks. Anything t
 | a typed path (attach, save as), file-name completion        | GIO's asynchronous queries; folders listed on a worker (=lattice_minibuffer_complete_files_async()=) |
 | an account's SQLCipher store (open, key check, migrations)  | a worker, before the session is restored                                                       |
 | signing out with local data deleted                         | the I/O thread                                                                                  |
-| the microphone and the player (GStreamer state changes, the end of a recording) | a worker; the end of stream is watched from the 50 ms bus poll                           |
+| the microphone and the player (GStreamer's start, state changes, the end of a recording) | a worker; the end of stream is watched from the 50 ms bus poll                           |
+| the camera that reads a code (opening, closing) and its pictures | one thread of its own, in order; each picture is decoded on a worker, one at a time |
 | the spell checker's dictionary                              | a worker (=lattice_spell_checker_new_async()=)                                                 |
 | the external editor in the terminal frontend                | a child process; the terminal is lent (keys and drawing pause), the main loop keeps running    |
 

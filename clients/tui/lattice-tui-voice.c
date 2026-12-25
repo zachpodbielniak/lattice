@@ -81,13 +81,18 @@ play_cleanup(void)
 	g_clear_pointer(&play_dir, g_free);
 }
 
-/* played to its end: the decrypted file goes at once */
+/* played to its end, or it cannot be played: the decrypted file goes at once */
 static void
 on_play_ended(
-	gpointer user_data
+	const GError *error,
+	gpointer      user_data
 ){
-	(void)user_data;
+	LatticeTuiBackend *self = user_data;
+
 	play_cleanup();
+	if (error != NULL)
+		lattice_tui_set_status(self, error->message);
+	lattice_tui_queue_redraw(self);
 }
 
 typedef struct
@@ -110,13 +115,17 @@ on_play_written(
 	if (play_dir == NULL)
 		return;
 	path = g_build_filename(play_dir, "voice.ogg", NULL);
-	if (!lattice_file_write_finish(result, &error) || !lattice_voice_play_file_full(path, on_play_ended, NULL, &error))
+	if (!lattice_file_write_finish(result, &error))
 	{
 		lattice_tui_set_status(self, error->message);
 		play_cleanup();
 	}
 	else
+	{
+		/* until the frontend goes, which stops it: voice_close() */
+		lattice_voice_play_file(path, on_play_ended, self);
 		lattice_tui_set_status(self, "Playing the voice message (Enter stops)");
+	}
 	lattice_tui_queue_redraw(self);
 }
 
@@ -245,15 +254,23 @@ on_tui_stopped(
 	gpointer              user_data
 ){
 	LatticeTuiBackend *self = user_data;
+	const gchar *broken = lattice_voice_recorder_get_broken(recorder);
 
-	(void)recorder;
 	if (error != NULL)
 	{
 		lattice_tui_set_status(self, error->message);
 		voice_close(self);
 	}
 	else
+	{
 		self->voice_preview = TRUE;
+		if (broken != NULL)
+		{
+			g_autofree gchar *text = g_strdup_printf("The recording broke off (%s); what was said until then is kept", broken);
+
+			lattice_tui_set_status(self, text);
+		}
+	}
 	lattice_tui_queue_redraw(self);
 }
 
@@ -282,7 +299,7 @@ on_recorder(
 ){
 	LatticeTuiBackend *self = user_data;
 
-	/* the longest recording, or the microphone failed: stop it */
+	/* the longest recording, or the microphone failed or went away: stop it */
 	if (finished)
 		lattice_voice_recorder_stop_async(recorder, on_tui_stopped, self);
 }
@@ -292,8 +309,6 @@ static void
 voice_start(
 	LatticeTuiBackend *self
 ){
-	g_autoptr(GError) error = NULL;
-
 	if (self->voice_recorder != NULL || self->controller == NULL)
 		return;
 	if (self->thread_root != NULL)
@@ -301,12 +316,7 @@ voice_start(
 		lattice_tui_set_status(self, "Send voice messages from the room, not from a thread");
 		return;
 	}
-	self->voice_recorder = lattice_voice_recorder_start(NULL, on_recorder, self, &error);
-	if (self->voice_recorder == NULL)
-	{
-		lattice_tui_set_status(self, error->message);
-		return;
-	}
+	self->voice_recorder = lattice_voice_recorder_start(NULL, on_recorder, self);
 	self->voice_preview = FALSE;
 	self->voice_tick = g_timeout_add(250, on_voice_tick, self);
 }
@@ -351,7 +361,6 @@ lattice_tui_voice_key(
 	wint_t             ch,
 	gboolean           function_key
 ){
-	g_autoptr(GError) error = NULL;
 	gboolean enter;
 
 	if (self->voice_recorder == NULL)
@@ -374,8 +383,8 @@ lattice_tui_voice_key(
 	{
 		if (lattice_voice_is_playing())
 			lattice_voice_play_stop();
-		else if (!lattice_voice_play_file(lattice_voice_recorder_get_path(self->voice_recorder), &error))
-			lattice_tui_set_status(self, error->message);
+		else
+			lattice_voice_play_file(lattice_voice_recorder_get_path(self->voice_recorder), on_play_ended, self);
 		return TRUE;
 	}
 	if (enter && self->controller != NULL)

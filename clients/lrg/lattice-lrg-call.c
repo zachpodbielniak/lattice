@@ -56,7 +56,7 @@ typedef struct
 	LatticeCall       *call;
 	LatticeCallIntent  intent;
 	gboolean           accept;
-
+	gboolean           standalone;   /* no daemon: this process is in the call */
 } Join;
 
 static void
@@ -84,6 +84,11 @@ on_joined(
 	gboolean ok = j->accept ? lattice_call_accept_finish(LATTICE_CALL(source), result, &error)
 	              : lattice_call_join_finish(LATTICE_CALL(source), result, &error);
 
+	if (self->call_joining == j->call)
+		self->call_joining = NULL;
+	/* what is said here is not said again when the call is seen to be over */
+	if (!ok && self->active_call == j->call)
+		self->call_end_told = TRUE;
 	if (!ok && self->app != NULL)
 	{
 		/* only now the library learned whose call server it is; nothing was sent */
@@ -95,8 +100,9 @@ on_joined(
 		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			lattice_lrg_set_status(self, error->message);
 	}
-	/* the window closed while it was joining: nobody would see the call */
-	if (ok && self->app == NULL)
+	/* the window closed while it was joining: nobody would see the call
+	 * (behind a daemon it knows who still does) */
+	if (ok && self->app == NULL && j->standalone)
 		lattice_call_hang_up(LATTICE_CALL(source));
 	join_free(j);
 }
@@ -179,6 +185,9 @@ ask_or_join(
 	}
 	if (lattice_call_check_join(j->call, &error))
 	{
+		/* before the call takes the place of what says that it records */
+		lattice_lrg_voice_covered(self, lattice_call_get_room_id(j->call));
+		self->call_joining = j->call;
 		if (j->accept)
 			lattice_call_accept_async(j->call, NULL, on_joined, j);
 		else
@@ -228,6 +237,7 @@ lattice_lrg_call_join(
 	j->call = g_object_ref(call);
 	j->intent = intent;
 	j->accept = accept;
+	j->standalone = lattice_app_get_daemon_client(self->app) == NULL;
 	self->pane->call_aside = FALSE;
 	ask_or_join(j);
 }
@@ -887,6 +897,7 @@ lattice_lrg_call_return(
 	lattice_lrg_close_theatre(self);
 	lattice_lrg_open_room(self, lattice_call_get_room_id(active));
 	self->pane->call_aside = FALSE;
+	lattice_lrg_voice_covered(self, NULL);
 	lattice_lrg_shell_relayout(self);
 }
 
@@ -1219,15 +1230,48 @@ lattice_lrg_call_hidden_changed(
 	}
 }
 
+/*
+ * tell_broken:
+ *
+ * The call the user was in broke off: its tiles go, so the status line says
+ * why, and a notification that it did to who is not looking.  That one names
+ * neither the room nor the reason, and the lock hides the reason too.
+ */
+static void
+tell_broken(
+	LatticeLrgBackend *self,
+	LatticeCall       *call
+){
+	const gchar *why = lattice_call_get_error_message(call);
+	g_autofree gchar *text = why != NULL && !lattice_lrg_is_locked(self) ? g_strdup_printf("The call ended: %s", why)
+	                         : g_strdup("The call ended");
+	g_autoptr(LatticeNotification) note = NULL;
+
+	lattice_lrg_set_status(self, text);
+	if ((!self->hidden && self->focused) || self->notifier == NULL || !lattice_config_get_boolean(self->config, "notifications.enabled"))
+		return;
+	note = lattice_notification_new(NULL, lattice_call_get_room_id(call), NULL, "Your call ended",
+	                                "The connection was lost. Open lattice to call again.", LATTICE_NOTIFICATION_REASON_MESSAGE);
+	(void)lattice_notifier_show(LATTICE_NOTIFIER(self->notifier), note, NULL);
+}
+
 /* Each turn of the loop: whether the user is in a call, for every pane to say so. */
 void
 lattice_lrg_call_follow(
 	LatticeLrgBackend *self
 ){
 	LatticeCall *active = self->app != NULL ? lattice_app_get_active_call(self->app) : NULL;
+	g_autoptr(LatticeCall) over = NULL;
 
+	/* a call another window joined, or a layout, may have covered a recording */
+	if (active != NULL)
+		lattice_lrg_voice_covered(self, NULL);
 	if (active == self->active_call)
 		return;
+	if (self->active_call != NULL && lattice_call_get_state(self->active_call) == LATTICE_CALL_STATE_FAILED &&
+	    self->call_joining != self->active_call && !self->call_end_told)
+		over = g_object_ref(self->active_call);
+	self->call_end_told = FALSE;
 	if (self->active_call != NULL)
 		g_signal_handlers_disconnect_by_func(lattice_call_get_participants(self->active_call), on_active_people, self);
 	g_set_object(&self->active_call, active);
@@ -1240,6 +1284,8 @@ lattice_lrg_call_follow(
 		lattice_lrg_media_frames_clear(self, "call:");
 	/* it ended while the window is in the tray */
 	lattice_lrg_call_hidden_changed(self);
+	if (over != NULL && self->app != NULL)
+		tell_broken(self, over);
 	lattice_lrg_shell_relayout(self);
 }
 
@@ -1287,7 +1333,26 @@ lattice_lrg_call_raise_card(
 	g_object_unref(card);
 }
 
-/* The window goes: a call that nobody sees ends. */
+static void
+on_left(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeLrgBackend) self = user_data;
+
+	(void)lattice_call_leave_finish(LATTICE_CALL(source), result, NULL);
+	self->leaving--;
+}
+
+/*
+ * lattice_lrg_call_stop:
+ *
+ * The window goes: a call that nobody sees ends.  lattice_lrg_finish() gives
+ * the leave a moment, or the others would see the user in the call until the
+ * server notices.  Behind a daemon the call is the daemon's: another window
+ * may show it, and it hangs up when the last one that does is gone.
+ */
 void
 lattice_lrg_call_stop(
 	LatticeLrgBackend *self
@@ -1298,8 +1363,11 @@ lattice_lrg_call_stop(
 	stop_ringing(self);
 	if (self->active_call != NULL)
 		g_signal_handlers_disconnect_by_func(lattice_call_get_participants(self->active_call), on_active_people, self);
-	if (active != NULL)
-		lattice_call_hang_up(active);
+	if (active != NULL && lattice_app_get_daemon_client(self->app) == NULL)
+	{
+		self->leaving++;
+		lattice_call_leave_async(active, NULL, on_left, g_object_ref(self));
+	}
 	g_clear_object(&self->active_call);
 	self->hidden = FALSE;
 	lattice_lrg_call_hidden_changed(self);
