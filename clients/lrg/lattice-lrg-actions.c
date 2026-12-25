@@ -372,19 +372,22 @@ action_icon(
 /* How many actions fit, and where the sheet goes. */
 static guint
 menu_place(
-	Menu   *m,
-	gfloat  width,
-	gfloat  height,
-	gfloat *x,
-	gfloat *y,
-	gfloat *h
+	LatticeLrgBackend *self,
+	Menu              *m,
+	gfloat             width,
+	gfloat             height,
+	gfloat            *x,
+	gfloat            *y,
+	gfloat            *h
 ){
-	guint fit = (guint)MAX(1.0f, floorf((height - 16.0f - MENU_PAD * 2.0f) / MENU_ROW));
+	/* never under the title bar, which takes what is pressed there */
+	gfloat over = lattice_lrg_frame_height(self) + 8.0f;
+	guint fit = (guint)MAX(1.0f, floorf((height - over - 8.0f - MENU_PAD * 2.0f) / MENU_ROW));
 	guint n = MIN(fit, m->actions->len);
 
 	*h = (gfloat)n * MENU_ROW + MENU_PAD * 2.0f;
 	*x = CLAMP(m->x, 8.0f, MAX(8.0f, width - MENU_WIDTH - 8.0f));
-	*y = CLAMP(m->y, 8.0f, MAX(8.0f, height - *h - 8.0f));
+	*y = CLAMP(m->y, over, MAX(over, height - *h - 8.0f));
 	return n;
 }
 
@@ -408,7 +411,7 @@ menu_paint(
 
 	if (m == NULL)
 		return;
-	n = menu_place(m, width, height, &left, &top, &h);
+	n = menu_place(self, m, width, height, &left, &top, &h);
 	left += x;
 	top += y + (1.0f - m->open.value) * 10.0f;
 	lattice_lrg_paint_sheet(self, list, left, top, MENU_WIDTH, h);
@@ -612,7 +615,7 @@ lattice_lrg_menu_key(
 	else if (strcmp(key, "Up") == 0 || strcmp(key, "k") == 0 || strcmp(key, "C-p") == 0)
 		step = -1;
 	m->selected = (m->selected + step + n) % n;
-	shown = menu_place(m, (gfloat)self->width, (gfloat)self->height, &x, &y, &h);
+	shown = menu_place(self, m, (gfloat)self->width, (gfloat)self->height, &x, &y, &h);
 	m->first = CLAMP(m->first, (guint)MAX(0, m->selected - (gint)shown + 1), (guint)m->selected);
 	/* the pointer resting on another entry must not take it back */
 	self->menu_view->inside = FALSE;

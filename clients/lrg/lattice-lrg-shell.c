@@ -548,8 +548,10 @@ shell_layout(
 ){
 	LatticeLrgBackend *self = view->lattice;
 	gfloat gap = self->look_gap;
+	gfloat bar = lattice_lrg_frame_height(self);
+	gfloat top = MAX(bar, gap);
 	gfloat x = gap;
-	gfloat inner = height - gap * 2.0f;
+	gfloat inner = MAX(0.0f, height - top - gap);
 	gboolean narrow = width < NARROW;
 	gboolean open = self->pane->controller != NULL;
 	gboolean side = !narrow || !open;
@@ -570,26 +572,31 @@ shell_layout(
 	lrg_widget_set_visible(LRG_WIDGET(self->page_view), self->page != LRG_PAGE_NONE);
 	if (side)
 	{
-		lrg_widget_allocate(LRG_WIDGET(self->rail), x, gap, RAIL_WIDTH, inner);
+		lrg_widget_allocate(LRG_WIDGET(self->rail), x, top, RAIL_WIDTH, inner);
 		x += RAIL_WIDTH + gap;
 		if (narrow)
 			side_width = MAX(160.0f, width - x - gap);
-		lrg_widget_allocate(LRG_WIDGET(self->side), x, gap, side_width, inner);
+		lrg_widget_allocate(LRG_WIDGET(self->side), x, top, side_width, inner);
 		x += side_width + gap;
 	}
-	lrg_widget_allocate(LRG_WIDGET(self->tiles), x, gap, MAX(0.0f, width - x - gap), inner);
+	lrg_widget_allocate(LRG_WIDGET(self->tiles), x, top, MAX(0.0f, width - x - gap), inner);
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
-	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
-	lrg_widget_allocate(LRG_WIDGET(self->video_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, bar, width, height - bar);
+	lrg_widget_allocate(LRG_WIDGET(self->video_view), 0.0f, bar, width, height - bar);
 	lrg_widget_set_visible(LRG_WIDGET(self->video_view), !locked && lattice_lrg_theatre_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->picker_view), 0.0f, 0.0f, width, height);
-	lrg_widget_allocate(LRG_WIDGET(self->form_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->form_view), 0.0f, bar, width, height - bar);
 	lrg_widget_set_visible(LRG_WIDGET(self->form_view), !locked && lattice_lrg_form_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->picker_view), !locked && lattice_lrg_picker_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->viewer_view), !locked && lattice_lrg_viewer_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->menu_view), !locked && lattice_lrg_menu_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->veil), 0.0f, 0.0f, width, height);
+	if (self->frame_view != NULL)
+	{
+		lrg_widget_set_visible(LRG_WIDGET(self->frame_view), bar > 0.0f);
+		lrg_widget_allocate(LRG_WIDGET(self->frame_view), 0.0f, 0.0f, width, MAX(1.0f, bar));
+	}
 	if (self->page != LRG_PAGE_NONE)
 	{
 		gfloat w = MIN(width - 32.0f, self->page == LRG_PAGE_TEXT ? 720.0f : 440.0f);
@@ -597,15 +604,15 @@ shell_layout(
 
 		lrg_widget_set_width(LRG_WIDGET(self->page_view), w);
 		lrg_widget_get_preferred_size(LRG_WIDGET(self->page_view), NULL, &h);
-		h = MIN(h, height - 32.0f);
-		lrg_widget_allocate(LRG_WIDGET(self->page_view), roundf((width - w) * 0.5f), roundf((height - h) * 0.5f), w, h);
+		h = MIN(h, height - bar - 32.0f);
+		lrg_widget_allocate(LRG_WIDGET(self->page_view), roundf((width - w) * 0.5f), bar + roundf((height - bar - h) * 0.5f), w, h);
 	}
 	if (self->call_card != NULL)
 	{
 		gfloat w = MIN(width - 32.0f, 460.0f);
 
 		lrg_widget_set_visible(LRG_WIDGET(self->call_card), lattice_lrg_call_card_is_shown(self));
-		lrg_widget_allocate(LRG_WIDGET(self->call_card), roundf((width - w) * 0.5f), 18.0f, w, 84.0f);
+		lrg_widget_allocate(LRG_WIDGET(self->call_card), roundf((width - w) * 0.5f), bar + 18.0f, w, 84.0f);
 	}
 }
 
@@ -959,6 +966,8 @@ lattice_lrg_shell_add_veil(
 	LatticeLrgBackend *self
 ){
 	self->veil = add(self, self->shell, &veil_funcs);
+	/* the window can be moved and closed whatever is asked in it */
+	lattice_lrg_frame_build(self);
 }
 
 /* Places everything again. */

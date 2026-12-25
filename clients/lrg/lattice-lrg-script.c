@@ -27,7 +27,7 @@
  * choices=N (ways to sign in, at least), room=ID (empty for none), rooms=N and rows=N (at least N), message=WORD, sent=WORD (it is on
  * the server), draft=TEXT, scene=NAME, background=EFFECT, scale=N,
  * prompt=TEXT and matches=N (at least),
- * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, side=N (how wide the room list is, at least), tip=WORD (what the pointer rests on), drag=none|some, newest=yes|no (the conversation shows its end), call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
+ * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, side=N (how wide the room list is, at least), tip=WORD (what the pointer rests on), drag=none|some, size=WxH (the window), maximized=yes|no, bar=yes|no (a title bar of its own), newest=yes|no (the conversation shows its end), call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
  * screen), files=N, locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
  *
  * With the picture comes "lrg-picture: N colours": how many different ones
@@ -181,6 +181,16 @@ holds(
 		return at_least((guint)lrg_widget_get_width(LRG_WIDGET(self->side)), value);
 	if (strcmp(name, "tip") == 0)
 		return g_strcmp0(self->tip != NULL ? self->tip : "none", value) == 0;
+	if (strcmp(name, "size") == 0)
+	{
+		g_autofree gchar *size = g_strdup_printf("%dx%d", GetScreenWidth(), GetScreenHeight());
+
+		return strcmp(size, value) == 0;
+	}
+	if (strcmp(name, "maximized") == 0)
+		return IsWindowMaximized() == (strcmp(value, "yes") == 0);
+	if (strcmp(name, "bar") == 0)
+		return self->frame_bar == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "drag") == 0)
 		return (self->dragging == LATTICE_LRG_DRAG_NOTHING) == (strcmp(value, "none") == 0);
 	if (strcmp(name, "newest") == 0)

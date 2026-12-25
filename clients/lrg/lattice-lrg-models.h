@@ -541,6 +541,37 @@ lattice_lrg_scene_nick(
 	const gchar *name
 );
 
+/* ── the title bar (lattice-lrg-frame-model.c) ────────────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_FRAME_MINIMIZE,
+	LATTICE_LRG_FRAME_MAXIMIZE,
+	LATTICE_LRG_FRAME_CLOSE
+} LatticeLrgFrameButton;
+
+typedef struct
+{
+	LatticeLrgFrameButton left[3];
+	LatticeLrgFrameButton right[3];
+	guint                 n_left;
+	guint                 n_right;
+} LatticeLrgFrameLayout;
+
+void
+lattice_lrg_frame_layout(
+	const gchar           *layout,
+	LatticeLrgFrameLayout *out
+);
+
+guint
+lattice_lrg_frame_edge(
+	gdouble x,
+	gdouble y,
+	gdouble width,
+	gdouble height
+);
+
 G_END_DECLS
 
 /* ── panes (lattice-lrg-pane-model.c) ────────────────────────────────── */

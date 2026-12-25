@@ -74,13 +74,15 @@ place(
 	gfloat            *h
 ){
 	LrgWidget *bar = LRG_WIDGET(self->pane->bar);
+	gfloat over = lattice_lrg_frame_height(self) + 8.0f;
 	gfloat bottom = lrg_widget_get_world_y(bar) - lrg_widget_get_world_y(LRG_WIDGET(self->shell));
 	gfloat right = lrg_widget_get_world_x(bar) - lrg_widget_get_world_x(LRG_WIDGET(self->shell)) + lrg_widget_get_width(bar);
 
+	/* never under the title bar, which takes what is pressed there */
 	*w = MIN(PICKER_WIDTH, width - 16.0f);
-	*h = CLAMP(bottom - 16.0f, MIN(200.0f, height - 16.0f), PICKER_HEIGHT);
+	*h = CLAMP(bottom - over - 8.0f, MIN(200.0f, height - over - 8.0f), PICKER_HEIGHT);
 	*x = CLAMP(right - *w - 14.0f, 8.0f, MAX(8.0f, width - *w - 8.0f));
-	*y = CLAMP(bottom - *h - 6.0f, 8.0f, MAX(8.0f, height - *h - 8.0f));
+	*y = CLAMP(bottom - *h - 6.0f, over, MAX(over, height - *h - 8.0f));
 }
 
 static gint

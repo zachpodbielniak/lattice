@@ -55,7 +55,7 @@ ui:
   # type: integer 1..16, default: 4
   tab_width: 4
 
-  # The window's minimize, maximize and close buttons (GTK): auto hides them under a tiling window manager (gowl, cmacs --gowl, sway, Hyprland, niri, river, i3, ...), which places and closes windows from the keyboard, and shows them everywhere else; show and hide say so outright.
+  # The window's minimize, maximize and close buttons (GTK), and lattice's own title bar on desktops that draw none (libregnum): auto hides them under a tiling window manager (gowl, cmacs --gowl, sway, Hyprland, niri, river, i3, ...), which places and closes windows from the keyboard, and shows them everywhere else; show and hide say so outright.
   # one of: auto|show|hide, default: auto
   window_buttons: auto
 

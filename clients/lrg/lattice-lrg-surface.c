@@ -348,6 +348,7 @@ draw_frame(
 	self->scale = (gfloat)lattice_config_get_int(self->config, "ui.zoom") / 100.0f;
 	self->width = (gint)lroundf(GetScreenWidth() / self->scale);
 	self->height = (gint)lroundf(GetScreenHeight() / self->scale);
+	lattice_lrg_frame_input(self, input);
 	input->pointer_x /= self->scale;
 	input->pointer_y /= self->scale;
 	/* the canvas takes its step below, once */
@@ -489,6 +490,7 @@ lattice_lrg_raise(
 		lattice_lrg_hidden_changed(self, FALSE);
 	if (IsWindowMinimized())
 		RestoreWindow();
+	lattice_lrg_frame_refresh(self);
 	SetWindowFocused();
 	if (self->tray != NULL)
 		lattice_tray_set_window_state(self->tray, TRUE, self->focused);
@@ -541,10 +543,11 @@ lattice_lrg_surface_run(
 
 	/* libdecor's usual plugin draws title bars with GTK 3, which cannot
 	 * live in a process that is linked with GTK 4: every GTK type would be
-	 * registered twice.  The compositor's own decorations, or GLFW's plain
-	 * ones, do without it */
+	 * registered twice.  The compositor's own decorations, or our bar, do
+	 * without it */
 	glfwInitHint(HINT_LIBDECOR, DISABLE_LIBDECOR);
-	SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
+	/* without a frame, until it is known who draws it (lattice-lrg-frame.c) */
+	SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI | FLAG_WINDOW_UNDECORATED);
 	InitWindow(CLAMP(w, LRG_MIN_WIDTH, 8192), CLAMP(h, LRG_MIN_HEIGHT, 8192), "lattice");
 	if (!IsWindowReady())
 	{
@@ -552,6 +555,7 @@ lattice_lrg_surface_run(
 		return 1;
 	}
 	self->has_window = TRUE;
+	lattice_lrg_frame_start(self);
 	SetWindowMinSize(LRG_MIN_WIDTH, LRG_MIN_HEIGHT);
 	SetExitKey(KEY_NULL);
 	rate = GetMonitorRefreshRate(GetCurrentMonitor());
@@ -578,8 +582,9 @@ lattice_lrg_surface_run(
 		gdouble now;
 
 		/* closed: away into the tray, or the end */
-		if (WindowShouldClose() && !IsWindowHidden())
+		if ((WindowShouldClose() || self->close_asked) && !IsWindowHidden())
 		{
+			self->close_asked = FALSE;
 			if (!lattice_lrg_tray_close_hides(self))
 				break;
 			lattice_lrg_hide(self);

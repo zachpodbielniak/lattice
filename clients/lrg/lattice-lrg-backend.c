@@ -777,7 +777,7 @@ lattice_lrg_teardown(
 	lattice_lrg_pane_clear(self->pane);
 	self->rail = self->side = self->tiles = NULL;
 	self->menu_view = self->form_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
-	self->call_card = self->video_view = NULL;
+	self->call_card = self->video_view = self->frame_view = NULL;
 	self->room_list = NULL;
 	self->room_filter = NULL;
 	self->picker_entry = NULL;

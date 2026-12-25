@@ -691,6 +691,8 @@ lattice_lrg_look_refresh(
 		lattice_lrg_panes_foreach(self, lattice_lrg_composer_look);
 		lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 	}
+	/* ui.window_buttons may be another */
+	lattice_lrg_frame_refresh(self);
 	lattice_lrg_wake(self);
 }
 

@@ -93,7 +93,7 @@ lattice_lrg_keys_feed(
 	{
 		if (strcmp(key, "C-y") == 0 || strcmp(key, "S-Insert") == 0)
 		{
-			const gchar *text = GetClipboardText();
+			g_autofree gchar *text = lrg_clipboard_dup_text();
 
 			if (text != NULL && g_utf8_validate(text, -1, NULL))
 				lattice_minibuffer_insert(self->minibuffer, text);
