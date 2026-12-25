@@ -400,12 +400,63 @@ lattice_lrg_open_verification(
 	open_verification(self, session, FALSE);
 }
 
+/* ── somebody's sessions, as they become known ────────────────────────── */
+
+/* A page about the sessions of somebody.  A client of the daemon has none of
+ * them when it opens, and what it blocks or verifies is so once the daemon
+ * says it: the page follows LatticeSecurityCenter::devices-changed. */
+typedef struct
+{
+	LatticeLrgForm        *form;       /* the owner; not counted */
+	LatticeSecurityCenter *center;     /* or NULL */
+	gchar                 *user_id;
+	gulong                 devices_id;
+} Watch;
+
+static void
+on_devices_changed(
+	LatticeSecurityCenter *center,
+	const gchar           *user_id,
+	gpointer               user_data
+){
+	Watch *watch = user_data;
+
+	(void)center;
+	if (user_id == NULL || g_strcmp0(user_id, watch->user_id) == 0)
+		lattice_lrg_form_update(watch->form);
+}
+
+static void
+watch_devices(
+	Watch                 *watch,
+	LatticeLrgForm        *form,
+	LatticeSecurityCenter *center,
+	const gchar           *user_id
+){
+	watch->form = form;
+	watch->center = g_object_ref(center);
+	watch->user_id = g_strdup(user_id);
+	watch->devices_id = g_signal_connect(center, "devices-changed", G_CALLBACK(on_devices_changed), watch);
+}
+
+/* When the page closes; its data may live on with an answer that is due. */
+static void
+unwatch_devices(
+	Watch *watch
+){
+	if (watch->center != NULL)
+		g_clear_signal_handler(&watch->devices_id, watch->center);
+	g_clear_object(&watch->center);
+	g_clear_pointer(&watch->user_id, g_free);
+}
+
 /* ── one session (a device) ───────────────────────────────────────────── */
 
 typedef struct
 {
 	gchar *user_id;
 	gchar *device_id;
+	Watch  watch;
 } DeviceData;
 
 static void
@@ -414,6 +465,7 @@ device_data_free(
 ){
 	DeviceData *d = data;
 
+	unwatch_devices(&d->watch);
 	g_free(d->user_id);
 	g_free(d->device_id);
 	g_free(d);
@@ -586,8 +638,15 @@ device_act(
 		                     (GDestroyNotify)lattice_lrg_form_unref);
 }
 
+static void
+device_closed(
+	LatticeLrgForm *form
+){
+	unwatch_devices(&((DeviceData *)form->data)->watch);
+}
+
 static const LatticeLrgFormFuncs device_funcs = {
-	.name = "device", .fill = device_fill, .set = device_set, .act = device_act
+	.name = "device", .fill = device_fill, .set = device_set, .act = device_act, .closed = device_closed
 };
 
 static void
@@ -606,8 +665,10 @@ open_device(
 	device = find_device(self, d);
 	label = device != NULL ? lattice_device_dup_label(device) : g_strdup(device_id);
 	form = lattice_lrg_open_form(self, &device_funcs, label, d, device_data_free);
-	if (form != NULL)
-		form->small = TRUE;
+	if (form == NULL)
+		return;
+	form->small = TRUE;
+	watch_devices(&d->watch, form, self->security, d->user_id);
 }
 
 static void
@@ -641,6 +702,7 @@ typedef struct
 {
 	gchar *user_id;
 	gchar *room_id;    /* where they were looked up: a request goes there */
+	Watch  watch;
 } Person;
 
 static void
@@ -649,6 +711,7 @@ person_free(
 ){
 	Person *p = data;
 
+	unwatch_devices(&p->watch);
 	g_free(p->user_id);
 	g_free(p->room_id);
 	g_free(p);
@@ -711,7 +774,16 @@ person_act(
 	}
 }
 
-static const LatticeLrgFormFuncs person_funcs = { .name = "person", .fill = person_fill, .act = person_act };
+static void
+person_closed(
+	LatticeLrgForm *form
+){
+	unwatch_devices(&((Person *)form->data)->watch);
+}
+
+static const LatticeLrgFormFuncs person_funcs = {
+	.name = "person", .fill = person_fill, .act = person_act, .closed = person_closed
+};
 
 void
 lattice_lrg_open_devices_of(
@@ -720,6 +792,7 @@ lattice_lrg_open_devices_of(
 	const gchar       *user_id
 ){
 	Person *who;
+	LatticeLrgForm *form;
 
 	lattice_lrg_security_follow(self);
 	if (self->security == NULL)
@@ -729,7 +802,9 @@ lattice_lrg_open_devices_of(
 		who = g_new0(Person, 1);
 		who->user_id = g_strdup(user_id);
 		who->room_id = g_strdup(room_id);
-		(void)lattice_lrg_open_form(self, &person_funcs, user_id, who, person_free);
+		form = lattice_lrg_open_form(self, &person_funcs, user_id, who, person_free);
+		if (form != NULL)
+			watch_devices(&who->watch, form, self->security, who->user_id);
 	}
 }
 
@@ -831,6 +906,7 @@ typedef struct
 {
 	LatticeSecurityCenter *center;     /* the one it was opened for */
 	gulong                 notify_id;
+	Watch                  watch;      /* the account's own sessions */
 } Center;
 
 static void
@@ -839,6 +915,7 @@ center_free(
 ){
 	Center *c = data;
 
+	unwatch_devices(&c->watch);
 	g_clear_signal_handler(&c->notify_id, c->center);
 	g_object_unref(c->center);
 	g_free(c);
@@ -1099,6 +1176,7 @@ security_closed(
 ){
 	Center *center = form->data;
 
+	unwatch_devices(&center->watch);
 	g_clear_signal_handler(&center->notify_id, center->center);
 }
 
@@ -1137,6 +1215,7 @@ lattice_lrg_open_security(
 	if (form == NULL)
 		return;
 	center->notify_id = g_signal_connect(self->security, "notify", G_CALLBACK(on_center_notify), form);
+	watch_devices(&center->watch, form, self->security, lattice_security_center_get_user_id(self->security));
 	if (!lattice_app_get_demo(self->app))
 		lattice_security_center_refresh_async(self->security, NULL, on_done, lattice_lrg_form_ref(form));
 }

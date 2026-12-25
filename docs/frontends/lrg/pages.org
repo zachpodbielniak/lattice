@@ -14,11 +14,13 @@ What GTK has as dialogs is here one kind of page: a sheet of glass with rows, ov
 | =Up=, =Down= (=k=, =j= in every profile) | the row before, the next |
 | =Enter= | flips a switch, opens an entry, a list or a button |
 | =Left=, =Right= | the value before, the next; a slider one step. Where each step would count (a role, who may join) they open the list instead |
-| =Tab=, =Shift+Tab= | the next section, the one before |
-| =/=, =Ctrl+F= | search every section of the page |
+| =Tab=, =Shift+Tab= | the next section, the one before; in an entry that a button reads, the next row and right into its entry |
+| =/=, =Ctrl+F= | search every section of the page; a small page has no search |
 | =Escape= | leaves the entry, then the search, then the page |
 
-The mouse does all of it too; a slider can be dragged. While a page is open no key reaches the room behind it. An entry is applied with =Enter=; leaving it with =Escape= changes nothing. The line at the foot of the page says how the last thing went, in the server's words when the server refused.
+The mouse does all of it too; a slider can be dragged. While a page is open no key reaches the room behind it. The wheel over the list of sections moves that list, so the last ones are reached in a low window too. An entry that does something by itself (a room's name, your status, a preference) is applied with =Enter= and only then. One that a button reads (the name of a new room, the reason of a ban, a poll's answers, a gateway, where an export goes) also keeps what is typed when you press something else, that button included, or go on with =Tab= or the arrows. Leaving an entry with =Escape= changes nothing, and a password is never kept.
+
+A choice or a list opened from a search comes back to that search. A question longer than the window (a server list, all that a plugin asks for) is scrolled above its buttons, with the wheel or the arrows. The line at the foot of the page says how the last thing went, in the server's words when the server refused.
 
 A greyed row shows its value and takes nothing: you are not allowed to change it, or it does not apply. The page follows what happens meanwhile: a row turns on by itself when somebody makes you an admin.
 
@@ -53,11 +55,13 @@ What you see is a draft. Leaving the page puts the old look back. "Save as this 
 - your sessions: their names, verifying one, signing one out;
 - linking a new device by QR code.
 
-Another person's sessions are behind "Verify them" on their page (below).
+Another person's sessions are behind "Verify them" on their page (below). They are there as soon as the daemon has told which there are, and a session that is blocked shows it once it is; blocking is taken back with the same switch.
 
 * Accounts
 
 =M-x accounts=, or your picture at the foot of the rail: switch, add one, name, picture, status, email addresses, password, sign out, deactivate. A new password is typed twice. Deactivating needs the account's own id typed out, and the library checks it, not this page.
+
+The sign-in page offers =matrix.org=, and typing puts your server in its place. =Escape= and "Back" go back to the server's name, also while the server is asked or signs you in; a sign-in that was finished by then is kept, and the window says so. After a wrong password only the password is asked for again. The page comes by itself only when no account is signed in: when the session of the account shown last has ended and another account has one, that one is shown and a line says which was signed out. The demo is offered only where there is no account at all.
 
 The sign-in page has "With a QR code": the other device scans it, and nothing happens before the check code it shows is confirmed.
 
@@ -86,7 +90,7 @@ A *right click* on a room, or =M-x room-menu=, has the short things: read, its g
 | =/preview #room:server= | what a room is |
 | =/space name=, =/space all= | shows one space's rooms |
 
-A room is looked at before it is joined: its name, topic, how many are in it, whether it is encrypted. Where one has to ask, the page asks for a reason and sends the request. An *invitation* opens the same page with "Accept" and "Decline"; the room itself opens once you are in it. A new room is encrypted unless it is public.
+A room is looked at before it is joined: its name, topic, how many are in it, whether it is encrypted. Where one has to ask, the page asks for a reason and sends the request. An *invitation* opens the same page with "Accept" and "Decline"; the room itself opens once you are in it. A new room is encrypted unless it is public. A new space offers every room you are in, those in folded groups too. A room that was joined or made opens when it is there, unless you opened another one or changed the account meanwhile, or it took longer than two minutes.
 
 Who may change a space also gets "Manage": putting a room in, taking one out.
 

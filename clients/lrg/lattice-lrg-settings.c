@@ -676,6 +676,7 @@ editor_fill(
 	                           "scenes that came with lattice stay as they are.", NULL);
 	row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ENTRY, "file", "name", "Name", NULL);
 	row->value = g_strdup(e->name);
+	row->draft = TRUE;
 	row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_BUTTON, "file", "save", "Save as this name",
 	                           "It goes to ~/.config/lattice/scenes/ and is used from now on.");
 	row->value = g_strdup("Save");

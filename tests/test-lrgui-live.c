@@ -288,6 +288,20 @@ ask_server(
 	LIVE_UNTIL(l, lattice_lrg_dialog_n_choices(l->c.self) == 2);
 }
 
+/* The user's name, unless it is there from another try, and the password. */
+static void
+type_in(
+	Live        *l,
+	const gchar *password
+){
+	LrgWidget *field = lrg_canvas_get_focused_widget(l->c.self->canvas);
+
+	g_assert_true(LRG_IS_TEXT_INPUT(field));
+	if (!lrg_text_input_get_password_mode(LRG_TEXT_INPUT(field)))
+		fill(&l->c, "alice");
+	fill(&l->c, password);
+}
+
 static void
 sign_in(
 	Live        *l,
@@ -296,8 +310,7 @@ sign_in(
 	press(&l->c, "RET");
 	until_page(&l->c, LRG_PAGE_LOGIN, 2);
 	frames(&l->c, 1280, 800, 2);
-	fill(&l->c, "alice");
-	fill(&l->c, password);
+	type_in(l, password);
 }
 
 static LatticeTimelineItem *
@@ -383,7 +396,8 @@ test_sign_in(void)
 	LIVE_UNTIL(&l, lattice_lrg_dialog_n_fields(l.c.self) == 0 || !password_typed(&l));
 	until_page(&l.c, LRG_PAGE_LOGIN, 2);
 	frames(&l.c, 1280, 800, 2);
-	fill(&l.c, "alice");
+	/* only the password is asked for again, the name stays */
+	g_assert_true(lrg_text_input_get_password_mode(LRG_TEXT_INPUT(lrg_canvas_get_focused_widget(l.c.self->canvas))));
 	fill(&l.c, "correct horse");
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
 	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
@@ -421,8 +435,7 @@ test_sign_in_store(void)
 	for (i = 0; i < 10; i++)
 		frames(&l.c, 1280, 800, 1);
 	g_assert_true(drew(&l.c, "Invalid username or password"));
-	fill(&l.c, "alice");
-	fill(&l.c, "correct horse");
+	type_in(&l, "correct horse");
 	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
 	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
 	live_clear(&l);
@@ -484,8 +497,7 @@ test_sign_in_locked(void)
 	g_assert_true(drew(&l.c, "Invalid username or password"));
 
 	/* while it takes it */
-	fill(&l.c, "alice");
-	fill(&l.c, "correct horse");
+	type_in(&l, "correct horse");
 	g_main_context_iteration(NULL, FALSE);
 	g_assert_true(lattice_app_lock_lock(lock, NULL));
 	until_page(&l.c, LRG_PAGE_LOCK, 1);
@@ -1231,6 +1243,222 @@ test_call_server(void)
 	live_clear(&l);
 }
 
+/* ESC while the server is asked, and while it signs in: back to its name,
+ * and what was begun neither comes back nor stays half done. */
+static void
+test_escape_sign_in(void)
+{
+	Live l;
+	guint i;
+
+	if (no_font())
+		return;
+	live_init(&l);
+	frames(&l.c, 1280, 800, 2);
+	fill(&l.c, th_url(l.server->th));
+	while (lattice_lrg_dialog_n_fields(l.c.self) == 1)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_lrg_keys_feed(l.c.self, "ESC"));
+	until_page(&l.c, LRG_PAGE_LOGIN, 1);
+	/* asked again at once: the answer that was given up does not end this one */
+	frames(&l.c, 1280, 800, 1);
+	press_enter(&l.c);
+	LIVE_UNTIL(&l, lattice_lrg_dialog_n_choices(l.c.self) == 2);
+
+	press(&l.c, "RET");
+	until_page(&l.c, LRG_PAGE_LOGIN, 2);
+	frames(&l.c, 1280, 800, 2);
+	type_in(&l, "correct horse");
+	while (lattice_lrg_dialog_n_fields(l.c.self) == 2)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_lrg_keys_feed(l.c.self, "ESC"));
+	for (i = 0; i < 200; i++)
+	{
+		frames(&l.c, 1280, 800, 1);
+		g_usleep(2000);
+	}
+	/* stopped, or done: never a page to sign in with somebody signed in behind it */
+	if (lattice_lrg_accounts_signed_in(l.c.self) == NULL)
+	{
+		g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_LOGIN);
+		g_assert_cmpuint(lattice_lrg_dialog_n_fields(l.c.self), ==, 1);
+		g_assert_true(drew(&l.c, "Demo"));
+		press_enter(&l.c);
+		LIVE_UNTIL(&l, lattice_lrg_dialog_n_choices(l.c.self) == 2);
+		sign_in(&l, "correct horse");
+	}
+	else if (l.c.self->page == LRG_PAGE_LOGIN)
+		(void)lattice_lrg_keys_feed(l.c.self, "ESC");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
+	live_clear(&l);
+}
+
+/* Somebody else's sessions come after the page is open, and what is blocked
+ * there shows, and can be taken back. */
+static void
+test_sessions_of(void)
+{
+	Live l;
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(MatrixSecretStoreMemory) secrets = matrix_secret_store_memory_new();
+	g_autofree gchar *dir = th_fresh_dir();
+	g_autoptr(LatticeAccountManager) manager = lattice_account_manager_new(config);
+	g_autoptr(LatticeAccount) bob = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = NULL;
+	GAsyncResult *result = NULL;
+	LatticeLrgForm *form;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_set_secret_store(manager, G_OBJECT(secrets), NULL);
+	bob = lattice_account_manager_new_account(manager, th_url(l.server->th), &error);
+	g_assert_no_error(error);
+	lattice_account_login_password_async(bob, "bob", "battery staple", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(bob, result, &error));
+	g_clear_object(&result);
+	LIVE_UNTIL(&l, lattice_security_center_get_device_id(lattice_account_get_security(bob)) != NULL);
+	id = g_strconcat("device:", lattice_security_center_get_device_id(lattice_account_get_security(bob)), NULL);
+
+	/* the page is never filled by hand here: only what it hears of makes its rows */
+	lattice_lrg_open_devices_of(l.c.self, ROOM, TH_BOB);
+	form = lattice_lrg_form_top(l.c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "person");
+	LIVE_UNTIL(&l, lattice_lrg_form_find(form->rows, id) != NULL);
+	g_assert_true(row_shows(&l, id, "not verified"));
+	(void)choose_row(&l, id);
+	press(&l.c, "RET");
+	g_assert_cmpstr(lattice_lrg_form_top(l.c.self)->funcs->name, ==, "device");
+	g_free(lattice_lrg_form_top(l.c.self)->selected);
+	lattice_lrg_form_top(l.c.self)->selected = g_strdup("block");
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, row_shows(&l, "block", "true"));
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, row_shows(&l, "block", "false"));
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, row_shows(&l, "block", "true"));
+	/* and it says so in the list below */
+	press(&l.c, "ESC");
+	g_assert_true(lattice_lrg_form_top(l.c.self) == form);
+	g_assert_true(row_shows(&l, id, "blocked"));
+	/* nothing listens once they are closed */
+	lattice_lrg_close_forms(l.c.self);
+	g_assert_true(lattice_security_center_block_device(l.c.self->security, TH_BOB, id + 7, FALSE, &error));
+	th_spin(100);
+	g_clear_object(&bob);
+	live_clear(&l);
+}
+
+/* The account shown last lost its session, another one has not: no page
+ * keeps the user from that one. */
+static void
+test_other_account(void)
+{
+	Live l;
+	LatticeAccount *alice;
+	GHashTableIter iter;
+	gpointer who;
+	gpointer token;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	lattice_lrg_open_page(l.c.self, LRG_PAGE_LOGIN);
+	ask_server(&l);
+	press(&l.c, "RET");
+	until_page(&l.c, LRG_PAGE_LOGIN, 2);
+	frames(&l.c, 1280, 800, 2);
+	fill(&l.c, "bob");
+	fill(&l.c, "battery staple");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	LIVE_UNTIL(&l, lattice_account_manager_lookup(lattice_app_get_accounts(l.c.app), TH_BOB) != NULL &&
+	               lattice_account_get_signed_in(lattice_account_manager_lookup(lattice_app_get_accounts(l.c.app), TH_BOB)));
+	g_assert_true(lattice_account_manager_set_active(lattice_app_get_accounts(l.c.app), TH_ALICE, NULL));
+	LIVE_UNTIL(&l, g_strcmp0(lattice_account_get_user_id(l.c.self->account), TH_ALICE) == 0);
+	th_spin(50);
+
+	/* the server forgets alice's session */
+	alice = lattice_account_manager_lookup(lattice_app_get_accounts(l.c.app), TH_ALICE);
+	g_hash_table_iter_init(&iter, l.server->tokens);
+	while (g_hash_table_iter_next(&iter, &token, &who))
+		if (g_str_has_prefix(who, TH_ALICE))
+			g_hash_table_iter_remove(&iter);
+	e2_kick(l.server);
+	LIVE_UNTIL(&l, !lattice_account_get_signed_in(alice));
+	/* as at a start, or when the lock opens */
+	l.c.self->accounts_loaded = TRUE;
+	lattice_lrg_accounts_check(l.c.self);
+	LIVE_UNTIL(&l, g_strcmp0(lattice_account_get_user_id(l.c.self->account), TH_BOB) == 0);
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_NONE);
+	g_assert_nonnull(strstr(l.c.self->status, TH_ALICE));
+
+	/* the page can be left although the account shown is signed out */
+	g_assert_true(lattice_account_manager_set_active(lattice_app_get_accounts(l.c.app), TH_ALICE, NULL));
+	LIVE_UNTIL(&l, l.c.self->account == alice);
+	lattice_lrg_open_page(l.c.self, LRG_PAGE_LOGIN);
+	until_page(&l.c, LRG_PAGE_LOGIN, 1);
+	g_hash_table_remove_all(l.c.self->labels);
+	frames(&l.c, 1280, 800, 2);
+	g_assert_true(drew(&l.c, "Cancel"));
+	g_assert_false(drew(&l.c, "Demo"));
+	(void)lattice_lrg_keys_feed(l.c.self, "ESC");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+
+	/* nobody left: the page comes by itself, without the demo */
+	g_hash_table_remove_all(l.server->tokens);
+	e2_kick(l.server);
+	LIVE_UNTIL(&l, lattice_lrg_accounts_signed_in(l.c.self) == NULL);
+	lattice_lrg_accounts_check(l.c.self);
+	until_page(&l.c, LRG_PAGE_LOGIN, 1);
+	g_hash_table_remove_all(l.c.self->labels);
+	frames(&l.c, 1280, 800, 2);
+	g_assert_false(drew(&l.c, "Demo"));
+	(void)lattice_lrg_keys_feed(l.c.self, "ESC");
+	frames(&l.c, 1280, 800, 3);
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_LOGIN);
+	live_clear(&l);
+}
+
+/* A room that is waited for opens when it comes, unless the user went on. */
+static void
+test_waited_room(void)
+{
+	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
+	Live l;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	/* another room was opened since */
+	lattice_lrg_wait_for_room(l.c.self, "!first:mock.test", NULL);
+	lattice_lrg_open_room(l.c.self, OTHER);
+	g_assert_null(l.c.self->pending_room);
+	e2_create_room(l.server, "!first:mock.test", both);
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, "!first:mock.test") != NULL);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, OTHER);
+	/* it took too long */
+	lattice_lrg_wait_for_room(l.c.self, "!second:mock.test", NULL);
+	l.c.self->pending_since -= 10 * 60 * G_USEC_PER_SEC;
+	e2_create_room(l.server, "!second:mock.test", both);
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, "!second:mock.test") != NULL);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, OTHER);
+	g_assert_null(l.c.self->pending_room);
+	/* in time, and nothing in between */
+	lattice_lrg_wait_for_room(l.c.self, "!third:mock.test", NULL);
+	g_assert_cmpstr(l.c.self->pending_account, ==, TH_ALICE);
+	e2_create_room(l.server, "!third:mock.test", both);
+	LIVE_UNTIL(&l, g_strcmp0(l.c.self->pane->room_id, "!third:mock.test") == 0);
+	/* another account: its rooms are not these */
+	lattice_lrg_wait_for_room(l.c.self, "!fourth:mock.test", "@carol:mock.test");
+	g_signal_emit_by_name(l.c.app, "rooms-changed");
+	g_assert_null(l.c.self->pending_room);
+	live_clear(&l);
+}
+
 /* After a night offline a room has its newest messages only: too few to
  * scroll, so the client asks for what came before by itself. */
 static void
@@ -1292,13 +1520,17 @@ main(
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
 	g_test_add_func("/lrgui-live/conversation", test_conversation);
-	g_test_add_func("/lrgui-live/short-room-fills", test_short_room_fills);
 	g_test_add_func("/lrgui-live/accounts", test_accounts);
 	g_test_add_func("/lrgui-live/room-page", test_room_page);
 	g_test_add_func("/lrgui-live/find", test_find);
 	g_test_add_func("/lrgui-live/file-waits-for-daemon", test_file_waits_for_daemon);
 	g_test_add_func("/lrgui-live/daemon-restarts", test_daemon_restarts);
 	g_test_add_func("/lrgui-live/signed-in-elsewhere", test_signed_in_elsewhere);
+	g_test_add_func("/lrgui-live/escape-sign-in", test_escape_sign_in);
+	g_test_add_func("/lrgui-live/sessions-of", test_sessions_of);
+	g_test_add_func("/lrgui-live/other-account", test_other_account);
+	g_test_add_func("/lrgui-live/waited-room", test_waited_room);
+	g_test_add_func("/lrgui-live/short-room-fills", test_short_room_fills);
 	status = g_test_run();
 	if (test_bus != NULL)
 		g_test_dbus_down(test_bus);

@@ -738,6 +738,8 @@ test_takeover_refused(void)
 	g_assert_nonnull(strstr(error->message, "another homeserver"));
 	g_clear_error(&error);
 	g_object_unref(result);
+	/* the session the server made for it is not left behind there */
+	TH_WAIT_UNTIL(mock_homeserver_count(f.th->mock, "/_matrix/client/v3/logout") == 1);
 
 	/* the listed entry is untouched: same homeserver, still signed out */
 	g_assert_true(lattice_account_manager_lookup(f.manager, TH_ALICE) == listed);

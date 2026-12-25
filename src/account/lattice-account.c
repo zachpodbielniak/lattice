@@ -1758,13 +1758,46 @@ login_data_free(
 }
 
 static void
+on_stray_logged_out(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)source;
+	(void)matrix_auth_logout_finish(result, NULL);
+	g_object_unref(user_data);
+}
+
+/*
+ * login_fail:
+ *
+ * Ends a sign-in without an account.  When the server had accepted it
+ * already (it was cancelled after that, the account is signed in here, the
+ * secret store refused), the device it made is logged out again rather than
+ * left behind in the user's list of sessions.
+ */
+static void
 login_fail(
 	GTask  *task,
 	GError *error
 ){
 	LatticeAccount *self;
+	LoginData *login;
+	MatrixHttp *http;
 
 	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
+	if (login != NULL && login->session != NULL)
+	{
+		http = matrix_http_new(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"), NULL);
+		if (http != NULL && !lattice_transport_configure_internal(http, account_config(self), NULL))
+			g_clear_object(&http);
+		if (http != NULL)
+		{
+			matrix_http_set_access_token(http, matrix_session_get_access_token(login->session));
+			matrix_auth_logout_async(http, NULL, on_stray_logged_out, http);
+		}
+	}
 	self->busy = FALSE;
 	set_pending_uri(self, NULL);
 	g_task_return_error(task, error);
@@ -1896,17 +1929,6 @@ on_store_key_looked_up(
 
 static void logged_in(GTask *task);
 
-static void
-on_duplicate_logged_out(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	(void)source;
-	(void)matrix_auth_logout_finish(result, NULL);
-	g_object_unref(user_data);
-}
-
 /*
  * on_logged_in:
  *
@@ -1997,17 +2019,6 @@ logged_in(
 	existing = lattice_account_manager_lookup(self->manager, matrix_session_get_user_id(login->session));
 	if (existing != NULL && existing != self && lattice_account_get_signed_in(existing))
 	{
-		MatrixHttp *http;
-
-		/* do not leave a stray device behind */
-		http = matrix_http_new(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"), NULL);
-		if (http != NULL && !lattice_transport_configure_internal(http, account_config(self), NULL))
-			g_clear_object(&http);
-		if (http != NULL)
-		{
-			matrix_http_set_access_token(http, matrix_session_get_access_token(login->session));
-			matrix_auth_logout_async(http, NULL, on_duplicate_logged_out, http);
-		}
 		login_fail(task, g_error_new(LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "%s is already signed in",
 		                             matrix_session_get_user_id(login->session)));
 		return;

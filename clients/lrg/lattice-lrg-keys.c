@@ -68,6 +68,13 @@ lattice_lrg_keys_feed(
 			lattice_lrg_close_page(self);
 			return TRUE;
 		}
+		/* back a step of signing in, or no passphrase after all */
+		if (key != NULL && strcmp(key, "ESC") == 0 && !lattice_lrg_is_locked(self) &&
+		    (self->page == LRG_PAGE_LOGIN || self->page == LRG_PAGE_PASSPHRASE))
+		{
+			lattice_lrg_dialog_back(self);
+			return TRUE;
+		}
 		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
 	}
 	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_form_is_open(self))

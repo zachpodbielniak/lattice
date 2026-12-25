@@ -153,7 +153,7 @@ round () {
 	local url=""
 	local store=libsecret
 	local -a memory=(LATTICE_GUI_SMOKE=1)
-	local -r form='await:page=login press:All SERVER press:Return await:choices=2'
+	local -r asked='SERVER press:Return await:choices=2'
 	local store_phrase=''
 	local -r in='await:page=none await:rooms=2 await:room=!design:mock.test'
 	local secret
@@ -174,8 +174,9 @@ round () {
 
 	# bob first: a message is encrypted for the devices there are.  The
 	# first sync brings 5 of the room's messages; enough to fill the view
-	# must come by itself, the rest on scrolling up
-	sign_in "${build}" bob 'battery staple' "${form} press:Return await:fields=2 USER press:Return PASSWORD press:Return${store_phrase} ${in} await:message=card" &
+	# must come by itself, the rest on scrolling up.  He types over the
+	# server's name that is offered, as people do; alice selects it first
+	sign_in "${build}" bob 'battery staple' "await:page=login ${asked} press:Return await:fields=2 USER press:Return PASSWORD press:Return${store_phrase} ${in} await:message=card" &
 	bob_pid=$!
 	for (( i = 0; i < 300; i++ ))
 	do
@@ -183,7 +184,7 @@ round () {
 		sleep 0.1
 	done
 	sign_in "${build}" alice 'correct horse' \
-		"${form} wait:600 click:636,363 await:fields=2 USER press:Return type:not_it press:Return${store_phrase} wait:1500 await:page=login await:fields=2 expect:page=login press:All USER press:Return PASSWORD press:Return ${in} await:rows=20 wheel:700,400,10 wheel:700,400,10 wheel:700,400,10 wheel:700,400,10 await:rows=40 type:Hello_from_the_card press:Return await:page=confirm y await:page=none await:sent=card expect:draft="
+		"await:page=login press:All ${asked} wait:600 click:636,363 await:fields=2 USER press:Return type:not_it press:Return${store_phrase} wait:1500 await:page=login await:fields=2 expect:page=login PASSWORD press:Return ${in} await:rows=20 wheel:700,400,10 wheel:700,400,10 wheel:700,400,10 wheel:700,400,10 await:rows=40 type:Hello_from_the_card press:Return await:page=confirm y await:page=none await:sent=card expect:draft="
 	wait "${bob_pid}"
 
 	if [[ "${how}" == daemon ]]

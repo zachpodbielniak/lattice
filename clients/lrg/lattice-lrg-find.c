@@ -11,7 +11,7 @@
  *
  * Every name, topic and count here is a stranger's: they are only ever a
  * row's plain text, and a picture is only ever an mxc:// one.  A room that
- * is joined or made opens once the room list has it (self->pending_room).
+ * is joined or made opens once the room list has it (lattice_lrg_wait_for_room()).
  */
 
 #include "lattice-lrg-private.h"
@@ -54,8 +54,7 @@ lattice_lrg_open_when_there(
 		lattice_lrg_open_room(self, id);
 		return;
 	}
-	g_free(self->pending_room);
-	self->pending_room = g_steal_pointer(&id);
+	lattice_lrg_wait_for_room(self, id, NULL);
 	lattice_lrg_set_status(self, "Waiting for the room\xe2\x80\xa6");
 }
 
@@ -164,8 +163,8 @@ preview_fill(
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "open", "You are in this room", NULL, "Open");
 	else if (p->preview != NULL && lattice_room_preview_get_can_knock(p->preview))
 	{
-		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "reason", "Why you want to join",
-		                           "For its moderators; may stay empty.", p->reason);
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "reason", "Why you want to join",
+		                     "For its moderators; may stay empty.", p->reason)->draft = TRUE;
 		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "knock", "Ask to join", "A moderator lets you in.",
 		                     "Ask")->enabled = !p->busy;
 	}
@@ -590,27 +589,29 @@ new_fill(
 
 	if (n->kind == LATTICE_LRG_NEW_CHAT)
 	{
-		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "people", "With whom", "An id: @name:server", n->people);
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "people", "With whom", "An id: @name:server",
+		                     n->people)->draft = TRUE;
 		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "make", "Start an encrypted chat", NULL,
 		                     "Start")->enabled = !n->busy;
 		return;
 	}
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "name", "Name", NULL, n->name);
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "topic", "Topic", NULL, n->topic);
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "name", "Name", NULL, n->name)->draft = TRUE;
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "topic", "Topic", NULL, n->topic)->draft = TRUE;
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "public", "Public", "Anyone can find and join it.",
 	                           n->everybody ? "true" : "false");
 	if (n->kind == LATTICE_LRG_NEW_ROOM)
 	{
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "encrypted", "End-to-end encryption",
 		                           "Recommended; it cannot be turned off later.", n->encrypted ? "true" : "false");
-		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "people", "Invite",
-		                           "Ids, with commas between: @name:server", n->people);
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "people", "Invite",
+		                     "Ids, with commas between: @name:server", n->people)->draft = TRUE;
 	}
 	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "make",
 	                     n->kind == LATTICE_LRG_NEW_ROOM ? "Make the room" : "Make the space", NULL, "Create")->enabled = !n->busy;
 	if (n->kind == LATTICE_LRG_NEW_SPACE)
 	{
-		GListModel *all = G_LIST_MODEL(form->self->rooms);
+		/* all of them, not only those the room list shows just now */
+		g_autoptr(GListModel) all = lattice_room_list_model_list_rooms(form->self->rooms);
 
 		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, NULL, NULL, "Rooms to put in it", "More can come later.");
 		for (i = 0; i < g_list_model_get_n_items(all); i++)

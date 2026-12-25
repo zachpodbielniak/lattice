@@ -87,12 +87,12 @@ export_fill(
 	row = lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_CHOICE, NULL, "format", "Format", NULL, format);
 	row->choices = g_strdupv((gchar **)formats);
 	row->labels = g_strdupv((gchar **)format_labels);
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "days", "Days back", "0: everything that is loaded.", days);
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "days", "Days back", "0: everything that is loaded.", days)->draft = TRUE;
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "media", "With the files",
 	                           "Downloaded, decrypted, into a folder beside it.", e->media ? "true" : "false");
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_SWITCH, NULL, "state", "With what happened to the room",
 	                           "Who came and went, new names, encryption.", e->state ? "true" : "false");
-	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "path", "File", NULL, e->path);
+	lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "path", "File", NULL, e->path)->draft = TRUE;
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "choose:path", "Choose where\xe2\x80\xa6", NULL, NULL);
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "export", e->busy ? "Writing\xe2\x80\xa6" : "Write it", NULL,
 	                     "Export");

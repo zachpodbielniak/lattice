@@ -257,7 +257,15 @@ struct _LatticeLrgForm
 	gchar                     *editing_id; /* that row's id: what is typed goes there or nowhere */
 	gboolean                   clear;      /* nothing dims what is behind */
 	gboolean                   small;      /* no search */
+	gchar                     *query;      /* what is searched for, while another form lies over it */
 	gfloat                     scroll;
+	gfloat                     nav_scroll; /* of the list of sections */
+	guint                      nav_at;     /* the section that list was last scrolled to */
+	gfloat                     nav_room;   /* and how high it was then */
+	gchar                     *pressed_id; /* the row pressed while an entry was left: its value may have moved the rows */
+	gint                       pressed_dir;    /* which part of it: -1 and 1 the arrows of a choice, 0 the row */
+	gfloat                     pressed_x;
+	gfloat                     pressed_y;
 	gfloat                     width;
 	gint                       sliding;    /* a slider being dragged: its place + 1 */
 	gfloat                     slide_x;
@@ -429,7 +437,9 @@ struct _LatticeLrgBackend
 	/* rooms */
 	LatticeRoomListModel      *rooms;
 	LatticeLrgSidebarModel    *sidebar;
-	gchar                     *pending_room;
+	gchar                     *pending_room;    /* opens once it is listed: lattice_lrg_wait_for_room() */
+	gchar                     *pending_account; /* whose room that is, or NULL when it was not known */
+	gint64                     pending_since;
 	gboolean                   started;
 
 	/* the open rooms: lattice-lrg-pane.c */
@@ -2280,6 +2290,11 @@ lattice_lrg_dialog_get_text(
 	LatticeLrgBackend *self
 );
 
+LrgTextArea *
+lattice_lrg_dialog_get_reader(
+	LatticeLrgBackend *self
+);
+
 guint
 lattice_lrg_dialog_n_choices(
 	LatticeLrgBackend *self
@@ -2426,6 +2441,11 @@ lattice_lrg_leave_login(
 	LatticeLrgBackend *self
 );
 
+LatticeAccount *
+lattice_lrg_accounts_signed_in(
+	LatticeLrgBackend *self
+);
+
 void
 lattice_lrg_accounts_check(
 	LatticeLrgBackend *self
@@ -2458,6 +2478,13 @@ void
 lattice_lrg_open_room(
 	LatticeLrgBackend *self,
 	const gchar       *room_id
+);
+
+void
+lattice_lrg_wait_for_room(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *account_id
 );
 
 void
