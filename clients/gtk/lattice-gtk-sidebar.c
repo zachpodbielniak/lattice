@@ -634,6 +634,8 @@ on_room_activated(
  * A room moved (new activity) or the filter changed: keep the open room
  * selected wherever it went, without reopening it.
  */
+static void rooms_hold_top(LatticeGtkBackend *self);
+
 static void
 on_rooms_changed(
 	GListModel *model,
@@ -649,6 +651,7 @@ on_rooms_changed(
 	(void)removed;
 	(void)added;
 	self = user_data;
+	rooms_hold_top(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
 	                                 g_list_model_get_n_items(model) > 0 ? "rooms" : "empty");
 	/* a room joined or created on request opens once it is listed */
@@ -691,10 +694,12 @@ on_rooms_changed(
  * followed whichever room it showed first and ended anywhere, often at
  * the bottom.  So: while the list shows its top, it stays there, until
  * the user scrolls it.  What the user does (wheel or touchpad, the
- * scrollbar, keys in the list, picking a room) decides whether it is at
- * its top; any other change of position while it is, is the anchor
- * moving, and is undone.  make gui-smoke checks it
- * (LATTICE_GUI_SMOKE_ROOMS=start).
+ * scrollbar, keys in the list, picking a room further down) decides
+ * whether it is at its top.  Rooms that arrive while it is make the view
+ * hold its first row (rooms_hold_top()); it leaves the group's heading
+ * above that out, which is put right after the frame, as is any other
+ * change of position that is not the user's.  make gui-smoke checks it
+ * (LATTICE_GUI_SMOKE_ROOMS=start, with LATTICE_GUI_SMOKE_PICK).
  */
 #define ROOMS_USER_WINDOW_US (G_USEC_PER_SEC * 3 / 2)
 
@@ -726,10 +731,101 @@ on_rooms_scrolled(
 ){
 	LatticeGtkBackend *self = user_data;
 
-	if (g_get_monotonic_time() - self->rooms_user_time < ROOMS_USER_WINDOW_US)
+	/* rooms that arrived moved it, whatever the user did just before */
+	if (!self->rooms_arrived && g_get_monotonic_time() - self->rooms_user_time < ROOMS_USER_WINDOW_US)
 		self->rooms_at_top = gtk_adjustment_get_value(adj) < 1.0;
-	else if (self->rooms_at_top && gtk_adjustment_get_value(adj) > 0.0 && self->rooms_top_id == 0)
-		self->rooms_top_id = g_idle_add(rooms_back_to_top, self);
+	else if (self->rooms_at_top && gtk_adjustment_get_value(adj) > 0.0)
+	{
+		self->rooms_strayed = MAX(self->rooms_strayed, gtk_adjustment_get_value(adj));
+		if (self->rooms_top_id == 0)
+			/* after the frame: before rows that have just arrived are
+			 * laid out, GTK would look for the first one in the wrong place */
+			self->rooms_top_id = g_idle_add(rooms_back_to_top, self);
+	}
+}
+
+/* A frame is over: what was asked of the list has been laid out in it. */
+static gboolean
+on_rooms_tick(
+	GtkWidget     *widget,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)widget;
+	(void)clock;
+	if (self->rooms_arrived > 0)
+		self->rooms_arrived--;
+	if (self->rooms_picked > 0)
+		self->rooms_picked--;
+	return self->rooms_arrived > 0 || self->rooms_picked > 0 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+/* Counts @ticks down in @counter (one of rooms_arrived, rooms_picked): two
+ * are over once the layout of this frame, or of the next one, is done. */
+static void
+rooms_wait_for_layout(
+	LatticeGtkBackend *self,
+	guint             *counter
+){
+	if (self->rooms_arrived == 0 && self->rooms_picked == 0)
+		gtk_widget_add_tick_callback(GTK_WIDGET(self->room_view), on_rooms_tick, self, NULL);
+	*counter = 2;
+}
+
+/*
+ * rooms_pick:
+ *
+ * The user (or lattice for them) goes to row @position: the list scrolls to
+ * it, unless it is on screen already.  At its top it stays there for a row
+ * of the first page, so that rooms still arriving do not carry it off; the
+ * rows are about the same height, headers and all.
+ */
+static void
+rooms_pick(
+	LatticeGtkBackend *self,
+	guint              position
+){
+	GtkAdjustment *adj = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(self->room_view));
+	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->room_selection));
+	gdouble page = adj != NULL ? gtk_adjustment_get_page_size(adj) : 0.0;
+	gdouble upper = adj != NULL ? gtk_adjustment_get_upper(adj) : 0.0;
+
+	if (self->rooms_at_top && (position == 0 || (n > 0 && upper / n * (position + 1) <= page)))
+	{
+		gtk_list_view_scroll_to(self->room_view, 0, GTK_LIST_SCROLL_NONE, NULL);
+		return;
+	}
+	self->rooms_at_top = FALSE;
+	rooms_user_input(self);
+	rooms_wait_for_layout(self, &self->rooms_picked);
+	gtk_list_view_scroll_to(self->room_view, position, GTK_LIST_SCROLL_NONE, NULL);
+}
+
+/*
+ * rooms_hold_top:
+ *
+ * The rooms changed while the list shows its top.  The view holds on to the
+ * row it had there; it is told to hold the first one before it lays the new
+ * rows out, so nothing has to be put back afterwards.  What still moves
+ * until that is done is not the user's.
+ */
+static void
+rooms_hold_top(
+	LatticeGtkBackend *self
+){
+	GtkAdjustment *adj = self->room_view != NULL ? gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(self->room_view)) : NULL;
+
+	/* on its way to a room that was picked */
+	if (adj == NULL || self->rooms_picked > 0 || g_list_model_get_n_items(G_LIST_MODEL(self->room_selection)) == 0)
+		return;
+	if (gtk_adjustment_get_value(adj) < 1.0)
+		self->rooms_at_top = TRUE;
+	if (!self->rooms_at_top)
+		return;
+	gtk_list_view_scroll_to(self->room_view, 0, GTK_LIST_SCROLL_NONE, NULL);
+	rooms_wait_for_layout(self, &self->rooms_arrived);
 }
 
 /* a wheel glide moved the list: the reader's */
@@ -858,9 +954,8 @@ lattice_gtk_sidebar_move(
 		next = 0;
 	else
 		next = CLAMP((gint)current + delta, 0, (gint)n - 1);
-	rooms_user_input(self);
 	gtk_single_selection_set_selected(self->room_selection, (guint)next);
-	gtk_list_view_scroll_to(self->room_view, (guint)next, GTK_LIST_SCROLL_NONE, NULL);
+	rooms_pick(self, (guint)next);
 }
 
 /*
@@ -895,9 +990,8 @@ lattice_gtk_sidebar_select_room(
 
 		if (g_strcmp0(lattice_room_list_item_get_room_id(room), room_id) == 0)
 		{
-			rooms_user_input(self);
 			gtk_single_selection_set_selected(self->room_selection, i);
-			gtk_list_view_scroll_to(self->room_view, i, GTK_LIST_SCROLL_NONE, NULL);
+			rooms_pick(self, i);
 			return TRUE;
 		}
 	}
