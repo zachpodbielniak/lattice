@@ -570,6 +570,9 @@ rooms_scroll_then_move(
 	return G_SOURCE_REMOVE;
 }
 
+/* In how many batches rooms_stream_in() brings its rooms */
+#define SMOKE_ROOM_BATCHES (10)
+
 /*
  * rooms_stream_in:
  *
@@ -628,8 +631,18 @@ rooms_stream_in(
 		lattice_room_data_set_activity(data, now + batch * 10 + i, "a new message");
 		lattice_room_list_model_update_room(self->rooms, data);
 	}
+	/* a room is picked while the others still arrive: "near", one on screen,
+	 * which is no scrolling, or "far", the last, where the list has to go */
+	if (batch == 4 && g_getenv("LATTICE_GUI_SMOKE_PICK") != NULL && g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PICK"), "none") != 0)
+	{
+		gboolean far = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PICK"), "far") == 0;
+		guint n = g_list_model_get_n_items(G_LIST_MODEL(self->rooms));
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(self->rooms), far ? n - 1 : 1);
+
+		(void)lattice_gtk_sidebar_select_room(self, lattice_room_list_item_get_room_id(room));
+	}
 	g_object_set_data(G_OBJECT(self->window), "lattice-smoke-batch", GINT_TO_POINTER(batch + 1));
-	return batch + 1 < 10 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+	return batch + 1 < SMOKE_ROOM_BATCHES ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 
 /* The texts of the labels with CSS class @name under @widget, in order. */
@@ -1961,9 +1974,9 @@ rooms_report(
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "start") == 0)
 	{
 		adj = rooms_adjustment(self);
-		g_print("gui-smoke: after rooms streamed in, the room list is scrolled to %.0f of %.0f\n",
+		g_print("gui-smoke: after rooms streamed in, the room list is scrolled to %.0f of %.0f, strayed %.0f\n",
 		        adj != NULL ? gtk_adjustment_get_value(adj) : -1.0,
-		        adj != NULL ? gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj) : -1.0);
+		        adj != NULL ? gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj) : -1.0, self->rooms_strayed);
 		return;
 	}
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "1") != 0)
@@ -2777,6 +2790,15 @@ screenshot_tick(
 	if (self->smoke_settle_next != NULL)
 	{
 		g_timeout_add(100, screenshot_tick, self);
+		return G_SOURCE_REMOVE;
+	}
+	/* the rooms that stream in: all of them, and laid out (bounded by the
+	 * headless script's own limit) */
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "start") == 0 &&
+	    (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(self->window), "lattice-smoke-batch")) < SMOKE_ROOM_BATCHES ||
+	     self->rooms_arrived > 0 || self->rooms_picked > 0 || self->rooms_top_id != 0))
+	{
+		g_timeout_add(200, screenshot_tick, self);
 		return G_SOURCE_REMOVE;
 	}
 	/* the call smoke run: wait (on the main loop, up to

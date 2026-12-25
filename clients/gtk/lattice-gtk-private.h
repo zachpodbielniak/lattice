@@ -180,6 +180,9 @@ struct _LatticeGtkBackend
 	gulong                     groups_changed_id; /* LatticeRoomListModel::groups-changed */
 	gboolean                   rooms_at_top;    /* the list shows its top: rooms arriving keep it there */
 	gint64                     rooms_user_time; /* monotonic: the user's last scroll, key or pick in the list */
+	guint                      rooms_arrived;   /* ticks until rooms that arrived at the top are laid out */
+	guint                      rooms_picked;    /* ticks until the list is at a room that was picked further down */
+	gdouble                    rooms_strayed;   /* how far from its top arriving rooms ever took it (gui-smoke) */
 	guint                      rooms_top_id;    /* idle putting the list back at its top */
 	GtkSingleSelection  *room_selection;
 	gulong               rooms_changed_id;
