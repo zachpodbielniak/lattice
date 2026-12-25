@@ -213,6 +213,9 @@ job_lrg () {
 	# first a build without it, which must say so and need no checkout
 	run_logged lrg0-build make clean all -j"$(ncpu)"
 	make lrg-cli-check
+	# libregnum by itself first: raylib's bundled code warns, and the
+	# zero-warnings check is for ours
+	make "${with[@]}" lrg-lib
 	run_logged lrg-build make "${with[@]}" clean all -j"$(ncpu)"
 	make "${with[@]}" lrg-cli-check
 	run_logged lrg-tests make "${with[@]}" tests -j"$(ncpu)"
