@@ -1107,27 +1107,51 @@ on_media_chosen(
 	gpointer                user_data
 ){
 	LatticeCommands *self = user_data;
+
+	if (value == NULL || candidate == NULL)
+		return;
+	/* a video link: yt-dlp downloads it */
+	if (g_str_has_prefix(value, "https://") || g_str_has_prefix(value, "http://"))
+		lattice_commands_save_video(self, value);
+	else
+		lattice_commands_save_attachment(self, value, lattice_candidate_get_label(candidate));
+}
+
+/**
+ * lattice_commands_save_attachment:
+ * @self: a #LatticeCommands
+ * @mxc: the attachment's `mxc://` address, from a timeline item
+ * @name: (nullable): its file name, a stranger's: only its last part is
+ *   used, without control characters or a leading dot
+ *
+ * Asks where to save the original (in Downloads, as @name), asks before
+ * replacing a file, downloads it there and says where it went.
+ */
+void
+lattice_commands_save_attachment(
+	LatticeCommands *self,
+	const gchar     *mxc,
+	const gchar     *name
+){
 	SaveMedia *s;
-	g_autofree gchar *name = NULL;
+	g_autofree gchar *safe = NULL;
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *initial = NULL;
 	const gchar *downloads;
 
-	if (value == NULL || candidate == NULL)
-		return;
-	if (g_str_has_prefix(value, "https://") || g_str_has_prefix(value, "http://"))
+	g_return_if_fail(LATTICE_IS_COMMANDS(self));
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://"))
 	{
-		/* a video link: yt-dlp downloads it */
-		lattice_commands_save_video(self, value);
+		say(self, "There is nothing to save");
 		return;
 	}
 	s = g_new0(SaveMedia, 1);
 	s->self = g_object_ref(self);
-	s->mxc = g_strdup(value);
-	name = safe_name(lattice_candidate_get_label(candidate));
+	s->mxc = g_strdup(mxc);
+	safe = safe_name(name);
 	downloads = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
 	dir = abbreviate_home(downloads != NULL ? downloads : g_get_home_dir());
-	initial = g_build_filename(dir, name, NULL);
+	initial = g_build_filename(dir, safe, NULL);
 	lattice_minibuffer_read(self->minibuffer, "Save the attachment to:", initial, NULL,
 	                        lattice_minibuffer_complete_files_async,
 	                        lattice_minibuffer_file_completion_new(self->minibuffer),
@@ -2241,6 +2265,8 @@ message_action_choices(
 		add_action(choices, "Forward\xe2\x80\xa6", "send it to another room", "forward");
 	if (sent)
 		add_action(choices, "Share\xe2\x80\xa6", "a link to it (and its QR code)", "share");
+	if (sent && lattice_timeline_item_get_media_mxc(item) != NULL)
+		add_action(choices, "Save\xe2\x80\xa6", "the file, to a place you name", "save");
 	add_action(choices, "Copy text", "as plain text", "copy-plain");
 	add_action(choices, "Copy as Markdown", "the formatting as Markdown", "copy-markdown");
 	add_action(choices, "Copy as org", "the formatting as org-mode", "copy-org");
@@ -2638,6 +2664,13 @@ on_message_action(
 
 		msg_copy(a, text, format == LATTICE_COPY_FORMAT_MARKDOWN ? "Copied as Markdown"
 		                  : format == LATTICE_COPY_FORMAT_ORG ? "Copied as org" : "Copied");
+	}
+	else if (strcmp(value, "save") == 0)
+	{
+		const gchar *name = lattice_timeline_item_get_media_filename(item);
+
+		lattice_commands_save_attachment(a->self, lattice_timeline_item_get_media_mxc(item),
+		                                 name != NULL && *name != '\0' ? name : lattice_timeline_item_get_body(item));
 	}
 	else if (strcmp(value, "retry-decrypt") == 0)
 		say(a->self, lattice_app_retry_decryption(a->self->app, a->room_id, a->event_id)

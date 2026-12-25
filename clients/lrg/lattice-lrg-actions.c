@@ -338,7 +338,7 @@ action_icon(
 		{ "retry-decrypt", LRG_ICON_REFRESH }, { "react", LRG_ICON_HEART }, { "reply", LRG_ICON_ARROW_LEFT },
 		{ "thread", LRG_ICON_MENU }, { "edit", LRG_ICON_EDIT }, { "pin", LRG_ICON_STAR_OUTLINE },
 		{ "unpin", LRG_ICON_STAR }, { "forward", LRG_ICON_ARROW_RIGHT }, { "share", LRG_ICON_UPLOAD },
-		{ "source", LRG_ICON_INFO }, { "report", LRG_ICON_WARNING }, { "remove", LRG_ICON_TRASH }
+		{ "save", LRG_ICON_DOWNLOAD }, { "source", LRG_ICON_INFO }, { "report", LRG_ICON_WARNING }, { "remove", LRG_ICON_TRASH }
 	};
 	guint i;
 

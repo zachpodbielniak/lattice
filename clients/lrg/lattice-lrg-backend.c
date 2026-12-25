@@ -170,6 +170,7 @@ leave_room(
 	g_clear_pointer(&self->thread_root, g_free);
 	g_clear_pointer(&self->cursor_id, g_free);
 	lattice_lrg_close_menu(self);
+	lattice_lrg_close_viewer(self);
 }
 
 static void
@@ -494,7 +495,7 @@ lattice_lrg_teardown(
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
 	self->rail = self->side = self->chat = self->header = self->bar = self->popup = NULL;
-	self->menu_view = self->minibuffer_view = self->veil = self->page_view = NULL;
+	self->menu_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
 	self->room_list = self->timeline_list = NULL;
 	self->room_filter = NULL;
 	self->entry = NULL;
@@ -506,6 +507,7 @@ lattice_lrg_teardown(
 	g_clear_object(&self->matches);
 	g_clear_object(&self->media_cancel);
 	g_clear_pointer(&self->textures, g_hash_table_unref);
+	g_clear_pointer(&self->animations, g_hash_table_unref);
 	g_clear_pointer(&self->seen_reactions, g_hash_table_unref);
 	g_clear_pointer(&self->pending_room, g_free);
 	g_clear_pointer(&self->reveal_id, g_free);

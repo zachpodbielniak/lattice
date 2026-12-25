@@ -143,6 +143,13 @@ lattice_commands_message_actions(
 );
 
 void
+lattice_commands_save_attachment(
+	LatticeCommands *self,
+	const gchar     *mxc,
+	const gchar     *name
+);
+
+void
 lattice_commands_save_video(
 	LatticeCommands *self,
 	const gchar     *page_url

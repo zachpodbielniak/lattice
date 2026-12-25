@@ -45,6 +45,8 @@ enum
 	HIT_PREVIEW,
 	HIT_CARD,
 	HIT_IMAGE,
+	HIT_VIEW,
+	HIT_PLAY,
 	HIT_TOOL
 };
 
@@ -52,6 +54,9 @@ enum
 
 /* The side a picture in a message is asked for at */
 #define IMAGE_SIDE (900)
+
+/* The same for a moving one, whose every frame is kept */
+#define ANIMATION_SIDE (480)
 
 typedef struct
 {
@@ -71,6 +76,7 @@ typedef struct
 	gboolean             own;
 	gboolean             head;        /* first of a run: avatar and name */
 	gboolean             reveal;      /* spoilers opened */
+	gboolean             playing;     /* a moving picture started with a click */
 	gchar               *card;
 	gchar               *card_detail;
 	const gchar         *card_icon;
@@ -141,7 +147,23 @@ text_from(
 		gboolean has_color = FALSE;
 		gboolean has_back = FALSE;
 		gfloat scale = 1.0f;
-		guint end = lattice_lrg_span_run(spans, lattice_rich_text_get_text(rich), &i);
+		guint end;
+
+		/* a custom emoji: a picture in place of its :shortcode:, which stays
+		 * until it came; the sanitizer let only mxc:// through */
+		if (style & LATTICE_TEXT_STYLE_EMOTE)
+		{
+			GrlTexture *texture = lattice_lrg_media_get(self, lattice_text_span_get_link(span), LATTICE_LRG_EMOTE_PIXELS);
+			gfloat w = LATTICE_LRG_EMOTE_SIZE;
+
+			if (texture == NULL)
+				continue;
+			w *= CLAMP((gfloat)grl_texture_get_width(texture) / (gfloat)MAX(1, grl_texture_get_height(texture)), 0.25f, 4.0f);
+			lrg_text_layout_add_object(layout, lattice_text_span_get_start(span), lattice_text_span_get_end(span), w,
+			                           LATTICE_LRG_EMOTE_SIZE, texture);
+			continue;
+		}
+		end = lattice_lrg_span_run(spans, lattice_rich_text_get_text(rich), &i);
 
 		if (style & LATTICE_TEXT_STYLE_BOLD)
 			out |= LRG_TEXT_LAYOUT_STYLE_BOLD;
@@ -544,10 +566,36 @@ paint_image(
 	const gchar *mxc = lattice_timeline_item_get_media_mxc(row->item);
 	guint64 size = lattice_timeline_item_get_media_size(row->item);
 	gboolean allowed = lattice_lrg_auto_load(self->config, size) || lattice_lrg_media_has(self, mxc, IMAGE_SIDE);
-	GrlTexture *texture = allowed ? lattice_lrg_media_get(self, mxc, IMAGE_SIDE) : NULL;
+	GrlTexture *texture = NULL;
 	gfloat w = (gfloat)row->image_w;
 	gfloat h = (gfloat)row->image_h;
+	gboolean moves = FALSE;
 
+	if (allowed)
+	{
+		LatticeGifAutoplay mode = lattice_media_gif_autoplay_effective(self->config, TRUE);
+		gboolean play = lattice_lrg_animation_wanted(mode, view->inside, row->playing);
+
+		(void)lattice_lrg_view_hit(view, x, y, w, h, HIT_VIEW, NULL);
+		if (mode != LATTICE_GIF_AUTOPLAY_NEVER &&
+		    lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(row->item)))
+			texture = lattice_lrg_media_animate(self, mxc, ANIMATION_SIDE, play, &moves);
+		if (texture == NULL)
+			texture = lattice_lrg_media_get(self, mxc, IMAGE_SIDE);
+		if (texture != NULL)
+			lrg_paint_list_image(list, texture, NULL, x, y, w, h, 8.0f, NULL);
+		if (moves && !play)
+		{
+			GrlColor disc = lattice_lrg_color(self->palette.window, 0.72);
+			GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
+
+			(void)lattice_lrg_view_hit(view, x + w * 0.5f - 22.0f, y + h * 0.5f - 22.0f, 44.0f, 44.0f, HIT_PLAY, NULL);
+			lrg_paint_list_circle(list, x + w * 0.5f, y + h * 0.5f, 22.0f, &disc);
+			lrg_paint_list_icon(list, LRG_ICON_PLAY, x + w * 0.5f - 10.0f, y + h * 0.5f - 11.0f, 22.0f, 1.8f, &fg);
+		}
+		if (texture != NULL)
+			return;
+	}
 	if (texture == NULL)
 		texture = lattice_lrg_media_blurhash(self, lattice_timeline_item_get_media_blurhash(row->item));
 	if (texture != NULL)
@@ -947,6 +995,12 @@ act(
 	case HIT_IMAGE:
 		(void)lattice_lrg_media_get(self, lattice_timeline_item_get_media_mxc(row->item), IMAGE_SIDE);
 		break;
+	case HIT_VIEW:
+		lattice_lrg_view_message(self, row->item);
+		break;
+	case HIT_PLAY:
+		row->playing = TRUE;
+		break;
 	case HIT_TOOL:
 		if (strcmp(hit->data, "menu") == 0)
 			lattice_lrg_open_menu(self, row->item, hit->x, hit->y + hit->height + 4.0f);
@@ -954,6 +1008,11 @@ act(
 			lattice_lrg_message_action(self, row->item, hit->data);
 		break;
 	case HIT_CARD:
+		if (lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_FILE)
+		{
+			lattice_lrg_message_action(self, row->item, "save");
+			break;
+		}
 		lattice_lrg_not_yet(self, row->card_detail != NULL ? row->card_detail : "Opening this");
 		break;
 	default:

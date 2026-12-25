@@ -281,6 +281,7 @@ draw_frame(
 	busy = lattice_lrg_scene_step(self, dt);
 	busy |= lrg_canvas_update(self->canvas, dt);
 
+	self->frame_due = 0;
 	BeginDrawing();
 	ClearBackground(BLACK);
 	rlPushMatrix();
@@ -340,6 +341,10 @@ wait_for_next(
 	else
 		period = IDLE_MS / 1000.0;
 	left = loop->last_frame + period - now;
+	/* a moving picture on screen: its next frame, not sooner */
+	if (self->frame_due > 0 && !IsWindowHidden() && !IsWindowMinimized())
+		left = MIN(left, MAX((gdouble)(self->frame_due - g_get_monotonic_time()) / G_USEC_PER_SEC,
+		                     loop->last_frame + loop->frame_time - now));
 	return left <= 0.0005 ? 0 : (guint)ceil(left * 1000.0);
 }
 

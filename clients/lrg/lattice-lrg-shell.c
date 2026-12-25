@@ -347,6 +347,8 @@ shell_layout(
 	lrg_widget_allocate(LRG_WIDGET(self->chat), x, gap, MAX(0.0f, width - x - gap), inner);
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
+	lrg_widget_set_visible(LRG_WIDGET(self->viewer_view), !locked && lattice_lrg_viewer_is_open(self));
 	lrg_widget_set_visible(LRG_WIDGET(self->menu_view), !locked && lattice_lrg_menu_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->veil), 0.0f, 0.0f, width, height);
 	if (self->page != LRG_PAGE_NONE)
@@ -438,6 +440,7 @@ lattice_lrg_shell_build(
 	self->header = add(self, self->chat, &header_funcs);
 	lattice_lrg_timeline_build(self);
 	lattice_lrg_composer_build(self);
+	lattice_lrg_viewer_build(self);
 	lattice_lrg_actions_build(self);
 	/* the minibuffer's view is added by lattice_lrg_keys_init() */
 }

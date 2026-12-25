@@ -70,7 +70,8 @@ lattice_lrg_keys_feed(
 		}
 		return key != NULL && !lattice_lrg_is_locked(self) && lattice_lrg_dialog_key(self, key);
 	}
-	if (lattice_lrg_menu_key(self, key))
+	if (lattice_lrg_menu_key(self, key) || (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT &&
+	                                        lattice_lrg_viewer_key(self, key)))
 		return TRUE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 		return lattice_minibuffer_handle_key(self->minibuffer, key);

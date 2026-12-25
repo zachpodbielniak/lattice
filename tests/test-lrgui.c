@@ -873,6 +873,106 @@ test_message_menu(void)
 	client_down(&c);
 }
 
+/* A picture opens as large as the window, and goes with the room and lock. */
+static void
+test_viewer(void)
+{
+	Client c;
+	LatticeTimelineItem *gif;
+	LatticeLrgView *row;
+	GHashTableIter iter;
+	gpointer key;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, ALICE);
+	row = row_of(&c, "$a-4g");
+	click(&c, lrg_widget_get_world_x(LRG_WIDGET(row)) + 140.0f,
+	      lrg_widget_get_world_y(LRG_WIDGET(row)) + lrg_widget_get_height(LRG_WIDGET(row)) * 0.5f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_true(lattice_lrg_viewer_is_open(c.self));
+
+	/* it asked for the original, and everything asked for is mxc:// */
+	frames(&c, 1280, 800, 3);
+	g_hash_table_iter_init(&iter, c.self->textures);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+		g_assert_true(g_str_has_prefix(key, "mxc://") || g_str_has_prefix(key, "blurhash "));
+
+	/* it has the keys: none reaches the composer */
+	press(&c, "+ - 0 1 Up Down x");
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->entry), ==, "");
+	press(&c, "Left");
+	g_assert_true(lattice_lrg_viewer_is_open(c.self));
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+
+	/* saving asks for a place, with a safe name */
+	gif = lattice_timeline_model_lookup(c.self->timeline, "$a-4g", NULL);
+	lattice_lrg_view_message(c.self, gif);
+	press(&c, "s");
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+	g_assert_cmpint(lattice_minibuffer_get_state(c.self->minibuffer), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(c.self->minibuffer), "/lattice-drift.gif"));
+	press(&c, "ESC");
+
+	/* never anything but mxc:// */
+	lattice_lrg_view_picture(c.self, "https://example.org/x.png", "image/png", "x");
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+
+	lattice_lrg_view_message(c.self, gif);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_false(lattice_lrg_viewer_is_open(c.self));
+	client_down(&c);
+}
+
+/* A moving picture asks for frames only while its row is on screen. */
+static void
+test_gif_on_screen(void)
+{
+	Client c;
+	guint spins = 0;
+
+	if (no_font())
+		return;
+	if (!lattice_media_can_decode_animation())
+	{
+		g_test_skip("built without glycin");
+		return;
+	}
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, ALICE);
+	(void)row_of(&c, "$a-4g");
+	while (c.self->frame_due == 0 && spins++ < 5000)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	if (c.self->frame_due == 0)
+	{
+		g_test_skip("glycin cannot decode here");
+		client_down(&c);
+		return;
+	}
+	/* the pointer away: with "hover" and "click" it stands still */
+	g_assert_true(lattice_config_set_string(c.config, "ui.gif_autoplay", "hover", NULL));
+	c.self->frame_due = 0;
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpint(c.self->frame_due, ==, 0);
+	g_assert_true(lattice_config_set_string(c.config, "ui.gif_autoplay", "always", NULL));
+	frames(&c, 1280, 800, 2);
+	g_assert_cmpint(c.self->frame_due, >, 0);
+
+	/* scrolled out of sight: not one frame more */
+	c.self->frame_due = 0;
+	lrg_flow_list_scroll_to(c.self->timeline_list, 0, 0.0f, FALSE);
+	c.self->frame_due = 0;
+	frames(&c, 1280, 300, 1);
+	c.self->frame_due = 0;
+	frames(&c, 1280, 300, 3);
+	g_assert_cmpint(c.self->frame_due, ==, 0);
+	client_down(&c);
+}
+
 /* Reduced motion: once laid out, nothing moves and nothing flies. */
 static void
 test_still(void)
@@ -1054,6 +1154,8 @@ main(
 	g_test_add_func("/lrgui/cursor", test_cursor);
 	g_test_add_func("/lrgui/message-keys", test_message_keys);
 	g_test_add_func("/lrgui/message-menu", test_message_menu);
+	g_test_add_func("/lrgui/viewer", test_viewer);
+	g_test_add_func("/lrgui/gif-on-screen", test_gif_on_screen);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

@@ -216,6 +216,7 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *bar;            /* the composer with its bar */
 	LrgTextArea               *entry;
 	LatticeLrgView            *popup;          /* completion */
+	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
 	LatticeLrgView            *menu_view;      /* a message's menu, over the panels */
 	LatticeLrgView            *minibuffer_view;
 	LatticeLrgView            *veil;           /* behind a page */
@@ -270,6 +271,8 @@ struct _LatticeLrgBackend
 	GHashTable                *textures;       /* "mxc size" -> LatticeLrgTexture */
 	GCancellable              *media_cancel;
 	guint64                    texture_clock;
+	GHashTable                *animations;     /* "mxc size" -> LatticeLrgAnimation */
+	gint64                     frame_due;      /* a moving picture's next frame, 0 none */
 
 	/* screenshots and scripted keys, headless only */
 	gchar                     *shot_path;
@@ -457,6 +460,27 @@ lattice_lrg_media_has(
 );
 
 GrlTexture *
+lattice_lrg_media_get_original(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	const gchar       *mime,
+	gboolean          *failed
+);
+
+GrlTexture *
+lattice_lrg_media_animate(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	guint              size,
+	gboolean           play,
+	gboolean          *moves
+);
+
+/* The height of a custom emoji in a line, and the size asked for. */
+#define LATTICE_LRG_EMOTE_SIZE  (22.0f)
+#define LATTICE_LRG_EMOTE_PIXELS (64)
+
+GrlTexture *
 lattice_lrg_media_blurhash(
 	LatticeLrgBackend *self,
 	const gchar       *hash
@@ -561,6 +585,43 @@ lattice_lrg_timeline_seen(
 void
 lattice_lrg_timeline_redraw(
 	LatticeLrgBackend *self
+);
+
+/* ── the picture viewer (lattice-lrg-viewer.c) ───────────────────────── */
+
+void
+lattice_lrg_viewer_build(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_viewer_is_open(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_view_picture(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	const gchar       *mime,
+	const gchar       *title
+);
+
+void
+lattice_lrg_view_message(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_lrg_close_viewer(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_viewer_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
 );
 
 /* ── one message (lattice-lrg-actions.c) ─────────────────────────────── */
