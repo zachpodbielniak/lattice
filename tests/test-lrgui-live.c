@@ -542,12 +542,31 @@ test_looking(void)
 	LIVE_UNTIL(&l, unread(&l, ROOM) == 0);
 	th_spin(50);
 
+	/* beside another one it is on the screen, not read: it counts, and is told of */
+	lattice_lrg_open_beside(l.c.self, OTHER);
+	g_assert_cmpuint(l.c.self->panes->len, ==, 2);
+	th_spin(50);
+	say(&l, ROOM, "beside");
+	LIVE_UNTIL(&l, unread(&l, ROOM) > 0);
+	if (test_bus != NULL)
+		LIVE_UNTIL(&l, shown == 2);
+	/* looked at, it is read, and the other one is the one that is told of */
+	lattice_lrg_panes_step(l.c.self, 1);
+	LIVE_UNTIL(&l, unread(&l, ROOM) == 0);
+	th_spin(50);
+	say(&l, ROOM, "looked at");
+	LIVE_UNTIL(&l, find(&l, "looked at") != NULL && unread(&l, ROOM) == 0);
+	th_spin(100);
+	if (test_bus != NULL)
+		g_assert_cmpuint(shown, ==, 2);
+	lattice_lrg_panes_close_others(l.c.self);
+
 	/* the room closed: it is on nobody's screen any more */
 	lattice_lrg_open_room(l.c.self, NULL);
 	th_spin(50);
 	say(&l, ROOM, "closed");
 	if (test_bus != NULL)
-		LIVE_UNTIL(&l, shown == 2);
+		LIVE_UNTIL(&l, shown == 3);
 	live_clear(&l);
 }
 

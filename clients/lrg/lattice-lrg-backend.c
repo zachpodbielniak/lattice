@@ -660,6 +660,12 @@ lattice_lrg_setup(
 	else if (self->shot_path != NULL && g_getenv("LATTICE_SCREENSHOT_LOGIN") != NULL)
 		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
 	lattice_lrg_shell_relayout(self);
+	if (self->shot_path != NULL && lattice_app_get_demo(app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
+	{
+		g_autoptr(LatticeMediaPicker) picker = lattice_media_picker_new_demo();
+
+		lattice_lrg_open_media_picker(self, picker);
+	}
 
 	/* what needs the disk, once there is something to look at */
 	lattice_lrg_look_load_scenes(self);

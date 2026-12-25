@@ -17,6 +17,8 @@
 #   compose  a message written and sent, a draft kept in the room it was for
 #   scenes   scenes of one's own: a shader file, saved again while it shows,
 #            with a mistake in it, and mended
+#   panes    two rooms and the dashboard beside each other, every layout
+#   work     the query pane with a chart, a room's files, a widget, the GIF wall
 #   keys     doom keys: M-x, choosing a scene, the next one, the room prompt
 #
 # Fails when any check fails or GLib logs a warning.
@@ -160,6 +162,14 @@ main () {
 	drive "${build}" rooms emacs \
 		"${DEV} wait:300 M-x r o o m - p e o p l e RET await:form=room Down Down RET await:form=member wait:200 press:Escape await:form=room press:Escape await:form=none rclick:200,232 await:form=room-menu wait:200 press:Escape await:form=none M-x r o o m - d i r e c t o r y RET await:form=directory press:Escape await:form=none M-x n o t i f i c a t i o n - r u l e s RET await:form=notifications press:Escape await:form=none M-x e x p o r t - r o o m RET await:form=export wait:200 press:Escape await:form=none expect:room=!lattice-dev:lattice.demo" &
 	pids+=($!)
+	drive "${build}" panes emacs \
+		"${DEV} wait:300 M-x s p l i t - r i g h t RET wait:200 a l i c e await:matches=1 RET wait:400 ${room} M-x n e x t - l a y o u t RET wait:200 M-x n e x t - l a y o u t RET wait:200 M-x o t h e r - p a n e RET wait:200 expect:room=!lattice-dev:lattice.demo M-x d a s h b o a r d RET wait:500 expect:page=none M-x c l o s e - p a n e RET wait:300 ${room}" &
+	pids+=($!)
+	export LATTICE_SCREENSHOT_GIF_PICKER=1
+	drive "${build}" work emacs \
+		"wait:600 await:form=gif Right Down wait:300 press:Escape await:form=none ${DEV} wait:200 M-x q u e r y RET await:form=query type:messages_|_summarize_n=count(),_by:{sender_name}_|_chart wait:200 press:Return wait:600 press:Escape press:Escape await:form=none M-x r o o m - f i l e s RET await:form=widget wait:200 press:Escape await:form=none M-x d a s h b o a r d RET wait:400 Down Right RET await:form=widget wait:300 press:Escape await:form=none expect:page=none" &
+	pids+=($!)
+	unset LATTICE_SCREENSHOT_GIF_PICKER
 	write_scene "${home}/scenes" 1 'fx.uv.x'
 	rm -f -- "${build}/lrg-drive-scenes.log"
 	drive "${build}" scenes doom \
