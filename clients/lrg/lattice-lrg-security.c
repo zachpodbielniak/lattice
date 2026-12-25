@@ -176,6 +176,8 @@ verify_fill(
 		if (lattice_verification_session_can_scan_qr(v->session) && lattice_qr_can_decode())
 			(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "scan", "Scan its code from a picture",
 			                           "The path of a photo or a screenshot of the other session's code.");
+		if (lattice_verification_session_can_scan_qr(v->session) && lattice_lrg_scan_is_available())
+			(void)button(form, "camera", "Scan its code with the camera", "It opens now, and closes with the first code.", "Scan");
 		break;
 	case LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED:
 		row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_DRAWN, NULL, "sas", NULL, NULL);
@@ -221,6 +223,18 @@ on_scan_read(
 }
 
 static void
+on_session_scanned(
+	LatticeLrgForm *form,
+	GBytes         *payload
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_verification_session_scan_qr(((Verify *)form->data)->session, payload, &error))
+		lattice_lrg_form_say(form, error->message);
+	lattice_lrg_form_update(form);
+}
+
+static void
 verify_set(
 	LatticeLrgForm *form,
 	const gchar    *id,
@@ -255,6 +269,11 @@ verify_act(
 		ok = lattice_verification_session_confirm(v->session, &error);
 	else if (strcmp(id, "scanned") == 0)
 		ok = lattice_verification_session_confirm_reciprocation(v->session, &error);
+	else if (strcmp(id, "camera") == 0)
+	{
+		lattice_lrg_open_scan(form, NULL, on_session_scanned);
+		return;
+	}
 	else if (strcmp(id, "mismatch") == 0)
 		lattice_verification_session_mismatch(v->session);
 	else if (strcmp(id, "numbers") == 0)
@@ -1161,6 +1180,8 @@ link_fill(
 		if (lattice_qr_can_decode())
 			(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "scan", "Scan its code from a picture",
 			                           "The path of a photo or a screenshot of the other device's code.");
+		if (lattice_lrg_scan_is_available())
+			(void)button(form, "camera", "Scan its code with the camera", "It opens now, and closes with the first code.", "Scan");
 		break;
 	case LATTICE_QR_LOGIN_STATE_SHOWING:
 		l->qr = lattice_qr_login_get_qr_modules(l->login, &l->width);
@@ -1227,6 +1248,14 @@ on_link_scanned(
 }
 
 static void
+on_device_scanned(
+	LatticeLrgForm *form,
+	GBytes         *payload
+){
+	lattice_qr_login_start_async(((Link *)form->data)->login, payload, form->cancel, on_link_ended, lattice_lrg_form_ref(form));
+}
+
+static void
 link_set(
 	LatticeLrgForm *form,
 	const gchar    *id,
@@ -1259,6 +1288,11 @@ link_act(
 ){
 	Link *l = form->data;
 
+	if (strcmp(id, "camera") == 0)
+	{
+		lattice_lrg_open_scan(form, NULL, on_device_scanned);
+		return;
+	}
 	if (strcmp(id, "show") == 0)
 		lattice_qr_login_start_async(l->login, NULL, form->cancel, on_link_ended, lattice_lrg_form_ref(form));
 	else if (strcmp(id, "open") == 0)

@@ -72,6 +72,8 @@ lattice_lrg_keys_feed(
 	}
 	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_form_is_open(self))
 		return lattice_lrg_form_key(self, key);
+	if (lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT && lattice_lrg_video_key(self, key))
+		return TRUE;
 	if (lattice_lrg_picker_key(self, key))
 		return TRUE;
 	/* typed into the picker's search: no key of the room's */
@@ -832,14 +834,54 @@ cmd_edit_in_editor(
 }
 
 static void
+cmd_new_game(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_new_game(owner(commands));
+}
+
+static void
+cmd_call(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *slash = user_data;
+
+	if (strcmp(slash, "return") == 0)
+		lattice_lrg_call_return(self);
+	else if (self->incoming_call != NULL && (strcmp(slash, "answer") == 0 || strcmp(slash, "decline") == 0))
+		lattice_lrg_call_answer(self, strcmp(slash, "answer") == 0);
+	else
+		(void)lattice_lrg_call_command(self, self->pane->room_id, slash, argument);
+}
+
+static void
 register_commands(
 	LatticeLrgBackend *self
 ){
 	/* said openly instead of being missing: another frontend has them */
+	static const struct { const gchar *name; const gchar *slash; const gchar *what; } calls[] = {
+		{ "voice-call", "call", "Start or join a voice call in this room" },
+		{ "video-call", "videocall", "Start or join a video call in this room" },
+		{ "answer-call", "answer", "Answer the call that rings" },
+		{ "decline-call", "decline", "Decline the call that rings" },
+		{ "hang-up", "hangup", "Leave the call" },
+		{ "mute", "mute", "Mute or unmute your microphone in the call" },
+		{ "camera", "camera", "Turn your camera on or off in the call" },
+		{ "share-screen", "screenshare", "Share your screen in the call, or stop" }
+	};
 	LatticeCommands *c = self->commands;
 
 	g_object_set_data(G_OBJECT(c), "lattice-lrg-backend", self);
 	lattice_lrg_actions_register(self);
+	guint i;
+
 	lattice_commands_register(c, "threads", "The room's threads: choose one to open it", cmd_threads, NULL, NULL);
 	lattice_commands_register(c, "send-message", "Send what is written", cmd_send, NULL, NULL);
 	lattice_commands_register(c, "focus-composer", "Write a message", cmd_focus_composer, NULL, NULL);
@@ -906,6 +948,10 @@ register_commands(
 	lattice_commands_register(c, "reload-scenes", "Read your scene files again", cmd_reload_scenes, NULL, NULL);
 	lattice_commands_register(c, "effects-level", "How much moves and glows", cmd_effects, NULL, NULL);
 	lattice_commands_register(c, "quit", "Quit lattice", cmd_quit, NULL, NULL);
+	for (i = 0; i < G_N_ELEMENTS(calls); i++)
+		lattice_commands_register(c, calls[i].name, calls[i].what, cmd_call, (gpointer)calls[i].slash, NULL);
+	lattice_commands_register(c, "new-game", "Start a game in this room: chess, Battleship, blackjack, hold'em", cmd_new_game, NULL, NULL);
+	lattice_commands_register(c, "return-to-call", "Show the call you are in", cmd_call, "return", NULL);
 	lattice_commands_register(c, "edit-in-editor", "Write the message in your editor (composer.editor)", cmd_edit_in_editor, NULL,
 	                          NULL);
 	lattice_lrg_ai_connect(self);
@@ -1276,6 +1322,10 @@ minibuffer_paint(
 	{
 		gfloat text = MIN(lattice_lrg_label_width(self, message, 13.5f, LRG_FACE_REGULAR), w - 40.0f);
 		gfloat mx = x + (width - text) * 0.5f;
+
+		/* not over the buttons of a call */
+		if (lattice_lrg_call_is_shown(self->pane) && !lattice_lrg_is_locked(self))
+			y -= 84.0f;
 
 		lattice_lrg_paint_sheet(self, list, mx - 20.0f, y + height - 60.0f, text + 40.0f, 40.0f);
 		lattice_lrg_paint_label(self, list, message, mx, y + height - 48.0f, w - 40.0f, 13.5f, LRG_FACE_REGULAR, &fg);

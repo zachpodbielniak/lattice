@@ -553,6 +553,7 @@ new_page(
 	self->page_view = lattice_lrg_view_new(self, page != NULL ? &page_funcs : &empty_funcs, page, page != NULL ? page_free : NULL);
 	lrg_container_add_child(LRG_CONTAINER(self->shell), LRG_WIDGET(self->page_view));
 	g_object_unref(self->page_view);
+	lattice_lrg_call_raise_card(self);
 	if (page != NULL)
 		lrg_widget_set_appear(LRG_WIDGET(self->page_view), LRG_APPEAR_ZOOM, 0.0f);
 	lrg_canvas_set_navigation_enabled(self->canvas, page != NULL);
@@ -934,6 +935,7 @@ lattice_lrg_lock_changed(
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
+	lattice_lrg_video_clear(self);
 	/* widgets may show what people wrote */
 	lattice_lrg_dashboard_settle(self);
 	lattice_lrg_media_clear(self);

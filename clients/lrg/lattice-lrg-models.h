@@ -615,4 +615,46 @@ lattice_lrg_room_moderation_rows(
 	const LatticeLrgRoomDraft *draft
 );
 
+LatticeLrgTile
+lattice_lrg_call_place(
+	guint    n,
+	guint    index,
+	gboolean strip,
+	gdouble  width,
+	gdouble  height,
+	gdouble  gap
+);
+
+gboolean
+lattice_lrg_frame_is_sound(
+	gsize size,
+	guint width,
+	guint height,
+	guint stride,
+	guint most
+);
+
+guint
+lattice_lrg_chess_square(
+	gboolean flip,
+	guint    row,
+	guint    col
+);
+
+void
+lattice_lrg_chess_place(
+	gboolean  flip,
+	guint     square,
+	guint    *row,
+	guint    *col
+);
+
+LatticeLrgTile
+lattice_lrg_picture_cover(
+	gdouble width,
+	gdouble height,
+	gdouble to_width,
+	gdouble to_height
+);
+
 #endif /* LATTICE_LRG_MODELS_H */

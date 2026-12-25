@@ -33,7 +33,10 @@ enum
 	HIT_BACK,
 	HIT_THREADS,
 	HIT_CLOSE_PANE,
-	HIT_LOCK
+	HIT_LOCK,
+	HIT_CALL,
+	HIT_VOICE_CALL,
+	HIT_VIDEO_CALL
 };
 
 /* ── the rail: every space, and all rooms ─────────────────────────────── */
@@ -81,8 +84,18 @@ rail_paint(
 	}
 	lattice_lrg_paint_button(view, list, LRG_ICON_MENU, NULL, left, y + height - size - 10.0f, size, size, FALSE,
 	                         HIT_MENU);
+	/* in a call: said here too, for a window that shows no pane */
+	if (self->active_call != NULL)
+	{
+		GrlColor lit = lattice_lrg_color(self->palette.success, self->effects.animations ? 0.7 + 0.3 * sin(self->clock * 3.0) : 1.0);
+		gfloat top = y + height - (height > 330.0f ? size * 3.0f + 34.0f : size * 2.0f + 22.0f);
+
+		if (lattice_lrg_view_hit(view, left, top, size, size, HIT_CALL, NULL))
+			lattice_lrg_paint_selection(self, list, left - 4.0f, top - 4.0f, size + 8.0f, size + 8.0f, 0.5);
+		lattice_lrg_paint_glyph(list, LATTICE_LRG_GLYPH_PHONE, left + size * 0.5f, top + size * 0.5f, 1.2f, &lit);
+	}
 	/* you, and your other accounts */
-	if (height > 260.0f)
+	if (height > (self->active_call != NULL ? 330.0f : 260.0f))
 	{
 		const gchar *user_id = self->account != NULL ? lattice_account_get_user_id(self->account) : lattice_app_get_own_user_id(self->app);
 		g_autofree gchar *label = self->account != NULL ? lattice_account_get_label(self->account) : NULL;
@@ -120,6 +133,8 @@ rail_event(
 		lattice_room_list_model_set_space(self->rooms, *hit->data != '\0' ? hit->data : NULL);
 		lattice_lrg_wake(self);
 	}
+	else if (hit->id == HIT_CALL)
+		lattice_lrg_call_return(self);
 	else if (hit->id == HIT_ACCOUNT)
 		lattice_lrg_open_accounts(self);
 	else if (hit->id == HIT_MENU)
@@ -216,6 +231,7 @@ header_paint(
 			right -= 36.0f;
 		}
 		right -= 4.0f;
+		right = lattice_lrg_call_paint_header(view, list, right, y + 13.0f, HIT_VOICE_CALL, HIT_VIDEO_CALL);
 	}
 	lattice_lrg_paint_avatar(self, list, pane->room_id, lattice_room_list_item_get_name(room),
 	                         lattice_room_list_item_get_avatar_mxc(room), left, y + 11.0f, 36.0f);
@@ -273,6 +289,11 @@ header_event(
 	case HIT_THREADS:
 		lattice_lrg_show_threads(self);
 		return TRUE;
+	case HIT_VOICE_CALL:
+	case HIT_VIDEO_CALL:
+		lattice_lrg_call_join(self, view->pane->call, hit->id == HIT_VIDEO_CALL ? LATTICE_CALL_INTENT_VIDEO : LATTICE_CALL_INTENT_AUDIO,
+		                      FALSE);
+		return TRUE;
 	case HIT_LOCK:
 	{
 		g_autoptr(GError) error = NULL;
@@ -300,17 +321,30 @@ chat_layout(
 	gboolean open = pane->controller != NULL;
 	gfloat bar = 0.0f;
 	gfloat banner = 0.0f;
+	gfloat strip = 0.0f;
+	gfloat top = HEADER_HEIGHT;
+	gboolean call;
 
-	if (pane->header == NULL || pane->banner == NULL || pane->bar == NULL || pane->timeline_list == NULL)
+	if (pane->call_view == NULL || pane->call_strip == NULL || pane->header == NULL || pane->banner == NULL || pane->bar == NULL || pane->timeline_list == NULL)
 		return;
 	lrg_widget_allocate(LRG_WIDGET(pane->header), 0.0f, 0.0f, width, HEADER_HEIGHT);
+	/* the call the user is in takes the transcript's place; one that goes on, or is elsewhere, a strip */
+	call = open && lattice_lrg_call_is_shown(pane);
+	lrg_widget_set_width(LRG_WIDGET(pane->call_strip), width);
+	lrg_widget_get_preferred_size(LRG_WIDGET(pane->call_strip), NULL, &strip);
+	lrg_widget_set_visible(LRG_WIDGET(pane->call_strip), strip > 0.0f);
+	lrg_widget_allocate(LRG_WIDGET(pane->call_strip), 0.0f, top, width, strip);
+	top += strip;
+	lrg_widget_set_visible(LRG_WIDGET(pane->call_view), call);
+	lrg_widget_allocate(LRG_WIDGET(pane->call_view), 0.0f, top, width, MAX(0.0f, height - top));
+	lrg_widget_set_visible(LRG_WIDGET(pane->banner), open && !call);
 	if (pane->home != NULL)
 	{
 		lrg_widget_set_visible(LRG_WIDGET(pane->home), !open);
-		lrg_widget_allocate(LRG_WIDGET(pane->home), 0.0f, HEADER_HEIGHT, width, MAX(0.0f, height - HEADER_HEIGHT));
+		lrg_widget_allocate(LRG_WIDGET(pane->home), 0.0f, top, width, MAX(0.0f, height - top));
 	}
-	lrg_widget_set_visible(LRG_WIDGET(pane->bar), open);
-	lrg_widget_set_visible(LRG_WIDGET(pane->timeline_list), open);
+	lrg_widget_set_visible(LRG_WIDGET(pane->bar), open && !call);
+	lrg_widget_set_visible(LRG_WIDGET(pane->timeline_list), open && !call);
 	if (open)
 	{
 		if (lrg_widget_get_width(LRG_WIDGET(pane->bar)) != width)
@@ -320,11 +354,11 @@ chat_layout(
 		lrg_widget_set_width(LRG_WIDGET(pane->banner), width);
 		lrg_widget_get_preferred_size(LRG_WIDGET(pane->banner), NULL, &banner);
 		/* a window too low for it does without */
-		if (height - HEADER_HEIGHT - bar - banner < 120.0f)
+		if (height - top - bar - banner < 120.0f)
 			banner = 0.0f;
-		lrg_widget_allocate(LRG_WIDGET(pane->banner), 0.0f, HEADER_HEIGHT, width, banner);
-		lrg_widget_allocate(LRG_WIDGET(pane->timeline_list), 0.0f, HEADER_HEIGHT + banner, width,
-		                    MAX(0.0f, height - HEADER_HEIGHT - banner - bar));
+		lrg_widget_allocate(LRG_WIDGET(pane->banner), 0.0f, top, width, banner);
+		lrg_widget_allocate(LRG_WIDGET(pane->timeline_list), 0.0f, top + banner, width,
+		                    MAX(0.0f, height - top - banner - bar));
 	}
 	if (pane->popup != NULL)
 	{
@@ -332,7 +366,7 @@ chat_layout(
 
 		lrg_widget_set_width(LRG_WIDGET(pane->popup), MIN(width - 40.0f, 460.0f));
 		lrg_widget_get_preferred_size(LRG_WIDGET(pane->popup), NULL, &popup);
-		lrg_widget_set_visible(LRG_WIDGET(pane->popup), open && popup > 0.0f);
+		lrg_widget_set_visible(LRG_WIDGET(pane->popup), open && !call && popup > 0.0f);
 		lrg_widget_allocate(LRG_WIDGET(pane->popup), 20.0f, height - bar - popup - 6.0f, MIN(width - 40.0f, 460.0f),
 		                    popup);
 	}
@@ -444,6 +478,8 @@ shell_layout(
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, 0.0f, width, height);
+	lrg_widget_allocate(LRG_WIDGET(self->video_view), 0.0f, 0.0f, width, height);
+	lrg_widget_set_visible(LRG_WIDGET(self->video_view), !locked && lattice_lrg_theatre_is_open(self));
 	lrg_widget_allocate(LRG_WIDGET(self->picker_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->form_view), 0.0f, 0.0f, width, height);
 	lrg_widget_set_visible(LRG_WIDGET(self->form_view), !locked && lattice_lrg_form_is_open(self));
@@ -461,6 +497,13 @@ shell_layout(
 		h = MIN(h, height - 32.0f);
 		lrg_widget_allocate(LRG_WIDGET(self->page_view), roundf((width - w) * 0.5f), roundf((height - h) * 0.5f), w, h);
 	}
+	if (self->call_card != NULL)
+	{
+		gfloat w = MIN(width - 32.0f, 460.0f);
+
+		lrg_widget_set_visible(LRG_WIDGET(self->call_card), lattice_lrg_call_card_is_shown(self));
+		lrg_widget_allocate(LRG_WIDGET(self->call_card), roundf((width - w) * 0.5f), 18.0f, w, 84.0f);
+	}
 }
 
 static void
@@ -476,6 +519,7 @@ shell_paint_over(
 	(void)y;
 	(void)width;
 	(void)height;
+	view->lattice->painted = TRUE;
 	if (view->lattice->page == LRG_PAGE_NONE)
 		lattice_lrg_paint_bursts(view->lattice, list);
 }
@@ -486,6 +530,8 @@ shell_step(
 	gfloat          delta
 ){
 	(void)delta;
+	lattice_lrg_call_follow(view->lattice);
+	lattice_lrg_video_settle(view->lattice);
 	if (view->lattice->width < NARROW)
 		lattice_lrg_voice_in_sight(view->lattice);
 	return FALSE;
@@ -557,6 +603,7 @@ lattice_lrg_shell_build_pane(
 	lattice_lrg_banner_build(pane);
 	lattice_lrg_timeline_build(pane);
 	lattice_lrg_composer_build(pane);
+	lattice_lrg_call_build_pane(pane);
 }
 
 void
@@ -568,6 +615,7 @@ lattice_lrg_shell_build(
 	lattice_lrg_sidebar_build(self);
 	self->tiles = add(self, self->shell, &tiles_funcs);
 	lattice_lrg_shell_build_pane(self->pane);
+	lattice_lrg_video_build(self);
 	lattice_lrg_form_build(self);
 	lattice_lrg_viewer_build(self);
 	lattice_lrg_picker_build(self);

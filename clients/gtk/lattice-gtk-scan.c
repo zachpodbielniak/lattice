@@ -11,33 +11,13 @@
  *   image file   GtkFileDialog, the size checked before the file is read,
  *                decoded by liblattice (lattice_qr_decode_image(): zbar in
  *                binary mode, gdk-pixbuf or PGM)
- *   camera       (GST=1) a GStreamer pipeline
- *                  autovideosrc ! videoconvert ! videoscale
- *                    ! video/x-raw,format=GRAY8,width=640,height=480
- *                    [! zbar binary=true]  ! appsink
- *                The appsink's frames are the preview (a G8 GdkMemoryTexture)
- *                and, without the zbar element, are decoded by liblattice
- *                (lattice_qr_decode_gray(), a few times a second).  When
- *                gst-plugins-bad's `zbar` element is installed with its
- *                `binary` property, its "barcode" element messages are used
- *                instead; their `type` and `symbol-bytes` fields go through
- *                lattice_qr_payload_from_scanner() (unit-tested in
- *                tests/test-qr.c).  The camera path itself needs hardware
- *                and is not unit-tested.
- *
- * A frame of the code carries the one-time secret: preview textures are
- * dropped as soon as they are replaced and the pipeline is torn down when
- * the dialog closes.  GStreamer's own buffers are not under lattice's
- * control and are not wiped.
+ *   camera       (GST=1) clients/lattice-scan-client.c, its frames the
+ *                preview; dropped as soon as they are replaced
  */
 
 #include "lattice-gtk-private.h"
+#include "../lattice-scan-client.h"
 
-#ifdef LATTICE_HAVE_GST
-#include <gst/gst.h>
-#include <gst/app/gstappsink.h>
-#include <gst/video/video.h>
-#endif
 
 /* ── shared: hand a payload to the session ───────────────────────────── */
 
@@ -218,44 +198,16 @@ lattice_gtk_scan_camera_available(void)
 
 #ifdef LATTICE_HAVE_GST
 
-/* How often frames are pulled, and decoded without the zbar element. */
-#define SCAN_POLL_MS      (66)
-#define SCAN_DECODE_US    (250 * 1000)
-
 typedef struct
 {
-	LatticeGtkBackend          *backend;
-	GObject                    *target;     /* session or QR login */
-	AdwDialog                  *dialog;     /* weak */
-	GtkWidget                  *picture;
-	GtkWidget                  *status;
-	GstElement                 *pipeline;
-	GstElement                 *sink;
-	guint                       poll_id;
-	guint                       bus_id;
-	gboolean                    zbar_element;
-	gint64                      last_decode;
-	GBytes                     *payload;    /* found: handed over on close */
+	LatticeGtkBackend *backend;
+	GObject           *target;     /* session or QR login */
+	AdwDialog         *dialog;     /* weak */
+	GtkWidget         *picture;
+	GtkWidget         *status;
+	LatticeScanner    *scanner;
+	GBytes            *payload;    /* found: handed over on close */
 } ScanCam;
-
-/* Stops the camera; safe to call twice. */
-static void
-cam_stop(
-	ScanCam *cam
-){
-	if (cam->poll_id != 0)
-		g_source_remove(cam->poll_id);
-	cam->poll_id = 0;
-	if (cam->bus_id != 0)
-		g_source_remove(cam->bus_id);
-	cam->bus_id = 0;
-	if (cam->pipeline != NULL)
-		gst_element_set_state(cam->pipeline, GST_STATE_NULL);
-	g_clear_object(&cam->sink);
-	g_clear_object(&cam->pipeline);
-	if (cam->picture != NULL)
-		gtk_picture_set_paintable(GTK_PICTURE(cam->picture), NULL);
-}
 
 /* The dialog closed (found, cancelled or failed): stop, then deliver. */
 static void
@@ -265,7 +217,8 @@ on_cam_closed(
 ){
 	ScanCam *cam = user_data;
 
-	cam_stop(cam);
+	(void)dialog;
+	g_clear_pointer(&cam->scanner, lattice_scanner_free);
 	if (cam->dialog != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(cam->dialog), (gpointer *)&cam->dialog);
 	cam->dialog = NULL;
@@ -278,175 +231,39 @@ on_cam_closed(
 }
 
 static void
-cam_found(
-	ScanCam *cam,
-	GBytes  *payload
+on_cam_frame(
+	GBytes   *gray,
+	guint     width,
+	guint     height,
+	guint     stride,
+	gpointer  user_data
 ){
-	if (cam->payload != NULL)
-		return;
-	cam->payload = g_bytes_ref(payload);
-	cam_stop(cam);
-	if (cam->dialog != NULL)
-		adw_dialog_force_close(cam->dialog);
+	ScanCam *cam = user_data;
+	g_autoptr(GdkTexture) texture = gdk_memory_texture_new((gint)width, (gint)height, GDK_MEMORY_G8, gray, stride);
+
+	if (cam->picture != NULL)
+		gtk_picture_set_paintable(GTK_PICTURE(cam->picture), GDK_PAINTABLE(texture));
 }
 
 static void
-cam_fail(
-	ScanCam     *cam,
-	const gchar *text
-){
-	cam_stop(cam);
-	gtk_label_set_text(GTK_LABEL(cam->status), text);
-}
-
-/* zbar element messages and pipeline errors. */
-static gboolean
-on_cam_bus(
-	GstBus     *bus,
-	GstMessage *message,
-	gpointer    user_data
+on_cam_done(
+	GBytes      *payload,
+	const gchar *why,
+	gpointer     user_data
 ){
 	ScanCam *cam = user_data;
 
-	if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ELEMENT)
+	/* no picture of the code stays on screen */
+	if (cam->picture != NULL)
+		gtk_picture_set_paintable(GTK_PICTURE(cam->picture), NULL);
+	if (payload == NULL)
 	{
-		const GstStructure *s = gst_message_get_structure(message);
-
-		if (s != NULL && gst_structure_has_name(s, "barcode"))
-		{
-			const GValue *value = gst_structure_get_value(s, "symbol-bytes");
-			GBytes *bytes = (value != NULL && G_VALUE_HOLDS(value, G_TYPE_BYTES)) ? g_value_get_boxed(value) : NULL;
-			g_autoptr(GBytes) payload = NULL;
-
-			payload = lattice_qr_payload_from_scanner(gst_structure_get_string(s, "type"), bytes, NULL);
-			if (payload != NULL)
-				cam_found(cam, payload);
-		}
+		gtk_label_set_text(GTK_LABEL(cam->status), why);
+		return;
 	}
-	else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
-	{
-		g_autoptr(GError) error = NULL;
-
-		gst_message_parse_error(message, &error, NULL);
-		cam_fail(cam, "No camera could be opened. Scan from an image file instead.");
-		g_message("camera: %s", error != NULL ? error->message : "unknown error");
-		cam->bus_id = 0;
-		return G_SOURCE_REMOVE;
-	}
-	return G_SOURCE_CONTINUE;
-}
-
-/* The newest frame: preview it and, without the zbar element, decode it. */
-static gboolean
-on_cam_poll(
-	gpointer user_data
-){
-	ScanCam *cam = user_data;
-	g_autoptr(GstSample) sample = NULL;
-	GstVideoInfo info;
-	GstVideoFrame frame;
-	GstBuffer *buffer;
-	GstCaps *caps;
-	const guint8 *pixels;
-	gsize stride;
-	gsize size;
-	gint64 now;
-
-	sample = gst_app_sink_try_pull_sample(GST_APP_SINK(cam->sink), 0);
-	if (sample == NULL)
-		return G_SOURCE_CONTINUE;
-	caps = gst_sample_get_caps(sample);
-	buffer = gst_sample_get_buffer(sample);
-	if (caps == NULL || buffer == NULL || !gst_video_info_from_caps(&info, caps) ||
-	    GST_VIDEO_INFO_FORMAT(&info) != GST_VIDEO_FORMAT_GRAY8 ||
-	    !gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ))
-		return G_SOURCE_CONTINUE;
-	pixels = GST_VIDEO_FRAME_PLANE_DATA(&frame, 0);
-	stride = (gsize)GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
-	size = stride * (gsize)GST_VIDEO_INFO_HEIGHT(&info);
-	{
-		g_autoptr(GBytes) copy = g_bytes_new(pixels, size);
-		g_autoptr(GdkTexture) texture = gdk_memory_texture_new(GST_VIDEO_INFO_WIDTH(&info),
-		                                                       GST_VIDEO_INFO_HEIGHT(&info), GDK_MEMORY_G8, copy,
-		                                                       stride);
-
-		gtk_picture_set_paintable(GTK_PICTURE(cam->picture), GDK_PAINTABLE(texture));
-	}
-	now = g_get_monotonic_time();
-	if (!cam->zbar_element && now - cam->last_decode >= SCAN_DECODE_US)
-	{
-		g_autoptr(GBytes) payload = NULL;
-
-		cam->last_decode = now;
-		payload = lattice_qr_decode_gray(pixels, size, (guint)GST_VIDEO_INFO_WIDTH(&info),
-		                                 (guint)GST_VIDEO_INFO_HEIGHT(&info), (guint)stride, NULL);
-		gst_video_frame_unmap(&frame);
-		if (payload != NULL)
-		{
-			cam->poll_id = 0;
-			cam_found(cam, payload);
-			return G_SOURCE_REMOVE;
-		}
-		return G_SOURCE_CONTINUE;
-	}
-	gst_video_frame_unmap(&frame);
-	return G_SOURCE_CONTINUE;
-}
-
-/* gst-plugins-bad's zbar element, if it can run in binary mode. */
-static gboolean
-zbar_element_usable(void)
-{
-	g_autoptr(GstElement) probe = gst_element_factory_make("zbar", NULL);
-
-	if (probe == NULL)
-		return FALSE;
-	gst_object_ref_sink(probe);
-	return g_object_class_find_property(G_OBJECT_GET_CLASS(probe), "binary") != NULL;
-}
-
-/* Builds and starts the pipeline; FALSE (and the reason shown) on failure. */
-static gboolean
-cam_start(
-	ScanCam *cam
-){
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *description = NULL;
-	GstBus *bus;
-
-	if (!gst_init_check(NULL, NULL, &error))
-	{
-		cam_fail(cam, "The camera is not available (GStreamer could not start).");
-		return FALSE;
-	}
-	cam->zbar_element = zbar_element_usable();
-	description = g_strdup_printf("autovideosrc ! videoconvert ! videoscale ! "
-	                              "video/x-raw,format=GRAY8,width=640,height=480 ! %s"
-	                              "appsink name=sink max-buffers=1 drop=true sync=false emit-signals=false",
-	                              cam->zbar_element ? "zbar binary=true message=true cache=true ! " : "");
-	cam->pipeline = gst_parse_launch(description, &error);
-	if (cam->pipeline == NULL)
-	{
-		cam_fail(cam, "The camera pipeline could not be built (is gst-plugins-base installed?).");
-		return FALSE;
-	}
-	gst_object_ref_sink(cam->pipeline);
-	cam->sink = gst_bin_get_by_name(GST_BIN(cam->pipeline), "sink");
-	if (cam->sink == NULL)
-	{
-		cam_fail(cam, "The camera pipeline has no sink.");
-		return FALSE;
-	}
-	bus = gst_element_get_bus(cam->pipeline);
-	cam->bus_id = gst_bus_add_watch(bus, on_cam_bus, cam);
-	gst_object_unref(bus);
-	if (gst_element_set_state(cam->pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
-	{
-		cam_fail(cam, "No camera could be opened. Scan from an image file instead.");
-		return FALSE;
-	}
-	cam->poll_id = g_timeout_add(SCAN_POLL_MS, on_cam_poll, cam);
-	return TRUE;
+	cam->payload = g_bytes_ref(payload);
+	if (cam->dialog != NULL)
+		adw_dialog_force_close(cam->dialog);
 }
 
 #endif /* LATTICE_HAVE_GST */
@@ -495,7 +312,7 @@ lattice_gtk_scan_camera(
 	adw_dialog_set_child(cam->dialog, toolbar);
 	g_signal_connect(cam->dialog, "closed", G_CALLBACK(on_cam_closed), cam);
 	adw_dialog_present(cam->dialog, self->window);
-	(void)cam_start(cam);
+	cam->scanner = lattice_scanner_new(NULL, on_cam_frame, on_cam_done, cam);
 #else
 	(void)target;
 	lattice_gtk_toast(self, "This build has no camera support (GStreamer); scan from an image file instead");

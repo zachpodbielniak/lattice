@@ -151,10 +151,11 @@ daemon_down(
 
 /* An event of @sender in @room, given to every device that is waiting. */
 static void
-post(
+post_state(
 	Live        *l,
 	const gchar *room,
 	const gchar *type,
+	const gchar *state_key,
 	const gchar *sender,
 	const gchar *content
 ){
@@ -165,13 +166,26 @@ post(
 	json_object_set_string_member(event, "event_id", id);
 	json_object_set_string_member(event, "sender", sender);
 	json_object_set_int_member(event, "origin_server_ts", g_get_real_time() / 1000);
-	/* the room's state, as against what is said in it */
-	if (g_str_has_prefix(type, "m.room.") && strcmp(type, "m.room.message") != 0 && strcmp(type, "m.room.redaction") != 0 &&
-	    strcmp(type, "m.room.encrypted") != 0)
-		json_object_set_string_member(event, "state_key", "");
+	if (state_key != NULL)
+		json_object_set_string_member(event, "state_key", state_key);
 	json_object_set_object_member(event, "content", e2_parse(content));
 	json_array_add_object_element(e2_array(json_object_get_object_member(l->server->rooms, room), "events"), event);
 	e2_kick(l->server);
+}
+
+static void
+post(
+	Live        *l,
+	const gchar *room,
+	const gchar *type,
+	const gchar *sender,
+	const gchar *content
+){
+	/* the room's state, as against what is said in it */
+	gboolean state = g_str_has_prefix(type, "m.room.") && strcmp(type, "m.room.message") != 0 && strcmp(type, "m.room.redaction") != 0 &&
+	                 strcmp(type, "m.room.encrypted") != 0;
+
+	post_state(l, room, type, state ? "" : NULL, sender, content);
 }
 
 static void
@@ -202,6 +216,9 @@ live_init_store(
 	say(l, ROOM, "soup is on");
 	e2_create_room(l->server, OTHER, both);
 	post(l, OTHER, "m.room.name", TH_BOB, "{\"name\":\"Garden\"}");
+	/* a call service of our own server's; nobody is there */
+	mock_homeserver_add_response(l->server->th->mock, "GET", "/_matrix/client/v1/rtc/transports", 200,
+	                             "{\"transports\":[{\"type\":\"livekit\",\"livekit_service_url\":\"https://calls.mock.test/jwt\"}]}", NULL, NULL);
 	l->dir = th_fresh_dir();
 	l->secrets = G_OBJECT(matrix_secret_store_memory_new());
 	if (g_getenv("LATTICE_TEST_DAEMON") != NULL)
@@ -1162,6 +1179,58 @@ test_find(void)
 	live_clear(&l);
 }
 
+/*
+ * A call whose people use another server's call service: the question names
+ * it, and until it is answered nothing is sent to anybody.
+ */
+static void
+test_call_server(void)
+{
+	Live l;
+	LatticeCall *call;
+	LatticeLrgForm *form;
+	gint64 now = g_get_real_time() / 1000;
+	g_autofree gchar *content = g_strdup_printf(
+		"{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"BOBDEVICE\",\"created_ts\":%" G_GINT64_FORMAT ","
+		"\"expires\":14400000,\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},"
+		"\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"https://calls.elsewhere.example/livekit/jwt\","
+		"\"livekit_alias\":\"" OTHER "\"}]}", now - 60000);
+
+	if (no_font())
+		return;
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	live_ready(&l);
+	lattice_lrg_open_room(l.c.self, OTHER);
+	call = l.c.self->pane->call;
+	g_assert_nonnull(call);
+	post_state(&l, OTHER, "org.matrix.msc3401.call.member", "_" TH_BOB "_BOBDEVICE_m.call", TH_BOB, content);
+	LIVE_UNTIL(&l, lattice_call_get_ongoing(call));
+	g_assert_true(lattice_commands_run(l.c.self->commands, "voice-call"));
+	LIVE_UNTIL(&l, lattice_lrg_form_is_open(l.c.self));
+	form = lattice_lrg_form_top(l.c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "call-server");
+	g_assert_nonnull(strstr(((LatticeLrgFormRow *)g_ptr_array_index(form->rows, 0))->title, "calls.elsewhere.example"));
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_IDLE);
+	/* waved away: not joined, nobody told */
+	lattice_lrg_close_forms(l.c.self);
+	frames(&l.c, 1280, 800, 5);
+	g_assert_false(lattice_call_get_joined(call));
+	g_assert_cmpuint(mock_homeserver_count(l.server->th->mock, "/_matrix/client/v3/user/" TH_ALICE "/openid/request_token"), ==, 0);
+	/* the lock takes the question with it */
+	g_assert_true(lattice_commands_run(l.c.self->commands, "voice-call"));
+	LIVE_UNTIL(&l, lattice_lrg_form_is_open(l.c.self));
+	pin(&l);
+	g_assert_true(lattice_app_lock_lock(lattice_app_get_app_lock(l.c.app), NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	g_assert_false(lattice_lrg_form_is_open(l.c.self));
+	g_assert_false(lattice_call_get_joined(call));
+	live_clear(&l);
+}
+
 int
 main(
 	int   argc,
@@ -1183,6 +1252,7 @@ main(
 	g_test_add_func("/lrgui-live/sign-in-locked", test_sign_in_locked);
 	g_test_add_func("/lrgui-live/browser-back", test_browser_back);
 	g_test_add_func("/lrgui-live/looking", test_looking);
+	g_test_add_func("/lrgui-live/call-server", test_call_server);
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
 	g_test_add_func("/lrgui-live/conversation", test_conversation);

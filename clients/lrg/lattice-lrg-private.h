@@ -174,7 +174,13 @@ typedef enum
 {
 	LATTICE_LRG_GLYPH_MICROPHONE,
 	LATTICE_LRG_GLYPH_SMILE,
-	LATTICE_LRG_GLYPH_STICKER
+	LATTICE_LRG_GLYPH_STICKER,
+	LATTICE_LRG_GLYPH_MICROPHONE_OFF,
+	LATTICE_LRG_GLYPH_CAMERA,
+	LATTICE_LRG_GLYPH_CAMERA_OFF,
+	LATTICE_LRG_GLYPH_PHONE,
+	LATTICE_LRG_GLYPH_HANG_UP,
+	LATTICE_LRG_GLYPH_SCREEN
 } LatticeLrgGlyph;
 
 typedef struct _LatticeLrgForm LatticeLrgForm;
@@ -262,6 +268,10 @@ struct _LatticeLrgPane
 	LatticeLrgView            *bar;            /* the composer with its bar */
 	LrgTextArea               *entry;
 	LatticeLrgView            *popup;          /* completion */
+	LatticeLrgView            *call_view;      /* the call, in place of the transcript */
+	LatticeLrgView            *call_strip;     /* a call going on here, or the user's elsewhere */
+	LatticeCall               *call;           /* the room's; NULL without one */
+	gboolean                   call_aside;     /* the transcript is wanted while in it */
 	gchar                     *room_id;
 	gchar                     *thread_root;
 	LatticeTimelineModel      *timeline;
@@ -297,6 +307,7 @@ struct _LatticeLrgBackend
 	gboolean                   quit;
 	gboolean                   dirty;
 	gboolean                   focused;
+	gboolean                   hidden;         /* in the tray: nobody sees it */
 	gfloat                     scale;          /* ui.zoom */
 	gint                       width;          /* canvas units */
 	gint                       height;
@@ -333,6 +344,7 @@ struct _LatticeLrgBackend
 	LrgFlowList               *room_list;
 	LatticeLrgView            *tiles;          /* the panes beside each other */
 	LrgTextInput              *room_filter;
+	LatticeLrgView            *video_view;     /* a video, over everything but questions */
 	LatticeLrgView            *viewer_view;    /* a picture, over the panels */
 	LatticeLrgView            *picker_view;    /* emoji and stickers */
 	LrgTextInput              *picker_entry;
@@ -384,7 +396,19 @@ struct _LatticeLrgBackend
 	gchar                     *status;
 	gint64                     status_until;
 
+	/* calls */
+	LatticeLrgView            *call_card;      /* somebody rings; or the lock over a call */
+	LatticeCall               *incoming_call;
+	LatticeCall               *active_call;    /* the one the user is in, as the panes know it */
+	gchar                     *call_told;      /* the room a notification of a call is about */
+	gboolean                   share_pending;  /* the desktop asks which screen */
+
 	/* media */
+	GHashTable                *films;          /* what each video is doing: lattice-lrg-video.c */
+	gpointer                   theatre;        /* the one that is shown large, or NULL */
+	GListModel                *players;        /* external ones, once they were looked for */
+	gboolean                   painted;        /* a frame was drawn since the videos were looked at */
+	GHashTable                *frames;         /* a call's or a video's newest pictures, as textures */
 	GHashTable                *textures;       /* "mxc size" -> LatticeLrgTexture */
 	GCancellable              *media_cancel;
 	guint64                    texture_clock;
@@ -549,6 +573,17 @@ lattice_lrg_paint_badge(
 	gboolean           highlight,
 	gfloat             right,
 	gfloat             middle
+);
+
+/* A sign of our own around a point; 1 is a tool button's size. */
+void
+lattice_lrg_paint_glyph(
+	LrgPaintList    *list,
+	LatticeLrgGlyph  glyph,
+	gfloat           cx,
+	gfloat           cy,
+	gfloat           scale,
+	const GrlColor  *color
 );
 
 gboolean
@@ -741,7 +776,17 @@ enum
 	LATTICE_LRG_HIT_VOTE = 100,
 	LATTICE_LRG_HIT_END_POLL,
 	LATTICE_LRG_HIT_MAP,
-	LATTICE_LRG_HIT_GEO
+	LATTICE_LRG_HIT_GEO,
+	LATTICE_LRG_HIT_GAME,
+	LATTICE_LRG_HIT_GAME_JOIN,
+	LATTICE_LRG_HIT_GAME_DECLINE,
+	LATTICE_LRG_HIT_FILM_PLAY,
+	LATTICE_LRG_HIT_FILM_STOP,
+	LATTICE_LRG_HIT_FILM_SEEK,
+	LATTICE_LRG_HIT_FILM_VOLUME,
+	LATTICE_LRG_HIT_FILM_QUALITY,
+	LATTICE_LRG_HIT_FILM_LARGE,
+	LATTICE_LRG_HIT_FILM_OUTSIDE
 };
 
 gfloat
@@ -1257,6 +1302,268 @@ lattice_lrg_paint_chart(
 	gfloat             height
 );
 
+/* a code by the camera: lattice-lrg-scan.c */
+typedef void (*LatticeLrgScanned)(LatticeLrgForm *about, GBytes *payload);
+
+gboolean
+lattice_lrg_scan_is_available(void);
+
+/* The camera closes, when it is open. */
+void
+lattice_lrg_scan_close(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_scan(
+	LatticeLrgForm    *about,
+	const gchar       *source,
+	LatticeLrgScanned  scanned
+);
+
+/* video: lattice-lrg-video.c */
+void
+lattice_lrg_video_build(
+	LatticeLrgBackend *self
+);
+
+gfloat
+lattice_lrg_video_height(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	gfloat               width
+);
+
+void
+lattice_lrg_video_paint(
+	LatticeLrgView      *view,
+	LatticeTimelineItem *item,
+	LrgPaintList        *list,
+	gfloat               x,
+	gfloat               y,
+	gfloat               width,
+	const GrlColor      *ink,
+	const GrlColor      *soft
+);
+
+gboolean
+lattice_lrg_video_clicked(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item,
+	const LatticeLrgHit *hit
+);
+
+void
+lattice_lrg_video_load(
+	gpointer film
+);
+
+void
+lattice_lrg_video_pause(
+	LatticeLrgBackend *self
+);
+
+/* As it pauses, and nothing that is still on its way begins. */
+void
+lattice_lrg_video_hush(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_video_settle(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_video_clear(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_video_key(
+	LatticeLrgBackend *self,
+	const gchar       *key
+);
+
+gboolean
+lattice_lrg_video_any(
+	LatticeLrgBackend *self,
+	const gchar       *what
+);
+
+gchar *
+lattice_lrg_video_describe(
+	LatticeLrgBackend   *self,
+	LatticeTimelineItem *item
+);
+
+gboolean
+lattice_lrg_theatre_is_open(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_theatre(
+	LatticeLrgBackend *self,
+	gpointer           film
+);
+
+void
+lattice_lrg_close_theatre(
+	LatticeLrgBackend *self
+);
+
+/* games: lattice-lrg-game.c */
+gfloat
+lattice_lrg_game_height(
+	LatticeGame *game,
+	gfloat       width
+);
+
+void
+lattice_lrg_game_paint(
+	LatticeLrgView *view,
+	LatticeGame    *game,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	const GrlColor *ink,
+	const GrlColor *soft
+);
+
+gboolean
+lattice_lrg_game_clicked(
+	LatticeLrgPane *pane,
+	LatticeGame    *game,
+	gint            id
+);
+
+void
+lattice_lrg_open_game(
+	LatticeLrgBackend *self,
+	LatticeGame       *game,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_new_game(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_paint_ink_button(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	const gchar    *label,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height,
+	const GrlColor *ink,
+	gint            id
+);
+
+/* Whether the selected row is the first that can be. */
+gboolean
+lattice_lrg_form_is_first(
+	LatticeLrgForm *form
+);
+
+void
+lattice_lrg_hidden_changed(
+	LatticeLrgBackend *self,
+	gboolean           hidden
+);
+
+/* calls: lattice-lrg-call.c */
+void
+lattice_lrg_call_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_build_pane(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_call_raise_card(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_stop(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_hidden_changed(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_follow(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_room_changed(
+	LatticeLrgPane *pane
+);
+
+gboolean
+lattice_lrg_call_is_shown(
+	LatticeLrgPane *pane
+);
+
+gboolean
+lattice_lrg_call_card_is_shown(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_return(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_answer(
+	LatticeLrgBackend *self,
+	gboolean           accept
+);
+
+void
+lattice_lrg_call_join(
+	LatticeLrgBackend *self,
+	LatticeCall       *call,
+	LatticeCallIntent  intent,
+	gboolean           accept
+);
+
+gchar *
+lattice_lrg_call_describe(
+	LatticeCall *call
+);
+
+gfloat
+lattice_lrg_call_paint_header(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	gfloat          right,
+	gfloat          y,
+	gint            voice_id,
+	gint            video_id
+);
+
+gboolean
+lattice_lrg_call_command(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *command,
+	const gchar       *argument
+);
+
 /* An answer's query: put into the pane, not run. */
 void
 lattice_lrg_show_query(
@@ -1305,6 +1612,22 @@ lattice_lrg_media_adopted(
 	LatticeLrgBackend *self,
 	const gchar       *key,
 	gboolean           play
+);
+
+GrlTexture *
+lattice_lrg_media_frame(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	GBytes            *pixels,
+	guint              width,
+	guint              height,
+	guint              stride
+);
+
+void
+lattice_lrg_media_frames_clear(
+	LatticeLrgBackend *self,
+	const gchar       *prefix
 );
 
 void

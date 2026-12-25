@@ -16,6 +16,7 @@ void
 lattice_lrg_pane_clear(
 	LatticeLrgPane *pane
 ){
+	pane->call_view = pane->call_strip = NULL;
 	pane->header = pane->chat = pane->home = pane->banner = pane->bar = pane->popup = NULL;
 	pane->timeline_list = NULL;
 	pane->entry = NULL;
@@ -143,6 +144,7 @@ lattice_lrg_pane_focus(
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_viewer(self);
+	lattice_lrg_close_theatre(self);
 	self->pane = pane;
 	if (self->commands != NULL)
 		lattice_commands_set_room_id(self->commands, pane->room_id);
@@ -281,6 +283,7 @@ lattice_lrg_pane_close(
 		lattice_lrg_pane_focus(g_ptr_array_index(self->panes, at > 0 ? at - 1 : 1));
 	lattice_lrg_pane_leave(pane);
 	lattice_lrg_banner_room_changed(pane);
+	lattice_lrg_call_room_changed(pane);
 	/* its widgets may live a moment longer than it does */
 	g_signal_handlers_disconnect_by_data(pane->timeline_list, pane);
 	g_signal_handlers_disconnect_by_data(pane->entry, pane);

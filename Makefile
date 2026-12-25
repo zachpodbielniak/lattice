@@ -337,7 +337,7 @@ GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-defa
 
 # ── the binary: presentation only ──────────────────────────────────────
 CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c \
-	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c) \
+	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c clients/lattice-video-client.c clients/lattice-scan-client.c) \
 	$(if $(filter 1,$(GTK)),$(wildcard clients/gtk/*.c)) \
 	$(if $(filter 1,$(TUI)),$(wildcard clients/tui/*.c)) \
 	$(if $(filter 1,$(WEB)),$(wildcard clients/web/*.c)) \

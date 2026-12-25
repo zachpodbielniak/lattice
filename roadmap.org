@@ -167,7 +167,7 @@ Library side done; the frontend presentations remain.
 - [X] Conversation (0.54.0): the message cursor, toolbar and menu; the picture viewer, GIFs that play, emoji pictures; emoji, stickers and reactions to choose from; voting, places, pins, live locations, the list of threads; sound and voice messages; files by chooser, drop and paste; input methods on Wayland.
 - [X] Management (0.56.0): preferences with a live scene editor, verification and recovery, devices, accounts, room info and settings, invitations, the directory, spaces, moderation, plugins, push gateways, export, room groups, the tray icon of a standalone window.
 - [X] Workspace (0.57.0): several panes, the query pane, the dashboard, widgets, charts, a room's files, polls and extensions, the media picker, the AI page, writing in your editor.
-- [ ] Live: calls, screen sharing, video, scanning QR codes, games.
+- [X] Live (0.58.0): calls with a shared screen, video files and links, scanning QR codes, games.
 - [ ] Every GTK file checked against its counterpart; letters joined for Arabic and Indic scripts (HarfBuzz in libregnum).
 - [ ] =--lrg 3d=, =3dvr= and =vr=.
 

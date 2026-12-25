@@ -262,19 +262,6 @@ square_at(
 	return flip ? row * 8 + (7 - col) : (7 - row) * 8 + col;
 }
 
-static gboolean
-is_own_piece(
-	GameView *v,
-	gchar     piece
-){
-	gint own;
-
-	own = lattice_game_get_own_seat(v->game);
-	if (piece == '\0' || own < 0)
-		return FALSE;
-	return own == 0 ? g_ascii_isupper(piece) : g_ascii_islower(piece);
-}
-
 typedef struct
 {
 	LatticeGtkBackend *backend;
@@ -349,45 +336,21 @@ on_square(
 	gpointer   user_data
 ){
 	GameView *v;
-	LatticeChessPosition *pos;
 	g_autoptr(GError) error = NULL;
-	guint sq;
-	gchar piece;
+	g_autofree gchar *uci = NULL;
+	gboolean promotion;
 
 	v = user_data;
-	pos = lattice_game_chess_get_position(v->game);
-	if (pos == NULL || !lattice_game_is_own_turn(v->game))
+	if (lattice_game_chess_get_position(v->game) == NULL || !lattice_game_is_own_turn(v->game))
 		return;
-	sq = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "lattice-square"));
-	piece = lattice_chess_position_get_piece(pos, sq);
-
-	if (v->state->selected >= 0 && (guint)v->state->selected != sq)
+	if (lattice_game_chess_pick(v->game, &v->state->selected, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "lattice-square")),
+	                            &uci, &promotion))
 	{
-		g_autofree gchar *from = lattice_chess_square_name((guint)v->state->selected);
-		g_autofree gchar *to = lattice_chess_square_name(sq);
-		g_autofree gchar *uci = g_strconcat(from, to, NULL);
-		g_autofree gchar *queen = g_strconcat(uci, "q", NULL);
-
-		if (lattice_chess_position_is_legal(pos, uci))
-		{
-			v->state->selected = -1;
-			if (!lattice_game_chess_move(v->game, uci, &error))
-				complain(v, error);
-			fill(v);
-			return;
-		}
-		if (lattice_chess_position_is_legal(pos, queen))
-		{
-			v->state->selected = -1;
+		if (promotion)
 			ask_promotion(v, GTK_WIDGET(button), uci);
-			fill(v);
-			return;
-		}
+		else if (!lattice_game_chess_move(v->game, uci, &error))
+			complain(v, error);
 	}
-	if (is_own_piece(v, piece) && v->state->selected != (gint)sq)
-		v->state->selected = (gint)sq;
-	else
-		v->state->selected = -1;
 	fill(v);
 }
 

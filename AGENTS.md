@@ -86,6 +86,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - What acts on a message goes through `lattice_lrg_message_action()`, which asks `lattice_commands_message_actions()` first; menus, pickers and the viewer keep a message's key, never a row or an item, and `leave_room()` and the lock close them. Files wait on the chat controller of the conversation they were meant for. The microphone opens only in `lattice_lrg_voice_record()`, from a button or a command, and `lattice_lrg_voice_leave()` closes it with the room and the lock.
 - Pages with rows are `LatticeLrgForm`s (`docs/frontends/lrg/architecture.org`): `fill()` shows what is, never what was wished for; an answer that comes later holds the page and looks at `form->closed` before it opens anything; what cannot be undone asks through `lattice_lrg_ask_full()`. Options are changed only with `lattice_lrg_change_setting()`, a plugin is granted something only after `lattice_plugin_describe_consent()` was shown, and a room's settings wait for `lattice_room_get_ready()`.
 - A conversation is a `LatticeLrgPane`: `self->pane` is the focused one, an event belongs to `view->pane`, and an answer that comes later finds its pane by room or controller, never by a kept pointer. Only the focused pane marks read (`/lrgui-live/looking`). Text from a model is drawn as text, goes only into the draft it came from, and a query it wrote is shown, never run.
+- An open microphone is always in sight: a new layout without panes, or a page over everything, keeps the strip, the rail's mark or the card (`/lrgui/call`). Cameras open from a button only. Pictures of a call, a video or a camera go through `lattice_lrg_media_frame()`, which checks their size, and are given back when nobody sees them.
 - The headless script (`LATTICE_GUI_SMOKE_KEYS`, `lattice-lrg-script.c`) does nothing without `LATTICE_SCREENSHOT`, and never prints what `USER` and `PASSWORD` type.
 
 ### Microphones, editors and other local hand-offs
@@ -256,7 +257,8 @@ src/call/                    LatticeCall (per room), LatticeCallParticipant, Lat
                              only file that includes matrix-glib-rtc.h (CALLS=1); lattice-call-demo.c the demo's call
 clients/main.c               the `lattice` entry point: options (--demo), config load, logging, backend registration
 clients/lattice-daemon-main.c `lattice daemon run|start|stop|restart|status`: the daemon's main loop, its tray icon
-clients/lattice-voice-client.c  GStreamer recording and playback of voice messages, shared by both frontends (GST=1)
+clients/lattice-voice-client.c  GStreamer recording and playback of voice messages, shared by the frontends (GST=1)
+clients/lattice-video-client.c  playing video, clients/lattice-scan-client.c a QR code by the camera: shared by GTK and libregnum (GST=1)
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
                              accounts,account-admin,login,room-settings,directory,prefs,security,media,animation,export,scan,
                              notifications,threads,poll,game,spaces,moderation,emote,lock,voice,plugins,pushers,
@@ -264,7 +266,8 @@ clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-
 clients/web/                 LatticeWebBackend (htmx-glib): lattice-web-{backend (server, guard, sessions, SSE),render,routes,picker}.c
 clients/lrg/                 LatticeLrgBackend (libregnum, LRG_BACKEND=1): lattice-lrg-{backend,surface (window, frame loop),scene,shaders,view,
                              shell,sidebar,timeline,composer,actions,cards,attach,voice,picker,viewer,media,keys,dialog,accounts,form,
-                             settings,security,profile,room,find,groups,notify,plugins,export,tray,script,pane,query,chart,dashboard,widget,gif,ai}.c;
+                             settings,security,profile,room,find,groups,notify,plugins,export,tray,script,pane,query,chart,dashboard,widget,gif,ai,call,
+                             video,game,scan}.c;
                              *-model.c without libregnum
 clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
                              account,overlay,security,export,qr-login,notifications,threads,poll,spaces,stickers,

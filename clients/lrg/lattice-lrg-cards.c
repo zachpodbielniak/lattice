@@ -52,8 +52,8 @@ wrapped(
 }
 
 /* A button in the colour of the text around it: a bubble may be any. */
-static void
-ink_button(
+void
+lattice_lrg_paint_ink_button(
 	LatticeLrgView *view,
 	LrgPaintList   *list,
 	const gchar    *label,
@@ -98,6 +98,10 @@ lattice_lrg_card_height(
 	}
 	if (lattice_timeline_item_get_location(item) != NULL)
 		return 80.0f;
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+		return lattice_lrg_video_height(self, item, width);
+	if (lattice_timeline_item_get_game(item) != NULL)
+		return lattice_lrg_game_height(lattice_timeline_item_get_game(item), width);
 	return 0.0f;
 }
 
@@ -150,7 +154,7 @@ paint_poll(
 	}
 	if (lattice_poll_get_can_end(poll))
 	{
-		ink_button(view, list, "End poll", x + width - 84.0f, y + 2.0f, 84.0f, 28.0f, ink, LATTICE_LRG_HIT_END_POLL);
+		lattice_lrg_paint_ink_button(view, list, "End poll", x + width - 84.0f, y + 2.0f, 84.0f, 28.0f, ink, LATTICE_LRG_HIT_END_POLL);
 		width -= 94.0f;
 		y += 6.0f;
 	}
@@ -182,8 +186,8 @@ paint_place(
 	lattice_lrg_paint_label(self, list, name != NULL && *name != '\0' ? name : "Location", x + 50.0f, y + 1.0f, width - 50.0f,
 	                        14.0f, LRG_FACE_BOLD, ink);
 	lattice_lrg_paint_label(self, list, where, x + 50.0f, y + 21.0f, width - 50.0f, 12.0f, LRG_FACE_MONO, soft);
-	ink_button(view, list, "Open map", x, y + 46.0f, 94.0f, 29.0f, ink, LATTICE_LRG_HIT_MAP);
-	ink_button(view, list, "Copy geo: link", x + 100.0f, y + 46.0f, 126.0f, 29.0f, ink, LATTICE_LRG_HIT_GEO);
+	lattice_lrg_paint_ink_button(view, list, "Open map", x, y + 46.0f, 94.0f, 29.0f, ink, LATTICE_LRG_HIT_MAP);
+	lattice_lrg_paint_ink_button(view, list, "Copy geo: link", x + 100.0f, y + 46.0f, 126.0f, 29.0f, ink, LATTICE_LRG_HIT_GEO);
 }
 
 void
@@ -201,6 +205,10 @@ lattice_lrg_card_paint(
 		paint_poll(view, lattice_timeline_item_get_poll(item), list, x, y, width, ink, soft);
 	else if (lattice_timeline_item_get_location(item) != NULL)
 		paint_place(view, lattice_timeline_item_get_location(item), list, x, y, width, ink, soft);
+	else if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+		lattice_lrg_video_paint(view, item, list, x, y, width, ink, soft);
+	else if (lattice_timeline_item_get_game(item) != NULL)
+		lattice_lrg_game_paint(view, lattice_timeline_item_get_game(item), list, x, y, width, ink, soft);
 }
 
 static void
@@ -278,7 +286,9 @@ lattice_lrg_card_clicked(
 			copy_geo(self, place);
 		return TRUE;
 	default:
-		return FALSE;
+		if (lattice_lrg_video_clicked(self, item, hit))
+			return TRUE;
+		return lattice_timeline_item_get_game(item) != NULL && lattice_lrg_game_clicked(pane, lattice_timeline_item_get_game(item), hit->id);
 	}
 }
 

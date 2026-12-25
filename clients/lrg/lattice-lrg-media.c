@@ -536,6 +536,7 @@ lattice_lrg_media_clear(
 	self->textures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, texture_free);
 	g_clear_pointer(&self->animations, g_hash_table_unref);
 	self->animations = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, animation_free);
+	g_clear_pointer(&self->frames, g_hash_table_unref);
 	self->frame_due = 0;
 }
 
@@ -615,4 +616,111 @@ lattice_lrg_media_forget(
 			if (g_str_has_prefix(key, prefix))
 				g_hash_table_iter_remove(&iter);
 	}
+}
+
+/* ── pictures that come one after another ─────────────────────────────── */
+
+typedef struct
+{
+	GrlTexture *texture;
+	GBytes     *shown;      /* what is in it */
+	guint       width;
+	guint       height;
+} Frame;
+
+static void
+frame_free(
+	gpointer data
+){
+	Frame *f = data;
+
+	g_clear_object(&f->texture);
+	g_clear_pointer(&f->shown, g_bytes_unref);
+	g_free(f);
+}
+
+/*
+ * lattice_lrg_media_frame:
+ *
+ * The newest picture of a stream (a camera, a shared screen, a video) as a
+ * texture, RGBA with @stride bytes a row: the one of the picture before is
+ * written over while the size stays.  A picture that is not what it says is
+ * not drawn.  Returns: (transfer none) (nullable): NULL without a window.
+ */
+GrlTexture *
+lattice_lrg_media_frame(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	GBytes            *pixels,
+	guint              width,
+	guint              height,
+	guint              stride
+){
+	Frame *f;
+	g_autoptr(GBytes) packed = NULL;
+
+	if (!lattice_lrg_frame_is_sound(g_bytes_get_size(pixels), width, height, stride, LATTICE_CALL_MAX_FRAME_SIDE) ||
+	    lattice_lrg_is_locked(self))
+		return NULL;
+	if (self->frames == NULL)
+		self->frames = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, frame_free);
+	f = g_hash_table_lookup(self->frames, key);
+	if (f != NULL && f->shown == pixels)
+		return f->texture;
+	if (!IsWindowReady())
+		return NULL;
+	if (stride != width * 4 || g_bytes_get_size(pixels) != (gsize)width * height * 4)
+	{
+		guchar *rows = g_malloc((gsize)width * height * 4);
+		const guchar *from = g_bytes_get_data(pixels, NULL);
+		guint y;
+
+		for (y = 0; y < height; y++)
+			memcpy(rows + (gsize)y * width * 4, from + (gsize)y * stride, (gsize)width * 4);
+		packed = g_bytes_new_take(rows, (gsize)width * height * 4);
+	}
+	else
+		packed = g_bytes_ref(pixels);
+	if (f != NULL && f->texture != NULL && f->width == width && f->height == height)
+	{
+		GrlRectangle all;
+
+		all.x = all.y = 0.0f;
+		all.width = (gfloat)width;
+		all.height = (gfloat)height;
+		grl_texture_update_rec(f->texture, &all, g_bytes_get_data(packed, NULL));
+	}
+	else
+	{
+		f = g_new0(Frame, 1);
+		f->texture = upload(packed, width, height);
+		f->width = width;
+		f->height = height;
+		if (f->texture != NULL)
+			grl_texture_set_filter(f->texture, GRL_TEXTURE_FILTER_BILINEAR);
+		g_hash_table_insert(self->frames, g_strdup(key), f);
+	}
+	g_clear_pointer(&f->shown, g_bytes_unref);
+	f->shown = g_bytes_ref(pixels);
+	return f->texture;
+}
+
+static gboolean
+begins_with(
+	gpointer key,
+	gpointer value,
+	gpointer prefix
+){
+	(void)value;
+	return g_str_has_prefix(key, prefix);
+}
+
+/* Gives back every such picture whose key begins with @prefix. */
+void
+lattice_lrg_media_frames_clear(
+	LatticeLrgBackend *self,
+	const gchar       *prefix
+){
+	if (self->frames != NULL)
+		g_hash_table_foreach_remove(self->frames, begins_with, (gpointer)prefix);
 }

@@ -484,89 +484,25 @@ on_popout_clicked(
 
 /* ── the external player ─────────────────────────────────────────────── */
 
-typedef struct
-{
-	LatticeGtkBackend     *backend;
-	LatticeExternalPlayer *player;
-	gchar                 *dir;
-	gchar                 *path;
-} External;
-
-static void
-external_free(
-	External *e
-){
-	g_object_unref(e->backend);
-	g_clear_object(&e->player);
-	g_free(e->dir);
-	g_free(e->path);
-	g_free(e);
-}
-
-/* the player exited: its private copy is wiped (on the I/O thread) */
 static void
 on_external_exited(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	External *e = user_data;
+	g_autoptr(LatticeGtkBackend) self = user_data;
 	g_autoptr(GError) error = NULL;
 
-	if (!lattice_external_player_launch_finish(LATTICE_EXTERNAL_PLAYER(source), result, &error))
-		lattice_gtk_toast(e->backend, error->message);
-	lattice_file_wipe_dir_async(e->dir, NULL, NULL, NULL);
-	external_free(e);
-}
-
-static void
-on_external_written(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	External *e = user_data;
-	g_autoptr(GError) error = NULL;
-	g_autofree gchar *name = NULL;
-	g_autofree gchar *text = NULL;
-
-	(void)source;
-	if (!lattice_file_write_finish(result, &error))
-	{
-		lattice_gtk_toast(e->backend, error->message);
-		lattice_file_wipe_dir_async(e->dir, NULL, NULL, NULL);
-		external_free(e);
-		return;
-	}
-	name = lattice_external_player_describe(e->player);
-	text = g_strdup_printf("Opening in %s", name);
-	lattice_gtk_toast(e->backend, text);
-	lattice_external_player_launch_async(e->player, e->path, NULL, on_external_exited, e);
-}
-
-/* a name that is only letters, digits, dots, dashes and underscores */
-static gchar *
-safe_name(
-	const gchar *filename
-){
-	g_autofree gchar *base = filename != NULL ? g_path_get_basename(filename) : g_strdup("media");
-	gchar *p;
-
-	for (p = base; *p != '\0'; p++)
-		if (!g_ascii_isalnum(*p) && *p != '.' && *p != '-' && *p != '_')
-			*p = '_';
-	if (base[0] == '.' || base[0] == '\0')
-		return g_strconcat("media", base, NULL);
-	return g_steal_pointer(&base);
+	if (!lattice_external_player_play_bytes_finish(LATTICE_EXTERNAL_PLAYER(source), result, &error))
+		lattice_gtk_toast(self, error->message);
 }
 
 /*
  * lattice_gtk_player_open_external:
  *
- * @bytes (a downloaded, decrypted file) to a private file in
- * $XDG_RUNTIME_DIR (written on lattice's I/O thread), then the external
- * player (media.video.external_player) on it; the copy is wiped once the
- * player exits.  Videos and audio files both come here.
+ * @bytes (a downloaded, decrypted file) in the external player
+ * (media.video.external_player), as a private copy that is wiped once it
+ * exits.  Videos and audio files both come here.
  */
 void
 lattice_gtk_player_open_external(
@@ -575,29 +511,19 @@ lattice_gtk_player_open_external(
 	const gchar       *filename
 ){
 	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeExternalPlayer) player = lattice_gtk_video_player(self, &error);
 	g_autofree gchar *name = NULL;
-	External *e;
-	LatticeExternalPlayer *player = lattice_gtk_video_player(self, &error);
+	g_autofree gchar *text = NULL;
 
 	if (player == NULL)
 	{
 		lattice_gtk_toast(self, error->message);
 		return;
 	}
-	e = g_new0(External, 1);
-	e->backend = g_object_ref(self);
-	e->player = player;
-	/* $XDG_RUNTIME_DIR: memory, private (0700) */
-	e->dir = lattice_file_make_private_dir("lattice-play", &error);
-	if (e->dir == NULL)
-	{
-		lattice_gtk_toast(self, error->message);
-		external_free(e);
-		return;
-	}
-	name = safe_name(filename);
-	e->path = g_build_filename(e->dir, name, NULL);
-	lattice_file_write_async(e->path, bytes, 0600, NULL, on_external_written, e);
+	name = lattice_external_player_describe(player);
+	text = g_strdup_printf("Opening in %s", name);
+	lattice_gtk_toast(self, text);
+	lattice_external_player_play_bytes_async(player, bytes, filename, NULL, on_external_exited, g_object_ref(self));
 }
 
 static void

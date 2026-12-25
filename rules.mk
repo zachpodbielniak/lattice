@@ -79,7 +79,7 @@ $(OUTDIR)/tests/test-lrg-models: TEST_EXTRA_CFLAGS = -Iclients/lrg
 # headers are for the mock homeserver only.
 ifeq ($(LRG_BACKEND),1)
 LRG_TEST_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(wildcard clients/lrg/*.c) \
-	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c))
+	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c clients/lattice-video-client.c clients/lattice-scan-client.c))
 $(OUTDIR)/tests/test-lrgui $(OUTDIR)/tests/test-lrgui-live: $(OUTDIR)/tests/%: tests/%.c $(LRG_TEST_OBJECTS) $(LIB_STATIC) $(LRG_LIB) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP) $(BIN_TARGET)
 	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) $(TEST_MATRIX_CFLAGS) -Iclients/lrg -Itests -MMD -MP -o $@ $< $(LRG_TEST_OBJECTS) $(LDFLAGS_SAN) \
 		$(HARDEN_LDFLAGS) $(BIN_PIE) $(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) \

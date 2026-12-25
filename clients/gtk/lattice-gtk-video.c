@@ -18,15 +18,8 @@
  *             lattice_external_players_choose(): mpv, Clapper, ... on
  *             PATH or as a Flatpak).
  *
- * The playback is GStreamer: a uridecodebin per stream (a video-only
- * stream and an audio-only one play together in one pipeline, so every
- * quality yt-dlp offers works, not only the low "progressive" ones), the
- * picture into an RGBA appsink whose frames become GdkTextures (wrapping
- * the mapped buffer, no copy), the sound through a volume element.
- * Nothing waits on the main loop: building the pipeline, every state
- * change, seek, volume change and position query, and the teardown run
- * on one control thread (in order); the bus is watched on the main loop;
- * frames are handed over at most one per main-loop turn.
+ * The playback is clients/lattice-video-client.c; its frames become
+ * GdkTextures here (wrapping the mapped buffer, no copy).
  *
  * A video file sent to the room (m.video) gets the same card and the same
  * bar (lattice_gtk_video_upload_card()): Play downloads it through
@@ -46,23 +39,16 @@
  */
 
 #include "lattice-gtk-private.h"
+#include "../lattice-video-client.h"
 
 #include <string.h>
 
-#ifdef LATTICE_HAVE_GST
-#include <gst/gst.h>
-#include <gst/app/gstappsink.h>
-#include <gst/video/video.h>
-#endif
 
 /* the card at most (16:9); a narrower pane shrinks it, keeping the shape */
 #define VIDEO_CARD_WIDTH   (640)
 #define VIDEO_CARD_HEIGHT  (360)
-/* an uploaded file's frames at most this many pixels on a side (scaled down) */
-#define VIDEO_MAX_SIDE     (3840)
 /* an uploaded file's card at most this tall (its width follows its shape) */
 #define VIDEO_CARD_MAX_HEIGHT (480)
-#define POLL_MS            (250)
 #define SEEK_STEP_NS       (G_GINT64_CONSTANT(10) * GST_SECOND_NS)
 #define GST_SECOND_NS      (G_GINT64_CONSTANT(1000000000))
 
@@ -168,1272 +154,12 @@ paintable_set_texture(
 }
 #endif /* LATTICE_HAVE_GST */
 
-/* ── the playback ────────────────────────────────────────────────────── */
+/* ── the playback: clients/lattice-video-client.c ────────────────────── */
 
-typedef struct _Playback Playback;
+typedef LatticeVideoPlayback Playback;
 typedef struct _VideoSession VideoSession;
 
 static void session_changed(VideoSession *s);
-
-#ifdef LATTICE_HAVE_GST
-
-/*
- * Playback:
- * One pipeline playing one format.  The control thread owns the pipeline
- * (it is built, changed and torn down there); the main loop owns
- * everything else.  Reference counted: the control jobs, the idle
- * callbacks and the session each hold one.
- */
-struct _Playback
-{
-	gatomicrefcount         ref;
-	VideoSession           *session;    /* main loop; NULL once stopped */
-	LatticeVideoPaintable  *paintable;
-	gchar                  *video_uri;
-	gchar                  *audio_uri;
-	GStrv                   headers;
-	gchar                  *proxy;
-	GBytes                 *bytes;      /* an uploaded file, played from memory (or NULL) */
-	GPtrArray              *removed;    /* a branch the file does not feed, out of the pipeline
-	                                     * (kept alive: the control thread may still name it) */
-	gdouble                 volume;     /* 0..1 */
-	gboolean                muted;
-
-	/* control thread */
-	GstElement             *pipeline;
-	GstElement             *volume_el;
-	GstElement             *video_in;   /* the video branch's first element */
-	GstElement             *audio_in;   /* the audio branch's first element */
-	gint                    video_linked; /* atomic */
-	gint                    audio_linked; /* atomic */
-
-	GstElement             *audio_sink; /* where the sound's position is asked */
-
-	/* frames: streaming thread -> main loop */
-	GMutex                  lock;
-	GstSample              *latest;
-	gboolean                frame_pending;
-	gint64                  frame_time; /* the newest frame's stream time, ns (-1 none) */
-
-	/* main loop */
-	guint                   bus_watch;
-	guint                   poll_id;
-	gboolean                playing;    /* wanted */
-	gboolean                buffering;
-	gboolean                ended;
-	gboolean                prerolled;
-	gint64                  position;   /* ns */
-	gint64                  duration;   /* ns, 0 unknown */
-	gint64                  sound;      /* the audio sink's position, ns (-1 none) */
-	gint64                  pending_seek; /* ns, -1 none */
-	gint                    seek_serial;  /* atomic: the newest seek asked for */
-	gboolean                seeking;      /* main loop: a jump under way (the slider keeps its target) */
-	gchar                  *error;
-	gboolean                stopped;
-	GHashTable             *levels;     /* main loop: element -> buffering percent */
-	GCancellable           *cancel;     /* the chunked reads, cancelled at the stop */
-};
-
-static Playback *
-playback_ref(
-	Playback *pb
-){
-	g_atomic_ref_count_inc(&pb->ref);
-	return pb;
-}
-
-static void
-playback_unref(
-	gpointer data
-){
-	Playback *pb = data;
-
-	if (!g_atomic_ref_count_dec(&pb->ref))
-		return;
-	g_clear_object(&pb->paintable);
-	g_free(pb->video_uri);
-	g_free(pb->audio_uri);
-	g_strfreev(pb->headers);
-	g_free(pb->proxy);
-	g_clear_pointer(&pb->bytes, g_bytes_unref);
-	g_clear_pointer(&pb->removed, g_ptr_array_unref);
-	g_free(pb->error);
-	g_clear_pointer(&pb->levels, g_hash_table_unref);
-	g_clear_object(&pb->cancel);
-	if (pb->latest != NULL)
-		gst_sample_unref(pb->latest);
-	g_mutex_clear(&pb->lock);
-	/* the pipeline went with the teardown job */
-	g_free(pb);
-}
-
-/* ── the control thread ──────────────────────────────────────────────── */
-
-typedef enum
-{
-	JOB_BUILD,
-	JOB_STATE,
-	JOB_SEEK,
-	JOB_VOLUME,
-	JOB_QUERY,
-	JOB_TEARDOWN
-} JobKind;
-
-typedef struct
-{
-	JobKind   kind;
-	Playback *pb;
-	GstState  state;
-	gint64    position;
-	gint      serial;    /* JOB_SEEK: which ask it is */
-} Job;
-
-static void job_run(gpointer data, gpointer user_data);
-
-/* one thread for every playback: jobs run in the order pushed */
-static GThreadPool *
-control(void)
-{
-	static GThreadPool *pool;
-
-	if (g_once_init_enter_pointer(&pool))
-		g_once_init_leave_pointer(&pool, g_thread_pool_new(job_run, NULL, 1, FALSE, NULL));
-	return pool;
-}
-
-static void
-push_job(
-	Playback *pb,
-	JobKind   kind,
-	GstState  state,
-	gint64    position
-){
-	Job *job = g_new0(Job, 1);
-
-	job->kind = kind;
-	job->pb = playback_ref(pb);
-	job->state = state;
-	job->position = position;
-	if (kind == JOB_SEEK)
-		job->serial = g_atomic_int_add(&pb->seek_serial, 1) + 1;
-	g_thread_pool_push(control(), job, NULL);
-}
-
-/* a frame from the streaming thread: kept, handed over in an idle */
-static gboolean deliver_frame(gpointer data);
-
-/* a decoded frame (streaming thread): the latest one, to the main loop */
-static void
-take_sample(
-	Playback  *pb,
-	GstSample *sample
-){
-	gboolean schedule;
-
-	if (sample == NULL)
-		return;
-	g_mutex_lock(&pb->lock);
-	{
-		/* where in the video this frame is (what the picture shows) */
-		GstBuffer *buffer = gst_sample_get_buffer(sample);
-		const GstSegment *segment = gst_sample_get_segment(sample);
-
-		if (buffer != NULL && segment != NULL && GST_BUFFER_PTS_IS_VALID(buffer) && segment->format == GST_FORMAT_TIME)
-			pb->frame_time = (gint64)gst_segment_to_stream_time(segment, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer));
-	}
-	if (pb->latest != NULL)
-		gst_sample_unref(pb->latest);
-	pb->latest = sample;
-	schedule = !pb->frame_pending;
-	pb->frame_pending = TRUE;
-	g_mutex_unlock(&pb->lock);
-	if (schedule)
-		g_idle_add_full(G_PRIORITY_DEFAULT, deliver_frame, playback_ref(pb), playback_unref);
-}
-
-static GstFlowReturn
-on_new_sample(
-	GstAppSink *sink,
-	gpointer    user_data
-){
-	take_sample(user_data, gst_app_sink_pull_sample(sink));
-	return GST_FLOW_OK;
-}
-
-/* the first frame while paused (after loading, after a seek): shown, so
- * a paused video is a picture, never black */
-static GstFlowReturn
-on_new_preroll(
-	GstAppSink *sink,
-	gpointer    user_data
-){
-	take_sample(user_data, gst_app_sink_pull_preroll(sink));
-	return GST_FLOW_OK;
-}
-
-/* ── YouTube's streams, read in bounded ranges ───────────────────────── */
-
-#define CHUNK_READ_BYTES (64 * 1024)
-#define CHUNK_MAX_PULL   (64 * 1024 * 1024)   /* the most one pull may ask for */
-
-/*
- * Chunked:
- * An appsrc fed from a LatticeVideoStream (bounded range requests: YouTube
- * throttles one open-ended request to about the video's bitrate), in one
- * of two ways:
- *
- * - by time, for a fragmented MP4 with a segment index (YouTube's video
- *   and audio streams), the way a DASH player feeds the demuxer: the
- *   header (ftyp, moov, sidx), then the fragments in order.  A seek (to a
- *   time) gives it the header again and goes straight to the fragment
- *   holding that time.  Pulled instead, the demuxer reaches a time by
- *   reading every fragment's header on the way there: dozens of requests
- *   while the sound has long moved on and the picture stands still.
- * - by bytes, random access, for everything else (WebM, a plain MP4): the
- *   demuxer pulls exactly what it wants where it wants it, and seeks with
- *   its own index.
- *
- * Reads run on GStreamer's streaming threads, never the main loop.  A
- * seek's flush cancels the read under way, so a jump never waits for the
- * network; stopping the playback cancels it too.
- */
-typedef struct
-{
-	LatticeVideoStream *stream;
-	GCancellable       *cancel;       /* the playback's (it stops) */
-	gulong              cancel_id;
-	GMutex              lock;
-	GCancellable       *read_cancel;  /* the read under way: a flush cancels it */
-	gboolean            by_time;
-	GBytes             *init;         /* by time: the header, given again after each jump */
-	gboolean            send_init;
-	gint64              offset;       /* the next byte to give */
-	guint               generation;   /* a seek moves it: a read from before is dropped */
-	gint64              size_told;
-} Chunked;
-
-static void
-chunked_free(
-	gpointer data
-){
-	Chunked *c = data;
-
-	if (c->cancel_id != 0)
-		g_cancellable_disconnect(c->cancel, c->cancel_id);
-	g_object_unref(c->stream);
-	g_object_unref(c->cancel);
-	g_clear_object(&c->read_cancel);
-	g_clear_pointer(&c->init, g_bytes_unref);
-	g_mutex_clear(&c->lock);
-	g_free(c);
-}
-
-/* the read under way gives up (a flush, a stop) */
-static void
-chunked_cancel_read(
-	Chunked *c
-){
-	g_mutex_lock(&c->lock);
-	if (c->read_cancel != NULL)
-		g_cancellable_cancel(c->read_cancel);
-	g_mutex_unlock(&c->lock);
-}
-
-static void
-chunked_on_stop(
-	GCancellable *cancellable,
-	gpointer      user_data
-){
-	(void)cancellable;
-	chunked_cancel_read(user_data);
-}
-
-/* a flush starts (a seek, from either side of the source): the read
- * under way is not waited for */
-static GstPadProbeReturn
-chunked_on_flush(
-	GstPad          *pad,
-	GstPadProbeInfo *info,
-	gpointer         user_data
-){
-	(void)pad;
-	if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_FLUSH_START)
-		chunked_cancel_read(user_data);
-	return GST_PAD_PROBE_OK;
-}
-
-static void
-chunked_need_data(
-	GstAppSrc *src,
-	guint      length,
-	gpointer   user_data
-){
-	Chunked *c = user_data;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GCancellable) cancel = NULL;
-	GstBuffer *buffer;
-	GstMapInfo map;
-	gint64 offset;
-	gint64 size;
-	guint generation;
-	gsize want;
-	gsize got = 0;
-	gssize n = 0;
-
-	g_mutex_lock(&c->lock);
-	if (c->by_time && c->send_init)
-	{
-		/* by time, after a jump (and at the start): the header first; the
-		 * demuxer starts afresh from it */
-		buffer = gst_buffer_new_wrapped_bytes(c->init);
-		GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
-		c->send_init = FALSE;
-		gst_app_src_push_buffer(src, buffer);
-		g_mutex_unlock(&c->lock);
-		return;
-	}
-	offset = c->offset;
-	generation = c->generation;
-	g_clear_object(&c->read_cancel);
-	c->read_cancel = g_cancellable_new();
-	cancel = g_object_ref(c->read_cancel);
-	if (g_cancellable_is_cancelled(c->cancel))
-		g_cancellable_cancel(cancel);
-	g_mutex_unlock(&c->lock);
-
-	/* pulled (by bytes): exactly @length, a short buffer being the end;
-	 * pushed (by time): what comes */
-	want = !c->by_time && length > 0 ? MIN((gsize)length, (gsize)CHUNK_MAX_PULL) : CHUNK_READ_BYTES;
-	buffer = gst_buffer_new_allocate(NULL, want, NULL);
-	if (buffer == NULL || !gst_buffer_map(buffer, &map, GST_MAP_WRITE))
-	{
-		if (buffer != NULL)
-			gst_buffer_unref(buffer);
-		GST_ELEMENT_ERROR(src, RESOURCE, READ, ("out of memory for %" G_GSIZE_FORMAT " bytes", want), (NULL));
-		return;
-	}
-	while (got < want)
-	{
-		n = lattice_video_stream_read(c->stream, offset + (gint64)got, map.data + got, want - got, cancel, &error);
-		if (n <= 0)
-			break;
-		got += (gsize)n;
-		if (c->by_time)
-			break;
-	}
-	gst_buffer_unmap(buffer, &map);
-	if (n < 0)
-	{
-		gst_buffer_unref(buffer);
-		/* cancelled: a seek (it asks again from the new place) or a stop */
-		if (!g_cancellable_is_cancelled(cancel))
-			GST_ELEMENT_ERROR(src, RESOURCE, READ, ("%s", error != NULL ? error->message : "read failed"), (NULL));
-		return;
-	}
-	if (got == 0)
-	{
-		gst_buffer_unref(buffer);
-		gst_app_src_end_of_stream(src);
-		return;
-	}
-	gst_buffer_set_size(buffer, (gssize)got);
-	if (!c->by_time)
-	{
-		GST_BUFFER_OFFSET(buffer) = (guint64)offset;
-		GST_BUFFER_OFFSET_END(buffer) = (guint64)offset + got;
-	}
-	size = lattice_video_stream_get_size(c->stream);
-	g_mutex_lock(&c->lock);
-	if (!c->by_time && size > 0 && size != c->size_told)
-	{
-		c->size_told = size;
-		g_object_set(src, "size", size, NULL);
-	}
-	if (generation == c->generation)
-	{
-		c->offset = offset + (gint64)got;
-		gst_app_src_push_buffer(src, buffer);
-	}
-	else
-		gst_buffer_unref(buffer);  /* read before a seek: not wanted */
-	g_mutex_unlock(&c->lock);
-}
-
-/* where to go on: by time, @offset is a time (ns): the fragment holding
- * it, after the header; by bytes, a byte */
-static gboolean
-chunked_seek_data(
-	GstAppSrc *src,
-	guint64    offset,
-	gpointer   user_data
-){
-	Chunked *c = user_data;
-
-	(void)src;
-	g_mutex_lock(&c->lock);
-	if (c->by_time)
-	{
-		gint64 to = offset == GST_CLOCK_TIME_NONE ? 0 : (gint64)MIN(offset, (guint64)G_MAXINT64);
-		gint64 at = lattice_video_stream_find_fragment(c->stream, to, NULL);
-
-		c->offset = at >= 0 ? at : 0;
-		c->send_init = TRUE;
-	}
-	else
-		c->offset = (gint64)offset;
-	c->generation++;
-	g_mutex_unlock(&c->lock);
-	return TRUE;
-}
-
-/*
- * chunked_setup:
- * An appsrc made by uridecodebin for "appsrc://", fed from the real URL.
- * The stream's index is read here (the control thread, as the pipeline
- * starts; the network, never the main loop): with one it goes by time,
- * else by bytes.
- */
-static void
-chunked_setup(
-	Playback    *pb,
-	GstElement  *source,
-	const gchar *uri
-){
-	GstAppSrcCallbacks callbacks = { 0 };
-	g_autoptr(GstPad) pad = NULL;
-	Chunked *c;
-
-	c = g_new0(Chunked, 1);
-	c->stream = lattice_video_stream_new(uri, (const gchar * const *)pb->headers, pb->proxy);
-	if (c->stream == NULL)
-	{
-		g_free(c);
-		return;
-	}
-	g_mutex_init(&c->lock);
-	c->cancel = g_object_ref(pb->cancel);
-	c->by_time = lattice_video_stream_load_index(c->stream, pb->cancel, NULL);
-	if (c->by_time)
-	{
-		gint64 duration = lattice_video_stream_get_duration(c->stream);
-
-		c->init = lattice_video_stream_get_init(c->stream);
-		c->send_init = TRUE;
-		c->offset = lattice_video_stream_find_fragment(c->stream, 0, NULL);
-		g_object_set(source, "stream-type", GST_APP_STREAM_TYPE_SEEKABLE, "format", GST_FORMAT_TIME,
-		             "max-bytes", (guint64)(4 * 1024 * 1024), NULL);
-		if (duration > 0)
-			g_object_set(source, "duration", (guint64)duration, NULL);
-	}
-	else
-	{
-		c->size_told = lattice_video_stream_get_size(c->stream);
-		g_object_set(source, "stream-type", GST_APP_STREAM_TYPE_RANDOM_ACCESS, "format", GST_FORMAT_BYTES, "size",
-		             c->size_told, "max-bytes", (guint64)(4 * 1024 * 1024), NULL);
-	}
-	callbacks.need_data = chunked_need_data;
-	callbacks.seek_data = chunked_seek_data;
-	gst_app_src_set_callbacks(GST_APP_SRC(source), &callbacks, c, chunked_free);
-	/* a flush (a seek) and a stop cancel the read under way; the probe
-	 * goes with the pad, before the appsrc frees @c */
-	pad = gst_element_get_static_pad(source, "src");
-	if (pad != NULL)
-		gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_FLUSH | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
-		                  GST_PAD_PROBE_TYPE_EVENT_UPSTREAM, chunked_on_flush, c, NULL);
-	c->cancel_id = g_cancellable_connect(c->cancel, G_CALLBACK(chunked_on_stop), c, NULL);
-}
-
-/* a pad of a decoder: into the video or the audio branch, else nowhere */
-static void
-on_pad_added(
-	GstElement *decoder,
-	GstPad     *pad,
-	gpointer    user_data
-){
-	Playback *pb = user_data;
-	g_autoptr(GstCaps) caps = gst_pad_get_current_caps(pad);
-	const gchar *name;
-	GstElement *target = NULL;
-	gboolean from_audio_uri = g_object_get_data(G_OBJECT(decoder), "lattice-audio") != NULL;
-
-	if (caps == NULL)
-		caps = gst_pad_query_caps(pad, NULL);
-	name = gst_structure_get_name(gst_caps_get_structure(caps, 0));
-	if (g_str_has_prefix(name, "video/") && !from_audio_uri && pb->video_in != NULL &&
-	    g_atomic_int_compare_and_exchange(&pb->video_linked, 0, 1))
-		target = pb->video_in;
-	else if (g_str_has_prefix(name, "audio/") && pb->audio_in != NULL && (from_audio_uri || pb->audio_uri == NULL) &&
-	         g_atomic_int_compare_and_exchange(&pb->audio_linked, 0, 1))
-		target = pb->audio_in;
-	if (target == NULL)
-	{
-		/* a stream nobody plays (a second audio track): drained */
-		GstElement *sink = gst_element_factory_make("fakesink", NULL);
-
-		gst_bin_add(GST_BIN(pb->pipeline), sink);
-		gst_element_sync_state_with_parent(sink);
-		target = sink;
-	}
-	{
-		g_autoptr(GstPad) sinkpad = gst_element_get_static_pad(target, "sink");
-
-		if (gst_pad_link(pad, sinkpad) != GST_PAD_LINK_OK)
-			g_debug("video: a pad could not be linked");
-	}
-}
-
-/* the network source: the stream's headers, the proxy */
-static void
-on_source_setup(
-	GstElement *decoder,
-	GstElement *source,
-	gpointer    user_data
-){
-	Playback *pb = user_data;
-	GObjectClass *klass = G_OBJECT_GET_CLASS(source);
-	guint i;
-
-	if (GST_IS_APP_SRC(source))
-	{
-		const gchar *uri = g_object_get_data(G_OBJECT(decoder), "lattice-uri");
-
-		if (uri != NULL)
-			chunked_setup(pb, source, uri);
-		return;
-	}
-	if (g_object_class_find_property(klass, "extra-headers") != NULL && pb->headers != NULL)
-	{
-		GstStructure *headers = gst_structure_new_empty("extra-headers");
-
-		for (i = 0; pb->headers[i] != NULL; i++)
-		{
-			g_auto(GStrv) kv = g_strsplit(pb->headers[i], ": ", 2);
-
-			if (kv[0] == NULL || kv[1] == NULL)
-				continue;
-			if (g_ascii_strcasecmp(kv[0], "User-Agent") == 0 &&
-			    g_object_class_find_property(klass, "user-agent") != NULL)
-				g_object_set(source, "user-agent", kv[1], NULL);
-			else
-				gst_structure_set(headers, kv[0], G_TYPE_STRING, kv[1], NULL);
-		}
-		g_object_set(source, "extra-headers", headers, NULL);
-		gst_structure_free(headers);
-	}
-	if (pb->proxy != NULL && g_object_class_find_property(klass, "proxy") != NULL &&
-	    (g_str_has_prefix(pb->proxy, "http://") || g_str_has_prefix(pb->proxy, "https://")))
-		g_object_set(source, "proxy", pb->proxy, NULL);
-}
-
-/* a test source (the demo): a pattern or a tone, never the network */
-static GstElement *
-test_source(
-	Playback    *pb,
-	const gchar *uri,
-	gboolean     audio
-){
-	GstElement *bin = gst_bin_new(NULL);
-	GstElement *src;
-	GstElement *filter;
-	g_autoptr(GstCaps) caps = NULL;
-	g_autoptr(GstPad) pad = NULL;
-
-	(void)pb;
-	if (audio)
-	{
-		src = gst_element_factory_make("audiotestsrc", NULL);
-		g_object_set(src, "wave", 0, "freq", 330.0, "volume", 0.05, "num-buffers", 90 * 44100 / 1024, NULL);
-		gst_bin_add(GST_BIN(bin), src);
-		pad = gst_element_get_static_pad(src, "src");
-	}
-	else
-	{
-		const gchar *h = strstr(uri, "height=");
-		gint height = h != NULL ? CLAMP(atoi(h + 7), 144, 2160) : 720;
-
-		src = gst_element_factory_make("videotestsrc", NULL);
-		g_object_set(src, "pattern", 0, "num-buffers", 90 * 30, NULL);
-		filter = gst_element_factory_make("capsfilter", NULL);
-		caps = gst_caps_new_simple("video/x-raw", "width", G_TYPE_INT, height * 16 / 9, "height", G_TYPE_INT, height,
-		                           "framerate", GST_TYPE_FRACTION, 30, 1, NULL);
-		g_object_set(filter, "caps", caps, NULL);
-		gst_bin_add_many(GST_BIN(bin), src, filter, NULL);
-		gst_element_link(src, filter);
-		pad = gst_element_get_static_pad(filter, "src");
-	}
-	gst_element_add_pad(bin, gst_ghost_pad_new("src", pad));
-	return bin;
-}
-
-/* a decoder for @uri (a test source for the demo's scheme) */
-static GstElement *
-source_for(
-	Playback    *pb,
-	const gchar *uri,
-	gboolean     audio
-){
-	GstElement *dec;
-
-	if (g_str_has_prefix(uri, LATTICE_VIDEO_TEST_SCHEME "://"))
-		return test_source(pb, uri, audio);
-	dec = gst_element_factory_make("uridecodebin", NULL);
-	if (dec == NULL)
-		return NULL;
-	if (lattice_video_uri_wants_chunks(uri))
-	{
-		/* uridecodebin makes an appsrc, chunked_setup() feeds it */
-		g_object_set_data_full(G_OBJECT(dec), "lattice-uri", g_strdup(uri), g_free);
-		g_object_set(dec, "uri", "appsrc://", NULL);
-	}
-	else
-		g_object_set(dec, "uri", uri, "use-buffering", TRUE, NULL);
-	if (audio)
-		g_object_set_data(G_OBJECT(dec), "lattice-audio", GINT_TO_POINTER(1));
-	g_signal_connect(dec, "pad-added", G_CALLBACK(on_pad_added), pb);
-	g_signal_connect(dec, "source-setup", G_CALLBACK(on_source_setup), pb);
-	return dec;
-}
-
-/*
- * remove_branch:
- *
- * The elements from @first down to its sink leave the pipeline, stopped.
- * The pipeline does not wait for a sink nothing feeds, and a seek is not
- * refused because it cannot travel up a branch with no source.  Each
- * element stays referenced in pb->removed until the playback goes: the
- * control thread may still set the volume or ask a removed sink for its
- * position (which then fails, as with no sound at all).
- */
-static void
-remove_branch(
-	Playback   *pb,
-	GstElement *first
-){
-	GstElement *element = gst_object_ref(first);
-
-	if (pb->removed == NULL)
-		pb->removed = g_ptr_array_new_with_free_func(gst_object_unref);
-	while (element != NULL)
-	{
-		g_autoptr(GstPad) out = gst_element_get_static_pad(element, "src");
-		g_autoptr(GstPad) peer = out != NULL ? gst_pad_get_peer(out) : NULL;
-		GstElement *next = peer != NULL ? gst_pad_get_parent_element(peer) : NULL;
-
-		gst_element_set_locked_state(element, TRUE);
-		gst_element_set_state(element, GST_STATE_NULL);
-		gst_bin_remove(GST_BIN(pb->pipeline), element);
-		g_ptr_array_add(pb->removed, element);   /* our reference */
-		element = next;
-	}
-}
-
-/*
- * on_memory_no_more_pads:
- *
- * The file's streams are all known: a branch nothing feeds (a video with
- * no sound, a file with no picture) leaves the pipeline.
- */
-static void
-on_memory_no_more_pads(
-	GstElement *decoder,
-	gpointer    user_data
-){
-	Playback *pb = user_data;
-
-	(void)decoder;
-	if (pb->video_in != NULL && g_atomic_int_compare_and_exchange(&pb->video_linked, 0, 1))
-		remove_branch(pb, pb->video_in);
-	if (pb->audio_in != NULL && g_atomic_int_compare_and_exchange(&pb->audio_linked, 0, 1))
-		remove_branch(pb, pb->audio_in);
-}
-
-/*
- * memory_source:
- *
- * An uploaded file from memory: giostreamsrc over a GMemoryInputStream
- * (seekable, so the position slider works) into a decodebin whose pads
- * go where uridecodebin's do (on_pad_added).  Nothing touches the disk.
- */
-static gboolean
-memory_source(
-	Playback  *pb,
-	gchar    **why
-){
-	GstElement *src = gst_element_factory_make("giostreamsrc", NULL);
-	GstElement *dec = gst_element_factory_make("decodebin", NULL);
-	g_autoptr(GInputStream) input = NULL;
-
-	if (src == NULL || dec == NULL)
-	{
-		if (src != NULL)
-			gst_object_unref(src);
-		if (dec != NULL)
-			gst_object_unref(dec);
-		*why = g_strdup("GStreamer's giostreamsrc or decodebin is missing (gstreamer1-plugins-base)");
-		return FALSE;
-	}
-	input = g_memory_input_stream_new_from_bytes(pb->bytes);
-	g_object_set(src, "stream", input, NULL);
-	g_signal_connect(dec, "pad-added", G_CALLBACK(on_pad_added), pb);
-	g_signal_connect(dec, "no-more-pads", G_CALLBACK(on_memory_no_more_pads), pb);
-	gst_bin_add_many(GST_BIN(pb->pipeline), src, dec, NULL);
-	if (!gst_element_link(src, dec))
-	{
-		*why = g_strdup("the video could not be opened");
-		return FALSE;
-	}
-	return TRUE;
-}
-
-/* the control thread: the pipeline, built */
-static gboolean
-build(
-	Playback  *pb,
-	gchar    **why
-){
-	GstElement *convert;
-	GstElement *scale;
-	GstElement *filter;
-	GstElement *sink;
-	GstElement *aconv;
-	GstElement *resample;
-	GstElement *asink;
-	GstElement *src;
-	g_autoptr(GstCaps) caps = NULL;
-	GstAppSinkCallbacks callbacks = { 0 };
-
-	if (!gst_is_initialized())
-		gst_init(NULL, NULL);
-	pb->pipeline = gst_pipeline_new("lattice-video");
-	if (pb->video_uri != NULL || pb->bytes != NULL)
-	{
-		pb->video_in = gst_element_factory_make("queue", NULL);
-		convert = gst_element_factory_make("videoconvert", NULL);
-		scale = gst_element_factory_make("videoscale", NULL);
-		filter = gst_element_factory_make("capsfilter", NULL);
-		sink = gst_element_factory_make("appsink", NULL);
-		if (pb->video_in == NULL || convert == NULL || scale == NULL || filter == NULL || sink == NULL)
-		{
-			*why = g_strdup("GStreamer's video elements are missing (gstreamer1-plugins-base)");
-			return FALSE;
-		}
-		caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "pixel-aspect-ratio",
-		                           GST_TYPE_FRACTION, 1, 1, NULL);
-		/* a stranger's file: frames larger than VIDEO_MAX_SIDE on a side
-		 * are scaled down (keeping their shape) before they become RGBA
-		 * textures; a link's streams are yt-dlp's chosen quality */
-		if (pb->bytes != NULL)
-			gst_caps_set_simple(caps, "width", GST_TYPE_INT_RANGE, 1, VIDEO_MAX_SIDE, "height", GST_TYPE_INT_RANGE, 1,
-			                    VIDEO_MAX_SIDE, NULL);
-		g_object_set(filter, "caps", caps, NULL);
-		/* like a video sink: a frame later than 20 ms is dropped and the
-		 * decoder told (QoS), so a slow decode (1440p after a jump) skips
-		 * frames to catch up with the sound instead of falling behind it */
-		g_object_set(sink, "sync", TRUE, "max-buffers", 2, "drop", TRUE, "qos", TRUE, "max-lateness",
-		             (gint64)(20 * GST_MSECOND), NULL);
-		/* conversion to RGBA on every core (0: as many threads as CPUs) */
-		g_object_set(convert, "n-threads", 0, NULL);
-		g_object_set(scale, "n-threads", 0, NULL);
-		callbacks.new_sample = on_new_sample;
-		callbacks.new_preroll = on_new_preroll;
-		gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, playback_ref(pb), playback_unref);
-		gst_bin_add_many(GST_BIN(pb->pipeline), pb->video_in, convert, scale, filter, sink, NULL);
-		gst_element_link_many(pb->video_in, convert, scale, filter, sink, NULL);
-	}
-	pb->audio_in = gst_element_factory_make("queue", NULL);
-	aconv = gst_element_factory_make("audioconvert", NULL);
-	resample = gst_element_factory_make("audioresample", NULL);
-	pb->volume_el = gst_element_factory_make("volume", NULL);
-	asink = gst_element_factory_make("autoaudiosink", NULL);
-	pb->audio_sink = asink;
-	if (pb->audio_in == NULL || aconv == NULL || resample == NULL || pb->volume_el == NULL || asink == NULL)
-	{
-		*why = g_strdup("GStreamer's audio elements are missing (gstreamer1-plugins-base, -good)");
-		return FALSE;
-	}
-	g_object_set(pb->volume_el, "volume", pb->volume, "mute", pb->muted, NULL);
-	gst_bin_add_many(GST_BIN(pb->pipeline), pb->audio_in, aconv, resample, pb->volume_el, asink, NULL);
-	gst_element_link_many(pb->audio_in, aconv, resample, pb->volume_el, asink, NULL);
-
-	/* the sources: an uploaded file from memory, one stream with both,
-	 * or a video and an audio stream */
-	if (pb->bytes != NULL && !memory_source(pb, why))
-		return FALSE;
-	if (pb->video_uri != NULL)
-	{
-		src = source_for(pb, pb->video_uri, FALSE);
-		if (src == NULL)
-		{
-			*why = g_strdup("GStreamer's uridecodebin is missing (gstreamer1-plugins-base)");
-			return FALSE;
-		}
-		gst_bin_add(GST_BIN(pb->pipeline), src);
-		if (g_str_has_prefix(pb->video_uri, LATTICE_VIDEO_TEST_SCHEME "://"))
-		{
-			g_autoptr(GstPad) out = gst_element_get_static_pad(src, "src");
-			g_autoptr(GstPad) in = gst_element_get_static_pad(pb->video_in, "sink");
-
-			gst_pad_link(out, in);
-			g_atomic_int_set(&pb->video_linked, 1);
-		}
-	}
-	if (pb->audio_uri != NULL)
-	{
-		src = source_for(pb, pb->audio_uri, TRUE);
-		if (src == NULL)
-		{
-			*why = g_strdup("GStreamer's uridecodebin is missing (gstreamer1-plugins-base)");
-			return FALSE;
-		}
-		gst_bin_add(GST_BIN(pb->pipeline), src);
-		if (g_str_has_prefix(pb->audio_uri, LATTICE_VIDEO_TEST_SCHEME "://"))
-		{
-			g_autoptr(GstPad) out = gst_element_get_static_pad(src, "src");
-			g_autoptr(GstPad) in = gst_element_get_static_pad(pb->audio_in, "sink");
-
-			gst_pad_link(out, in);
-			g_atomic_int_set(&pb->audio_linked, 1);
-		}
-	}
-	else if ((pb->video_uri == NULL && pb->bytes == NULL) ||
-	         (pb->video_uri != NULL && g_str_has_prefix(pb->video_uri, LATTICE_VIDEO_TEST_SCHEME "://")))
-	{
-		/* nothing feeds the audio branch: take it out */
-		gst_bin_remove_many(GST_BIN(pb->pipeline), pb->audio_in, aconv, resample, pb->volume_el, asink, NULL);
-		pb->audio_in = NULL;
-		pb->audio_sink = NULL;
-		pb->volume_el = NULL;
-	}
-	return TRUE;
-}
-
-static gboolean on_built(gpointer data);
-
-typedef struct
-{
-	Playback *pb;
-	gint64    position;
-	gint64    duration;
-	gint64    sound;     /* the audio sink's position, ns (-1 none) */
-	gchar    *error;
-} Answer;
-
-static void
-answer_free(
-	gpointer data
-){
-	Answer *a = data;
-
-	playback_unref(a->pb);
-	g_free(a->error);
-	g_free(a);
-}
-
-static gboolean on_queried(gpointer data);
-
-static void
-job_run(
-	gpointer data,
-	gpointer user_data
-){
-	Job *job = data;
-	Playback *pb = job->pb;
-
-	(void)user_data;
-	switch (job->kind)
-	{
-	case JOB_BUILD:
-	{
-		Answer *a = g_new0(Answer, 1);
-
-		a->pb = playback_ref(pb);
-		if (!build(pb, &a->error))
-			g_clear_object(&pb->pipeline);
-		else
-			gst_element_set_state(pb->pipeline, GST_STATE_PAUSED);
-		g_idle_add_full(G_PRIORITY_DEFAULT, on_built, a, answer_free);
-		break;
-	}
-	case JOB_STATE:
-		if (pb->pipeline != NULL)
-			gst_element_set_state(pb->pipeline, job->state);
-		break;
-	case JOB_SEEK:
-		/* a slider dragged asks many times: only the newest jump is made
-		 * (each one waits for the network), the ones before it are dropped */
-		/* accurate, not to a key frame: every stream starts exactly at the
-		 * time asked (a video and an audio stream are separate files with
-		 * key frames in different places; snapped, their timelines would
-		 * differ by the gap and the picture trail the sound) */
-		if (pb->pipeline != NULL && job->serial == g_atomic_int_get(&pb->seek_serial))
-			gst_element_seek_simple(pb->pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_ACCURATE,
-			                        MAX(job->position, 0));
-		break;
-	case JOB_VOLUME:
-		if (pb->volume_el != NULL)
-			g_object_set(pb->volume_el, "volume", pb->volume, "mute", pb->muted, NULL);
-		break;
-	case JOB_QUERY:
-		if (pb->pipeline != NULL)
-		{
-			Answer *a = g_new0(Answer, 1);
-			gint64 v = 0;
-
-			a->pb = playback_ref(pb);
-			a->position = gst_element_query_position(pb->pipeline, GST_FORMAT_TIME, &v) ? v : -1;
-			a->duration = gst_element_query_duration(pb->pipeline, GST_FORMAT_TIME, &v) ? v : -1;
-			a->sound = pb->audio_sink != NULL && gst_element_query_position(pb->audio_sink, GST_FORMAT_TIME, &v) ? v : -1;
-			g_idle_add_full(G_PRIORITY_DEFAULT, on_queried, a, answer_free);
-		}
-		break;
-	case JOB_TEARDOWN:
-		g_cancellable_cancel(pb->cancel);
-		if (pb->pipeline != NULL)
-		{
-			gst_element_set_state(pb->pipeline, GST_STATE_NULL);
-			gst_object_unref(pb->pipeline);
-			pb->pipeline = NULL;
-		}
-		break;
-	}
-	playback_unref(pb);
-	g_free(job);
-}
-
-/* ── the main loop's side ────────────────────────────────────────────── */
-
-static void
-frame_unmap(
-	gpointer data
-){
-	GstVideoFrame *frame = data;
-	GstBuffer *buffer = frame->buffer;
-
-	gst_video_frame_unmap(frame);
-	(void)buffer;
-	g_free(frame);
-}
-
-static gboolean
-deliver_frame(
-	gpointer data
-){
-	Playback *pb = data;
-	GstSample *sample;
-	GstVideoInfo vinfo;
-	GstVideoFrame *frame;
-	g_autoptr(GBytes) bytes = NULL;
-	g_autoptr(GdkTexture) texture = NULL;
-
-	g_mutex_lock(&pb->lock);
-	sample = g_steal_pointer(&pb->latest);
-	pb->frame_pending = FALSE;
-	g_mutex_unlock(&pb->lock);
-	if (sample == NULL || pb->stopped)
-	{
-		if (sample != NULL)
-			gst_sample_unref(sample);
-		return G_SOURCE_REMOVE;
-	}
-	frame = g_new0(GstVideoFrame, 1);
-	if (!gst_video_info_from_caps(&vinfo, gst_sample_get_caps(sample)) ||
-	    !gst_video_frame_map(frame, &vinfo, gst_sample_get_buffer(sample), GST_MAP_READ))
-	{
-		g_free(frame);
-		gst_sample_unref(sample);
-		return G_SOURCE_REMOVE;
-	}
-	/* the texture wraps the mapped frame; it is unmapped when GTK lets go */
-	bytes = g_bytes_new_with_free_func(GST_VIDEO_FRAME_PLANE_DATA(frame, 0),
-	                                   (gsize)GST_VIDEO_FRAME_PLANE_STRIDE(frame, 0) * GST_VIDEO_FRAME_HEIGHT(frame),
-	                                   frame_unmap, frame);
-	texture = gdk_memory_texture_new(GST_VIDEO_FRAME_WIDTH(frame), GST_VIDEO_FRAME_HEIGHT(frame),
-	                                 GDK_MEMORY_R8G8B8A8, bytes, (gsize)GST_VIDEO_FRAME_PLANE_STRIDE(frame, 0));
-	gst_sample_unref(sample);  /* the frame keeps its buffer */
-	paintable_set_texture(pb->paintable, texture);
-	return G_SOURCE_REMOVE;
-}
-
-static void
-playback_notify(
-	Playback *pb
-){
-	if (pb->session != NULL)
-		session_changed(pb->session);
-}
-
-static gboolean
-on_queried(
-	gpointer data
-){
-	Answer *a = data;
-	Playback *pb = a->pb;
-
-	if (pb->stopped)
-		return G_SOURCE_REMOVE;
-	/* while a jump is under way the pipeline still reports where it was:
-	 * the slider stays at the target until the jump lands */
-	if (a->position >= 0 && !pb->seeking)
-		pb->position = a->position;
-	if (a->duration > 0)
-		pb->duration = a->duration;
-	pb->sound = a->sound;
-	playback_notify(pb);
-	return G_SOURCE_REMOVE;
-}
-
-static gboolean
-on_poll(
-	gpointer data
-){
-	Playback *pb = data;
-
-	if (pb->playing && !pb->stopped)
-		push_job(pb, JOB_QUERY, GST_STATE_VOID_PENDING, 0);
-	return G_SOURCE_CONTINUE;
-}
-
-static void
-playback_fail(
-	Playback    *pb,
-	const gchar *why
-){
-	g_free(pb->error);
-	pb->error = g_strdup(why);
-	pb->playing = FALSE;
-	push_job(pb, JOB_STATE, GST_STATE_NULL, 0);
-	playback_notify(pb);
-}
-
-static gboolean
-on_bus(
-	GstBus     *bus,
-	GstMessage *message,
-	gpointer    data
-){
-	Playback *pb = data;
-
-	(void)bus;
-	if (pb->stopped)
-		return G_SOURCE_REMOVE;
-	switch (GST_MESSAGE_TYPE(message))
-	{
-	case GST_MESSAGE_ERROR:
-	{
-		g_autoptr(GError) error = NULL;
-
-		g_autofree gchar *debug = NULL;
-		g_autofree gchar *why = NULL;
-
-		gst_message_parse_error(message, &error, &debug);
-		g_warning("video: %s (%s)", error != NULL ? error->message : "error", debug != NULL ? debug : "");
-		if (error != NULL && error->domain == GST_STREAM_ERROR &&
-		    (error->code == GST_STREAM_ERROR_CODEC_NOT_FOUND || error->code == GST_STREAM_ERROR_TYPE_NOT_FOUND))
-			why = g_strdup("this video's format cannot be decoded here (install gstreamer1-plugin-libav, or "
-			               "pick another quality)");
-		else
-			why = g_strdup_printf("the video could not be played: %s",
-			                      error != NULL ? error->message : "GStreamer stopped");
-		playback_fail(pb, why);
-		break;
-	}
-	case GST_MESSAGE_EOS:
-		pb->playing = FALSE;
-		pb->ended = TRUE;
-		if (pb->duration > 0)
-			pb->position = pb->duration;
-		push_job(pb, JOB_STATE, GST_STATE_PAUSED, 0);
-		playback_notify(pb);
-		break;
-	case GST_MESSAGE_BUFFERING:
-	{
-		gint percent = 100;
-		gboolean was = pb->buffering;
-		GHashTableIter it;
-		gpointer level;
-
-		/* each network stream (a video and an audio one) reports its
-		 * own fill: the video waits while any of them is short */
-		gst_message_parse_buffering(message, &percent);
-		g_hash_table_replace(pb->levels, gst_object_ref(GST_MESSAGE_SRC(message)), GINT_TO_POINTER(percent));
-		pb->buffering = FALSE;
-		g_hash_table_iter_init(&it, pb->levels);
-		while (g_hash_table_iter_next(&it, NULL, &level))
-			pb->buffering |= GPOINTER_TO_INT(level) < 100;
-		if (pb->playing && was != pb->buffering)
-			push_job(pb, JOB_STATE, pb->buffering ? GST_STATE_PAUSED : GST_STATE_PLAYING, 0);
-		if (was != pb->buffering)
-			playback_notify(pb);
-		break;
-	}
-	case GST_MESSAGE_ASYNC_DONE:
-		/* a flushing jump has landed (or the first frame is in) */
-		pb->seeking = FALSE;
-		if (!pb->prerolled)
-		{
-			pb->prerolled = TRUE;
-			if (pb->pending_seek > 0)
-				push_job(pb, JOB_SEEK, GST_STATE_VOID_PENDING, pb->pending_seek);
-			pb->pending_seek = -1;
-			if (pb->playing && !pb->buffering)
-				push_job(pb, JOB_STATE, GST_STATE_PLAYING, 0);
-		}
-		push_job(pb, JOB_QUERY, GST_STATE_VOID_PENDING, 0);
-		break;
-	case GST_MESSAGE_DURATION_CHANGED:
-		push_job(pb, JOB_QUERY, GST_STATE_VOID_PENDING, 0);
-		break;
-	default:
-		break;
-	}
-	return G_SOURCE_CONTINUE;
-}
-
-static gboolean
-on_built(
-	gpointer data
-){
-	Answer *a = data;
-	Playback *pb = a->pb;
-	g_autoptr(GstBus) bus = NULL;
-
-	if (pb->stopped)
-		return G_SOURCE_REMOVE;
-	if (a->error != NULL)
-	{
-		playback_fail(pb, a->error);
-		return G_SOURCE_REMOVE;
-	}
-	bus = gst_element_get_bus(pb->pipeline);
-	pb->bus_watch = gst_bus_add_watch_full(bus, G_PRIORITY_DEFAULT, on_bus, playback_ref(pb), playback_unref);
-	pb->poll_id = g_timeout_add_full(G_PRIORITY_DEFAULT, POLL_MS, on_poll, playback_ref(pb), playback_unref);
-	return G_SOURCE_REMOVE;
-}
-
-/*
- * playback_new:
- *
- * A pipeline for @format (a link's stream) or @bytes (an uploaded file,
- * played from memory), built on the control thread; it plays once it has
- * prerolled (at @start ns), unless @play is FALSE.
- */
-static Playback *
-playback_new(
-	VideoSession          *session,
-	LatticeVideoPaintable *paintable,
-	LatticeVideoFormat    *format,
-	GBytes                *bytes,
-	gdouble                volume,
-	gboolean               muted,
-	const gchar           *proxy,
-	gint64                 start,
-	gboolean               play
-){
-	Playback *pb = g_new0(Playback, 1);
-
-	g_atomic_ref_count_init(&pb->ref);
-	g_mutex_init(&pb->lock);
-	pb->session = session;
-	/* the session's picture: a new quality draws where the old one did,
-	 * so no widget is rebuilt (and the last frame stays until the next) */
-	pb->paintable = g_object_ref(paintable);
-	pb->levels = g_hash_table_new_full(g_direct_hash, g_direct_equal, gst_object_unref, NULL);
-	pb->frame_time = -1;
-	pb->sound = -1;
-	pb->cancel = g_cancellable_new();
-	if (format != NULL)
-	{
-		pb->video_uri = g_strdup(lattice_video_format_get_video_uri(format));
-		pb->audio_uri = g_strdup(lattice_video_format_get_audio_uri(format));
-		pb->headers = lattice_video_format_get_headers(format);
-	}
-	pb->bytes = bytes != NULL ? g_bytes_ref(bytes) : NULL;
-	pb->proxy = g_strdup(proxy);
-	pb->volume = volume;
-	pb->muted = muted;
-	pb->pending_seek = start > 0 ? start : -1;
-	pb->position = start > 0 ? start : 0;
-	pb->playing = play;
-	push_job(pb, JOB_BUILD, GST_STATE_VOID_PENDING, 0);
-	return pb;
-}
-
-/* the pipeline goes (on the control thread); nothing calls back after */
-static void
-playback_stop(
-	Playback *pb
-){
-	if (pb == NULL || pb->stopped)
-		return;
-	pb->stopped = TRUE;
-	pb->session = NULL;
-	g_cancellable_cancel(pb->cancel);  /* a read under way gives up now */
-	g_clear_handle_id(&pb->bus_watch, g_source_remove);
-	g_clear_handle_id(&pb->poll_id, g_source_remove);
-	push_job(pb, JOB_TEARDOWN, GST_STATE_NULL, 0);
-}
-
-static void
-playback_set_playing(
-	Playback *pb,
-	gboolean  play
-){
-	pb->playing = play;
-	if (play && pb->ended)
-	{
-		pb->ended = FALSE;
-		push_job(pb, JOB_SEEK, GST_STATE_VOID_PENDING, 0);
-		pb->position = 0;
-	}
-	if (pb->prerolled && !pb->buffering)
-		push_job(pb, JOB_STATE, play ? GST_STATE_PLAYING : GST_STATE_PAUSED, 0);
-	playback_notify(pb);
-}
-
-static void
-playback_seek(
-	Playback *pb,
-	gint64    position
-){
-	if (pb->duration > 0)
-		position = CLAMP(position, 0, pb->duration);
-	pb->position = MAX(position, 0);
-	pb->ended = FALSE;
-	if (pb->prerolled)
-	{
-		pb->seeking = TRUE;
-		push_job(pb, JOB_SEEK, GST_STATE_VOID_PENDING, pb->position);
-	}
-	else
-		pb->pending_seek = pb->position;
-}
-
-static void
-playback_set_volume(
-	Playback *pb,
-	gdouble   volume,
-	gboolean  muted
-){
-	pb->volume = CLAMP(volume, 0.0, 1.0);
-	pb->muted = muted;
-	push_job(pb, JOB_VOLUME, GST_STATE_VOID_PENDING, 0);
-}
-
-#else /* !LATTICE_HAVE_GST */
-
-struct _Playback
-{
-	LatticeVideoPaintable *paintable;
-	gboolean               playing;
-	gboolean               buffering;
-	gboolean               ended;
-	gboolean               prerolled;
-	gint64                 position;
-	gint64                 duration;
-	gchar                 *error;
-};
-
-#endif /* LATTICE_HAVE_GST */
 
 /* ── sessions: a video's state, whatever row shows it ────────────────── */
 
@@ -1528,8 +254,8 @@ session_unref(
 #ifdef LATTICE_HAVE_GST
 	if (s->playback != NULL)
 	{
-		playback_stop(s->playback);
-		playback_unref(s->playback);
+		lattice_video_playback_stop(s->playback);
+		lattice_video_playback_unref(s->playback);
 	}
 #endif
 	if (s->cancellable != NULL)
@@ -1683,7 +409,7 @@ open_external(
 		/* a file: a private copy for the player, wiped when it exits */
 #ifdef LATTICE_HAVE_GST
 		if (s->playback != NULL && s->playback->playing)
-			playback_set_playing(s->playback, FALSE);
+			lattice_video_playback_set_playing(s->playback, FALSE);
 #endif
 		if (s->bytes != NULL)
 			lattice_gtk_player_open_external(s->backend, s->bytes, s->filename);
@@ -1702,7 +428,7 @@ open_external(
 #ifdef LATTICE_HAVE_GST
 	/* the one in lattice pauses: two players at once is not what you want */
 	if (s->playback != NULL && s->playback->playing)
-		playback_set_playing(s->playback, FALSE);
+		lattice_video_playback_set_playing(s->playback, FALSE);
 #endif
 	/* where it starts: where lattice's own player got to, else where the
 	 * link says (?t=90), for the players that take a start time */
@@ -1729,6 +455,29 @@ open_external(
 static void show_in(VideoSession *s, Where where);
 static GtkWidget *controls_new(VideoSession *s, gboolean in_window);
 
+#ifdef LATTICE_HAVE_GST
+static void
+on_playback_changed(
+	gpointer user_data
+){
+	session_changed(user_data);
+}
+
+static void
+on_playback_frame(
+	GBytes   *pixels,
+	guint     width,
+	guint     height,
+	guint     stride,
+	gpointer  user_data
+){
+	VideoSession *s = user_data;
+	g_autoptr(GdkTexture) texture = gdk_memory_texture_new((gint)width, (gint)height, GDK_MEMORY_R8G8B8A8, pixels, stride);
+
+	paintable_set_texture(s->paintable, texture);
+}
+#endif
+
 static void
 start_playback(
 	VideoSession *s,
@@ -1743,10 +492,13 @@ start_playback(
 	{
 		volume = s->playback->volume;
 		muted = s->playback->muted;
-		playback_stop(s->playback);
-		playback_unref(s->playback);
+		lattice_video_playback_stop(s->playback);
+		lattice_video_playback_unref(s->playback);
 	}
-	s->playback = playback_new(s, s->paintable, s->format, s->bytes, volume, muted, proxy, start, TRUE);
+	/* the session's picture: a new quality draws where the old one did, so
+	 * no widget is rebuilt (and the last frame stays until the next) */
+	s->playback = lattice_video_playback_new(s->format, s->bytes, volume, muted, proxy, start, TRUE, on_playback_changed,
+	                                         on_playback_frame, s);
 #else
 	(void)start;
 	g_free(s->error);
@@ -1789,7 +541,7 @@ on_popout_close(
 		/* closed: back in the card, paused */
 #ifdef LATTICE_HAVE_GST
 		if (s->playback != NULL)
-			playback_set_playing(s->playback, FALSE);
+			lattice_video_playback_set_playing(s->playback, FALSE);
 #endif
 		s->where = WHERE_INLINE;
 		card_fill(s);
@@ -1952,8 +704,8 @@ session_stop(
 #ifdef LATTICE_HAVE_GST
 	if (s->playback != NULL)
 	{
-		playback_stop(s->playback);
-		g_clear_pointer(&s->playback, playback_unref);
+		lattice_video_playback_stop(s->playback);
+		g_clear_pointer(&s->playback, lattice_video_playback_unref);
 	}
 #endif
 	s->where = WHERE_NONE;
@@ -2068,6 +820,9 @@ on_resolved(
 		session_unref(s);
 		return;
 	}
+	/* looked up again after it failed: the addresses of the last time have expired */
+	g_clear_object(&s->info);
+	g_clear_object(&s->format);
 	s->info = info;
 	s->state = SESSION_READY;
 	if (!s->thumbnail_asked && lattice_video_info_get_thumbnail_url(info) != NULL)
@@ -2276,7 +1031,7 @@ on_play_clicked(
 	(void)button;
 #ifdef LATTICE_HAVE_GST
 	if (c->session->playback != NULL)
-		playback_set_playing(c->session->playback, !c->session->playback->playing);
+		lattice_video_playback_set_playing(c->session->playback, !c->session->playback->playing);
 #else
 	(void)c;
 #endif
@@ -2297,7 +1052,7 @@ on_scale_changed(
 	if (!c->updating && c->session->playback != NULL)
 	{
 		c->moved_at = g_get_monotonic_time();
-		playback_seek(c->session->playback, (gint64)(value * 1e9));
+		lattice_video_playback_seek(c->session->playback, (gint64)(value * 1e9));
 	}
 #else
 	(void)c;
@@ -2320,7 +1075,7 @@ on_volume_changed(
 		return;
 #ifdef LATTICE_HAVE_GST
 	if (c->session->playback != NULL)
-		playback_set_volume(c->session->playback, percent / 100.0, FALSE);
+		lattice_video_playback_set_volume(c->session->playback, percent / 100.0, FALSE);
 #endif
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(c->volume_button),
 	                              percent == 0 ? "audio-volume-muted-symbolic"
@@ -2679,22 +1434,22 @@ on_video_key(
 	case GDK_KEY_space:
 	case GDK_KEY_k:
 		if (pb != NULL)
-			playback_set_playing(pb, !pb->playing);
+			lattice_video_playback_set_playing(pb, !pb->playing);
 		return TRUE;
 	case GDK_KEY_Left:
 	case GDK_KEY_Right:
 		if (pb != NULL)
-			playback_seek(pb, pb->position + (keyval == GDK_KEY_Left ? -SEEK_STEP_NS : SEEK_STEP_NS));
+			lattice_video_playback_seek(pb, pb->position + (keyval == GDK_KEY_Left ? -SEEK_STEP_NS : SEEK_STEP_NS));
 		return TRUE;
 	case GDK_KEY_Up:
 	case GDK_KEY_Down:
 		if (pb != NULL)
-			playback_set_volume(pb, pb->volume + (keyval == GDK_KEY_Up ? 0.1 : -0.1), FALSE);
+			lattice_video_playback_set_volume(pb, pb->volume + (keyval == GDK_KEY_Up ? 0.1 : -0.1), FALSE);
 		return TRUE;
 	case GDK_KEY_m:
 	case GDK_KEY_M:
 		if (pb != NULL)
-			playback_set_volume(pb, pb->volume, !pb->muted);
+			lattice_video_playback_set_volume(pb, pb->volume, !pb->muted);
 		return TRUE;
 #endif
 	default:
@@ -2713,7 +1468,7 @@ on_single_click(
 	s->click_id = 0;
 #ifdef LATTICE_HAVE_GST
 	if (s->playback != NULL && !s->playback->stopped)
-		playback_set_playing(s->playback, !s->playback->playing);
+		lattice_video_playback_set_playing(s->playback, !s->playback->playing);
 #endif
 	return G_SOURCE_REMOVE;
 }
@@ -3010,7 +1765,7 @@ on_card_gone(
 #ifdef LATTICE_HAVE_GST
 		/* scrolled away: a video playing in the chat pauses */
 		if (s->where == WHERE_INLINE && s->playback != NULL && s->playback->playing)
-			playback_set_playing(s->playback, FALSE);
+			lattice_video_playback_set_playing(s->playback, FALSE);
 #endif
 	}
 	session_unref(s);
@@ -3214,7 +1969,7 @@ lattice_gtk_video_pause_inline(
 		VideoSession *s = value;
 
 		if (s->where == WHERE_INLINE && s->playback != NULL && s->playback->playing)
-			playback_set_playing(s->playback, FALSE);
+			lattice_video_playback_set_playing(s->playback, FALSE);
 	}
 #else
 	(void)self;
@@ -3315,7 +2070,7 @@ lattice_gtk_video_seek_first(
 		 * picture must still move to it) */
 #ifdef LATTICE_HAVE_GST
 		if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_PAUSED") != NULL && s->playback->playing)
-			playback_set_playing(s->playback, FALSE);
+			lattice_video_playback_set_playing(s->playback, FALSE);
 #endif
 		/* as a click on the slider does */
 		g_signal_emit_by_name(c->scale, "change-value", GTK_SCROLL_JUMP, seconds, &(gboolean){ FALSE });
@@ -3368,7 +2123,7 @@ lattice_gtk_video_smoke_step(
 			later(s, LATER_SHOW, WHERE_INLINE);
 #ifdef LATTICE_HAVE_GST
 		else if (strcmp(step, "pause") == 0 || strcmp(step, "play") == 0)
-			playback_set_playing(s->playback, strcmp(step, "play") == 0);
+			lattice_video_playback_set_playing(s->playback, strcmp(step, "play") == 0);
 #endif
 		return TRUE;
 	}

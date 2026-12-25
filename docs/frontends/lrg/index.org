@@ -58,7 +58,7 @@ Like every frontend, =lattice --lrg= shows accounts that =lattice daemon= has, a
 
 [[file:../../screenshots/lrg-narrow.png]]
 
-[[file:conversation.org][The conversation]] has a page of its own: acting on a message, pictures, stickers, files, voice messages, polls. So have [[file:workspace.org][several rooms at once, the query pane, the dashboard and the AI page]].
+[[file:conversation.org][The conversation]] has a page of its own: acting on a message, pictures, stickers, files, voice messages, polls. So have [[file:workspace.org][several rooms at once, the query pane, the dashboard and the AI page]], and [[file:live.org][calls, video and games]].
 
 [[file:../../screenshots/lrg-menu.png]]
 
@@ -116,7 +116,7 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-pinned.c= | pinned messages | yes |
 | =lattice-gtk-audio.c= | playing sound | yes |
 | =lattice-gtk-voice.c= | voice messages | yes |
-| =lattice-gtk-video.c=, =lattice-gtk-player.c= | video | shown as a card; its menu saves it |
+| =lattice-gtk-video.c=, =lattice-gtk-player.c= | video | [[file:live.org::*Video][yes]]; "Pop out" is as large as the window, not a window of its own |
 | =lattice-gtk-accounts.c= | accounts, notifications, the passphrase prompt | yes; behind the daemon the notifications are its |
 | =lattice-gtk-login.c= | signing in | password, single sign-on, account page, a QR code that the other device scans |
 | =lattice-gtk-lock.c= | the app lock | yes |
@@ -124,7 +124,7 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-room-groups.c= | your own groups of rooms | yes; by menu, not by dragging |
 | =lattice-gtk-prefs.c= | preferences | yes, and the [[file:pages.org::*The scene editor][scene editor]]; installing a theme from a file not yet |
 | =lattice-gtk-security.c= | verification, devices, recovery | yes |
-| =lattice-gtk-scan.c= | scanning a QR code | not yet |
+| =lattice-gtk-scan.c= | scanning a QR code | [[file:live.org::*A code by the camera][yes]] |
 | =lattice-gtk-account-admin.c= | password, devices, deactivation | yes |
 | =lattice-gtk-notifications.c= | notification settings | yes |
 | =lattice-gtk-pushers.c= | push gateways | yes |
@@ -138,8 +138,8 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-query.c= | the search pane | [[file:workspace.org::*The query pane][yes]] |
 | =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | [[file:workspace.org::*The dashboard][yes]] |
 | =lattice-gtk-ai.c= | the AI pane | [[file:workspace.org::*The AI page][yes]] |
-| =lattice-gtk-call.c= | calls | not yet |
-| =lattice-gtk-game.c= | games | not yet |
+| =lattice-gtk-call.c= | calls | [[file:live.org::*Calls][yes]] |
+| =lattice-gtk-game.c= | games | [[file:live.org::*Games][yes]], played on a page, not in the row |
 | =lattice-gtk-zoom.c=, =lattice-gtk-wheel.c=, =lattice-gtk-size-bin.c= | zoom, wheel, sizes | yes |
 
 * Known gaps

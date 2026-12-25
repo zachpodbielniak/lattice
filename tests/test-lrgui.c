@@ -9,6 +9,7 @@
  * layouts the frontend made.
  */
 
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include "lattice-test-lrg.h"
 
 #include <glib/gstdio.h>
@@ -3323,6 +3324,720 @@ test_pane_goes_under_the_pointer(void)
 	client_down(&c);
 }
 
+/* Until the call is in that state; frames go on meanwhile. */
+static void
+until_call(
+	Client           *c,
+	LatticeCall      *call,
+	LatticeCallState  state
+){
+	guint i;
+
+	for (i = 0; i < 8000 && lattice_call_get_state(call) != state; i++)
+	{
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_cmpint(lattice_call_get_state(call), ==, state);
+	frames(c, 1280, 800, 3);
+}
+
+/* A hit of @view, by what it stands for: clicked with a press and a release. */
+static gboolean
+hit_nth(
+	Client         *c,
+	LatticeLrgView *view,
+	guint           nth
+){
+	const LatticeLrgHit *hit;
+
+	/* where they are in the size the click is made in */
+	frames(c, 1280, 800, 2);
+	if (nth >= view->hits->len)
+		return FALSE;
+	hit = &g_array_index(view->hits, LatticeLrgHit, nth);
+	click(c, hit->x + hit->width * 0.5f, hit->y + hit->height * 0.5f, GRL_MOUSE_BUTTON_LEFT);
+	return TRUE;
+}
+
+/*
+ * A call on the demo: joined, in sight from every pane and the rail, the
+ * microphone and the camera as asked for, and over when it is hung up or
+ * the client goes.
+ */
+static void
+test_call(void)
+{
+	Client c;
+	LatticeCall *call;
+	LatticeLrgPane *pane;
+	guint buttons;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "balanced");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_CALL_ROOM_ID);
+	frames(&c, 1280, 800, 3);
+	pane = c.self->pane;
+	call = pane->call;
+	g_assert_nonnull(call);
+	/* others are in it: the strip offers to join, and nothing is on */
+	g_assert_true(lattice_call_get_ongoing(call));
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	g_assert_false(lattice_lrg_call_is_shown(pane));
+	g_assert_null(lattice_app_get_active_call(c.app));
+	g_assert_true(hit_nth(&c, pane->call_strip, 1));
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_true(lattice_lrg_call_is_shown(pane));
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_view)));
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(pane->timeline_list)));
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(pane->bar)));
+	/* a voice call has no camera, and no button for one */
+	g_assert_cmpint(lattice_call_get_intent(call), ==, LATTICE_CALL_INTENT_AUDIO);
+	g_assert_false(lattice_call_get_camera_enabled(call));
+	buttons = pane->call_view->hits->len;
+	g_assert_cmpuint(buttons, ==, 5);
+	/* the first is the microphone */
+	g_assert_false(lattice_call_get_microphone_muted(call));
+	g_assert_true(hit_nth(&c, pane->call_view, 0));
+	g_assert_true(lattice_call_get_microphone_muted(call));
+	g_assert_true(lattice_commands_run(c.self->commands, "mute"));
+	g_assert_false(lattice_call_get_microphone_muted(call));
+	/* sizes of every kind */
+	frames(&c, 1600, 900, 2);
+	frames(&c, 640, 420, 2);
+	frames(&c, 320, 240, 2);
+	frames(&c, 1280, 800, 3);
+
+	/* the transcript beside it: the strip says where one is */
+	g_assert_true(hit_nth(&c, pane->call_view, 3));
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->timeline_list)));
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	/* so do another room, the dashboard, and a second pane */
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	lattice_lrg_open_beside(c.self, DEV, NULL);
+	frames(&c, 1600, 900, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->pane->call_strip)));
+	lattice_lrg_pane_close(c.self->pane);
+	lattice_lrg_open_room(c.self, NULL);
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	g_assert_true(lattice_call_get_joined(call));
+
+	/* under the lock: that there is one and the way out of it, no name */
+	lock_it(&c);
+	g_hash_table_remove_all(c.self->labels);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	g_assert_true(drew(&c, "You are in a call"));
+	g_assert_false(drew(&c, "Design sync"));
+	g_assert_cmpuint(c.self->call_card->hits->len, ==, 2);
+	g_assert_true(hit_nth(&c, c.self->call_card, 0));
+	until_call(&c, call, LATTICE_CALL_STATE_ENDED);
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	/* nor can one be begun there */
+	lattice_lrg_call_join(c.self, call, LATTICE_CALL_INTENT_AUDIO, FALSE);
+	g_assert_false(lattice_call_get_joined(call));
+	client_down(&c);
+}
+
+/* Video: the camera only when asked for, and the client that goes hangs up. */
+static void
+test_call_video(void)
+{
+	Client c;
+	g_autoptr(LatticeCall) call = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_CALL_ROOM_ID);
+	g_assert_true(lattice_commands_run(c.self->commands, "video-call"));
+	call = g_object_ref(c.self->pane->call);
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_cmpint(lattice_call_get_intent(call), ==, LATTICE_CALL_INTENT_VIDEO);
+	/* asked for with the call itself */
+	g_assert_true(lattice_call_get_camera_enabled(call));
+	g_assert_cmpuint(c.self->pane->call_view->hits->len, ==, 6);
+	g_assert_true(lattice_commands_run(c.self->commands, "camera"));
+	g_assert_false(lattice_call_get_camera_enabled(call));
+	g_assert_true(hit_nth(&c, c.self->pane->call_view, 1));
+	g_assert_true(lattice_call_get_camera_enabled(call));
+	g_assert_nonnull(strstr(c.self->status, "Your camera is on"));
+	/* the demo's screen is a pattern: no desktop is asked */
+	g_assert_true(lattice_commands_run(c.self->commands, "share-screen"));
+	{
+		guint i;
+
+		for (i = 0; i < 4000 && !lattice_call_get_screen_sharing(call); i++)
+		{
+			frames(&c, 1280, 800, 1);
+			g_usleep(1000);
+		}
+	}
+	g_assert_true(lattice_call_get_screen_sharing(call));
+	frames(&c, 1280, 800, 3);
+	frames(&c, 500, 300, 3);
+	/* devices: each has a row, and closing the page lets go of the lists */
+	g_assert_true(hit_nth(&c, c.self->pane->call_view, 3));
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "call-devices");
+	frames(&c, 1280, 800, 3);
+	lattice_lrg_close_forms(c.self);
+	client_down(&c);
+	g_assert_false(lattice_call_get_joined(call));
+}
+
+/* The tray, a large video, a small rail: a call is told of, or it ends. */
+static void
+test_call_hidden(void)
+{
+	Client c;
+	LatticeCall *call;
+	GListModel *list;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_CALL_ROOM_ID);
+	call = c.self->pane->call;
+	g_assert_true(lattice_commands_run(c.self->commands, "voice-call"));
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	/* every button is in the pane, however narrow */
+	frames(&c, 300, 500, 3);
+	for (i = 0; i < c.self->pane->call_view->hits->len; i++)
+	{
+		const LatticeLrgHit *hit = &g_array_index(c.self->pane->call_view->hits, LatticeLrgHit, i);
+		gfloat x = lrg_widget_get_world_x(LRG_WIDGET(c.self->pane->call_view));
+
+		g_assert_cmpfloat(hit->x, >=, x);
+		g_assert_cmpfloat(hit->x + hit->width, <=, x + lrg_widget_get_width(LRG_WIDGET(c.self->pane->call_view)));
+	}
+	frames(&c, 1280, 800, 3);
+	g_assert_false(lattice_lrg_call_card_is_shown(c.self));
+
+	/* a video as large as the window: the card is over it, and going back takes the video away */
+	lattice_lrg_open_room(c.self, "!dm-alice:lattice.demo");
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	for (i = 0; i < g_list_model_get_n_items(list) && !lattice_lrg_theatre_is_open(c.self); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i);
+		LatticeLrgHit hit = { 0 };
+
+		hit.id = LATTICE_LRG_HIT_FILM_LARGE;
+		(void)lattice_lrg_video_clicked(c.self, item, &hit);
+	}
+	g_assert_true(lattice_lrg_theatre_is_open(c.self));
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	g_assert_true(lattice_commands_run(c.self->commands, "return-to-call"));
+	g_assert_false(lattice_lrg_theatre_is_open(c.self));
+	g_assert_true(lattice_lrg_call_is_shown(c.self->pane));
+
+	/* into the tray with nobody to tell of it (no notification service here): it ends */
+	lattice_lrg_hidden_changed(c.self, TRUE);
+	until_call(&c, call, LATTICE_CALL_STATE_ENDED);
+	g_assert_null(c.self->call_told);
+	lattice_lrg_hidden_changed(c.self, FALSE);
+	client_down(&c);
+}
+
+/* Somebody rings: the card, whatever is open; answered, declined, or given up on. */
+static void
+test_call_rings(void)
+{
+	static const gchar alice[] = "!dm-alice:lattice.demo";
+	Client c;
+	LatticeCall *call;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "balanced");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lattice_app_demo_ring(c.app, alice);
+	call = lattice_app_get_call(c.app, alice);
+	g_assert_true(c.self->incoming_call == call);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	g_assert_true(drew(&c, "Alice Chen"));
+	/* above a page that opens meanwhile */
+	(void)lattice_commands_run(c.self->commands, "preferences");
+	lattice_lrg_ask(c.self, "A question?", "Under the card.", "Yes", NULL, NULL);
+	frames(&c, 1280, 800, 3);
+	{
+		LrgContainer *shell = LRG_CONTAINER(c.self->shell);
+
+		g_assert_true(lrg_container_get_child(shell, lrg_container_get_child_count(shell) - 1) == LRG_WIDGET(c.self->call_card));
+	}
+	press(&c, "ESC");
+	lattice_lrg_close_forms(c.self);
+	/* declined: over, and nothing was opened */
+	frames(&c, 1280, 800, 2);
+	g_assert_true(hit_nth(&c, c.self->call_card, 1));
+	g_assert_null(c.self->incoming_call);
+	g_assert_false(lattice_call_get_joined(call));
+	g_assert_cmpstr(c.self->pane->room_id, ==, PLAIN);
+	frames(&c, 1280, 800, 2);
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+
+	/* answered by command: its room, and the call in it */
+	lattice_app_demo_ring(c.app, alice);
+	g_assert_true(lattice_commands_run(c.self->commands, "answer-call"));
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_cmpstr(c.self->pane->room_id, ==, alice);
+	g_assert_true(lattice_lrg_call_is_shown(c.self->pane));
+	/* answering turns no camera on by itself */
+	g_assert_false(lattice_config_get_boolean(c.config, "calls.default_camera_on"));
+	g_assert_false(lattice_call_get_camera_enabled(call));
+	g_assert_true(lattice_commands_run(c.self->commands, "hang-up"));
+	until_call(&c, call, LATTICE_CALL_STATE_ENDED);
+	g_assert_true(lattice_commands_run(c.self->commands, "answer-call"));
+	g_assert_false(lattice_call_get_joined(call));
+
+	/* under the lock nobody is named */
+	lattice_app_demo_ring(c.app, alice);
+	lock_it(&c);
+	frames(&c, 1280, 800, 2);
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	client_down(&c);
+}
+
+/* The room's first game of @kind. */
+static LatticeGame *
+game_of(
+	Client          *c,
+	LatticeGameKind  kind
+){
+	GListModel *list = G_LIST_MODEL(c->self->pane->timeline);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i);
+		LatticeGame *game = lattice_timeline_item_get_game(item);
+
+		if (game != NULL && lattice_game_get_kind(game) == kind)
+			return game;
+	}
+	g_assert_not_reached();
+}
+
+/* Until something was done in @game: what is sent comes back in a moment. */
+static void
+until_actions(
+	Client      *c,
+	LatticeGame *game,
+	guint        before
+){
+	guint i;
+
+	for (i = 0; i < 4000 && lattice_game_get_n_actions(game) <= before; i++)
+	{
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(lattice_game_get_n_actions(game), >, before);
+}
+
+/* Games: played by keys and by clicks, what is not allowed said, giving up asked about. */
+static void
+test_games(void)
+{
+	Client c;
+	LatticeGame *game;
+	LatticeLrgForm *form;
+	guint before;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "balanced");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_GAMES_ROOM_ID);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(drew(&c, "Chess: Alice Chen vs You"));
+
+	/* chess: black's king's pawn is one step from where the keys begin */
+	game = game_of(&c, LATTICE_GAME_KIND_CHESS);
+	g_assert_true(lattice_game_is_own_turn(game));
+	before = lattice_game_get_n_actions(game);
+	lattice_lrg_open_game(c.self, game, LATTICE_DEMO_GAMES_ROOM_ID);
+	form = lattice_lrg_form_top(c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "game");
+	frames(&c, 1280, 800, 3);
+	/* Enter on a page that just opened chooses no button */
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
+	press(&c, "RET");
+	press(&c, "Up");
+	press(&c, "RET");
+	until_actions(&c, game, before);
+	/* under the board are the buttons; giving up is asked about, and no is no */
+	for (i = 0; i < 9; i++)
+		press(&c, "Down");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_cmpint(lattice_game_get_status(game), ==, LATTICE_GAME_STATUS_PLAYING);
+	press(&c, "Up");
+	press(&c, "Up");
+	frames(&c, 500, 320, 3);
+	lattice_lrg_close_forms(c.self);
+
+	/* Battleship: a shot by a click on the other's sea */
+	game = game_of(&c, LATTICE_GAME_KIND_BATTLESHIP);
+	for (i = 0; i < 8000 && (!lattice_game_is_own_turn(game) || lattice_game_get_busy(game)); i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_true(lattice_game_is_own_turn(game));
+	before = lattice_game_get_n_actions(game);
+	lattice_lrg_open_game(c.self, game, LATTICE_DEMO_GAMES_ROOM_ID);
+	form = lattice_lrg_form_top(c.self);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(drew(&c, "Bob Martin's sea (5 afloat)"));
+	{
+		LatticeLrgView *view = c.self->form_view;
+
+		for (i = 0; i < view->hits->len; i++)
+		{
+			const LatticeLrgHit *hit = &g_array_index(view->hits, LatticeLrgHit, i);
+
+			if (hit->id == LATTICE_LRG_FORM_HIT + 44)
+			{
+				click(&c, hit->x + 4.0f, hit->y + 4.0f, GRL_MOUSE_BUTTON_LEFT);
+				break;
+			}
+		}
+	}
+	until_actions(&c, game, before);
+	lattice_lrg_close_forms(c.self);
+
+	/* cards: the buttons are what the library allows now */
+	game = game_of(&c, LATTICE_GAME_KIND_POKER);
+	for (i = 0; i < 4000 && lattice_game_cards_get_actions(game) == LATTICE_CARD_ACTION_NONE; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	lattice_lrg_open_game(c.self, game, LATTICE_DEMO_GAMES_ROOM_ID);
+	form = lattice_lrg_form_top(c.self);
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpint(lattice_lrg_form_find(form->rows, "fold") != NULL, ==,
+	                (lattice_game_cards_get_actions(game) & LATTICE_CARD_ACTION_FOLD) != 0);
+	g_assert_null(lattice_lrg_form_find(form->rows, "hit"));
+	before = lattice_game_get_n_actions(game);
+	(void)form_row(&c, "fold");
+	press(&c, "RET");
+	until_actions(&c, game, before);
+	/* the lock closes the page */
+	lock_it(&c);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	client_down(&c);
+}
+
+/* A new game: with somebody who is no user the reason is said, else it is in the room. */
+static void
+test_new_game(void)
+{
+	Client c;
+	GListModel *list;
+	LatticeLrgForm *form;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_GAMES_ROOM_ID);
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	before = g_list_model_get_n_items(list);
+	g_assert_true(lattice_commands_run(c.self->commands, "new-game"));
+	form = lattice_lrg_form_top(c.self);
+	form_type(&c, "who", "nobody");
+	(void)form_row(&c, "start");
+	press(&c, "RET");
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+	g_assert_nonnull(form->note);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, before);
+	form_type(&c, "who", "@alice:lattice.demo");
+	(void)form_row(&c, "start");
+	press(&c, "RET");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_cmpuint(g_list_model_get_n_items(list), >, before);
+	client_down(&c);
+}
+
+/* Until @item's video says @word of itself. */
+static void
+until_film(
+	Client              *c,
+	LatticeTimelineItem *item,
+	const gchar         *word
+){
+	guint i;
+
+	for (i = 0; i < 10000; i++)
+	{
+		g_autofree gchar *now = lattice_lrg_video_describe(c->self, item);
+
+		if (now != NULL && strstr(now, word) != NULL)
+			return;
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	{
+		g_autofree gchar *now = lattice_lrg_video_describe(c->self, item);
+
+		g_error("the video is never \"%s\" but \"%s\"", word, now);
+	}
+}
+
+/* A press on what the row of the video has as @id. */
+static gboolean
+film_click(
+	Client              *c,
+	LatticeTimelineItem *item,
+	gint                 id
+){
+	LatticeLrgHit hit = { 0 };
+
+	hit.id = id;
+	return lattice_lrg_video_clicked(c->self, item, &hit);
+}
+
+/*
+ * A video file: fetched when Play is pressed and not before, plays, pauses
+ * when it is not on screen, large with keys of its own, and nothing of it
+ * is kept after the stop or behind the lock.
+ */
+static void
+test_video(void)
+{
+	Client c;
+	GListModel *list;
+	g_autoptr(LatticeTimelineItem) item = NULL;
+	g_autofree gchar *state = NULL;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, "!dm-alice:lattice.demo");
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_clear_object(&item);
+		item = g_list_model_get_item(list, i);
+		if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+			break;
+	}
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_VIDEO);
+	frames(&c, 1280, 800, 5);
+	state = lattice_lrg_video_describe(c.self, item);
+	g_assert_cmpstr(state, ==, "idle");
+
+	/* large from the start: it is on screen wherever the row is */
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_LARGE));
+	g_assert_true(lattice_lrg_theatre_is_open(c.self));
+	press(&c, "SPC");
+	until_film(&c, item, "playing picture bytes");
+	frames(&c, 1280, 800, 3);
+	frames(&c, 400, 240, 3);
+	press(&c, "Left");
+	press(&c, "m");
+	press(&c, "Up");
+	press(&c, "SPC");
+	until_film(&c, item, "paused");
+	press(&c, "SPC");
+	until_film(&c, item, "playing");
+	/* no key of its reaches the room */
+	press(&c, "x");
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, "");
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_theatre_is_open(c.self));
+	/* another room: nobody sees it, so it does not go on */
+	lattice_lrg_open_room(c.self, PLAIN);
+	until_film(&c, item, "paused");
+	/* stopped: the decrypted file is let go of */
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_STOP));
+	g_free(state);
+	state = lattice_lrg_video_describe(c.self, item);
+	g_assert_cmpstr(state, ==, "idle");
+
+	/* the lock stops it, wherever it was */
+	lattice_lrg_open_room(c.self, "!dm-alice:lattice.demo");
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_PLAY));
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_LARGE));
+	until_film(&c, item, "playing");
+	lock_it(&c);
+	g_assert_false(lattice_lrg_theatre_is_open(c.self));
+	/* nor does one begin there */
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_PLAY));
+	g_free(state);
+	state = lattice_lrg_video_describe(c.self, item);
+	g_assert_cmpstr(state, ==, "idle");
+	client_down(&c);
+}
+
+/* A link: only of the sites that are asked for, looked up on Play, another quality in the same place. */
+static void
+test_video_link(void)
+{
+	Client c;
+	GListModel *list;
+	g_autoptr(LatticeTimelineItem) item = NULL;
+	guint i;
+	guint found = 0;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	/* nothing is asked of anybody before Play */
+	g_assert_true(lattice_config_set_string(c.config, "media.video.thumbnails", "never", NULL));
+	lattice_lrg_open_room(c.self, PLAIN);
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeTimelineItem) one = g_list_model_get_item(list, i);
+
+		if (lattice_lrg_video_height(c.self, one, 300.0f) > 0.0f)
+		{
+			found++;
+			g_set_object(&item, one);
+		}
+	}
+	g_assert_cmpuint(found, ==, 1);
+	frames(&c, 1280, 800, 5);
+	{
+		g_autofree gchar *state = lattice_lrg_video_describe(c.self, item);
+
+		g_assert_cmpstr(state, ==, "idle");
+	}
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_PLAY));
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_LARGE));
+	until_film(&c, item, "playing picture");
+	g_assert_true(film_click(&c, item, LATTICE_LRG_HIT_FILM_QUALITY));
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "video-quality");
+	press(&c, "Down");
+	press(&c, "RET");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	until_film(&c, item, "playing picture");
+	/* the client goes while it plays */
+	client_down(&c);
+}
+
+static GBytes *scanned;
+
+static void
+on_test_scanned(
+	LatticeLrgForm *form,
+	GBytes         *payload
+){
+	(void)form;
+	g_clear_pointer(&scanned, g_bytes_unref);
+	scanned = g_bytes_ref(payload);
+}
+
+/* A picture of @login's code, as a camera would see it: dark on light, with a margin. */
+static gchar *
+picture_of_code(
+	LatticeQrLogin *login
+){
+	guint side = 0;
+	g_autoptr(GBytes) modules = lattice_qr_login_get_qr_modules(login, &side);
+	g_autoptr(GdkPixbuf) picture = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, 640, 480);
+	const guint8 *module = g_bytes_get_data(modules, NULL);
+	gchar *path = g_build_filename(g_get_tmp_dir(), "lattice-lrg-code.png", NULL);
+	guint cell = 400 / side;
+	guint i;
+	guint x;
+	guint y;
+
+	gdk_pixbuf_fill(picture, 0xffffffff);
+	for (i = 0; i < side * side; i++)
+		if (module[i] != 0)
+			for (y = 0; y < cell; y++)
+				for (x = 0; x < cell; x++)
+					memset(gdk_pixbuf_get_pixels(picture) + (40 + (i / side) * cell + y) * (guint)gdk_pixbuf_get_rowstride(picture) +
+					       (120 + (i % side) * cell + x) * 3, 0, 3);
+	g_assert_true(gdk_pixbuf_save(picture, path, "png", NULL, NULL));
+	return path;
+}
+
+/* The camera's page, with a generated picture for one: shown, read, and closed with the page and the lock. */
+static void
+test_scan(void)
+{
+	Client c;
+	LatticeLrgForm *about;
+	g_autoptr(LatticeQrLogin) login = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *source = NULL;
+	guint i;
+
+	if (no_font())
+		return;
+	if (!lattice_lrg_scan_is_available())
+	{
+		g_test_skip("no camera or no zbar in this build");
+		return;
+	}
+	client_up(&c, "none", "off");
+	lattice_lrg_open_preferences(c.self, NULL);
+	about = lattice_lrg_form_top(c.self);
+	/* nothing in it: it is shown until it is closed */
+	lattice_lrg_open_scan(about, "videotestsrc is-live=true", on_test_scanned);
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "scan");
+	for (i = 0; i < 400; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_null(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "why"));
+	g_assert_null(scanned);
+	press(&c, "ESC");
+	g_assert_true(lattice_lrg_form_top(c.self) == about);
+	/* no such camera: the reason, and the page stays to be read */
+	lattice_lrg_open_scan(about, "no-such-camera", on_test_scanned);
+	until_row(&c, "why");
+	press(&c, "ESC");
+
+	/* a code: what it holds goes to the page that asked */
+	login = lattice_qr_login_new_demo(FALSE);
+	lattice_qr_login_start_async(login, NULL, NULL, NULL, NULL);
+	for (i = 0; i < 2000 && lattice_qr_login_get_state(login) != LATTICE_QR_LOGIN_STATE_SHOWING; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_cmpint(lattice_qr_login_get_state(login), ==, LATTICE_QR_LOGIN_STATE_SHOWING);
+	{
+		path = picture_of_code(login);
+		source = g_strdup_printf("filesrc location=%s ! pngdec ! imagefreeze is-live=true", path);
+		lattice_lrg_open_scan(about, source, on_test_scanned);
+		for (i = 0; i < 8000 && scanned == NULL; i++)
+		{
+			frames(&c, 1280, 800, 1);
+			g_usleep(1000);
+		}
+		g_assert_nonnull(scanned);
+		g_assert_true(lattice_lrg_form_top(c.self) == about);
+		g_clear_pointer(&scanned, g_bytes_unref);
+		(void)g_unlink(path);
+	}
+	/* the lock closes the camera */
+	lattice_lrg_open_scan(about, "videotestsrc is-live=true", on_test_scanned);
+	frames(&c, 1280, 800, 3);
+	lock_it(&c);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	client_down(&c);
+	g_assert_null(scanned);
+}
+
 int
 main(
 	int   argc,
@@ -3383,6 +4098,15 @@ main(
 	g_test_add_func("/lrgui/sends-from-its-pane", test_sends_from_its_pane);
 	g_test_add_func("/lrgui/records-in-its-pane", test_records_in_its_pane);
 	g_test_add_func("/lrgui/pane-goes", test_pane_goes_under_the_pointer);
+	g_test_add_func("/lrgui/call", test_call);
+	g_test_add_func("/lrgui/games", test_games);
+	g_test_add_func("/lrgui/video", test_video);
+	g_test_add_func("/lrgui/scan", test_scan);
+	g_test_add_func("/lrgui/video/link", test_video_link);
+	g_test_add_func("/lrgui/new-game", test_new_game);
+	g_test_add_func("/lrgui/call/video", test_call_video);
+	g_test_add_func("/lrgui/call/rings", test_call_rings);
+	g_test_add_func("/lrgui/call/hidden", test_call_hidden);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

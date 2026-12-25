@@ -39,6 +39,9 @@ readonly -a SHOTS=(
 	'dashboard|aurora|dracula|emacs|1360x860|wait:900 M-x d a s h b o a r d RET wait:900|'
 	'query|holographic|tokyo-night|emacs|1360x860|wait:600 M-x q u e r y RET await:form=query type:messages_%_summarize_n=count(),_by:{sender}_%_sort_n_DESC_%_chart_hbar,_x:sender,_y:n wait:300 press:Return await:row=chart wait:300|'
 	'ai|underwater|catppuccin-mocha|emacs|1360x860|wait:900 click:700,790 type:lets_ship_it_on_friday wait:200 M-x a i - r e p h r a s e RET wait:300 RET await:form=ai wait:900|LATTICE_AI_SMOKE_ECHO=1 LATTICE_SCREENSHOT_ROOM=!releases:lattice.demo'
+	'call|deep-space|catppuccin-mocha|emacs|1360x860|wait:900 M-x v i d e o - c a l l RET wait:3500|LATTICE_SCREENSHOT_ROOM=!design:lattice.demo'
+	'video|aurora|dracula|emacs|1360x860|wait:900 click:712,162 wait:3000|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
+	'chess|underwater|tokyo-night|emacs|1360x1000|wait:900 wheel:700,500,30 wait:900 click:560,360 await:form=game RET RET wait:600|LATTICE_SCREENSHOT_ROOM=!games:lattice.demo'
 	'narrow|holographic|catppuccin-mocha|none|560x760||'
 	'login|deep-space|catppuccin-mocha|none|1100x760||LATTICE_SCREENSHOT_LOGIN=1'
 )

@@ -49,6 +49,18 @@ fixture_clear(
 	g_clear_object(&f->manager);
 	g_clear_object(&f->config);
 	g_free(f->dir);
+	/* what a client had under way still gets its answer: against a server
+	 * that is gone it would be a warning in the middle of the next test */
+	{
+		gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		gint64 quiet = g_get_monotonic_time();
+
+		while (g_get_monotonic_time() - quiet < 50 * 1000 && g_get_monotonic_time() < end)
+			if (g_main_context_iteration(NULL, FALSE))
+				quiet = g_get_monotonic_time();
+			else
+				g_usleep(1000);
+	}
 	th_server_free(f->th);
 }
 

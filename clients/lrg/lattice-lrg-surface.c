@@ -353,6 +353,30 @@ wait_for_next(
 }
 
 /*
+ * lattice_lrg_hidden_changed:
+ *
+ * The window went into the tray, or came back.  Nothing records, plays or
+ * films behind a window that nobody sees; a call goes on, and a notification
+ * says so for as long as it does.
+ */
+void
+lattice_lrg_hidden_changed(
+	LatticeLrgBackend *self,
+	gboolean           hidden
+){
+	self->hidden = hidden;
+	if (hidden)
+	{
+		lattice_lrg_close_theatre(self);
+		lattice_lrg_video_hush(self);
+		lattice_lrg_voice_leave(self);
+		lattice_lrg_scan_close(self);
+	}
+	lattice_lrg_dashboard_settle(self);
+	lattice_lrg_call_hidden_changed(self);
+}
+
+/*
  * lattice_lrg_raise:
  *
  * Brings the window up (the daemon's icon, a click on a notification).
@@ -367,6 +391,8 @@ lattice_lrg_raise(
 		return;
 	if (IsWindowHidden())
 		ClearWindowState(FLAG_WINDOW_HIDDEN);
+	if (self->hidden)
+		lattice_lrg_hidden_changed(self, FALSE);
 	if (IsWindowMinimized())
 		RestoreWindow();
 	SetWindowFocused();
@@ -389,10 +415,8 @@ lattice_lrg_hide(
 		return;
 	/* on disk, should the computer be switched off before it is back */
 	lattice_lrg_panes_foreach(self, lattice_lrg_composer_save_draft);
-	/* nothing records or plays behind a window nobody sees */
-	lattice_lrg_voice_leave(self);
 	SetWindowState(FLAG_WINDOW_HIDDEN);
-	lattice_lrg_dashboard_settle(self);
+	lattice_lrg_hidden_changed(self, TRUE);
 	lattice_tray_set_window_state(self->tray, FALSE, FALSE);
 }
 

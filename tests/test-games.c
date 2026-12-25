@@ -407,6 +407,51 @@ test_chess_game(void)
 	table_free(t);
 }
 
+/* A piece moved by two choices: what is picked up, put back, put down, and what is nobody's to pick. */
+static void
+test_chess_pick(void)
+{
+	Table *t = table_new(LATTICE_GAME_KIND_CHESS, 2);
+	g_autofree gchar *uci = NULL;
+	gint selected = -1;
+	gboolean promotion = TRUE;
+	guint e2 = 12;
+	guint e4 = 28;
+	guint d2 = 11;
+	guint e7 = 52;
+
+	table_join_all(t);
+	/* an empty square and the other's piece are not picked up */
+	g_assert_false(lattice_game_chess_pick(t->games[0], &selected, e4, &uci, &promotion));
+	g_assert_cmpint(selected, ==, -1);
+	g_assert_false(lattice_game_chess_pick(t->games[0], &selected, e7, &uci, &promotion));
+	g_assert_cmpint(selected, ==, -1);
+	/* an own one is; chosen again it is put back; another own one is taken instead */
+	g_assert_false(lattice_game_chess_pick(t->games[0], &selected, e2, &uci, &promotion));
+	g_assert_cmpint(selected, ==, (gint)e2);
+	g_assert_false(lattice_game_chess_pick(t->games[0], &selected, e2, &uci, &promotion));
+	g_assert_cmpint(selected, ==, -1);
+	(void)lattice_game_chess_pick(t->games[0], &selected, e2, NULL, NULL);
+	(void)lattice_game_chess_pick(t->games[0], &selected, d2, NULL, NULL);
+	g_assert_cmpint(selected, ==, (gint)d2);
+	/* where it cannot go it does not go */
+	g_assert_false(lattice_game_chess_pick(t->games[0], &selected, e7, &uci, &promotion));
+	g_assert_null(uci);
+	g_assert_cmpint(selected, ==, -1);
+	(void)lattice_game_chess_pick(t->games[0], &selected, e2, NULL, NULL);
+	g_assert_true(lattice_game_chess_pick(t->games[0], &selected, e4, &uci, &promotion));
+	g_assert_cmpstr(uci, ==, "e2e4");
+	g_assert_false(promotion);
+	g_assert_cmpint(selected, ==, -1);
+	/* who is not to move picks nothing, nor does a square that is none */
+	g_assert_false(lattice_game_chess_pick(t->games[1], &selected, e7, NULL, NULL));
+	g_assert_cmpint(selected, ==, -1);
+	g_assert_false(lattice_game_chess_pick(t->games[0], &selected, 64, NULL, NULL));
+	selected = 999;
+	g_assert_false(lattice_game_chess_pick(t->games[0], &selected, e4, NULL, NULL));
+	table_free(t);
+}
+
 static void
 test_chess_resign_and_replay(void)
 {
@@ -1118,6 +1163,7 @@ main(
 	g_test_add_func("/games/start-validation", test_start_validation);
 	g_test_add_func("/games/join-decline", test_join_decline);
 	g_test_add_func("/games/chess/game", test_chess_game);
+	g_test_add_func("/games/chess/pick", test_chess_pick);
 	g_test_add_func("/games/chess/resign-and-replay", test_chess_resign_and_replay);
 	g_test_add_func("/games/battleship/layouts", test_battleship_layouts);
 	g_test_add_func("/games/battleship/game", test_battleship_game);
