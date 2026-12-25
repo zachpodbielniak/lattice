@@ -3323,6 +3323,252 @@ test_pane_goes_under_the_pointer(void)
 	client_down(&c);
 }
 
+/* Until the call is in that state; frames go on meanwhile. */
+static void
+until_call(
+	Client           *c,
+	LatticeCall      *call,
+	LatticeCallState  state
+){
+	guint i;
+
+	for (i = 0; i < 8000 && lattice_call_get_state(call) != state; i++)
+	{
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_cmpint(lattice_call_get_state(call), ==, state);
+	frames(c, 1280, 800, 3);
+}
+
+/* A hit of @view, by what it stands for: clicked with a press and a release. */
+static gboolean
+hit_nth(
+	Client         *c,
+	LatticeLrgView *view,
+	guint           nth
+){
+	const LatticeLrgHit *hit;
+
+	/* where they are in the size the click is made in */
+	frames(c, 1280, 800, 2);
+	if (nth >= view->hits->len)
+		return FALSE;
+	hit = &g_array_index(view->hits, LatticeLrgHit, nth);
+	click(c, hit->x + hit->width * 0.5f, hit->y + hit->height * 0.5f, GRL_MOUSE_BUTTON_LEFT);
+	return TRUE;
+}
+
+/*
+ * A call on the demo: joined, in sight from every pane and the rail, the
+ * microphone and the camera as asked for, and over when it is hung up or
+ * the client goes.
+ */
+static void
+test_call(void)
+{
+	Client c;
+	LatticeCall *call;
+	LatticeLrgPane *pane;
+	guint buttons;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "balanced");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_CALL_ROOM_ID);
+	frames(&c, 1280, 800, 3);
+	pane = c.self->pane;
+	call = pane->call;
+	g_assert_nonnull(call);
+	/* others are in it: the strip offers to join, and nothing is on */
+	g_assert_true(lattice_call_get_ongoing(call));
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	g_assert_false(lattice_lrg_call_is_shown(pane));
+	g_assert_null(lattice_app_get_active_call(c.app));
+	g_assert_true(hit_nth(&c, pane->call_strip, 1));
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_true(lattice_lrg_call_is_shown(pane));
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_view)));
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(pane->timeline_list)));
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(pane->bar)));
+	/* a voice call has no camera, and no button for one */
+	g_assert_cmpint(lattice_call_get_intent(call), ==, LATTICE_CALL_INTENT_AUDIO);
+	g_assert_false(lattice_call_get_camera_enabled(call));
+	buttons = pane->call_view->hits->len;
+	g_assert_cmpuint(buttons, ==, 5);
+	/* the first is the microphone */
+	g_assert_false(lattice_call_get_microphone_muted(call));
+	g_assert_true(hit_nth(&c, pane->call_view, 0));
+	g_assert_true(lattice_call_get_microphone_muted(call));
+	g_assert_true(lattice_commands_run(c.self->commands, "mute"));
+	g_assert_false(lattice_call_get_microphone_muted(call));
+	/* sizes of every kind */
+	frames(&c, 1600, 900, 2);
+	frames(&c, 640, 420, 2);
+	frames(&c, 320, 240, 2);
+	frames(&c, 1280, 800, 3);
+
+	/* the transcript beside it: the strip says where one is */
+	g_assert_true(hit_nth(&c, pane->call_view, 3));
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->timeline_list)));
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	/* so do another room, the dashboard, and a second pane */
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	lattice_lrg_open_beside(c.self, DEV, NULL);
+	frames(&c, 1600, 900, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->pane->call_strip)));
+	lattice_lrg_pane_close(c.self->pane);
+	lattice_lrg_open_room(c.self, NULL);
+	frames(&c, 1280, 800, 2);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(pane->call_strip)));
+	g_assert_true(lattice_call_get_joined(call));
+
+	/* under the lock: that there is one and the way out of it, no name */
+	lock_it(&c);
+	g_hash_table_remove_all(c.self->labels);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	g_assert_true(drew(&c, "You are in a call"));
+	g_assert_false(drew(&c, "Design sync"));
+	g_assert_cmpuint(c.self->call_card->hits->len, ==, 2);
+	g_assert_true(hit_nth(&c, c.self->call_card, 0));
+	until_call(&c, call, LATTICE_CALL_STATE_ENDED);
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	/* nor can one be begun there */
+	lattice_lrg_call_join(c.self, call, LATTICE_CALL_INTENT_AUDIO, FALSE);
+	g_assert_false(lattice_call_get_joined(call));
+	client_down(&c);
+}
+
+/* Video: the camera only when asked for, and the client that goes hangs up. */
+static void
+test_call_video(void)
+{
+	Client c;
+	g_autoptr(LatticeCall) call = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_CALL_ROOM_ID);
+	g_assert_true(lattice_commands_run(c.self->commands, "video-call"));
+	call = g_object_ref(c.self->pane->call);
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_cmpint(lattice_call_get_intent(call), ==, LATTICE_CALL_INTENT_VIDEO);
+	/* asked for with the call itself */
+	g_assert_true(lattice_call_get_camera_enabled(call));
+	g_assert_cmpuint(c.self->pane->call_view->hits->len, ==, 6);
+	g_assert_true(lattice_commands_run(c.self->commands, "camera"));
+	g_assert_false(lattice_call_get_camera_enabled(call));
+	g_assert_true(hit_nth(&c, c.self->pane->call_view, 1));
+	g_assert_true(lattice_call_get_camera_enabled(call));
+	g_assert_nonnull(strstr(c.self->status, "Your camera is on"));
+	/* the demo's screen is a pattern: no desktop is asked */
+	g_assert_true(lattice_commands_run(c.self->commands, "share-screen"));
+	{
+		guint i;
+
+		for (i = 0; i < 4000 && !lattice_call_get_screen_sharing(call); i++)
+		{
+			frames(&c, 1280, 800, 1);
+			g_usleep(1000);
+		}
+	}
+	g_assert_true(lattice_call_get_screen_sharing(call));
+	frames(&c, 1280, 800, 3);
+	frames(&c, 500, 300, 3);
+	/* devices: each has a row, and closing the page lets go of the lists */
+	g_assert_true(hit_nth(&c, c.self->pane->call_view, 3));
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "call-devices");
+	frames(&c, 1280, 800, 3);
+	lattice_lrg_close_forms(c.self);
+	client_down(&c);
+	g_assert_false(lattice_call_get_joined(call));
+}
+
+/* Somebody rings: the card, whatever is open; answered, declined, or given up on. */
+static void
+test_call_rings(void)
+{
+	static const gchar alice[] = "!dm-alice:lattice.demo";
+	Client c;
+	LatticeCall *call;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "balanced");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lattice_app_demo_ring(c.app, alice);
+	call = lattice_app_get_call(c.app, alice);
+	g_assert_true(c.self->incoming_call == call);
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	g_assert_true(drew(&c, "Alice Chen"));
+	/* above a page that opens meanwhile */
+	(void)lattice_commands_run(c.self->commands, "preferences");
+	lattice_lrg_ask(c.self, "A question?", "Under the card.", "Yes", NULL, NULL);
+	frames(&c, 1280, 800, 3);
+	{
+		LrgContainer *shell = LRG_CONTAINER(c.self->shell);
+
+		g_assert_true(lrg_container_get_child(shell, lrg_container_get_child_count(shell) - 1) == LRG_WIDGET(c.self->call_card));
+	}
+	press(&c, "ESC");
+	lattice_lrg_close_forms(c.self);
+	/* declined: over, and nothing was opened */
+	frames(&c, 1280, 800, 2);
+	g_assert_true(hit_nth(&c, c.self->call_card, 1));
+	g_assert_null(c.self->incoming_call);
+	g_assert_false(lattice_call_get_joined(call));
+	g_assert_cmpstr(c.self->pane->room_id, ==, PLAIN);
+	frames(&c, 1280, 800, 2);
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+
+	/* answered by command: its room, and the call in it */
+	lattice_app_demo_ring(c.app, alice);
+	g_assert_true(lattice_commands_run(c.self->commands, "answer-call"));
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_cmpstr(c.self->pane->room_id, ==, alice);
+	g_assert_true(lattice_lrg_call_is_shown(c.self->pane));
+	/* answering turns no camera on by itself */
+	g_assert_false(lattice_config_get_boolean(c.config, "calls.default_camera_on"));
+	g_assert_false(lattice_call_get_camera_enabled(call));
+	g_assert_true(lattice_commands_run(c.self->commands, "hang-up"));
+	until_call(&c, call, LATTICE_CALL_STATE_ENDED);
+	g_assert_true(lattice_commands_run(c.self->commands, "answer-call"));
+	g_assert_false(lattice_call_get_joined(call));
+
+	/* under the lock nobody is named */
+	lattice_app_demo_ring(c.app, alice);
+	lock_it(&c);
+	frames(&c, 1280, 800, 2);
+	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	client_down(&c);
+}
+
+/* A frame that is not what it says is never drawn. */
+static void
+test_call_frames(void)
+{
+	Client c;
+	g_autoptr(GBytes) small = g_bytes_new_static("0123456789abcdef", 16);
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, 0, 0, 0));
+	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, 4, 4, 16));
+	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, 4, 1, 4));
+	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, LATTICE_CALL_MAX_FRAME_SIDE + 1, 1,
+	                                      (LATTICE_CALL_MAX_FRAME_SIDE + 1) * 4));
+	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, G_MAXUINT / 2, G_MAXUINT / 2, G_MAXUINT));
+	lattice_lrg_media_frames_clear(c.self, "call:");
+	client_down(&c);
+}
+
 int
 main(
 	int   argc,
@@ -3383,6 +3629,10 @@ main(
 	g_test_add_func("/lrgui/sends-from-its-pane", test_sends_from_its_pane);
 	g_test_add_func("/lrgui/records-in-its-pane", test_records_in_its_pane);
 	g_test_add_func("/lrgui/pane-goes", test_pane_goes_under_the_pointer);
+	g_test_add_func("/lrgui/call", test_call);
+	g_test_add_func("/lrgui/call/video", test_call_video);
+	g_test_add_func("/lrgui/call/rings", test_call_rings);
+	g_test_add_func("/lrgui/call/frames", test_call_frames);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

@@ -20,6 +20,7 @@
 #include "lattice-lrg-form-model.c"
 #include "lattice-lrg-room-model.c"
 #include "lattice-lrg-pane-model.c"
+#include "lattice-lrg-call-model.c"
 
 /* ── colours ──────────────────────────────────────────────────────────── */
 
@@ -986,6 +987,70 @@ test_tiles(void)
 	g_assert_cmpstr(lattice_lrg_tiles_next("?"), ==, "columns");
 }
 
+/* Any number of people in any space: inside it, none over another, nobody left out. */
+static void
+test_call_tiles(void)
+{
+	static const gdouble sizes[][2] = { { 1200.0, 700.0 }, { 300.0, 900.0 }, { 900.0, 120.0 }, { 40.0, 40.0 } };
+	guint s;
+	guint n;
+	guint i;
+	guint k;
+	guint strip;
+
+	for (s = 0; s < G_N_ELEMENTS(sizes); s++)
+		for (strip = 0; strip < 2; strip++)
+			for (n = 1; n <= 25; n++)
+				for (i = 0; i < n; i++)
+				{
+					LatticeLrgTile a = lattice_lrg_call_place(n, i, strip == 1, sizes[s][0], sizes[s][1], 12.0);
+
+					g_assert_cmpfloat(a.width, >=, 1.0);
+					g_assert_cmpfloat(a.height, >=, 1.0);
+					/* too many for a tiny place are cut, not lost */
+					if (s == 3 || (gdouble)n * 13.0 > sizes[s][0])
+						continue;
+					g_assert_cmpfloat(a.x, >=, -0.01);
+					g_assert_cmpfloat(a.x + a.width, <=, sizes[s][0] + 0.01);
+					g_assert_cmpfloat(a.y + a.height, <=, sizes[s][1] + 0.01);
+					for (k = 0; k < i; k++)
+					{
+						LatticeLrgTile b = lattice_lrg_call_place(n, k, strip == 1, sizes[s][0], sizes[s][1], 12.0);
+
+						g_assert_true(a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height);
+					}
+				}
+	/* two people on a wide screen sit side by side, on a tall one below each other */
+	g_assert_cmpfloat(lattice_lrg_call_place(2, 1, FALSE, 1200.0, 500.0, 12.0).y, ==, 0.0);
+	g_assert_cmpfloat(lattice_lrg_call_place(2, 1, FALSE, 400.0, 900.0, 12.0).y, >, 0.0);
+	/* nobody, or one too many */
+	g_assert_cmpfloat(lattice_lrg_call_place(0, 0, FALSE, 100.0, 100.0, 12.0).width, ==, 0.0);
+	g_assert_cmpfloat(lattice_lrg_call_place(2, 2, FALSE, 100.0, 100.0, 12.0).width, ==, 0.0);
+}
+
+/* The part of a picture that fills a place has the place's shape and is in the picture. */
+static void
+test_picture_cover(void)
+{
+	static const gdouble sizes[][4] = {
+		{ 640.0, 480.0, 320.0, 180.0 }, { 480.0, 640.0, 300.0, 300.0 }, { 4096.0, 1.0, 10.0, 200.0 }, { 100.0, 100.0, 100.0, 100.0 }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(sizes); i++)
+	{
+		LatticeLrgTile t = lattice_lrg_picture_cover(sizes[i][0], sizes[i][1], sizes[i][2], sizes[i][3]);
+
+		g_assert_cmpfloat(t.x, >=, 0.0);
+		g_assert_cmpfloat(t.y, >=, 0.0);
+		g_assert_cmpfloat(t.x + t.width, <=, sizes[i][0] + 0.01);
+		g_assert_cmpfloat(t.y + t.height, <=, sizes[i][1] + 0.01);
+		g_assert_cmpfloat(fabs(t.width / t.height - sizes[i][2] / sizes[i][3]), <, 0.01);
+	}
+	g_assert_cmpfloat(lattice_lrg_picture_cover(0.0, 10.0, 5.0, 5.0).width, ==, 0.0);
+	g_assert_cmpfloat(lattice_lrg_picture_cover(10.0, 10.0, 0.0, 5.0).width, ==, 10.0);
+}
+
 int
 main(
 	int   argc,
@@ -1017,5 +1082,7 @@ main(
 	g_test_add_func("/lrg/room/rows", test_room_rows);
 	g_test_add_func("/lrg/room/choices", test_room_choices);
 	g_test_add_func("/lrg/panes/tiles", test_tiles);
+	g_test_add_func("/lrg/call/tiles", test_call_tiles);
+	g_test_add_func("/lrg/call/cover", test_picture_cover);
 	return g_test_run();
 }

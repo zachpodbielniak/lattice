@@ -470,6 +470,99 @@ lattice_lrg_paint_button(
 	return over;
 }
 
+/* Our own signs, for what the icons of libregnum lack. */
+void
+lattice_lrg_paint_glyph(
+	LrgPaintList    *list,
+	LatticeLrgGlyph  glyph,
+	gfloat           cx,
+	gfloat           cy,
+	gfloat           k,
+	const GrlColor  *color
+){
+	guint i;
+
+	switch (glyph)
+	{
+	case LATTICE_LRG_GLYPH_MICROPHONE_OFF:
+	case LATTICE_LRG_GLYPH_MICROPHONE:
+		lrg_paint_list_rect(list, cx - 3.0f * k, cy - 9.0f * k, 6.0f * k, 11.0f * k, 3.0f * k, color);
+		for (i = 0; i < 8; i++)
+		{
+			gfloat a = (gfloat)i * (gfloat)G_PI / 8.0f;
+			gfloat b = (gfloat)(i + 1) * (gfloat)G_PI / 8.0f;
+
+			lrg_paint_list_line(list, cx + 6.0f * k * cosf(a), cy - 1.0f * k + 6.0f * k * sinf(a), cx + 6.0f * k * cosf(b),
+			                    cy - 1.0f * k + 6.0f * k * sinf(b), 1.6f * k, color);
+		}
+		lrg_paint_list_line(list, cx, cy + 5.0f * k, cx, cy + 9.0f * k, 1.6f * k, color);
+		lrg_paint_list_line(list, cx - 4.0f * k, cy + 9.0f * k, cx + 4.0f * k, cy + 9.0f * k, 1.6f * k, color);
+		break;
+	case LATTICE_LRG_GLYPH_SMILE:
+		lrg_paint_list_border(list, cx - 8.5f * k, cy - 8.5f * k, 17.0f * k, 17.0f * k, 8.5f * k, 1.6f * k, color);
+		lrg_paint_list_circle(list, cx - 3.0f * k, cy - 2.5f * k, 1.3f * k, color);
+		lrg_paint_list_circle(list, cx + 3.0f * k, cy - 2.5f * k, 1.3f * k, color);
+		for (i = 0; i < 6; i++)
+		{
+			gfloat a = 0.45f + (gfloat)i * 0.374f;
+			gfloat b = a + 0.374f;
+
+			lrg_paint_list_line(list, cx + 4.6f * k * cosf(a), cy + 4.6f * k * sinf(a), cx + 4.6f * k * cosf(b), cy + 4.6f * k * sinf(b), 1.5f * k,
+			                    color);
+		}
+		break;
+	case LATTICE_LRG_GLYPH_CAMERA:
+	case LATTICE_LRG_GLYPH_CAMERA_OFF:
+		lrg_paint_list_border(list, cx - 9.0f * k, cy - 6.0f * k, 12.0f * k, 12.0f * k, 3.0f * k, 1.7f * k, color);
+		lrg_paint_list_triangle(list, cx + 4.0f * k, cy, cx + 9.0f * k, cy + 5.0f * k, cx + 9.0f * k, cy - 5.0f * k, color);
+		break;
+	case LATTICE_LRG_GLYPH_PHONE:
+	case LATTICE_LRG_GLYPH_HANG_UP:
+	{
+		/* a handset: an arc with its two ends, lying down to hang up */
+		gfloat turn = glyph == LATTICE_LRG_GLYPH_PHONE ? -2.36f : 0.0f;
+		gfloat c = cosf(turn);
+		gfloat d = sinf(turn);
+		gfloat px[8];
+		gfloat py[8];
+
+		for (i = 0; i < 8; i++)
+		{
+			gfloat a = -2.75f + (gfloat)i * 0.337f;
+			gfloat ax = 8.5f * k * cosf(a);
+			gfloat ay = 6.5f * k * sinf(a) + 3.0f * k;
+
+			px[i] = cx + ax * c - ay * d;
+			py[i] = cy + ax * d + ay * c;
+		}
+		for (i = 0; i < 7; i++)
+			lrg_paint_list_line(list, px[i], py[i], px[i + 1], py[i + 1], 3.0f * k, color);
+		lrg_paint_list_circle(list, px[0], py[0], 2.9f * k, color);
+		lrg_paint_list_circle(list, px[7], py[7], 2.9f * k, color);
+		break;
+	}
+	case LATTICE_LRG_GLYPH_SCREEN:
+		lrg_paint_list_border(list, cx - 9.5f * k, cy - 7.5f * k, 19.0f * k, 13.0f * k, 2.5f * k, 1.7f * k, color);
+		lrg_paint_list_line(list, cx - 4.0f * k, cy + 8.5f * k, cx + 4.0f * k, cy + 8.5f * k, 1.7f * k, color);
+		lrg_paint_list_line(list, cx, cy + 2.5f * k, cx, cy - 4.0f * k, 1.7f * k, color);
+		lrg_paint_list_line(list, cx - 3.0f * k, cy - 1.0f * k, cx, cy - 4.0f * k, 1.7f * k, color);
+		lrg_paint_list_line(list, cx + 3.0f * k, cy - 1.0f * k, cx, cy - 4.0f * k, 1.7f * k, color);
+		break;
+	case LATTICE_LRG_GLYPH_STICKER:
+	default:
+		/* a sheet with its corner turned up */
+		lrg_paint_list_line(list, cx - 8.0f * k, cy - 8.0f * k, cx + 8.0f * k, cy - 8.0f * k, 1.6f * k, color);
+		lrg_paint_list_line(list, cx - 8.0f * k, cy - 8.0f * k, cx - 8.0f * k, cy + 8.0f * k, 1.6f * k, color);
+		lrg_paint_list_line(list, cx + 8.0f * k, cy - 8.0f * k, cx + 8.0f * k, cy + 1.0f * k, 1.6f * k, color);
+		lrg_paint_list_line(list, cx - 8.0f * k, cy + 8.0f * k, cx + 1.0f * k, cy + 8.0f * k, 1.6f * k, color);
+		lrg_paint_list_triangle(list, cx + 1.0f * k, cy + 8.0f * k, cx + 8.0f * k, cy + 1.0f * k, cx + 1.0f * k, cy + 1.0f * k, color);
+		break;
+	}
+	/* off: struck through */
+	if (glyph == LATTICE_LRG_GLYPH_MICROPHONE_OFF || glyph == LATTICE_LRG_GLYPH_CAMERA_OFF)
+		lrg_paint_list_line(list, cx - 9.0f * k, cy - 9.0f * k, cx + 9.0f * k, cy + 9.0f * k, 2.0f * k, color);
+}
+
 /*
  * lattice_lrg_paint_tool:
  *
@@ -492,45 +585,7 @@ lattice_lrg_paint_tool(
 	GrlColor fg = lattice_lrg_color(over ? p->text : p->dim, 1.0);
 	gfloat cx = x + size * 0.5f;
 	gfloat cy = y + size * 0.5f;
-	guint i;
 
-	switch (glyph)
-	{
-	case LATTICE_LRG_GLYPH_MICROPHONE:
-		lrg_paint_list_rect(list, cx - 3.0f, cy - 9.0f, 6.0f, 11.0f, 3.0f, &fg);
-		for (i = 0; i < 8; i++)
-		{
-			gfloat a = (gfloat)i * (gfloat)G_PI / 8.0f;
-			gfloat b = (gfloat)(i + 1) * (gfloat)G_PI / 8.0f;
-
-			lrg_paint_list_line(list, cx + 6.0f * cosf(a), cy - 1.0f + 6.0f * sinf(a), cx + 6.0f * cosf(b),
-			                    cy - 1.0f + 6.0f * sinf(b), 1.6f, &fg);
-		}
-		lrg_paint_list_line(list, cx, cy + 5.0f, cx, cy + 9.0f, 1.6f, &fg);
-		lrg_paint_list_line(list, cx - 4.0f, cy + 9.0f, cx + 4.0f, cy + 9.0f, 1.6f, &fg);
-		break;
-	case LATTICE_LRG_GLYPH_SMILE:
-		lrg_paint_list_border(list, cx - 8.5f, cy - 8.5f, 17.0f, 17.0f, 8.5f, 1.6f, &fg);
-		lrg_paint_list_circle(list, cx - 3.0f, cy - 2.5f, 1.3f, &fg);
-		lrg_paint_list_circle(list, cx + 3.0f, cy - 2.5f, 1.3f, &fg);
-		for (i = 0; i < 6; i++)
-		{
-			gfloat a = 0.45f + (gfloat)i * 0.374f;
-			gfloat b = a + 0.374f;
-
-			lrg_paint_list_line(list, cx + 4.6f * cosf(a), cy + 4.6f * sinf(a), cx + 4.6f * cosf(b), cy + 4.6f * sinf(b), 1.5f,
-			                    &fg);
-		}
-		break;
-	case LATTICE_LRG_GLYPH_STICKER:
-	default:
-		/* a sheet with its corner turned up */
-		lrg_paint_list_line(list, cx - 8.0f, cy - 8.0f, cx + 8.0f, cy - 8.0f, 1.6f, &fg);
-		lrg_paint_list_line(list, cx - 8.0f, cy - 8.0f, cx - 8.0f, cy + 8.0f, 1.6f, &fg);
-		lrg_paint_list_line(list, cx + 8.0f, cy - 8.0f, cx + 8.0f, cy + 1.0f, 1.6f, &fg);
-		lrg_paint_list_line(list, cx - 8.0f, cy + 8.0f, cx + 1.0f, cy + 8.0f, 1.6f, &fg);
-		lrg_paint_list_triangle(list, cx + 1.0f, cy + 8.0f, cx + 8.0f, cy + 1.0f, cx + 1.0f, cy + 1.0f, &fg);
-		break;
-	}
+	lattice_lrg_paint_glyph(list, glyph, cx, cy, 1.0f, &fg);
 	return over;
 }

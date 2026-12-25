@@ -159,9 +159,6 @@ on_room_command(
 	const gchar           *argument,
 	gpointer               user_data
 ){
-	static const gchar *later[] = {
-		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare"
-	};
 	/* what has a command of its own here */
 	static const struct { const gchar *name; const gchar *command; } pages[] = {
 		{ "directory", "room-directory" }, { "plugins", "plugins" }, { "pushers", "push-gateways" }, { "export", "export-room" }
@@ -169,7 +166,8 @@ on_room_command(
 	LatticeLrgBackend *self = user_data;
 	guint i;
 
-	(void)controller;
+	if (lattice_lrg_call_command(self, lattice_chat_controller_get_room_id(controller), command, argument))
+		return TRUE;
 	if (strcmp(command, "lock") == 0)
 	{
 		g_autoptr(GError) error = NULL;
@@ -223,14 +221,6 @@ on_room_command(
 	}
 	if (lattice_commands_run_slash(self->commands, command, argument))
 		return TRUE;
-	for (i = 0; i < G_N_ELEMENTS(later); i++)
-		if (strcmp(command, later[i]) == 0)
-		{
-			g_autofree gchar *what = g_strconcat("/", command, NULL);
-
-			lattice_lrg_not_yet(self, what);
-			return TRUE;
-		}
 	return FALSE;
 }
 
@@ -306,6 +296,7 @@ open_view(
 	if (self->commands != NULL)
 		lattice_commands_set_room_id(self->commands, self->pane->room_id);
 	lattice_lrg_banner_room_changed(self->pane);
+	lattice_lrg_call_room_changed(self->pane);
 	lattice_lrg_timeline_rebind(self->pane);
 	lattice_lrg_composer_room_changed(self->pane);
 	lattice_lrg_media_trim(self);
@@ -655,6 +646,7 @@ lattice_lrg_setup(
 	lattice_lrg_settings_watch(self);
 	lattice_lrg_shell_add_veil(self);
 	lattice_lrg_open_page(self, LRG_PAGE_NONE);
+	lattice_lrg_call_build(self);
 	lrg_container_add_child(LRG_CONTAINER(self->canvas), LRG_WIDGET(self->shell));
 	g_clear_object(&self->rooms);
 
@@ -689,8 +681,10 @@ lattice_lrg_teardown(
 ){
 	lattice_lrg_dashboard_clear(self);
 	lattice_lrg_panes_close_others(self);
+	lattice_lrg_call_stop(self);
 	lattice_lrg_pane_leave(self->pane);
 	lattice_lrg_banner_room_changed(self->pane);
+	lattice_lrg_call_room_changed(self->pane);
 	lattice_lrg_security_stop(self);
 	lattice_lrg_dialog_clear(self);
 	lattice_lrg_voice_clear(self);
@@ -709,6 +703,7 @@ lattice_lrg_teardown(
 	lattice_lrg_pane_clear(self->pane);
 	self->rail = self->side = self->tiles = NULL;
 	self->menu_view = self->form_view = self->picker_view = self->viewer_view = self->minibuffer_view = self->veil = self->page_view = NULL;
+	self->call_card = NULL;
 	self->room_list = NULL;
 	self->room_filter = NULL;
 	self->picker_entry = NULL;
@@ -725,6 +720,7 @@ lattice_lrg_teardown(
 	g_clear_object(&self->media_cancel);
 	g_clear_pointer(&self->textures, g_hash_table_unref);
 	g_clear_pointer(&self->animations, g_hash_table_unref);
+	g_clear_pointer(&self->frames, g_hash_table_unref);
 	g_clear_pointer(&self->pending_room, g_free);
 	g_clear_pointer(&self->login_address, g_free);
 	g_clear_pointer(&self->status, g_free);

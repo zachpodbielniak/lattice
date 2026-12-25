@@ -174,7 +174,13 @@ typedef enum
 {
 	LATTICE_LRG_GLYPH_MICROPHONE,
 	LATTICE_LRG_GLYPH_SMILE,
-	LATTICE_LRG_GLYPH_STICKER
+	LATTICE_LRG_GLYPH_STICKER,
+	LATTICE_LRG_GLYPH_MICROPHONE_OFF,
+	LATTICE_LRG_GLYPH_CAMERA,
+	LATTICE_LRG_GLYPH_CAMERA_OFF,
+	LATTICE_LRG_GLYPH_PHONE,
+	LATTICE_LRG_GLYPH_HANG_UP,
+	LATTICE_LRG_GLYPH_SCREEN
 } LatticeLrgGlyph;
 
 typedef struct _LatticeLrgForm LatticeLrgForm;
@@ -262,6 +268,10 @@ struct _LatticeLrgPane
 	LatticeLrgView            *bar;            /* the composer with its bar */
 	LrgTextArea               *entry;
 	LatticeLrgView            *popup;          /* completion */
+	LatticeLrgView            *call_view;      /* the call, in place of the transcript */
+	LatticeLrgView            *call_strip;     /* a call going on here, or the user's elsewhere */
+	LatticeCall               *call;           /* the room's; NULL without one */
+	gboolean                   call_aside;     /* the transcript is wanted while in it */
 	gchar                     *room_id;
 	gchar                     *thread_root;
 	LatticeTimelineModel      *timeline;
@@ -384,7 +394,14 @@ struct _LatticeLrgBackend
 	gchar                     *status;
 	gint64                     status_until;
 
+	/* calls */
+	LatticeLrgView            *call_card;      /* somebody rings; or the lock over a call */
+	LatticeCall               *incoming_call;
+	LatticeCall               *active_call;    /* the one the user is in, as the panes know it */
+	gboolean                   share_pending;  /* the desktop asks which screen */
+
 	/* media */
+	GHashTable                *frames;         /* a call's or a video's newest pictures, as textures */
 	GHashTable                *textures;       /* "mxc size" -> LatticeLrgTexture */
 	GCancellable              *media_cancel;
 	guint64                    texture_clock;
@@ -549,6 +566,17 @@ lattice_lrg_paint_badge(
 	gboolean           highlight,
 	gfloat             right,
 	gfloat             middle
+);
+
+/* A sign of our own around a point; 1 is a tool button's size. */
+void
+lattice_lrg_paint_glyph(
+	LrgPaintList    *list,
+	LatticeLrgGlyph  glyph,
+	gfloat           cx,
+	gfloat           cy,
+	gfloat           scale,
+	const GrlColor  *color
 );
 
 gboolean
@@ -1257,6 +1285,89 @@ lattice_lrg_paint_chart(
 	gfloat             height
 );
 
+/* calls: lattice-lrg-call.c */
+void
+lattice_lrg_call_build(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_build_pane(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_call_raise_card(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_stop(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_follow(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_room_changed(
+	LatticeLrgPane *pane
+);
+
+gboolean
+lattice_lrg_call_is_shown(
+	LatticeLrgPane *pane
+);
+
+gboolean
+lattice_lrg_call_card_is_shown(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_return(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_answer(
+	LatticeLrgBackend *self,
+	gboolean           accept
+);
+
+void
+lattice_lrg_call_join(
+	LatticeLrgBackend *self,
+	LatticeCall       *call,
+	LatticeCallIntent  intent,
+	gboolean           accept
+);
+
+gchar *
+lattice_lrg_call_describe(
+	LatticeCall *call
+);
+
+gfloat
+lattice_lrg_call_paint_header(
+	LatticeLrgView *view,
+	LrgPaintList   *list,
+	gfloat          right,
+	gfloat          y,
+	gint            voice_id,
+	gint            video_id
+);
+
+gboolean
+lattice_lrg_call_command(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *command,
+	const gchar       *argument
+);
+
 /* An answer's query: put into the pane, not run. */
 void
 lattice_lrg_show_query(
@@ -1305,6 +1416,22 @@ lattice_lrg_media_adopted(
 	LatticeLrgBackend *self,
 	const gchar       *key,
 	gboolean           play
+);
+
+GrlTexture *
+lattice_lrg_media_frame(
+	LatticeLrgBackend *self,
+	const gchar       *key,
+	GBytes            *pixels,
+	guint              width,
+	guint              height,
+	guint              stride
+);
+
+void
+lattice_lrg_media_frames_clear(
+	LatticeLrgBackend *self,
+	const gchar       *prefix
 );
 
 void

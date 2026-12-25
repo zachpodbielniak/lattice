@@ -615,4 +615,22 @@ lattice_lrg_room_moderation_rows(
 	const LatticeLrgRoomDraft *draft
 );
 
+LatticeLrgTile
+lattice_lrg_call_place(
+	guint    n,
+	guint    index,
+	gboolean strip,
+	gdouble  width,
+	gdouble  height,
+	gdouble  gap
+);
+
+LatticeLrgTile
+lattice_lrg_picture_cover(
+	gdouble width,
+	gdouble height,
+	gdouble to_width,
+	gdouble to_height
+);
+
 #endif /* LATTICE_LRG_MODELS_H */
