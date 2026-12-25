@@ -18,9 +18,7 @@
 #include "lattice-lrg-picture-model.c"
 #include "lattice-lrg-picker-model.c"
 #include "lattice-lrg-form-model.c"
-#define add room_add
 #include "lattice-lrg-room-model.c"
-#undef add
 
 /* ── colours ──────────────────────────────────────────────────────────── */
 

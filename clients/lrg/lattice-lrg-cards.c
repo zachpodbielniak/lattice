@@ -25,6 +25,7 @@
 enum
 {
 	HIT_SECURITY,
+	HIT_MOVED,
 	HIT_PIN,
 	HIT_PINS,
 	HIT_STOP_LIVE,
@@ -311,6 +312,36 @@ running(
 	return out;
 }
 
+/*
+ * An upgraded room: what to say about it, or NULL.  Its other half is only
+ * named when matrix-glib has checked both rooms.
+ */
+static const gchar *
+moved(
+	LatticeLrgBackend  *self,
+	const gchar       **target
+){
+	LatticeRoom *room = self->room_id != NULL && self->thread_root == NULL ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	const gchar *other;
+
+	if (target != NULL)
+		*target = NULL;
+	if (room == NULL)
+		return NULL;
+	if (lattice_room_get_tombstoned(room))
+	{
+		other = lattice_room_get_successor_id(room);
+		if (target != NULL)
+			*target = other;
+		return other != NULL ? "This room was replaced: open the new one"
+		                     : "This room was replaced; the new one is not known to this account";
+	}
+	other = lattice_room_get_predecessor_id(room);
+	if (target != NULL)
+		*target = other;
+	return other != NULL ? "This room continues an older one: open that" : NULL;
+}
+
 static gfloat
 banner_measure(
 	LatticeLrgView *view,
@@ -318,7 +349,7 @@ banner_measure(
 ){
 	g_autoptr(GPtrArray) live = running(view->lattice);
 	guint lines = live->len + (n_pinned(view->lattice) > 0 ? 1 : 0) +
-	              (lattice_lrg_security_hint(view->lattice) != NULL ? 1 : 0);
+	              (lattice_lrg_security_hint(view->lattice) != NULL ? 1 : 0) + (moved(view->lattice, NULL) != NULL ? 1 : 0);
 
 	(void)width;
 	view->lattice->banner_lines = lines;
@@ -358,6 +389,18 @@ banner_paint(
 		lrg_paint_list_icon(list, LRG_ICON_LOCK, left + 10.0f, y + 8.0f, 14.0f, 1.7f, &warn);
 		lattice_lrg_paint_label(self, list, lattice_lrg_security_hint(self), left + 32.0f, y + 6.5f, w - 44.0f, 13.0f,
 		                        LRG_FACE_REGULAR, &fg);
+		y += LINE_HEIGHT;
+	}
+	if (moved(self, NULL) != NULL)
+	{
+		const gchar *target;
+		const gchar *text = moved(self, &target);
+
+		lrg_paint_list_rect(list, left, y, w, LINE_HEIGHT - 4.0f, 9.0f, &bg);
+		if (target != NULL && lattice_lrg_view_hit(view, left, y, w, LINE_HEIGHT - 4.0f, HIT_MOVED, target))
+			lattice_lrg_paint_selection(self, list, left, y, w, LINE_HEIGHT - 4.0f, 0.4);
+		lrg_paint_list_icon(list, LRG_ICON_ARROW_RIGHT, left + 10.0f, y + 8.0f, 14.0f, 1.7f, &hot);
+		lattice_lrg_paint_label(self, list, text, left + 32.0f, y + 6.5f, w - 44.0f, 13.0f, LRG_FACE_REGULAR, &fg);
 		y += LINE_HEIGHT;
 	}
 	if (n > 0)
@@ -437,6 +480,16 @@ banner_event(
 	case HIT_SECURITY:
 		lattice_lrg_open_security(self);
 		break;
+	case HIT_MOVED:
+	{
+		g_autofree gchar *room = g_strdup(hit->data);
+
+		if (lattice_room_list_model_lookup(self->rooms, room) != NULL)
+			lattice_lrg_open_room(self, room);
+		else
+			lattice_lrg_open_preview(self, room);
+		break;
+	}
 	case HIT_PIN:
 		if (n > 0)
 		{

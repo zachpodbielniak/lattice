@@ -1544,6 +1544,9 @@ test_banner_and_threads(void)
 		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(c.self->rooms), i);
 		g_autofree gchar *id = g_strdup(lattice_room_list_item_get_room_id(room));
 
+		/* an invitation is a page of its own, not a room */
+		if ((lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE) != 0)
+			continue;
 		lattice_lrg_open_room(c.self, id);
 		frames(&c, 1280, 800, 3);
 		if (c.self->pinned != NULL && g_list_model_get_n_items(lattice_pinned_messages_get_items(c.self->pinned)) > 0)
@@ -2121,6 +2124,278 @@ test_pin_page(void)
 	client_down(&c);
 }
 
+/* Waits for the page in front to say something with @text in it. */
+static void
+until_said(
+	Client      *c,
+	const gchar *text
+){
+	guint spins;
+
+	for (spins = 0; spins < 4000; spins++)
+	{
+		LatticeLrgForm *form = lattice_lrg_form_top(c->self);
+
+		if (form != NULL && form->note != NULL && strstr(form->note, text) != NULL)
+			return;
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_error("nobody said %s, but %s", text, lattice_lrg_form_top(c->self)->note);
+}
+
+/* An invitation is looked at, never opened as if one were in the room. */
+static void
+test_invitation(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lattice_lrg_open_room(c.self, "!gtk:lattice.demo");
+	g_assert_cmpstr(c.self->room_id, ==, PLAIN);
+	until_row(&c, "who");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "preview");
+	g_assert_nonnull(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "accept"));
+	g_assert_null(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "join"));
+	/* asked for again (the daemon may), it is still one page */
+	lattice_lrg_open_room(c.self, "!gtk:lattice.demo");
+	g_assert_cmpuint(c.self->forms->len, ==, 1);
+	(void)form_row(&c, "accept");
+	press(&c, "RET");
+	until_said(&c, "demo");
+	/* and it may be tried again */
+	g_assert_true(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "accept")->enabled);
+	client_down(&c);
+}
+
+/* A room's menu and the groups: what is moved is moved, what is shut is shut. */
+static void
+test_room_menu(void)
+{
+	Client c;
+	LatticeLrgForm *form;
+	g_autofree gchar *group = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room_menu(c.self, PLAIN);
+	form = lattice_lrg_form_top(c.self);
+	form_type(&c, "new-group", "Outings");
+	group = g_strdup(lattice_room_list_model_get_group_id(c.self->rooms, PLAIN));
+	g_assert_cmpint(lattice_room_group_kind_for_id(group), ==, LATTICE_ROOM_GROUP_KIND_CUSTOM);
+	g_assert_cmpstr(form_row(&c, "group")->value, ==, group);
+	/* leaving is asked about, and no leaves everything as it was */
+	(void)form_row(&c, "leave");
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+	lattice_lrg_close_forms(c.self);
+
+	/* a group of one's own is renamed under its new id; the others are not renamed */
+	lattice_lrg_open_group_menu(c.self, group);
+	form_type(&c, "name", "Trips");
+	g_assert_cmpstr(lattice_room_list_model_get_group_id(c.self->rooms, PLAIN), !=, group);
+	(void)form_row(&c, "delete");
+	press(&c, "RET");
+	press(&c, "y");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_cmpstr(lattice_room_list_model_get_group_id(c.self->rooms, PLAIN), ==, LATTICE_ROOM_GROUP_ROOMS);
+	lattice_lrg_open_group_menu(c.self, LATTICE_ROOM_GROUP_FAVOURITES);
+	g_assert_null(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "name"));
+	g_assert_null(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "delete"));
+	client_down(&c);
+}
+
+/* Finding and making rooms, without a server: said, not silent. */
+static void
+test_find(void)
+{
+	Client c;
+	LatticeLrgForm *form;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	g_assert_true(lattice_commands_run(c.self->commands, "room-directory gtk"));
+	form = lattice_lrg_form_top(c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "directory");
+	g_assert_cmpstr(lattice_lrg_form_find(form->rows, "term")->value, ==, "gtk");
+	g_assert_nonnull(strstr(form->note, "no server"));
+	lattice_lrg_close_forms(c.self);
+
+	/* a public room is not encrypted unless it is asked for; a private one is */
+	lattice_lrg_open_new(c.self, LATTICE_LRG_NEW_ROOM);
+	g_assert_cmpstr(form_row(&c, "encrypted")->value, ==, "true");
+	(void)form_row(&c, "public");
+	press(&c, "RET");
+	g_assert_cmpstr(form_row(&c, "encrypted")->value, ==, "false");
+	(void)form_row(&c, "make");
+	press(&c, "RET");
+	until_said(&c, "no server");
+	lattice_lrg_close_forms(c.self);
+
+	/* what is in a space */
+	lattice_lrg_open_space(c.self, "!space-upstream:lattice.demo");
+	until_row(&c, "child:0");
+	frames(&c, 1280, 800, 2);
+	frames(&c, 640, 300, 2);
+	lattice_lrg_close_forms(c.self);
+	/* closed with the answer still on its way */
+	lattice_lrg_open_space(c.self, "!space-upstream:lattice.demo");
+	lattice_lrg_close_forms(c.self);
+	frames(&c, 1280, 800, 20);
+	g_assert_true(lattice_commands_run(c.self->commands, "notification-rules"));
+	form = lattice_lrg_form_top(c.self);
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "rule:0"));
+	/* a word is checked before anything else happens to it */
+	form_type(&c, "keyword", "   ");
+	g_assert_null(lattice_lrg_form_find(form->rows, "word:   "));
+	form_type(&c, "keyword", "soup");
+	until_row(&c, "word:soup");
+	client_down(&c);
+}
+
+/* Plaintext and a file that is there are both asked about; the file is the owner's only. */
+static void
+test_export(void)
+{
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-lrg-export-XXXXXX", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "room.txt", NULL);
+	g_autofree gchar *text = NULL;
+	const gchar *encrypted = NULL;
+	Client c;
+	GStatBuf st;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	for (i = 0; encrypted == NULL && i < g_list_model_get_n_items(G_LIST_MODEL(c.self->rooms)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(G_LIST_MODEL(c.self->rooms), i);
+		LatticeRoom *room = lattice_app_get_room(c.app, lattice_room_list_item_get_room_id(item));
+
+		if (room != NULL && (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE) == 0 &&
+		    lattice_room_export_needs_confirmation(room))
+			encrypted = lattice_room_get_room_id(room);
+	}
+	g_assert_nonnull(encrypted);
+	lattice_lrg_open_export(c.self, encrypted, "text");
+	g_assert_cmpstr(form_row(&c, "format")->value, ==, "3");
+	form_type(&c, "path", path);
+	(void)form_row(&c, "export");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	(void)form_row(&c, "export");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "y");
+	until_said(&c, "events were written");
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	g_assert_cmpuint(st.st_mode & 0777, ==, 0600);
+
+	/* somebody's file: not without asking */
+	g_assert_true(g_file_set_contents(path, "mine", -1, NULL));
+	(void)form_row(&c, "export");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_cmpstr(text, ==, "mine");
+	client_down(&c);
+	(void)g_unlink(path);
+	(void)g_rmdir(dir);
+}
+
+/* A plugin runs only after a question that names everything it may do. */
+static void
+test_plugins(void)
+{
+	g_autofree gchar *builtin = g_build_filename(g_getenv("LATTICE_TEST_SRCDIR"), "data", "plugins", "builtin", NULL);
+	const gchar *dirs[2] = { builtin, NULL };
+	LatticePluginManager *manager;
+	LatticePlugin *plugin;
+	g_auto(GStrv) may = NULL;
+	g_autofree gchar *asked = NULL;
+	g_autoptr(GError) error = NULL;
+	Client c;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	manager = lattice_app_get_plugins(c.app);
+	lattice_plugin_manager_set_search_path(manager, dirs);
+	lattice_plugin_manager_load_all_async(manager, NULL, NULL, NULL);
+	lattice_lrg_open_plugins(c.self);
+	until_row(&c, "plugin:gif-search");
+	(void)form_row(&c, "plugin:gif-search");
+	press(&c, "RET");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "plugin");
+	plugin = lattice_plugin_manager_lookup(manager, "gif-search");
+	g_assert_nonnull(plugin);
+
+	/* the question has each permission in words, with the sites */
+	asked = lattice_plugin_describe_consent(plugin, NULL);
+	may = lattice_plugin_get_requested_capabilities(plugin);
+	g_assert_cmpuint(g_strv_length(may), >, 2);
+	for (i = 0; may[i] != NULL; i++)
+	{
+		g_auto(GStrv) scope = lattice_plugin_get_capability_scope(plugin, may[i]);
+		g_autofree gchar *id = g_strconcat("may:", may[i], NULL);
+		guint k;
+
+		g_assert_nonnull(strstr(asked, lattice_plugin_capability_describe(may[i])));
+		for (k = 0; scope != NULL && scope[k] != NULL; k++)
+			g_assert_nonnull(strstr(asked, scope[k]));
+		/* nothing can be granted while it is off */
+		g_assert_false(form_row(&c, id)->enabled);
+	}
+	(void)form_row(&c, "on");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_false(lattice_plugin_manager_is_enabled(manager, "gif-search"));
+	g_assert_false(lattice_plugin_manager_is_granted(manager, "gif-search", "network"));
+
+	(void)form_row(&c, "on");
+	press(&c, "RET");
+	press(&c, "y");
+	until_said(&c, "Turned on");
+	/* the plugins are read again; what was agreed to counts from then on */
+	until_row(&c, "may:network");
+	g_assert_true(lattice_plugin_manager_is_granted(manager, "gif-search", "network"));
+	/* taking back asks nothing; giving again does */
+	(void)form_row(&c, "may:network");
+	press(&c, "RET");
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_NONE);
+	g_assert_false(lattice_plugin_manager_is_granted(manager, "gif-search", "network"));
+	until_row(&c, "may:network");
+	(void)form_row(&c, "may:network");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	until_row(&c, "on");
+	(void)form_row(&c, "on");
+	press(&c, "RET");
+	g_assert_false(lattice_plugin_manager_is_enabled(manager, "gif-search"));
+	client_down(&c);
+}
+
 int
 main(
 	int   argc,
@@ -2165,6 +2440,11 @@ main(
 	g_test_add_func("/lrgui/scene-editor", test_scene_editor);
 	g_test_add_func("/lrgui/verification", test_verification);
 	g_test_add_func("/lrgui/recovery-key", test_recovery_key);
+	g_test_add_func("/lrgui/invitation", test_invitation);
+	g_test_add_func("/lrgui/room-menu", test_room_menu);
+	g_test_add_func("/lrgui/find", test_find);
+	g_test_add_func("/lrgui/export", test_export);
+	g_test_add_func("/lrgui/plugins", test_plugins);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

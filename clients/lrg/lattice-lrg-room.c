@@ -722,8 +722,20 @@ run_entry(
 	case LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS:
 		command = "room-extensions";
 		break;
+	case LATTICE_ROOM_SIDEBAR_ENTRY_EXPORT:
+		lattice_lrg_open_export(self, lattice_room_get_room_id(p->room), NULL);
+		return;
 	default:
 		break;
+	}
+	/* these are about the room that is open */
+	if (command != NULL && g_strcmp0(self->room_id, lattice_room_get_room_id(p->room)) != 0)
+	{
+		g_autofree gchar *id = g_strdup(lattice_room_get_room_id(p->room));
+
+		lattice_lrg_open_room(self, id);
+		(void)lattice_commands_run(self->commands, command);
+		return;
 	}
 	if (command == NULL)
 	{
@@ -782,28 +794,31 @@ static const LatticeLrgFormFuncs room_funcs = {
 
 /*
  * lattice_lrg_open_room_page:
+ * @room_id: the room, or NULL for the open one
  * @section: "about", "people", "settings" or "moderation"
  *
- * The pages of the open room.
+ * The pages of a room.
  */
 void
 lattice_lrg_open_room_page(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *section
 ){
-	LatticeRoom *room = self->room_id != NULL ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	const gchar *id = room_id != NULL ? room_id : self->room_id;
+	LatticeRoom *room = id != NULL ? lattice_app_get_room(self->app, id) : NULL;
 	LatticeNotificationSettings *notifications = lattice_app_get_notification_settings(self->app);
 	LatticeLrgForm *form;
 	RoomPage *p;
 
 	if (room == NULL)
 	{
-		lattice_lrg_set_status(self, self->room_id == NULL ? "Open a room first" : "No details for this room");
+		lattice_lrg_set_status(self, id == NULL ? "Open a room first" : "No details for this room");
 		return;
 	}
 	p = g_new0(RoomPage, 1);
 	p->room = g_object_ref(room);
-	p->info = lattice_room_sidebar_new(self->app, self->room_id);
+	p->info = lattice_room_sidebar_new(self->app, id);
 	if (notifications != NULL)
 		p->notifications = g_object_ref(notifications);
 	draft_follow(p);

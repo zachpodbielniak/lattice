@@ -181,12 +181,24 @@ row_event(
 	Row *row = view->data;
 	LatticeRoomListItem *room = lattice_lrg_sidebar_entry_get_room(row->entry);
 
-	if (lrg_ui_event_get_button(event) != 0)
+	if (lrg_ui_event_get_button(event) != 0 && lrg_ui_event_get_button(event) != 1)
 		return FALSE;
 	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN)
 		return TRUE;
 	if (lrg_ui_event_get_event_type(event) != LRG_UI_EVENT_MOUSE_BUTTON_UP || !view->inside)
 		return FALSE;
+	/* a right click: what can be done with the room, or the group */
+	if (lrg_ui_event_get_button(event) == 1)
+	{
+		g_autofree gchar *id = g_strdup(room != NULL ? lattice_room_list_item_get_room_id(room)
+		                                             : lattice_lrg_sidebar_entry_get_group(row->entry));
+
+		if (room == NULL && g_strcmp0(id, LATTICE_ROOM_GROUP_INVITES) != 0)
+			lattice_lrg_open_group_menu(self, id);
+		else if (room != NULL && lattice_room_list_item_get_smart_folder_id(room) == NULL)
+			lattice_lrg_open_room_menu(self, id);
+		return TRUE;
+	}
 	if (room == NULL)
 	{
 		g_autoptr(GError) error = NULL;

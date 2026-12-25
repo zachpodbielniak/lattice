@@ -804,7 +804,12 @@ lattice_lrg_form_key(
 
 /* ── where things are ─────────────────────────────────────────────────── */
 
-/* In the middle; at the right edge when what is behind is to be seen. */
+static gfloat row_height(LatticeLrgForm *form, guint place, gfloat width);
+
+/*
+ * In the middle; at the right edge when what is behind is to be seen.  A
+ * small form is as tall as what is in it.
+ */
 static void
 place_sheet(
 	LatticeLrgForm *form,
@@ -817,10 +822,24 @@ place_sheet(
 ){
 	gboolean docked = form != NULL && form->clear;
 
-	*w = MIN(docked ? 470.0f : 1020.0f, width - 24.0f);
+	gboolean small = form != NULL && form->small && !docked && form->sections->len == 0;
+
+	*w = MIN(docked ? 470.0f : small ? 720.0f : 1020.0f, width - 24.0f);
 	*h = MAX(80.0f, height - 24.0f);
 	*x = docked ? width - *w - 12.0f : roundf((width - *w) * 0.5f);
 	*y = 12.0f;
+	if (small)
+	{
+		/* room for a word at the bottom, said or not: nothing jumps when it is */
+		gfloat all = HEAD + 4.0f + 34.0f;
+		guint i;
+
+		/* the width form_paint() gives the rows */
+		for (i = 0; i < form->visible->len; i++)
+			all += row_height(form, i, *w - PAD * 2.0f - 14.0f);
+		*h = MIN(*h, ceilf(all));
+		*y = roundf(MAX(12.0f, (height - *h) * 0.4f));
+	}
 }
 
 static gboolean

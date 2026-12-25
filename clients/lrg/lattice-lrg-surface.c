@@ -224,6 +224,8 @@ look_for_user(
 	if (loop->looked && focused == loop->self->focused)
 		return;
 	loop->looked = TRUE;
+	if (loop->self->tray != NULL)
+		lattice_tray_set_window_state(loop->self->tray, !IsWindowHidden(), focused);
 	lattice_lrg_set_focused(loop->self, focused);
 }
 
@@ -363,10 +365,34 @@ lattice_lrg_raise(
 ){
 	if (!self->has_window)
 		return;
+	if (IsWindowHidden())
+		ClearWindowState(FLAG_WINDOW_HIDDEN);
 	if (IsWindowMinimized())
 		RestoreWindow();
 	SetWindowFocused();
+	if (self->tray != NULL)
+		lattice_tray_set_window_state(self->tray, TRUE, self->focused);
 	lattice_lrg_wake(self);
+}
+
+/*
+ * lattice_lrg_hide:
+ *
+ * The window away, lattice running (lattice-lrg-tray.c).  Only while there
+ * is an icon to bring it back.  look_for_user() says that nobody looks.
+ */
+void
+lattice_lrg_hide(
+	LatticeLrgBackend *self
+){
+	if (!self->has_window || self->tray == NULL || IsWindowHidden())
+		return;
+	/* on disk, should the computer be switched off before it is back */
+	lattice_lrg_composer_save_draft(self);
+	/* nothing records or plays behind a window nobody sees */
+	lattice_lrg_voice_leave(self);
+	SetWindowState(FLAG_WINDOW_HIDDEN);
+	lattice_tray_set_window_state(self->tray, FALSE, FALSE);
 }
 
 /*
@@ -422,8 +448,9 @@ lattice_lrg_surface_run(
 	self->height = GetScreenHeight();
 	lattice_lrg_setup(self, self->app);
 	loop.last_frame = GetTime();
+	lattice_lrg_tray_start(self);
 
-	while (!self->quit && !WindowShouldClose())
+	while (!self->quit)
 	{
 		LrgCanvasInput input;
 		gboolean active;
@@ -431,6 +458,13 @@ lattice_lrg_surface_run(
 		guint wait;
 		gdouble now;
 
+		/* closed: away into the tray, or the end */
+		if (WindowShouldClose() && !IsWindowHidden())
+		{
+			if (!lattice_lrg_tray_close_hides(self))
+				break;
+			lattice_lrg_hide(self);
+		}
 		while (dispatched < DISPATCH_LIMIT && g_main_context_iteration(loop.context, FALSE))
 			dispatched++;
 		wait = self->dirty ? 0 : wait_for_next(&loop, busy);
@@ -466,6 +500,7 @@ lattice_lrg_surface_run(
 		lattice_lrg_script_frame(self, GetTime() - now);
 	}
 
+	lattice_lrg_tray_stop(self);
 	lattice_lrg_teardown(self);
 	if (loop.fd_source != 0)
 		g_source_remove(loop.fd_source);

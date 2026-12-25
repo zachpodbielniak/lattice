@@ -327,6 +327,7 @@ struct _LatticeLrgBackend
 	LatticeAccount            *account;
 	LatticeSecurityCenter     *security;       /* the active account's */
 	LatticeVerificationSession *asked;         /* a request that waits until nothing is in the way */
+	LatticeTray               *tray;           /* only without a daemon */
 	gchar                     *recovery_key;   /* shown once; wiped when it was saved */
 	GObject                   *prompt;
 	GObject                   *notifier;
@@ -1050,7 +1051,92 @@ lattice_lrg_open_accounts(
 void
 lattice_lrg_open_room_page(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *section
+);
+
+/* ── finding and making rooms (lattice-lrg-find.c) ───────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_NEW_ROOM,
+	LATTICE_LRG_NEW_SPACE,
+	LATTICE_LRG_NEW_CHAT
+} LatticeLrgNew;
+
+void
+lattice_lrg_open_when_there(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_preview(
+	LatticeLrgBackend *self,
+	const gchar       *target
+);
+
+void
+lattice_lrg_open_invitation(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_directory(
+	LatticeLrgBackend *self,
+	const gchar       *term
+);
+
+void
+lattice_lrg_open_new(
+	LatticeLrgBackend *self,
+	LatticeLrgNew      kind
+);
+
+void
+lattice_lrg_open_space(
+	LatticeLrgBackend *self,
+	const gchar       *space_id
+);
+
+/* ── the room list's menus (lattice-lrg-groups.c) ────────────────────── */
+
+void
+lattice_lrg_open_room_menu(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_lrg_open_group_menu(
+	LatticeLrgBackend *self,
+	const gchar       *group_id
+);
+
+void
+lattice_lrg_open_groups(
+	LatticeLrgBackend *self
+);
+
+/* ── notifications, export, plugins ──────────────────────────────────── */
+
+void
+lattice_lrg_open_notifications(
+	LatticeLrgBackend *self,
+	const gchar       *section
+);
+
+void
+lattice_lrg_open_export(
+	LatticeLrgBackend *self,
+	const gchar       *room_id,
+	const gchar       *arguments
+);
+
+void
+lattice_lrg_open_plugins(
+	LatticeLrgBackend *self
 );
 
 /* ── settings (lattice-lrg-settings.c) ───────────────────────────────── */
@@ -1372,6 +1458,28 @@ lattice_lrg_lock_changed(
 
 void
 lattice_lrg_accounts_start(
+	LatticeLrgBackend *self
+);
+
+/* ── the icon of a --standalone window (lattice-lrg-tray.c) ──────────── */
+
+void
+lattice_lrg_tray_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_tray_stop(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_tray_close_hides(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_hide(
 	LatticeLrgBackend *self
 );
 

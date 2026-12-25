@@ -416,6 +416,17 @@ lattice_lrg_form_add(
 );
 
 LatticeLrgFormRow *
+lattice_lrg_form_row(
+	GPtrArray             *rows,
+	LatticeLrgFormRowKind  kind,
+	const gchar           *section,
+	const gchar           *id,
+	const gchar           *title,
+	const gchar           *detail,
+	const gchar           *value
+);
+
+LatticeLrgFormRow *
 lattice_lrg_form_find(
 	GPtrArray   *rows,
 	const gchar *id

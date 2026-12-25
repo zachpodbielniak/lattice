@@ -65,22 +65,6 @@ lattice_lrg_history_from_id(
 	return FALSE;
 }
 
-static LatticeLrgFormRow *
-add(
-	GPtrArray             *rows,
-	LatticeLrgFormRowKind  kind,
-	const gchar           *section,
-	const gchar           *id,
-	const gchar           *title,
-	const gchar           *detail,
-	const gchar           *value
-){
-	LatticeLrgFormRow *row = lattice_lrg_form_add(rows, kind, section, id, title, detail);
-
-	row->value = g_strdup(value != NULL ? value : "");
-	return row;
-}
-
 /* A role's name; NULL for somebody who is a plain member. */
 const gchar *
 lattice_lrg_role_label(
@@ -121,7 +105,7 @@ join_row(
 		                   : rule == LATTICE_JOIN_RULE_KNOCK_RESTRICTED ? "Members of chosen spaces; others may ask"
 		                   : rule == LATTICE_JOIN_RULE_PRIVATE ? "Nobody (private)" : "Not known");
 	}
-	row = add(rows, LATTICE_LRG_FORM_CHOICE, "settings", "join", "Who can join",
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_CHOICE, "settings", "join", "Who can join",
 	          "Members of chosen spaces: see Moderation.", now);
 	row->choices = g_strv_builder_end(ids);
 	row->labels = g_strv_builder_end(labels);
@@ -150,11 +134,11 @@ lattice_lrg_room_settings_rows(
 		return;
 	}
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "settings", NULL, "Details", NULL);
-	row = add(rows, LATTICE_LRG_FORM_ENTRY, "settings", "name", "Name", NULL, lattice_room_get_name(room));
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "settings", "name", "Name", NULL, lattice_room_get_name(room));
 	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_NAME);
-	row = add(rows, LATTICE_LRG_FORM_ENTRY, "settings", "topic", "Topic", NULL, lattice_room_get_topic(room));
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "settings", "topic", "Topic", NULL, lattice_room_get_topic(room));
 	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_TOPIC);
-	row = add(rows, LATTICE_LRG_FORM_ENTRY, "settings", "avatar", "Picture", "The path of an image on this computer.", NULL);
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "settings", "avatar", "Picture", "The path of an image on this computer.", NULL);
 	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_AVATAR);
 
 	if (notifications != NULL)
@@ -172,14 +156,14 @@ lattice_lrg_room_settings_rows(
 			g_strv_builder_add(labels, lattice_room_notification_level_get_label((LatticeRoomNotificationLevel)i));
 		}
 		(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "settings", NULL, "Notifications", NULL);
-		row = add(rows, LATTICE_LRG_FORM_CHOICE, "settings", "notify", "Notify me about",
+		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_CHOICE, "settings", "notify", "Notify me about",
 		          "Mentions and keywords still notify unless the room is muted.", now);
 		row->choices = g_strv_builder_end(ids);
 		row->labels = g_strv_builder_end(labels);
 	}
 
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "settings", NULL, "Privacy", NULL);
-	row = add(rows, LATTICE_LRG_FORM_SWITCH, "settings", "encryption", "End-to-end encryption",
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, "settings", "encryption", "End-to-end encryption",
 	          lattice_room_get_encrypted(room) ? "On, and it cannot be turned off." : "Cannot be turned off once it is on.",
 	          lattice_room_get_encrypted(room) ? "true" : "false");
 	row->enabled = !lattice_room_get_encrypted(room) && lattice_room_can(room, LATTICE_ROOM_PERMISSION_ENABLE_ENCRYPTION);
@@ -196,12 +180,12 @@ lattice_lrg_room_settings_rows(
 			if (histories[i].value == lattice_room_get_history_visibility(room))
 				now = histories[i].id;
 		}
-		row = add(rows, LATTICE_LRG_FORM_CHOICE, "settings", "history", "Who can read the history", NULL, now);
+		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_CHOICE, "settings", "history", "Who can read the history", NULL, now);
 		row->choices = g_strv_builder_end(ids);
 		row->labels = g_strv_builder_end(labels);
 		row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_HISTORY_VISIBILITY);
 	}
-	row = add(rows, LATTICE_LRG_FORM_SWITCH, "settings", "guests", "Allow guests", NULL,
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, "settings", "guests", "Allow guests", NULL,
 	          lattice_room_get_guest_access(room) ? "true" : "false");
 	row->enabled = lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_GUEST_ACCESS);
 }
@@ -224,7 +208,7 @@ lattice_lrg_room_people_rows(
 	LatticeLrgFormRow *row;
 	guint i;
 
-	row = add(rows, LATTICE_LRG_FORM_ENTRY, "people", "invite", "Invite", "An id: @name:server", NULL);
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "people", "invite", "Invite", "An id: @name:server", NULL);
 	row->enabled = lattice_room_get_ready(room) && lattice_room_can(room, LATTICE_ROOM_PERMISSION_INVITE);
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "people", NULL, count, NULL);
 	for (i = 0; i < n && i < LATTICE_LRG_MEMBERS_MAX; i++)
@@ -235,7 +219,7 @@ lattice_lrg_room_people_rows(
 		const gchar *role = lattice_lrg_role_label(lattice_member_get_power_level(member));
 		g_autofree gchar *id = g_strconcat("member:", user_id, NULL);
 
-		row = add(rows, LATTICE_LRG_FORM_ITEM, "people", id, lattice_member_get_display_name(member), user_id,
+		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ITEM, "people", id, lattice_member_get_display_name(member), user_id,
 		          membership == LATTICE_MEMBERSHIP_INVITE ? "invited"
 		          : membership == LATTICE_MEMBERSHIP_BAN ? "banned" : role != NULL ? role : "");
 		row->mxc = g_strdup(lattice_member_get_avatar_mxc(member) != NULL ? lattice_member_get_avatar_mxc(member) : "");
@@ -267,11 +251,11 @@ lattice_lrg_member_rows(
 	const gchar *role = lattice_lrg_role_label(level);
 	LatticeLrgFormRow *row;
 
-	row = add(rows, LATTICE_LRG_FORM_ITEM, NULL, "who", lattice_member_get_display_name(member), user_id,
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ITEM, NULL, "who", lattice_member_get_display_name(member), user_id,
 	          membership == LATTICE_MEMBERSHIP_INVITE ? "invited"
 	          : membership == LATTICE_MEMBERSHIP_BAN ? "banned" : oneself ? "you" : role != NULL ? role : "member");
 	row->mxc = g_strdup(lattice_member_get_avatar_mxc(member) != NULL ? lattice_member_get_avatar_mxc(member) : "");
-	(void)add(rows, LATTICE_LRG_FORM_BUTTON, NULL, "sessions", oneself ? "Your sessions" : "Verify them",
+	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, NULL, "sessions", oneself ? "Your sessions" : "Verify them",
 	          oneself ? NULL : lattice_member_get_trust(member) == LATTICE_TRUST_LEVEL_VERIFIED
 	                    ? "You verified them." : "Their sessions, and whether you verified them.", "Open");
 	if (oneself)
@@ -292,32 +276,32 @@ lattice_lrg_member_rows(
 			g_strv_builder_add(ids, now);
 			g_strv_builder_add(labels, label);
 		}
-		row = add(rows, LATTICE_LRG_FORM_CHOICE, NULL, "role", "Role", NULL, now);
+		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_CHOICE, NULL, "role", "Role", NULL, now);
 		row->choices = g_strv_builder_end(ids);
 		row->labels = g_strv_builder_end(labels);
 	}
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, NULL, NULL, "Moderation", NULL);
-	(void)add(rows, LATTICE_LRG_FORM_ENTRY, NULL, "reason", "Reason", "Goes with what you do below; may stay empty.", reason);
+	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, NULL, "reason", "Reason", "Goes with what you do below; may stay empty.", reason);
 	if (ready && membership != LATTICE_MEMBERSHIP_BAN && lattice_room_can(room, LATTICE_ROOM_PERMISSION_KICK))
 	{
-		row = add(rows, LATTICE_LRG_FORM_BUTTON, NULL, "kick", "Remove from the room", "They can come back if they may join.",
+		row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, NULL, "kick", "Remove from the room", "They can come back if they may join.",
 		          "Remove\xe2\x80\xa6");
 		row->danger = TRUE;
 	}
 	if (ready && lattice_room_can(room, LATTICE_ROOM_PERMISSION_BAN))
 	{
 		if (membership == LATTICE_MEMBERSHIP_BAN)
-			(void)add(rows, LATTICE_LRG_FORM_BUTTON, NULL, "unban", "Let them come back", NULL, "Unban");
+			(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, NULL, "unban", "Let them come back", NULL, "Unban");
 		else
 		{
-			row = add(rows, LATTICE_LRG_FORM_BUTTON, NULL, "ban", "Ban from the room", "They cannot come back until unbanned.",
+			row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, NULL, "ban", "Ban from the room", "They cannot come back until unbanned.",
 			          "Ban\xe2\x80\xa6");
 			row->danger = TRUE;
 		}
 	}
-	(void)add(rows, LATTICE_LRG_FORM_SWITCH, NULL, "ignore", "Ignore", "You see nothing they send, in any room.",
+	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, NULL, "ignore", "Ignore", "You see nothing they send, in any room.",
 	          ignored ? "true" : "false");
-	(void)add(rows, LATTICE_LRG_FORM_BUTTON, NULL, "report", "Report to your server's administrators",
+	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, NULL, "report", "Report to your server's administrators",
 	          "They get your reason. The room's moderators are not told.", "Report\xe2\x80\xa6");
 }
 
@@ -348,30 +332,30 @@ lattice_lrg_room_moderation_rows(
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Server access",
 	                           "Which homeservers may take part, as names or patterns (*.example.org). Your own server can "
 	                           "never be shut out.");
-	add(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-allow", "Allowed servers", NULL, draft->allow)->enabled = acl;
-	add(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-deny", "Denied servers", NULL, draft->deny)->enabled = acl;
-	add(rows, LATTICE_LRG_FORM_SWITCH, "moderation", "acl-ip", "Allow servers named by IP address", NULL,
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-allow", "Allowed servers", NULL, draft->allow)->enabled = acl;
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "acl-deny", "Denied servers", NULL, draft->deny)->enabled = acl;
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, "moderation", "acl-ip", "Allow servers named by IP address", NULL,
 	    draft->ip ? "true" : "false")->enabled = acl;
-	add(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "acl-apply", "Change who may take part", NULL, "Apply\xe2\x80\xa6")->enabled = acl;
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "acl-apply", "Change who may take part", NULL, "Apply\xe2\x80\xa6")->enabled = acl;
 
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Joining from spaces",
 	                           "Members of these spaces (room ids, with commas between) may join without an invitation.");
-	add(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "spaces", "Spaces", NULL, draft->spaces)->enabled = join;
-	add(rows, LATTICE_LRG_FORM_SWITCH, "moderation", "spaces-knock", "Others may ask to join", NULL,
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "spaces", "Spaces", NULL, draft->spaces)->enabled = join;
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_SWITCH, "moderation", "spaces-knock", "Others may ask to join", NULL,
 	    draft->knock ? "true" : "false")->enabled = join;
-	add(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "spaces-apply", "Let their members join", NULL, "Apply")->enabled = join;
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "spaces-apply", "Let their members join", NULL, "Apply")->enabled = join;
 
 	version = g_strdup_printf("It is version %s now. The server makes a new room and closes this one; everybody has to join "
 	                          "the new one.", lattice_room_get_room_version(room) != NULL ? lattice_room_get_room_version(room)
 	                                                                                     : "(unknown)");
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Room version", version);
-	add(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "version", "Upgrade to version", NULL, draft->version)->enabled = upgrade;
-	row = add(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "upgrade", "Upgrade the room", NULL, "Upgrade\xe2\x80\xa6");
+	lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "version", "Upgrade to version", NULL, draft->version)->enabled = upgrade;
+	row = lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "upgrade", "Upgrade the room", NULL, "Upgrade\xe2\x80\xa6");
 	row->enabled = upgrade;
 	row->danger = TRUE;
 
 	(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, "moderation", NULL, "Report", NULL);
-	(void)add(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "reason", "Reason", "May stay empty.", draft->reason);
-	(void)add(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "report", "Report this room to your server's administrators", NULL,
+	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_ENTRY, "moderation", "reason", "Reason", "May stay empty.", draft->reason);
+	(void)lattice_lrg_form_row(rows, LATTICE_LRG_FORM_BUTTON, "moderation", "report", "Report this room to your server's administrators", NULL,
 	          "Report\xe2\x80\xa6");
 }

@@ -518,7 +518,50 @@ cmd_room_page(
 	gpointer         user_data
 ){
 	(void)argument;
-	lattice_lrg_open_room_page(owner(commands), user_data);
+	lattice_lrg_open_room_page(owner(commands), NULL, user_data);
+}
+
+/* The pages that are not about the open room; @user_data says which. */
+static void
+cmd_page(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *which = user_data;
+	const gchar *space;
+
+	if (strcmp(which, "directory") == 0)
+		lattice_lrg_open_directory(self, argument);
+	else if (strcmp(which, "room") == 0)
+		lattice_lrg_open_new(self, LATTICE_LRG_NEW_ROOM);
+	else if (strcmp(which, "space") == 0)
+		lattice_lrg_open_new(self, LATTICE_LRG_NEW_SPACE);
+	else if (strcmp(which, "chat") == 0)
+		lattice_lrg_open_new(self, LATTICE_LRG_NEW_CHAT);
+	else if (strcmp(which, "plugins") == 0)
+		lattice_lrg_open_plugins(self);
+	else if (strcmp(which, "export") == 0)
+		lattice_lrg_open_export(self, self->room_id, argument);
+	else if (strcmp(which, "groups") == 0)
+		lattice_lrg_open_groups(self);
+	else if (strcmp(which, "explore") == 0)
+	{
+		if ((space = lattice_room_list_model_get_space(self->rooms)) != NULL)
+			lattice_lrg_open_space(self, space);
+		else
+			lattice_lrg_set_status(self, "Choose a space on the left first");
+	}
+	else if (strcmp(which, "room-menu") == 0)
+	{
+		if (self->room_id != NULL)
+			lattice_lrg_open_room_menu(self, self->room_id);
+		else
+			lattice_lrg_set_status(self, "Open a room first");
+	}
+	else
+		lattice_lrg_open_notifications(self, which);
 }
 
 static void
@@ -634,6 +677,18 @@ register_commands(
 	lattice_commands_register(c, "room-settings", "The room's settings", cmd_room_page, "settings", NULL);
 	lattice_commands_register(c, "room-moderation", "Server access, spaces, upgrading and reporting the room", cmd_room_page,
 	                          "moderation", NULL);
+	lattice_commands_register(c, "room-directory", "Find public rooms, or go to an address", cmd_page, "directory", NULL);
+	lattice_commands_register(c, "new-room", "Make a room", cmd_page, "room", NULL);
+	lattice_commands_register(c, "new-space", "Make a space", cmd_page, "space", NULL);
+	lattice_commands_register(c, "new-chat", "Start a chat with somebody", cmd_page, "chat", NULL);
+	lattice_commands_register(c, "explore-space", "What is in the space shown, joined or not", cmd_page, "explore", NULL);
+	lattice_commands_register(c, "room-menu", "The open room's group, notifications, and leaving it", cmd_page, "room-menu", NULL);
+	lattice_commands_register(c, "room-groups", "The groups of the room list", cmd_page, "groups", NULL);
+	lattice_commands_register(c, "notification-rules", "What notifies, on every device", cmd_page, "rules", NULL);
+	lattice_commands_register(c, "push-gateways", "Where notifications are forwarded to", cmd_page, "gateways", NULL);
+	lattice_commands_register(c, "ignored-people", "Whom you do not hear", cmd_page, "ignored", NULL);
+	lattice_commands_register(c, "plugins", "Plugins, and what they may do", cmd_page, "plugins", NULL);
+	lattice_commands_register(c, "export-room", "Write the room's messages to a file", cmd_page, "export", NULL);
 	lattice_commands_register(c, "copy-room-link", "Copy a matrix.to link to the room", cmd_copy_room_link, NULL, NULL);
 	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);

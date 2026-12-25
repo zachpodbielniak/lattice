@@ -1051,6 +1051,60 @@ test_room_page(void)
 	live_clear(&l);
 }
 
+/* The directory, a preview, a new room: what the server is asked for, and what comes back. */
+static void
+test_find(void)
+{
+	Live l;
+	LatticeLrgForm *form;
+	const MockRequest *request;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	lattice_lrg_open_directory(l.c.self, "square");
+	form = lattice_lrg_form_top(l.c.self);
+	LIVE_UNTIL(&l, lattice_lrg_form_find(form->rows, "room:0") != NULL);
+	/* the entry without a room id is dropped, the control character too, and no picture from the web is kept */
+	g_assert_null(lattice_lrg_form_find(form->rows, "room:1"));
+	g_assert_null(strchr(lattice_lrg_form_find(form->rows, "room:0")->title, '\a'));
+	g_assert_cmpstr(lattice_lrg_form_find(form->rows, "room:0")->mxc, ==, "");
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "more"));
+	request = th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/publicRooms");
+	g_assert_nonnull(strstr(request->body, "square"));
+
+	/* the server has no preview: that is said, and joining may still be tried */
+	(void)choose_row(&l, "room:0");
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, lattice_lrg_form_find(lattice_lrg_form_top(l.c.self)->rows, "join") != NULL);
+	(void)choose_row(&l, "join");
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/join/") != NULL);
+	/* it opens once it is in the room list, not before */
+	LIVE_UNTIL(&l, !lattice_lrg_form_is_open(l.c.self));
+	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	{
+		const gchar *both[] = { TH_ALICE, TH_BOB, NULL };
+
+		e2_create_room(l.server, "!joined:mock.test", both);
+	}
+	LIVE_UNTIL(&l, g_strcmp0(l.c.self->room_id, "!joined:mock.test") == 0);
+
+	/* a new room, encrypted because nothing else was said */
+	lattice_lrg_open_new(l.c.self, LATTICE_LRG_NEW_ROOM);
+	form_give(&l, "name", "Cellar");
+	form_give(&l, "people", TH_BOB);
+	(void)choose_row(&l, "make");
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/createRoom") != NULL);
+	request = th_last_prefix(l.server->th, "POST", "/_matrix/client/v3/createRoom");
+	g_assert_nonnull(strstr(request->body, "Cellar"));
+	g_assert_nonnull(strstr(request->body, "m.room.encryption"));
+	g_assert_nonnull(strstr(request->body, TH_BOB));
+	LIVE_UNTIL(&l, !lattice_lrg_form_is_open(l.c.self));
+	live_clear(&l);
+}
+
 int
 main(
 	int   argc,
@@ -1077,6 +1131,7 @@ main(
 	g_test_add_func("/lrgui-live/conversation", test_conversation);
 	g_test_add_func("/lrgui-live/accounts", test_accounts);
 	g_test_add_func("/lrgui-live/room-page", test_room_page);
+	g_test_add_func("/lrgui-live/find", test_find);
 	g_test_add_func("/lrgui-live/file-waits-for-daemon", test_file_waits_for_daemon);
 	g_test_add_func("/lrgui-live/daemon-restarts", test_daemon_restarts);
 	g_test_add_func("/lrgui-live/signed-in-elsewhere", test_signed_in_elsewhere);

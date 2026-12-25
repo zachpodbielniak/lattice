@@ -60,6 +60,23 @@ lattice_lrg_form_add(
 	return row;
 }
 
+/* The same with what it shows on its right; never NULL. */
+LatticeLrgFormRow *
+lattice_lrg_form_row(
+	GPtrArray             *rows,
+	LatticeLrgFormRowKind  kind,
+	const gchar           *section,
+	const gchar           *id,
+	const gchar           *title,
+	const gchar           *detail,
+	const gchar           *value
+){
+	LatticeLrgFormRow *row = lattice_lrg_form_add(rows, kind, section, id, title, detail);
+
+	row->value = g_strdup(value != NULL ? value : "");
+	return row;
+}
+
 LatticeLrgFormRow *
 lattice_lrg_form_find(
 	GPtrArray   *rows,

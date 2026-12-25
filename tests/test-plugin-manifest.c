@@ -73,6 +73,20 @@ test_valid(void)
 	g_assert_cmpint(lattice_plugin_get_state(plugin), ==, LATTICE_PLUGIN_STATE_UNLOADED);
 	requested = lattice_plugin_get_requested_capabilities(plugin);
 	g_assert_cmpuint(g_strv_length(requested), ==, 2);
+	{
+		/* the question before it is turned on: all of it, or the one thing asked about */
+		const gchar *one[] = { "storage", NULL };
+		const gchar *none[] = { NULL };
+		g_autofree gchar *all = lattice_plugin_describe_consent(plugin, NULL);
+		g_autofree gchar *some = lattice_plugin_describe_consent(plugin, one);
+		g_autofree gchar *nothing = lattice_plugin_describe_consent(plugin, none);
+
+		g_assert_nonnull(strstr(all, lattice_plugin_capability_describe("commands")));
+		g_assert_nonnull(strstr(all, lattice_plugin_capability_describe("storage")));
+		g_assert_null(strstr(some, lattice_plugin_capability_describe("commands")));
+		g_assert_nonnull(strstr(some, lattice_plugin_capability_describe("storage")));
+		g_assert_nonnull(strstr(nothing, "asks for nothing"));
+	}
 	granted = lattice_plugin_get_granted_capabilities(plugin);
 	g_assert_cmpuint(g_strv_length(granted), ==, 0);   /* asking grants nothing */
 	g_assert_false(lattice_plugin_has_capability(plugin, "commands"));

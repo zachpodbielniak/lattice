@@ -5093,3 +5093,55 @@ lattice_plugin_manager_file_internal(
 	g_task_run_in_thread(task, run_file_job);
 	return g_strdup(r->id);
 }
+
+/**
+ * lattice_plugin_describe_consent:
+ * @self: a #LatticePlugin
+ * @capabilities: (nullable) (array zero-terminated=1): the capabilities
+ *   asked about, or %NULL for all the plugin requests
+ *
+ * What the plugin may do once it is allowed @capabilities, for the question
+ * every frontend asks before it grants anything: what the plugin says it
+ * is, then each capability in words with the folders and sites it reaches.
+ * The plugin's own words are plain text, never markup.
+ *
+ * Returns: (transfer full): the text
+ */
+gchar *
+lattice_plugin_describe_consent(
+	LatticePlugin       *self,
+	const gchar * const *capabilities
+){
+	g_auto(GStrv) requested = NULL;
+	g_autoptr(GString) text = g_string_new(NULL);
+	const gchar * const *list;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	if (capabilities == NULL)
+	{
+		requested = lattice_plugin_get_requested_capabilities(self);
+		list = (const gchar * const *)requested;
+	}
+	else
+		list = capabilities;
+	if (lattice_plugin_get_description(self) != NULL && *lattice_plugin_get_description(self) != '\0')
+		g_string_append_printf(text, "%s\n\n", lattice_plugin_get_description(self));
+	if (list == NULL || list[0] == NULL)
+	{
+		g_string_append(text, "It asks for nothing: it can only run its own code, sandboxed.");
+		return g_string_free(g_steal_pointer(&text), FALSE);
+	}
+	g_string_append(text, "It will be able to:\n");
+	for (i = 0; list[i] != NULL; i++)
+	{
+		g_auto(GStrv) scope = lattice_plugin_get_capability_scope(self, list[i]);
+		guint j;
+
+		g_string_append_printf(text, "\n\xe2\x80\xa2 %s", lattice_plugin_capability_describe(list[i]));
+		for (j = 0; scope != NULL && scope[j] != NULL; j++)
+			g_string_append_printf(text, "\n      %s", scope[j]);
+	}
+	g_string_append(text, "\n\nNothing else: anything it tries outside this is refused.");
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}

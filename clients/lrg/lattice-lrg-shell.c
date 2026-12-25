@@ -108,6 +108,14 @@ rail_event(
 		return lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN;
 	if (hit->id == HIT_SPACE)
 	{
+		/* the one that is shown already: what else is in it */
+		if (*hit->data != '\0' && g_strcmp0(lattice_room_list_model_get_space(self->rooms), hit->data) == 0)
+		{
+			g_autofree gchar *space = g_strdup(hit->data);
+
+			lattice_lrg_open_space(self, space);
+			return TRUE;
+		}
 		lattice_room_list_model_set_space(self->rooms, *hit->data != '\0' ? hit->data : NULL);
 		lattice_lrg_wake(self);
 	}

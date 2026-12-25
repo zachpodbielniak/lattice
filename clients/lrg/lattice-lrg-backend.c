@@ -110,6 +110,47 @@ lattice_lrg_open_uri(
 
 /* ── rooms ────────────────────────────────────────────────────────────── */
 
+static gboolean
+is_invitation(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+){
+	LatticeRoomListItem *item = lattice_room_list_model_lookup(self->rooms, room_id);
+
+	return item != NULL && (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE) != 0;
+}
+
+/* /space: the room list shows one space's rooms, by its name or id; "all" for every room. */
+static void
+choose_space(
+	LatticeLrgBackend *self,
+	const gchar       *argument
+){
+	g_autoptr(GListModel) spaces = lattice_room_list_model_list_spaces(self->rooms);
+	g_autofree gchar *want = g_strstrip(g_strdup(argument != NULL ? argument : ""));
+	guint i;
+
+	if (*want == '\0' || g_ascii_strcasecmp(want, "all") == 0)
+	{
+		lattice_room_list_model_set_space(self->rooms, NULL);
+		lattice_lrg_wake(self);
+		return;
+	}
+	for (i = 0; i < g_list_model_get_n_items(spaces); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(spaces, i);
+
+		if (g_strcmp0(lattice_room_list_item_get_room_id(item), want) == 0 ||
+		    g_ascii_strcasecmp(lattice_room_list_item_get_name(item), want) == 0)
+		{
+			lattice_room_list_model_set_space(self->rooms, lattice_room_list_item_get_room_id(item));
+			lattice_lrg_wake(self);
+			return;
+		}
+	}
+	lattice_lrg_set_status(self, "No space of that name");
+}
+
 /* Slash commands that are the frontend's to run. */
 static gboolean
 on_room_command(
@@ -119,8 +160,11 @@ on_room_command(
 	gpointer               user_data
 ){
 	static const gchar *later[] = {
-		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare",
-		"plugins", "pushers", "export", "directory", "preview"
+		"call", "videocall", "hangup", "mute", "camera", "answer", "decline", "screenshare"
+	};
+	/* what has a command of its own here */
+	static const struct { const gchar *name; const gchar *command; } pages[] = {
+		{ "directory", "room-directory" }, { "plugins", "plugins" }, { "pushers", "push-gateways" }, { "export", "export-room" }
 	};
 	LatticeLrgBackend *self = user_data;
 	guint i;
@@ -141,9 +185,27 @@ on_room_command(
 	}
 	if (strcmp(command, "acl") == 0 || strcmp(command, "restricted") == 0 || strcmp(command, "upgrade") == 0)
 	{
-		lattice_lrg_open_room_page(self, "moderation");
+		lattice_lrg_open_room_page(self, NULL, "moderation");
 		return TRUE;
 	}
+	if (strcmp(command, "preview") == 0)
+	{
+		lattice_lrg_open_preview(self, argument);
+		return TRUE;
+	}
+	if (strcmp(command, "space") == 0)
+	{
+		choose_space(self, argument);
+		return TRUE;
+	}
+	for (i = 0; i < G_N_ELEMENTS(pages); i++)
+		if (strcmp(command, pages[i].name) == 0)
+		{
+			g_autofree gchar *line = g_strconcat(pages[i].command, " ", argument, NULL);
+
+			(void)lattice_commands_run(self->commands, g_strchomp(line));
+			return TRUE;
+		}
 	if (strcmp(command, "threads") == 0)
 	{
 		lattice_lrg_show_threads(self);
@@ -209,6 +271,12 @@ open_view(
 
 	if (g_strcmp0(room, self->room_id) == 0 && g_strcmp0(root, self->thread_root) == 0)
 		return;
+	/* one is not in a room one was invited to: there is nothing to show but the invitation */
+	if (room != NULL && self->rooms != NULL && is_invitation(self, room))
+	{
+		lattice_lrg_open_invitation(self, room);
+		return;
+	}
 	leave_room(self);
 	if (room != NULL)
 	{
@@ -396,7 +464,9 @@ on_rooms_changed(
 	(void)position;
 	(void)removed;
 	(void)added;
-	if (self->pending_room != NULL && lattice_room_list_model_lookup(self->rooms, self->pending_room) != NULL)
+	/* accepted, but still an invitation until the server says otherwise */
+	if (self->pending_room != NULL && lattice_room_list_model_lookup(self->rooms, self->pending_room) != NULL &&
+	    !is_invitation(self, self->pending_room))
 	{
 		g_autofree gchar *room = g_steal_pointer(&self->pending_room);
 

@@ -201,6 +201,12 @@ lattice_plugin_capability_describe(
 	const gchar *capability
 );
 
+gchar *
+lattice_plugin_describe_consent(
+	LatticePlugin       *self,
+	const gchar * const *capabilities
+);
+
 gboolean
 lattice_plugin_manager_is_granted(
 	LatticePluginManager *self,
