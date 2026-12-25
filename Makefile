@@ -1252,9 +1252,17 @@ define lattice_desktop_file
 	esac; \
 	esc=$$(printf '%s' "$$bin" | sed 's/[|&]/\\&/g'); \
 	install -d "$$(dirname "$(2)")" && \
-	sed "s|@BIN@|$$esc|g" data/org.lattice.Client.desktop.in > "$(2).tmp" && \
+	sed "s|@BIN@|$$esc|g" data/$(if $(3),$(3),org.lattice.Client.desktop).in > "$(2).tmp" && \
 	chmod 0644 "$(2).tmp" && mv -f "$(2).tmp" "$(2)" && \
 	echo "desktop entry: $(2) -> $$bin"
+endef
+
+# "Lattice (lrg2d)", the libregnum frontend's own entry: $(1) the binary, $(2)
+# the data directory.  A binary without that frontend cannot start it, so the
+# one of an earlier install goes.
+LRG_DESKTOP = org.lattice.Client.lrg2d.desktop
+define lattice_lrg_desktop_file
+	$(if $(filter 1,$(LRG_BACKEND)),$(call lattice_desktop_file,$(1),$(2)/applications/$(LRG_DESKTOP),$(LRG_DESKTOP)),rm -f "$(2)/applications/$(LRG_DESKTOP)")
 endef
 
 # The systemd user unit, the same way: $(1) the binary, $(2) the unit file.
@@ -1275,6 +1283,7 @@ install-local: all install-plugins
 	install -d "$(LOCAL_BINDIR)"
 	install -m 0755 $(BIN_TARGET) "$(LOCAL_BINDIR)/lattice"
 	$(call lattice_desktop_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop)
+	$(call lattice_lrg_desktop_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR))
 	$(if $(filter 1,$(DARWIN)),,$(call lattice_unit_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/systemd/user/lattice-daemon.service))
 	$(INSTALL_FILE) 0644 data/logo-256x256.png "$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
 	$(call lattice_icon_cache,$(LOCAL_DATADIR))
@@ -1284,6 +1293,7 @@ install-local: all install-plugins
 .PHONY: uninstall-local  ## Remove what install-local put in LOCAL_BINDIR and LOCAL_DATADIR
 uninstall-local:
 	rm -f "$(LOCAL_BINDIR)/lattice" "$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop" \
+		"$(LOCAL_DATADIR)/applications/$(LRG_DESKTOP)" \
 		"$(LOCAL_DATADIR)/systemd/user/lattice-daemon.service" \
 		"$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
 	$(call lattice_icon_cache,$(LOCAL_DATADIR))
@@ -1320,6 +1330,7 @@ ifeq ($(GIR),1)
 endif
 	# the desktop entry points at $(BINDIR) (without DESTDIR: where it runs)
 	$(call lattice_desktop_file,"$(BINDIR)/lattice",$(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop)
+	$(call lattice_lrg_desktop_file,"$(BINDIR)/lattice",$(DESTDIR)$(DATADIR))
 	$(if $(filter 1,$(DARWIN)),,$(call lattice_unit_file,"$(BINDIR)/lattice",$(DESTDIR)$(PREFIX)/lib/systemd/user/lattice-daemon.service))
 	$(INSTALL_FILE) 0644 data/logo-256x256.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
 	$(call lattice_icon_cache,$(DESTDIR)$(DATADIR))
@@ -1333,6 +1344,7 @@ uninstall:
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
 	rm -f $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE)) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
 	rm -f $(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop \
+		$(DESTDIR)$(DATADIR)/applications/$(LRG_DESKTOP) \
 		$(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
 	$(call lattice_icon_cache,$(DESTDIR)$(DATADIR))
 

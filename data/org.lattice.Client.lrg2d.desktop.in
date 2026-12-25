@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Lattice (lrg2d)
+GenericName=Matrix Client
+Comment=Encrypted Matrix chat, drawn on the graphics card by libregnum
+Exec="@BIN@" --lrg=2d
+TryExec=@BIN@
+Icon=org.lattice.Client
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=matrix;chat;messaging;encrypted;e2ee;libregnum;lrg;
+StartupNotify=false

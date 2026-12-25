@@ -292,7 +292,7 @@ Formula/lattice.rb           the Homebrew formula: this repository is its own ta
 ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every CI job; both forges call it)
 .forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
-data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local)
+data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local); .lrg2d.desktop.in: "Lattice (lrg2d)", with LRG_BACKEND=1
 data/logo.png                the logo (1024x1024, transparent); data/logo-256x256.png is the desktop icon
 data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night, Christmas Dark/Light), installed to $(DATADIR)/lattice/themes
 data/scenes/                 the libregnum frontend's four scenes, commented as templates, compiled into the library
