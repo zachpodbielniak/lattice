@@ -26,7 +26,7 @@
 #   web-smoke     make web-smoke (the web frontend over curl; headless WebKitGTK screenshot)
 #   lrg           the libregnum frontend: libregnum at a fixed tag, make
 #                 LRG_BACKEND=1 clean all tests, lrg-cli-check on both kinds
-#                 of build, lrg-smoke and lrg-drive (headless mutter)
+#                 of build, lrg-smoke, lrg-drive and daemon-smoke (headless mutter)
 #   integration   make test-integration as an unprivileged user (rootless
 #                 podman inside the container; needs a runner that allows
 #                 nested user namespaces; pulls the pinned Synapse image)
@@ -218,6 +218,9 @@ job_lrg () {
 	run_logged lrg-tests make "${with[@]}" tests -j"$(ncpu)"
 	make "${with[@]}" lrg-smoke
 	make "${with[@]}" lrg-drive
+	# the client behind a daemon: laid out in a test, and as programs
+	tools/lattice-test-daemon.sh build/release lrgui-live
+	make "${with[@]}" daemon-smoke
 }
 
 # The integration test refuses root podman (rootless only), so it runs

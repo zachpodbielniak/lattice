@@ -39,7 +39,7 @@ Submodules are fetched by the script (=git submodule update --init --recursive=,
 | =tui-smoke= | =make tui-smoke= | the terminal frontend in a private tmux server, including =/export= |
 | =gui-smoke= | =make gui-smoke= | the GTK frontend signs in to the mock homeserver on a headless display |
 | =web-smoke= | =make web-smoke= | the web frontend over =curl= on a loopback port (token, Host, CSRF, a send), then a headless WebKitGTK screenshot |
-| =lrg= | =make LRG_BACKEND=1= against libregnum at the tag =LRG_TAG= names in the script | a build without the frontend and one with it, =lrg-cli-check= on both, the tests with =test-lrgui=, =lrg-smoke=, =lrg-drive= (needs =bwrap=, like the image jobs) |
+| =lrg= | =make LRG_BACKEND=1= against libregnum at the tag =LRG_TAG= names in the script | a build without the frontend and one with it, =lrg-cli-check= on both, the tests with =test-lrgui=, =lrg-smoke=, =lrg-drive=, =test-lrgui-live= behind a daemon, =daemon-smoke= (needs =bwrap=, like the image jobs) |
 | =integration= | =make test-integration= | E2EE against a real Synapse in rootless podman; nightly or manual only |
 
 Zero warnings is enforced, not just hoped for: =run_logged= tees each build into =ci-logs/<step>.log= and fails the job if any line holds a compiler =warning:=. The logs are uploaded as artifacts on every run (=ci-logs/=).

@@ -57,6 +57,11 @@ if [[ ${#tests[@]} -eq 0 ]]
 then
 	tests=(account account-admin bridge calls dashboard dehydrated e2ee emotes games-bridge location moderation
 	       notifications polls qr-login search-reach smart-folders spaces threads)
+	# the libregnum frontend itself, in a build that has it
+	if [[ -x "${outdir}/tests/test-lrgui-live" ]]
+	then
+		tests+=(lrgui-live)
+	fi
 fi
 
 # the daemon stays on, or does it itself, by design

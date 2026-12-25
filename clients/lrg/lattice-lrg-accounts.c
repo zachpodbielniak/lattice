@@ -143,6 +143,9 @@ notifier_show(
 	guint replaces;
 	Shown *s;
 
+	/* nothing new to somebody who sees it arrive */
+	if (self->backend != NULL && lattice_lrg_shows_room(self->backend, room))
+		return TRUE;
 	if (self->bus == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "there is no session bus");
@@ -316,6 +319,9 @@ watch_account(
 	g_set_object(&self->account, active);
 	if (active == NULL)
 		return;
+	/* an account that comes later has not heard whether somebody is here */
+	if (self->has_window)
+		lattice_app_set_user_active(self->app, self->focused);
 	g_signal_connect(active, "action-failed", G_CALLBACK(on_action_failed), self);
 	g_signal_connect(active, "room-joined", G_CALLBACK(on_room_joined), self);
 	g_signal_connect_swapped(active, "typing-changed", G_CALLBACK(lattice_lrg_wake), self);

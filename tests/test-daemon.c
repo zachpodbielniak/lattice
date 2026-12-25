@@ -708,7 +708,19 @@ test_reconnect(void)
 	/* the same objects, filled again */
 	g_assert_true(lattice_app_get_active_account(c.app) == account);
 	g_assert_true(lattice_app_get_timeline(c.app, ROOM) == timeline);
-	TH_WAIT_UNTIL(find_body(timeline, "nobody there", NULL) == NULL);
+	/* what could not be sent is still there, and can be sent now */
+	th_spin(100);
+	item = find_body(timeline, "nobody there", NULL);
+	g_assert_nonnull(item);
+	g_assert_cmpint(lattice_timeline_item_get_send_state(item), ==, LATTICE_SEND_STATE_FAILED);
+	{
+		g_autofree gchar *txn_id = g_strdup(lattice_timeline_item_get_txn_id(item));
+
+		g_assert_true(lattice_chat_controller_retry(controller, txn_id, &error));
+		g_assert_no_error(error);
+	}
+	TH_WAIT_UNTIL((item = find_body(timeline, "nobody there", NULL)) != NULL &&
+	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);
 	g_assert_true(lattice_chat_controller_send_text(controller, "back again", NULL, &error));
 	TH_WAIT_UNTIL((item = find_body(timeline, "back again", NULL)) != NULL &&
 	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);

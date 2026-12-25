@@ -73,12 +73,14 @@ LRG_MODEL_FILES = $(wildcard clients/lrg/*-model.c) clients/lrg/lattice-lrg-mode
 $(OUTDIR)/tests/test-lrg-models: $(LRG_MODEL_FILES)
 $(OUTDIR)/tests/test-lrg-models: TEST_EXTRA_CFLAGS = -Iclients/lrg
 
-# test-lrgui is linked like the binary, from the static archives: the
-# frontend's objects, liblattice and libregnum with its yaml-glib
+# test-lrgui* are linked like the binary, from the static archives: the
+# frontend's objects, liblattice and libregnum with its yaml-glib.  After
+# the binary, which builds every archive they need.  matrix-glib's public
+# headers are for the mock homeserver only.
 ifeq ($(LRG_BACKEND),1)
 LRG_TEST_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(wildcard clients/lrg/*.c))
-$(OUTDIR)/tests/test-lrgui: tests/test-lrgui.c $(LRG_TEST_OBJECTS) $(LIB_STATIC) $(LRG_LIB) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP)
-	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) -Iclients/lrg -MMD -MP -o $@ $< $(LRG_TEST_OBJECTS) $(LDFLAGS_SAN) \
+$(OUTDIR)/tests/test-lrgui $(OUTDIR)/tests/test-lrgui-live: $(OUTDIR)/tests/%: tests/%.c $(LRG_TEST_OBJECTS) $(LIB_STATIC) $(LRG_LIB) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP) $(BIN_TARGET)
+	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) $(TEST_MATRIX_CFLAGS) -Iclients/lrg -Itests -MMD -MP -o $@ $< $(LRG_TEST_OBJECTS) $(LDFLAGS_SAN) \
 		$(HARDEN_LDFLAGS) $(BIN_PIE) $(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) \
 		$(CLIENT_LIBS) $(MVZ_NATIVE_LIBS) -lm)
 endif
