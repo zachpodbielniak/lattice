@@ -169,6 +169,8 @@ Library side done; the frontend presentations remain.
 - [X] Workspace (0.57.0): several panes, the query pane, the dashboard, widgets, charts, a room's files, polls and extensions, the media picker, the AI page, writing in your editor.
 - [X] Live (0.58.0): calls with a shared screen, video files and links, scanning QR codes, games.
 - [X] Beside GTK (0.59.0): every GTK file checked against its counterpart. Edges and rooms that are dragged, pages for a poll, a place and sending later, sticker packs, spelling, pictures copied, themes imported, compact messages, presence and other marks, doubts about a sender in words, tips; letters joined for Arabic and Indic scripts (HarfBuzz in libregnum).
+- [X] A window of its own on GNOME (0.59.6): a title bar where the desktop draws none and none under a tiling window manager, text pasted wherever it was copied.
+- [X] The room info at the right edge (0.60.0): GTK's sidebar, with the room's widgets.
 - [ ] =--lrg 3d=, =3dvr= and =vr=.
 
 * DONE The web frontend

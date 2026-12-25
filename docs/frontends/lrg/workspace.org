@@ -51,7 +51,7 @@ Without a room open the window shows the [[file:../../widgets/dashboard.org][das
 
 =dashboard-edit= lets the mouse drag cards to another place. =dashboard-menu= has the rest: another dashboard, its name and columns, the size of a card, removing one, starting over (asked about first). A widget refreshes only while it can be seen. What a widget opens (a room, a link, a command) it opens on your click; a web address is shown before.
 
-A room's own widgets, files, polls and what other clients put into it are sections of its page (=M-x room-info=, =room-files=, =room-polls=, =room-extensions=). An extension is a web page somebody chose: it is never shown here, only its address, which opens in the browser when you say so.
+A room's own widgets, files, polls and what other clients put into it are in the room info (=M-x room-info=) and sections of its page (=room-about=, =room-files=, =room-polls=, =room-extensions=). An extension is a web page somebody chose: it is never shown here, only its address, which opens in the browser when you say so.
 
 * A plugin's pictures
 

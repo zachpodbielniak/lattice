@@ -2927,24 +2927,25 @@ test_room_info(void)
 	dashboard = lattice_app_get_dashboard(c.app);
 	view = LRG_WIDGET(c.self->info_view);
 	tiles = LRG_WIDGET(c.self->tiles);
-	frames(&c, 1500, 1000, 2);
+	lattice_lrg_open_room(c.self, NULL);
+	frames(&c, 1280, 800, 2);
 	/* nothing to tell about without a room */
 	g_assert_true(lattice_commands_run(c.self->commands, "room-info"));
-	frames(&c, 1500, 1000, 2);
+	frames(&c, 1280, 800, 2);
 	g_assert_false(lattice_lrg_info_is_shown(c.self));
 	lattice_lrg_open_room(c.self, dev);
-	frames(&c, 1500, 1000, 3);
+	frames(&c, 1280, 800, 3);
 	g_assert_false(lrg_widget_get_visible(view));
 	before = lrg_widget_get_width(tiles);
 
 	/* beside the conversation, which makes way */
 	g_assert_true(lattice_commands_run(c.self->commands, "room-info"));
-	frames(&c, 1500, 1000, 3);
+	frames(&c, 1280, 800, 3);
 	g_assert_true(lattice_lrg_info_is_shown(c.self));
 	g_assert_true(lrg_widget_get_visible(view));
 	g_assert_cmpfloat(lrg_widget_get_width(tiles), <, before);
 	g_assert_cmpfloat(lrg_widget_get_world_x(view), >=, lrg_widget_get_world_x(tiles) + lrg_widget_get_width(tiles));
-	g_assert_cmpfloat(lrg_widget_get_world_x(view) + lrg_widget_get_width(view), <=, 1500.0f);
+	g_assert_cmpfloat(lrg_widget_get_world_x(view) + lrg_widget_get_width(view), <=, 1280.0f);
 
 	/* people: a page of the room it is about */
 	{
@@ -2953,16 +2954,16 @@ test_room_info(void)
 		g_autofree gchar *leave = g_strdup_printf("%d", (gint)LATTICE_ROOM_SIDEBAR_ENTRY_LEAVE);
 
 		info_click(&c, people, 0.0f, 0.0f);
-		frames(&c, 1500, 1000, 2);
+		frames(&c, 1280, 800, 2);
 		g_assert_true(lattice_lrg_form_is_open(c.self));
 		g_assert_cmpstr(lattice_lrg_form_top(c.self)->section, ==, "people");
 		lattice_lrg_close_forms(c.self);
-		frames(&c, 1500, 1000, 2);
+		frames(&c, 1280, 800, 2);
 		info_click(&c, invite, 0.0f, 0.0f);
-		frames(&c, 1500, 1000, 2);
+		frames(&c, 1280, 800, 2);
 		g_assert_cmpstr(lattice_lrg_form_top(c.self)->selected, ==, "invite");
 		lattice_lrg_close_forms(c.self);
-		frames(&c, 1500, 1000, 2);
+		frames(&c, 1280, 800, 2);
 		/* leaving asks, and No leaves nothing */
 		info_click(&c, leave, 0.0f, 0.0f);
 		until_page(&c, LRG_PAGE_CONFIRM, 0);
@@ -2972,9 +2973,13 @@ test_room_info(void)
 	}
 
 	/* a widget of the user's is seen while it is drawn, and only then */
-	widget = lattice_widget_instance_new(lattice_app_get_widget_registry(c.app), "matrix.polls");
-	g_assert_nonnull(widget);
-	g_assert_true(lattice_dashboard_add_room_widget(dashboard, dev, widget));
+	{
+		g_autoptr(GError) error = NULL;
+		LatticeWidgetInstance *made = lattice_dashboard_add_room_widget(dashboard, dev, FALSE, "matrix.polls", NULL, &error);
+
+		g_assert_no_error(error);
+		widget = g_object_ref(made);
+	}
 	frames(&c, 1500, 1600, 4);
 	g_assert_true(lattice_widget_instance_get_visible(widget));
 	frames(&c, 1500, 500, 4);
@@ -3014,6 +3019,7 @@ test_room_info(void)
 	g_assert_true(lrg_widget_get_visible(view));
 
 	/* its cross closes it */
+	frames(&c, 1280, 800, 3);
 	info_click(&c, NULL, 26.0f, 24.0f);
 	frames(&c, 1500, 1600, 3);
 	g_assert_false(lattice_lrg_info_is_shown(c.self));

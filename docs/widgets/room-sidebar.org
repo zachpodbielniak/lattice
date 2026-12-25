@@ -85,7 +85,11 @@ Under the entries the sidebar shows the room's widgets: those for every room, th
 
 * In the libregnum frontend
 
-=lattice --lrg= has the entries as the page of a room (=M-x room-info=) instead of a pane at the side, with the widgets as a section of it ([[file:../frontends/lrg/pages.org::*A room][a room]]).
+=lattice-lrg-info.c= draws the sidebar as a panel at the window's right edge, beside the panes, 280 to 360 units wide. The "i" at the right of a room's header and =M-x room-info= show and hide it. It is about the room of the focused pane and goes along when the focus or the room changes; it is not kept across starts, as in GTK. Everything of the overview is in it: picture, name, address, badges, topic (a click opens the settings), Favourite, the entries with their counts, and the room's widgets with an Add button. The entries open the room's page ([[file:../frontends/lrg/pages.org::*A room][a room]]) at the right section, or their own.
+
+Where the conversation would be left with less than 420 units (two panes: 610), it makes way until there is space again, and =room-info= opens the page instead; =M-x room-about= is always the page. A widget in it is only told that it is seen while it is drawn: scrolled away, or under the lock, it asks nothing of a server.
+
+[[file:../screenshots/lrg-room-info.png]]
 
 * In the terminal
 
