@@ -1294,12 +1294,18 @@ paint_prompt(
 	left = x + 20.0f;
 	left += lattice_lrg_paint_label(self, list, lattice_minibuffer_get_prompt(mb), left, line + 11.0f, 0.0f, 14.5f, LRG_FACE_BOLD, &hot);
 	left += 4.0f;
-	lattice_lrg_paint_label(self, list, input, left, line + 11.0f, MAX(20.0f, x + width - left - 90.0f), 14.5f, LRG_FACE_REGULAR, &fg);
 	{
+		/* what an input method composes stands at the caret, not entered yet */
 		const gchar *end = g_utf8_offset_to_pointer(input, MIN((glong)lattice_minibuffer_get_cursor(mb), g_utf8_strlen(input, -1)));
-		g_autofree gchar *before = g_strndup(input, (gsize)(end - input));
+		g_autofree gchar *typed = g_strndup(input, (gsize)(end - input));
+		g_autofree gchar *before = g_strconcat(typed, self->preedit, NULL);
+		g_autofree gchar *shown = g_strconcat(before, end, NULL);
 		gfloat cx = left + lattice_lrg_label_width(self, before, 14.5f, LRG_FACE_REGULAR);
 		GrlColor glow = lattice_lrg_color(p->highlight, 0.6);
+
+		lattice_lrg_paint_label(self, list, shown, left, line + 11.0f, MAX(20.0f, x + width - left - 90.0f), 14.5f, LRG_FACE_REGULAR, &fg);
+		if (self->input_method != NULL)
+			lrg_input_method_set_client_rect(self->input_method, cx, line + 8.0f, 22.0f);
 
 		if (self->effects.bloom)
 			lrg_paint_list_shadow(list, cx, line + 11.0f, 2.0f, 19.0f, 1.0f, 8.0f, 0.0f, 0.0f, 0.0f, &glow);
@@ -1411,6 +1417,26 @@ minibuffer_event(
 
 static const LatticeLrgViewFuncs minibuffer_funcs = { NULL, NULL, minibuffer_paint, NULL, NULL, minibuffer_event };
 
+/* What an input method enters into, and shows in, the prompt. */
+static void
+on_prompt_composed(
+	LrgInputMethod *method,
+	const gchar    *commit,
+	const gchar    *preedit,
+	gint            cursor,
+	gpointer        user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)method;
+	(void)cursor;
+	g_free(self->preedit);
+	self->preedit = g_strdup(preedit);
+	if (commit != NULL)
+		lattice_minibuffer_insert(self->minibuffer, commit);
+	lattice_lrg_wake(self);
+}
+
 static void
 on_minibuffer_changed(
 	LatticeMinibuffer *minibuffer,
@@ -1421,6 +1447,19 @@ on_minibuffer_changed(
 	/* without a prompt it must not stand between the pointer and the rest */
 	lrg_widget_set_pointer_transparent(LRG_WIDGET(self->minibuffer_view),
 	                                   lattice_minibuffer_get_state(minibuffer) != LATTICE_MINIBUFFER_PROMPT);
+	/* the prompt is no widget: an input method writes into it, not into the
+	 * composer behind it */
+	if (self->input_method != NULL)
+	{
+		gboolean prompt = lattice_minibuffer_get_state(minibuffer) == LATTICE_MINIBUFFER_PROMPT;
+
+		if (prompt != self->method_in_prompt)
+		{
+			self->method_in_prompt = prompt;
+			g_clear_pointer(&self->preedit, g_free);
+			lrg_input_method_set_client(self->input_method, prompt ? on_prompt_composed : NULL, prompt ? self : NULL, NULL);
+		}
+	}
 	lattice_lrg_wake(self);
 }
 

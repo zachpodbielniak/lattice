@@ -834,6 +834,7 @@ lattice_lrg_look_clear(
 	for (i = 0; i < LRG_N_FACES; i++)
 		g_clear_object(&self->faces[i]);
 	g_clear_pointer(&self->font_names, g_free);
+	g_clear_pointer(&self->preedit, g_free);
 	g_clear_object(&self->theme);
 	g_clear_object(&self->scene);
 	g_clear_object(&self->scenes);

@@ -38,10 +38,11 @@
 /* 0.35.1: the text layout, the text area, the flow list, checked effects;
  * 0.35.2: a password entry that wipes the texts it held
  * 0.35.4: input methods and clipboard pictures
- * 0.36.1: joined scripts, tab width, copying pictures */
-#if LRG_CHECK_VERSION(0, 36, 1)
+ * 0.36.1: joined scripts, tab width, copying pictures
+ * 0.36.4: keys and characters in their order, input methods for a prompt */
+#if LRG_CHECK_VERSION(0, 36, 4)
 #else
-#error "clients/lrg needs libregnum 0.36.1 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.36.4 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
@@ -387,6 +388,9 @@ struct _LatticeLrgBackend
 	gint64                     tip_since;
 	gboolean                   tip_shown;      /* it is on the screen */
 
+	LrgInputMethod            *input_method;   /* the window's, or NULL */
+	gboolean                   method_in_prompt;
+	gchar                     *preedit;        /* composed for the prompt, not entered yet */
 	gchar                     *font_names;     /* the fonts that are loaded */
 	gboolean                   side_at_top;    /* the room list shows its first row whole */
 

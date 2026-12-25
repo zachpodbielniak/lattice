@@ -61,7 +61,9 @@ lattice_lrg_key_name(
 	 * Super belongs to the desktop */
 	if ((!ctrl && !alt) || super || code < 33 || code > 255)
 		return NULL;
-	if (layout_name != NULL && g_utf8_validate(layout_name, -1, NULL) && g_utf8_strlen(layout_name, -1) == 1)
+	if (layout_name != NULL && g_utf8_validate(layout_name, -1, NULL) && g_utf8_strlen(layout_name, -1) == 1 &&
+	    /* a Greek or Cyrillic layout: shortcuts go by where the key is */
+	    (code < 'A' || code > 'Z' || g_utf8_get_char(layout_name) < 0x250))
 		c = g_utf8_get_char(layout_name);
 	else
 		c = (gunichar)g_ascii_tolower(code);

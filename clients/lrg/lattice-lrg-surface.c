@@ -145,64 +145,98 @@ watch_window_system(
 
 static gboolean
 modifier(
-	const LrgCanvasInput *input,
-	LrgInputModifiers     which
+	const LrgCanvasInputEvent *event,
+	LrgInputModifiers          which
 ){
-	return (input->modifiers & which) != 0;
+	return (event->modifiers & which) != 0;
+}
+
+/* What the key maps call an event, or NULL for one they do not see: a key
+ * whose character comes by itself, a release, a modifier. */
+static gchar *
+event_name(
+	LatticeLrgBackend         *self,
+	const LrgCanvasInputEvent *event
+){
+	if (event->type == LRG_CANVAS_INPUT_EVENT_CHAR)
+		return lattice_lrg_char_name(event->codepoint, FALSE);
+	if (event->type != LRG_CANVAS_INPUT_EVENT_KEY)
+		return NULL;
+	/* a script presses keys where there may be no keyboard to name them */
+	return lattice_lrg_key_name((gint)event->key, self->smoke_keys == NULL ? GetKeyName((gint)event->key) : NULL,
+	                            modifier(event, LRG_INPUT_MODIFIER_CTRL), modifier(event, LRG_INPUT_MODIFIER_ALT),
+	                            modifier(event, LRG_INPUT_MODIFIER_SHIFT), modifier(event, LRG_INPUT_MODIFIER_SUPER));
+}
+
+/* Gives the first @n events of @input to the widgets now, and takes them out:
+ * what comes after them may move the focus. */
+static void
+hand_over(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input,
+	guint              n
+){
+	LrgCanvasInput first = *input;
+	guint i;
+
+	for (i = lrg_canvas_input_get_n_events(&first); i > n; i--)
+		lrg_canvas_input_remove_event(&first, i - 1);
+	/* the pointer's part is still to come, with the rest */
+	first.buttons_pressed = first.buttons_released = 0;
+	first.wheel_x = first.wheel_y = 0.0f;
+	first.nav = LRG_NAV_DIRECTION_NONE;
+	first.activate = first.cancel = FALSE;
+	lrg_canvas_process_input(self->canvas, &first);
+	for (i = 0; i < n; i++)
+		lrg_canvas_input_remove_event(input, 0);
 }
 
 /*
  * feed_keys:
  *
- * Offers every key to the key maps before any widget sees it, and takes
- * out what was used.  A plain character is offered as typed; anything with
- * Ctrl or Alt, and keys that type nothing, by their name.
+ * Offers every key and character, in the order in which they were typed, to
+ * the key maps before any widget sees it, and takes out what was used.
  */
 static void
 feed_keys(
 	LatticeLrgBackend *self,
 	LrgCanvasInput    *input
 ){
-	gboolean ctrl = modifier(input, LRG_INPUT_MODIFIER_CTRL);
-	gboolean alt = modifier(input, LRG_INPUT_MODIFIER_ALT);
-	gboolean altgr = ctrl && alt && input->n_chars > 0;
-	guint32 repeats = 0;
-	guint kept = 0;
-	guint i;
+	guint n = lrg_canvas_input_get_n_events(input);
+	guint i = 0;
 
-	for (i = 0; i < input->n_keys; i++)
+	while (i < n)
 	{
+		LrgCanvasInputEvent event;
 		g_autofree gchar *name = NULL;
 
-		/* a script presses keys where there may be no keyboard to name them */
-		if (!altgr)
-			name = lattice_lrg_key_name((gint)input->keys[i],
-			                            self->smoke_keys == NULL ? GetKeyName((gint)input->keys[i]) : NULL, ctrl, alt,
-			                            modifier(input, LRG_INPUT_MODIFIER_SHIFT),
-			                            modifier(input, LRG_INPUT_MODIFIER_SUPER));
-		if (name != NULL && lattice_lrg_keys_feed(self, name))
+		if (!lrg_canvas_input_get_event(input, i, &event))
+			break;
+		name = event_name(self, &event);
+		if (name == NULL)
+		{
+			i++;
 			continue;
-		repeats |= ((input->keys_repeat >> i) & 1u) << kept;
-		input->keys[kept++] = input->keys[i];
-	}
-	input->keys_repeat = repeats;
-	if (kept < input->n_keys)
-	{
+		}
+		/* letters, then Escape, in one slow frame: the letters first */
+		if (i > 0 && event.type == LRG_CANVAS_INPUT_EVENT_KEY)
+		{
+			hand_over(self, input, i);
+			n -= i;
+			i = 0;
+		}
+		if (!lattice_lrg_keys_feed(self, name))
+		{
+			i++;
+			continue;
+		}
+		lrg_canvas_input_remove_event(input, i);
+		n--;
 		/* what the canvas made of the key is used up with it */
 		input->nav = LRG_NAV_DIRECTION_NONE;
 		input->activate = FALSE;
 		input->cancel = FALSE;
 	}
-	input->n_keys = kept;
-	for (i = 0, kept = 0; i < input->n_chars; i++)
-	{
-		g_autofree gchar *name = (ctrl || alt) && !altgr ? NULL : lattice_lrg_char_name(input->chars[i], FALSE);
-
-		if (name != NULL && lattice_lrg_keys_feed(self, name))
-			continue;
-		input->chars[kept++] = input->chars[i];
-	}
-	input->n_chars = kept;
 }
 
 /*
@@ -327,8 +361,6 @@ draw_frame(
 	lattice_lrg_security_poll(self);
 	if (self->clipboard != NULL)
 		lrg_clipboard_reader_update(self->clipboard);
-	if (loop->method != NULL)
-		lrg_input_method_update(loop->method, self->canvas, self->scale);
 	/* Escape and Return are the input method's while it composes */
 	if (loop->method == NULL || !lrg_input_method_get_composing(loop->method))
 		feed_keys(self, input);
@@ -521,7 +553,7 @@ lattice_lrg_surface_run(
 	loop.frame_time = 1.0 / CLAMP(rate, 30, 360);
 	watch_window_system(&loop);
 	/* on the window's connection: both go before it closes */
-	loop.method = lrg_input_method_new();
+	loop.method = self->input_method = lrg_input_method_new();
 	self->clipboard = lrg_clipboard_reader_new();
 	loop.signals[0] = g_unix_signal_add(SIGINT, on_signal, &loop);
 	loop.signals[1] = g_unix_signal_add(SIGTERM, on_signal, &loop);
@@ -577,6 +609,9 @@ lattice_lrg_surface_run(
 		input.buttons_released |= loop.held & ~input.buttons_down;
 		look_for_user(&loop);
 		active = is_active(&loop, &input);
+		/* what an input method types is no key, and no less typed */
+		if (loop.method != NULL && lrg_input_method_update(loop.method, self->canvas, self->scale))
+			active = TRUE;
 		now = GetTime();
 		if (active)
 		{
@@ -607,6 +642,7 @@ lattice_lrg_surface_run(
 	g_source_remove(loop.signals[0]);
 	g_source_remove(loop.signals[1]);
 	self->has_window = FALSE;
+	self->input_method = NULL;
 	g_clear_object(&loop.method);
 	g_clear_object(&self->clipboard);
 	CloseWindow();
