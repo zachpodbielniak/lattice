@@ -2626,6 +2626,233 @@ test_panes(void)
 	client_down(&c);
 }
 
+/* A query typed, run, its row jumped to; and a locked client that finds nothing. */
+static void
+test_query(void)
+{
+	Client c;
+	LatticeLrgForm *form;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_true(lattice_commands_run(c.self->commands, "query"));
+	form = lattice_lrg_form_top(c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "query");
+	/* it opens with the caret in the entry of several lines */
+	g_assert_true(lrg_canvas_get_focused_widget(c.self->canvas) == LRG_WIDGET(c.self->form_area));
+	lrg_text_area_set_text(c.self->form_area, "messages | summarize n = count(), by: {sender_name} | sort n DESC | chart");
+	/* coloured while it is typed */
+	g_assert_cmpuint(lrg_text_layout_get_n_spans(lrg_text_area_get_layout(c.self->form_area)), >, 3);
+	press_enter(&c);
+	until_row(&c, "chart");
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "row:0"));
+	frames(&c, 1280, 800, 3);
+	frames(&c, 640, 300, 3);
+	/* a row that is about no message says so, and the page stays */
+	(void)form_row(&c, "row:0");
+	press(&c, "RET");
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+	g_assert_nonnull(strstr(form->note, "not about one message"));
+
+	/* messages found by words: the row leads to one, in whatever room it is */
+	(void)form_row(&c, "query");
+	press(&c, "RET");
+	lrg_text_area_set_text(c.self->form_area, "from:alice");
+	press_enter(&c);
+	for (i = 0; i < 4000 && (lattice_lrg_form_find(form->rows, "chart") != NULL || lattice_lrg_form_find(form->rows, "row:0") == NULL); i++)
+	{
+		frames(&c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_assert_null(lattice_lrg_form_find(form->rows, "chart"));
+	(void)form_row(&c, "row:0");
+	press(&c, "RET");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_nonnull(c.self->pane->room_id);
+
+	/* one that is wrong: the reason, no rows */
+	lattice_lrg_open_query(c.self, "messages | no_such_command");
+	form = lattice_lrg_form_top(c.self);
+	for (i = 0; i < 4000 && lattice_lrg_form_find(form->rows, "row:0") == NULL; i++)
+	{
+		frames(&c, 1280, 800, 1);
+		if (drew(&c, "no_such_command"))
+			break;
+		g_usleep(500);
+	}
+	g_assert_null(lattice_lrg_form_find(form->rows, "row:0"));
+	/* closed while it runs */
+	lattice_lrg_close_forms(c.self);
+	lattice_lrg_open_query(c.self, "messages");
+	lock_it(&c);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	client_down(&c);
+}
+
+/* How many widgets of the shown dashboard are told that somebody sees them. */
+static guint
+n_seen(
+	Client *c
+){
+	GListModel *widgets = lattice_dashboard_board_get_widgets(lattice_dashboard_get_active(lattice_app_get_dashboard(c->app)));
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(widgets); i++)
+	{
+		g_autoptr(LatticeWidgetInstance) widget = g_list_model_get_item(widgets, i);
+
+		n += lattice_widget_instance_get_visible(widget) ? 1 : 0;
+	}
+	return n;
+}
+
+/* The dashboard: shown without a room, moved about in, and asking for nothing when nobody sees it. */
+static void
+test_dashboard(void)
+{
+	Client c;
+	LatticeDashboardBoard *board;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	board = lattice_dashboard_get_active(lattice_app_get_dashboard(c.app));
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(n_seen(&c), ==, 0);
+	g_assert_true(lattice_commands_run(c.self->commands, "dashboard"));
+	frames(&c, 1280, 800, 3);
+	g_assert_null(c.self->pane->room_id);
+	g_assert_cmpuint(n_seen(&c), >, 0);
+	/* a small window has space for fewer, a narrow one shows them one below another */
+	before = n_seen(&c);
+	frames(&c, 1280, 330, 3);
+	g_assert_cmpuint(n_seen(&c), <, before);
+	frames(&c, 1280, 800, 3);
+
+	/* the keys choose one and open it, whole */
+	press(&c, "j");
+	g_assert_nonnull(c.self->dashboard->cursor);
+	press(&c, "l");
+	press(&c, "RET");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "widget");
+	press(&c, "ESC");
+	press(&c, "e");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "widget-settings");
+	form_type(&c, "title", "Of my own");
+	/* a number that is none is refused, and the page stays */
+	form_type(&c, "refresh", "soon");
+	(void)form_row(&c, "save");
+	press(&c, "RET");
+	g_assert_nonnull(lattice_lrg_form_top(c.self));
+	g_assert_nonnull(lattice_lrg_form_top(c.self)->note);
+	form_type(&c, "refresh", "");
+	(void)form_row(&c, "save");
+	press(&c, "RET");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_cmpstr(lattice_widget_instance_get_title(lattice_dashboard_board_lookup(board, c.self->dashboard->cursor)), ==, "Of my own");
+
+	/* one more, and away again */
+	before = g_list_model_get_n_items(lattice_dashboard_board_get_widgets(board));
+	press(&c, "a");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "widget-add");
+	{
+		LatticeLrgForm *form = lattice_lrg_form_top(c.self);
+		guint i;
+
+		for (i = 0; i < form->rows->len; i++)
+			if (g_str_has_prefix(((LatticeLrgFormRow *)g_ptr_array_index(form->rows, i))->id, "type:"))
+			{
+				g_autofree gchar *id = g_strdup(((LatticeLrgFormRow *)g_ptr_array_index(form->rows, i))->id);
+
+				(void)form_row(&c, id);
+				break;
+			}
+	}
+	press(&c, "RET");
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_dashboard_board_get_widgets(board)), ==, before + 1);
+	lattice_lrg_close_forms(c.self);
+
+	/* resetting is asked about */
+	lattice_lrg_open_dashboard_menu(c.self);
+	(void)form_row(&c, "reset");
+	press(&c, "RET");
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_dashboard_board_get_widgets(board)), ==, before + 1);
+	lattice_lrg_close_forms(c.self);
+
+	/* behind a room, and under the lock, nobody sees them */
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(n_seen(&c), >, 0);
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(n_seen(&c), ==, 0);
+	lattice_lrg_open_room(c.self, NULL);
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(n_seen(&c), >, 0);
+	lock_it(&c);
+	g_assert_cmpuint(n_seen(&c), ==, 0);
+	client_down(&c);
+}
+
+/* A room's files on a page, a link of a widget shown whole before it opens, a widget of the room's own. */
+static void
+test_room_widgets(void)
+{
+	Client c;
+	LatticeDashboard *dashboard;
+	g_autoptr(LatticeWidgetAction) link = NULL;
+	g_autoptr(LatticeWidgetInstance) widget = NULL;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	dashboard = lattice_app_get_dashboard(c.app);
+	lattice_lrg_open_room(c.self, "!lattice-dev:lattice.demo");
+	g_assert_true(lattice_commands_run(c.self->commands, "room-files"));
+	until_row(&c, "at:0");
+	/* a file leads to its message */
+	(void)form_row(&c, "at:0");
+	press(&c, "RET");
+	frames(&c, 1280, 800, 3);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_true(lattice_commands_run(c.self->commands, "room-polls"));
+	frames(&c, 1280, 800, 3);
+	lattice_lrg_close_forms(c.self);
+
+	before = g_list_model_get_n_items(lattice_dashboard_get_room_widgets(dashboard, "!lattice-dev:lattice.demo"));
+	lattice_lrg_open_room_page(c.self, NULL, "widgets");
+	(void)form_row(&c, "widget-add");
+	press(&c, "RET");
+	(void)form_row(&c, "type:matrix.polls") ;
+	press(&c, "RET");
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_dashboard_get_room_widgets(dashboard, "!lattice-dev:lattice.demo")), ==, before + 1);
+	widget = g_list_model_get_item(lattice_dashboard_get_room_widgets(dashboard, "!lattice-dev:lattice.demo"), 0);
+	lattice_lrg_close_forms(c.self);
+
+	link = lattice_widget_action_new_open_uri("https://example.org/a?b=c", NULL);
+	g_assert_nonnull(link);
+	lattice_lrg_widget_do(c.self, widget, link);
+	until_page(&c, LRG_PAGE_CONFIRM, 0);
+	g_assert_nonnull(strstr(lattice_lrg_dialog_get_text(c.self), "https://example.org/a?b=c"));
+	press(&c, "ESC");
+	until_page(&c, LRG_PAGE_NONE, 0);
+	/* locked meanwhile: it does nothing any more */
+	lattice_lrg_widget_do(c.self, widget, link);
+	lock_it(&c);
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_LOCK);
+	client_down(&c);
+}
+
 int
 main(
 	int   argc,
@@ -2677,6 +2904,9 @@ main(
 	g_test_add_func("/lrgui/plugins", test_plugins);
 	g_test_add_func("/lrgui/form-hands", test_form_hands);
 	g_test_add_func("/lrgui/panes", test_panes);
+	g_test_add_func("/lrgui/query", test_query);
+	g_test_add_func("/lrgui/dashboard", test_dashboard);
+	g_test_add_func("/lrgui/room-widgets", test_room_widgets);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

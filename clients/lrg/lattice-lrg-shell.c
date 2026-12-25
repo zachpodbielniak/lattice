@@ -304,6 +304,11 @@ chat_layout(
 	if (pane->header == NULL || pane->banner == NULL || pane->bar == NULL || pane->timeline_list == NULL)
 		return;
 	lrg_widget_allocate(LRG_WIDGET(pane->header), 0.0f, 0.0f, width, HEADER_HEIGHT);
+	if (pane->home != NULL)
+	{
+		lrg_widget_set_visible(LRG_WIDGET(pane->home), !open);
+		lrg_widget_allocate(LRG_WIDGET(pane->home), 0.0f, HEADER_HEIGHT, width, MAX(0.0f, height - HEADER_HEIGHT));
+	}
 	lrg_widget_set_visible(LRG_WIDGET(pane->bar), open);
 	lrg_widget_set_visible(LRG_WIDGET(pane->timeline_list), open);
 	if (open)
@@ -354,26 +359,6 @@ chat_paint(
 
 		lrg_paint_list_border(list, x, y, width, height, self->look_radius, 1.5f, &ring);
 	}
-	if (pane->controller == NULL)
-	{
-		static const gchar title[] = "Pick a conversation";
-		static const gchar hint[] = "Click a room, or press Ctrl+K to jump to one.";
-		GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
-		GrlColor dim = lattice_lrg_color(self->palette.dim, 1.0);
-		GrlColor ring = lattice_lrg_color(self->palette.highlight, 0.5);
-		gfloat cx = x + width * 0.5f;
-		gfloat cy = y + height * 0.5f;
-		gfloat r = 46.0f + (self->effects.animations ? 4.0f * (gfloat)sin(self->clock * 1.4) : 0.0f);
-
-		lrg_paint_list_border(list, cx - r, cy - 80.0f - r, r * 2.0f, r * 2.0f, r, 1.5f, &ring);
-		lrg_paint_list_icon(list, LRG_ICON_HOME, cx - 20.0f, cy - 100.0f, 40.0f, 2.0f, &fg);
-		lattice_lrg_paint_label(self, list, title,
-		                        cx - lattice_lrg_label_width(self, title, 22.0f, LRG_FACE_BOLD) * 0.5f, cy, 0.0f, 22.0f,
-		                        LRG_FACE_BOLD, &fg);
-		lattice_lrg_paint_label(self, list, hint,
-		                        cx - lattice_lrg_label_width(self, hint, 14.0f, LRG_FACE_REGULAR) * 0.5f, cy + 36.0f,
-		                        0.0f, 14.0f, LRG_FACE_REGULAR, &dim);
-	}
 }
 
 /* A click into its entry is the canvas's business; whose it was is noticed here. */
@@ -384,6 +369,7 @@ tiles_step(
 ){
 	(void)delta;
 	lattice_lrg_panes_follow(view->lattice);
+	lattice_lrg_dashboard_settle(view->lattice);
 	return FALSE;
 }
 
@@ -554,6 +540,9 @@ lattice_lrg_shell_build_pane(
 	pane->chat->pane = pane;
 	pane->header = add(self, pane->chat, &header_funcs);
 	pane->header->pane = pane;
+	pane->home = lattice_lrg_dashboard_view_new(pane);
+	lrg_container_add_child(LRG_CONTAINER(pane->chat), LRG_WIDGET(pane->home));
+	g_object_unref(pane->home);
 	lattice_lrg_banner_build(pane);
 	lattice_lrg_timeline_build(pane);
 	lattice_lrg_composer_build(pane);

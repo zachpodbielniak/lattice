@@ -29,6 +29,7 @@ row_free(
 	g_free(row->mxc);
 	g_strfreev(row->choices);
 	g_strfreev(row->labels);
+	g_strfreev(row->cells);
 	g_free(row);
 }
 

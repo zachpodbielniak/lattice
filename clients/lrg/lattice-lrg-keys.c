@@ -82,7 +82,8 @@ lattice_lrg_keys_feed(
 		return TRUE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 		return lattice_minibuffer_handle_key(self->minibuffer, key);
-	if (lattice_keymap_get_pending(self->keymap) == NULL && lattice_lrg_composer_key(self->pane, key))
+	if (lattice_keymap_get_pending(self->keymap) == NULL &&
+	    (lattice_lrg_composer_key(self->pane, key) || lattice_lrg_dashboard_key(self, key)))
 		return TRUE;
 
 	typing = !lattice_keymap_is_modal(self->keymap) || lattice_lrg_keys_typing(self);
@@ -660,6 +661,49 @@ cmd_page(
 		lattice_lrg_open_notifications(self, which);
 }
 
+/* What the library lists of the open room, on a page. */
+static void
+cmd_room_list(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *which = user_data;
+
+	(void)argument;
+	if (self->pane->room_id == NULL)
+		lattice_lrg_set_status(self, "Open a room first");
+	else
+		lattice_lrg_open_room_list(self, self->pane->room_id, strcmp(which, "files") == 0 ? LATTICE_ROOM_SIDEBAR_ENTRY_FILES
+		                           : strcmp(which, "polls") == 0 ? LATTICE_ROOM_SIDEBAR_ENTRY_POLLS
+		                           : LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS);
+}
+
+static void
+cmd_dashboard(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeLrgBackend *self = owner(commands);
+	const gchar *what = user_data;
+
+	(void)argument;
+	if (strcmp(what, "home") == 0)
+		lattice_lrg_open_room(self, NULL);
+	else if (strcmp(what, "next") == 0)
+		lattice_lrg_dashboard_next(self);
+	else if (strcmp(what, "edit") == 0)
+		lattice_lrg_dashboard_edit(self);
+	else if (strcmp(what, "menu") == 0)
+		lattice_lrg_open_dashboard_menu(self);
+	else if (strcmp(what, "refresh") == 0)
+		lattice_lrg_dashboard_refresh(self);
+	else
+		lattice_lrg_open_widget_add(self, self->pane->room_id);
+}
+
 static void
 cmd_copy_room_link(
 	LatticeCommands *commands,
@@ -731,11 +775,7 @@ register_commands(
 ){
 	/* said openly instead of being missing: another frontend has them */
 	static const struct { const gchar *name; const gchar *what; } later[] = {
-		{ "dashboard", "The dashboard" },
-		{ "dashboard-edit", "The dashboard" }, { "dashboard-next", "The dashboard" },
-		{ "dashboard-reset", "The dashboard" }, { "widget-add", "Widgets" }, { "widget-refresh", "Widgets" },
-		{ "edit-in-editor", "Writing in your editor" }, { "room-files", "Room info" },
-		{ "room-polls", "Room info" }, { "room-extensions", "Room info" },
+		{ "edit-in-editor", "Writing in your editor" }
 	};
 	LatticeCommands *c = self->commands;
 	guint i;
@@ -790,6 +830,17 @@ register_commands(
 	lattice_commands_register(c, "ignored-people", "Whom you do not hear", cmd_page, "ignored", NULL);
 	lattice_commands_register(c, "plugins", "Plugins, and what they may do", cmd_page, "plugins", NULL);
 	lattice_commands_register(c, "export-room", "Write the room's messages to a file", cmd_page, "export", NULL);
+	lattice_commands_register(c, "room-files", "The files, pictures and sounds of the room", cmd_room_list, "files", NULL);
+	lattice_commands_register(c, "room-polls", "The room's polls", cmd_room_list, "polls", NULL);
+	lattice_commands_register(c, "room-extensions", "The widgets other clients put into the room", cmd_room_list, "extensions", NULL);
+	lattice_commands_register(c, "dashboard", "Home: the dashboard", cmd_dashboard, "home", NULL);
+	lattice_commands_register(c, "dashboard-next", "The next dashboard", cmd_dashboard, "next", NULL);
+	lattice_commands_register(c, "dashboard-edit", "Arrange the dashboard: drag the cards", cmd_dashboard, "edit", NULL);
+	lattice_commands_register(c, "dashboard-menu", "Dashboards: another one, its name, columns, a widget's size", cmd_dashboard, "menu",
+	                          NULL);
+	lattice_commands_register(c, "dashboard-reset", "Go back to the dashboards lattice came with", cmd_dashboard, "menu", NULL);
+	lattice_commands_register(c, "widget-add", "Add a widget, to this room or to the dashboard", cmd_dashboard, "add", NULL);
+	lattice_commands_register(c, "widget-refresh", "Refresh every widget of the dashboard", cmd_dashboard, "refresh", NULL);
 	lattice_commands_register(c, "copy-room-link", "Copy a matrix.to link to the room", cmd_copy_room_link, NULL, NULL);
 	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);
@@ -907,8 +958,7 @@ on_open_query(
 	gpointer         user_data
 ){
 	(void)commands;
-	(void)query;
-	lattice_lrg_not_yet(user_data, "The query pane");
+	lattice_lrg_open_query(user_data, query);
 }
 
 /* ── drawing the minibuffer ───────────────────────────────────────────── */

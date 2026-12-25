@@ -311,7 +311,12 @@ open_view(
 	lattice_lrg_media_trim(self);
 	/* nothing on screen: the daemon may notify of that room again */
 	if (controller == NULL)
+	{
 		lattice_app_open_room(self->app, NULL);
+		/* nor does its entry, which is hidden now, keep the keyboard */
+		if (lrg_canvas_get_focused_widget(self->canvas) == LRG_WIDGET(self->pane->entry))
+			lrg_canvas_set_focused_widget(self->canvas, NULL);
+	}
 	if (controller != NULL)
 	{
 		if (root != NULL)
@@ -657,6 +662,7 @@ void
 lattice_lrg_teardown(
 	LatticeLrgBackend *self
 ){
+	lattice_lrg_dashboard_clear(self);
 	lattice_lrg_panes_close_others(self);
 	lattice_lrg_pane_leave(self->pane);
 	lattice_lrg_banner_room_changed(self->pane);
@@ -682,6 +688,7 @@ lattice_lrg_teardown(
 	self->room_filter = NULL;
 	self->picker_entry = NULL;
 	self->form_search = self->form_editor = NULL;
+	self->form_area = NULL;
 	g_clear_pointer(&self->forms, g_ptr_array_unref);
 	g_clear_object(&self->scene_draft);
 	self->page = LRG_PAGE_NONE;

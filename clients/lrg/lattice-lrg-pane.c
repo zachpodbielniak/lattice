@@ -16,7 +16,7 @@ void
 lattice_lrg_pane_clear(
 	LatticeLrgPane *pane
 ){
-	pane->header = pane->chat = pane->banner = pane->bar = pane->popup = NULL;
+	pane->header = pane->chat = pane->home = pane->banner = pane->bar = pane->popup = NULL;
 	pane->timeline_list = NULL;
 	pane->entry = NULL;
 	g_clear_object(&pane->completion);

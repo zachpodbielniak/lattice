@@ -397,6 +397,8 @@ typedef struct
 	gdouble                step;
 	gdouble                height;    /* of a drawn row */
 	gboolean               typed;     /* a choice that may be typed, too */
+	guint                  lines;     /* an entry of several lines, across the whole width */
+	GStrv                  cells;     /* an item that is a row of a table: form->weights has the columns */
 	gboolean               picks;     /* always chosen from the list: no step to the next one takes effect */
 	gboolean               enabled;
 	gboolean               protects;  /* loosening it is asked about */

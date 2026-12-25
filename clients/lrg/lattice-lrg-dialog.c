@@ -768,6 +768,19 @@ lattice_lrg_ask(
 	open_question(self, NULL, title, text, yes, answer, user_data, NULL);
 }
 
+void
+lattice_lrg_ask_text(
+	LatticeLrgBackend *self,
+	const gchar       *title,
+	const gchar       *text,
+	const gchar       *yes,
+	LatticeLrgAnswer   answer,
+	gpointer           user_data,
+	GDestroyNotify     destroy
+){
+	open_question(self, NULL, title, text, yes, answer, user_data, destroy);
+}
+
 /*
  * lattice_lrg_ask_full:
  * @about: the form that asks
@@ -922,6 +935,8 @@ lattice_lrg_lock_changed(
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
+	/* widgets may show what people wrote */
+	lattice_lrg_dashboard_settle(self);
 	lattice_lrg_media_clear(self);
 	/* the rows hold custom emoji of their own */
 	lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);

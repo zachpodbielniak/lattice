@@ -73,6 +73,8 @@ lattice_lrg_form_unref(
 	g_ptr_array_unref(form->rows);
 	g_ptr_array_unref(form->sections);
 	g_clear_pointer(&form->visible, g_array_unref);
+	g_array_unref(form->weights);
+	g_clear_object(&form->lines);
 	if (form->destroy != NULL)
 		form->destroy(form->data);
 	g_cancellable_cancel(form->cancel);
@@ -200,7 +202,9 @@ stop_editing(
 	if (lrg_text_input_get_password_mode(self->form_editor))
 		lattice_secret_free(lattice_lrg_take_secret(self->form_editor));
 	lrg_widget_set_visible(LRG_WIDGET(self->form_editor), FALSE);
-	if (lrg_canvas_get_focused_widget(self->canvas) == LRG_WIDGET(self->form_editor))
+	lrg_widget_set_visible(LRG_WIDGET(self->form_area), FALSE);
+	if (lrg_canvas_get_focused_widget(self->canvas) == LRG_WIDGET(self->form_editor) ||
+	    lrg_canvas_get_focused_widget(self->canvas) == LRG_WIDGET(self->form_area))
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
 	lattice_lrg_wake(self);
 }
@@ -286,6 +290,7 @@ lattice_lrg_open_form(
 	form->layouts = g_ptr_array_new();
 	form->sections = g_ptr_array_new_with_free_func(g_free);
 	form->visible = g_array_new(FALSE, FALSE, sizeof(guint));
+	form->weights = g_array_new(FALSE, FALSE, sizeof(gdouble));
 	form->cancel = g_cancellable_new();
 	form->width = -1.0f;
 	g_ptr_array_add(self->forms, form);
@@ -373,6 +378,33 @@ give_value(
 	lattice_lrg_form_unref(form);
 }
 
+/* The entry of several lines in the colours its page gives it. */
+static void
+style_area(
+	LatticeLrgForm *form
+){
+	LatticeLrgBackend *self = form->self;
+	LrgTextLayout *layout = lrg_text_area_get_layout(self->form_area);
+
+	lrg_text_layout_clear_spans(layout);
+	if (form->funcs->style != NULL)
+		form->funcs->style(form, form->editing_id, layout);
+	lrg_text_area_layout_changed(self->form_area);
+}
+
+static void
+on_area_changed(
+	LrgTextArea *area,
+	gpointer     user_data
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(user_data);
+
+	(void)area;
+	if (form != NULL && form->editing)
+		style_area(form);
+	lattice_lrg_wake(user_data);
+}
+
 static void
 begin_editing(
 	LatticeLrgForm *form,
@@ -386,6 +418,17 @@ begin_editing(
 	form->editing = TRUE;
 	g_free(form->editing_id);
 	form->editing_id = g_strdup(row->id);
+	if (row->lines > 0)
+	{
+		lrg_text_area_set_text(self->form_area, row->value != NULL ? row->value : "");
+		lrg_text_area_set_cursor(self->form_area, strlen(lrg_text_area_get_text(self->form_area)));
+		lrg_widget_set_visible(LRG_WIDGET(self->form_area), TRUE);
+		lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->form_area));
+		style_area(form);
+		lrg_widget_queue_layout(LRG_WIDGET(self->form_view));
+		lattice_lrg_wake(self);
+		return;
+	}
 	lrg_text_input_set_password_mode(self->form_editor, secret);
 	lrg_text_input_set_placeholder(self->form_editor, secret ? "Type it here" : "");
 	lrg_text_input_set_text(self->form_editor, secret || row->value == NULL ? "" : row->value);
@@ -713,6 +756,42 @@ turn_section(
 		show_section(form, (guint)((i + dir + n) % n));
 }
 
+/* The same for the one of several lines. */
+static void
+on_area_submitted(
+	LrgTextArea *area,
+	gpointer     user_data
+){
+	LatticeLrgForm *form = lattice_lrg_form_top(user_data);
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *value = NULL;
+
+	if (form == NULL || !form->editing || form->editing_id == NULL)
+		return;
+	id = g_strdup(form->editing_id);
+	value = g_strstrip(g_strdup(lrg_text_area_get_text(area)));
+	(void)lattice_lrg_form_ref(form);
+	stop_editing(form->self);
+	give_value(form, id, value);
+	lattice_lrg_form_unref(form);
+}
+
+/* Puts the caret into the entry @id, when the page has it. */
+void
+lattice_lrg_form_edit(
+	LatticeLrgForm *form,
+	const gchar    *id
+){
+	guint i;
+
+	for (i = 0; i < form->visible->len; i++)
+		if (g_strcmp0(row_at(form, i)->id, id) == 0 && lattice_lrg_form_accepts(row_at(form, i)))
+		{
+			begin_editing(form, (gint)i);
+			return;
+		}
+}
+
 /* The entry's Return: its text is the row's new value. */
 static void
 on_editor_submitted(
@@ -797,7 +876,9 @@ lattice_lrg_form_key(
 	if (form == NULL)
 		return FALSE;
 	lattice_lrg_wake(self);
-	if (focus == LRG_WIDGET(self->form_editor))
+	if (focus != LRG_WIDGET(self->form_search) && form->funcs->key != NULL && form->funcs->key(form, key))
+		return TRUE;
+	if (focus == LRG_WIDGET(self->form_editor) || focus == LRG_WIDGET(self->form_area))
 	{
 		if (escape)
 			stop_editing(self);
@@ -896,6 +977,57 @@ has_nav(
 	return form->sections->len > 2 && w >= WIDE;
 }
 
+/* What an entry of several lines says, laid out in its colours; only while it is needed. */
+static LrgTextLayout *
+lines_layout(
+	LatticeLrgForm *form,
+	guint           index,
+	gfloat          width
+){
+	LatticeLrgFormRow *row = g_ptr_array_index(form->rows, index);
+	LatticeLrgBackend *self = form->self;
+
+	if (form->lines == NULL || g_strcmp0(lrg_text_layout_get_text(form->lines), row->value) != 0)
+	{
+		g_clear_object(&form->lines);
+		form->lines = lrg_text_layout_new(row->value != NULL ? row->value : "");
+		lrg_text_layout_set_fonts(form->lines, self->faces[LRG_FACE_MONO], self->faces[LRG_FACE_MONO], NULL,
+		                          self->faces[LRG_FACE_MONO]);
+		lrg_text_layout_set_font_size(form->lines, 13.5f);
+		if (form->funcs->style != NULL)
+			form->funcs->style(form, row->id, form->lines);
+	}
+	lrg_text_layout_set_width(form->lines, MAX(60.0f, width - 28.0f));
+	return form->lines;
+}
+
+/* A row of the page's table; the columns are form->weights. */
+void
+lattice_lrg_form_paint_cells(
+	LatticeLrgForm *form,
+	LrgPaintList   *list,
+	GStrv           cells,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          size,
+	guint           face,
+	const GrlColor *color
+){
+	guint n = MIN(g_strv_length(cells), form->weights->len);
+	gfloat at = x;
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		gfloat w = (gfloat)g_array_index(form->weights, gdouble, i) * width;
+
+		if (*cells[i] != '\0' && w > 12.0f)
+			lattice_lrg_paint_label(form->self, list, cells[i], at, y, w - 10.0f, size, face, color);
+		at += w;
+	}
+}
+
 /* A row's own height; its texts are laid out for @width once. */
 static gfloat
 row_height(
@@ -933,6 +1065,22 @@ row_height(
 		return (gfloat)row->height;
 	if (row->kind == LATTICE_LRG_FORM_TEXT)
 		return h + 16.0f;
+	if (row->cells != NULL)
+		return 32.0f;
+	if (row->lines > 0)
+	{
+		/* as tall as what is typed, within reason */
+		gfloat box = 0.0f;
+
+		if (form->editing && g_strcmp0(row->id, form->editing_id) == 0)
+		{
+			lrg_widget_set_width(LRG_WIDGET(form->self->form_area), width - 4.0f);
+			lrg_widget_get_preferred_size(LRG_WIDGET(form->self->form_area), NULL, &box);
+		}
+		else
+			lrg_text_layout_get_size(lines_layout(form, index, width), NULL, &box), box += 20.0f;
+		return 32.0f + h + CLAMP(box, (gfloat)row->lines * 19.0f + 20.0f, 260.0f) + 12.0f;
+	}
 	return MAX(46.0f, 30.0f + h + 12.0f);
 }
 
@@ -1165,6 +1313,12 @@ paint_rows(
 			lattice_lrg_paint_selection(self, list, x - 8.0f, at, width + 16.0f, h, 0.3);
 		if ((gint)i == chosen)
 			lattice_lrg_paint_selection(self, list, x - 8.0f, at, width + 16.0f, h, 0.8);
+		if (row->cells != NULL)
+		{
+			lattice_lrg_form_paint_cells(form, list, row->cells, x, at + 8.0f, width, 13.0f, LRG_FACE_REGULAR, &fg);
+			at += h;
+			continue;
+		}
 		if (row->mxc != NULL)
 		{
 			lattice_lrg_paint_avatar(self, list, row->id, row->title, *row->mxc != '\0' ? row->mxc : NULL, x + 2.0f,
@@ -1174,7 +1328,7 @@ paint_rows(
 		{
 			GrlColor c = lattice_lrg_color(row->danger && row->kind != LATTICE_LRG_FORM_BUTTON ? p->error : p->text,
 			                               row->enabled ? 1.0 : 0.5);
-			gfloat ty = layout != NULL ? at + 8.0f : at + (h - 18.0f) * 0.5f;
+			gfloat ty = layout != NULL || row->lines > 0 ? at + 8.0f : at + (h - 18.0f) * 0.5f;
 			gfloat w = lattice_lrg_paint_label(self, list, row->title, left, ty, width - control - 34.0f - (left - x), 14.0f,
 			                                   LRG_FACE_BOLD, &c);
 
@@ -1182,6 +1336,35 @@ paint_rows(
 				lrg_paint_list_icon(list, LRG_ICON_LOCK, left + w + 8.0f, ty + 2.0f, 12.0f, 1.6f, &warn);
 			if (layout != NULL)
 				lrg_text_layout_paint(layout, list, left, at + 30.0f, &dim);
+		}
+		if (row->lines > 0)
+		{
+			gfloat texts = 0.0f;
+			gfloat box;
+
+			if (layout != NULL)
+				lrg_text_layout_get_size(layout, NULL, &texts);
+			box = at + 34.0f + texts;
+			if (form->editing && g_strcmp0(row->id, form->editing_id) == 0)
+				lrg_widget_allocate(LRG_WIDGET(self->form_area), x - lrg_widget_get_world_x(LRG_WIDGET(view)),
+				                    box - lrg_widget_get_world_y(LRG_WIDGET(view)), width - 4.0f, at + h - 8.0f - box);
+			else
+			{
+				GrlColor soft = lattice_lrg_color(p->dim, 0.35);
+
+				lrg_paint_list_border(list, x, box, width - 4.0f, at + h - 8.0f - box, 9.0f, 1.0f, &soft);
+				if (row->value != NULL && *row->value != '\0')
+				{
+					lrg_paint_list_push_clip(list, x, box, width - 4.0f, at + h - 8.0f - box);
+					lrg_text_layout_paint(lines_layout(form, index, width), list, x + 12.0f, box + 10.0f, &fg);
+					lrg_paint_list_pop_clip(list);
+				}
+				else
+					lattice_lrg_paint_label(self, list, "Click to type", x + 12.0f, box + 10.0f, width - 24.0f, 13.5f, LRG_FACE_REGULAR,
+					                        &dim);
+			}
+			at += h;
+			continue;
 		}
 		/* cut in half at an edge it takes no clicks, and is only looked at */
 		if (at >= y - h * 0.5f && at + h <= y + height + h * 0.5f)
@@ -1433,6 +1616,17 @@ lattice_lrg_form_build(
 	g_object_unref(self->form_search);
 	g_object_unref(self->form_editor);
 	lrg_widget_set_visible(LRG_WIDGET(self->form_editor), FALSE);
+	self->form_area = lrg_text_area_new();
+	lrg_text_layout_set_fonts(lrg_text_area_get_layout(self->form_area), self->faces[LRG_FACE_MONO], self->faces[LRG_FACE_MONO],
+	                          NULL, self->faces[LRG_FACE_MONO]);
+	lrg_text_layout_set_font_size(lrg_text_area_get_layout(self->form_area), 13.5f);
+	lrg_text_area_set_max_height(self->form_area, 260.0f);
+	lrg_text_area_set_submit_on_enter(self->form_area, TRUE);
+	g_signal_connect(self->form_area, "submit", G_CALLBACK(on_area_submitted), self);
+	g_signal_connect(self->form_area, "changed", G_CALLBACK(on_area_changed), self);
+	lrg_container_add_child(LRG_CONTAINER(self->form_view), LRG_WIDGET(self->form_area));
+	g_object_unref(self->form_area);
+	lrg_widget_set_visible(LRG_WIDGET(self->form_area), FALSE);
 	lrg_container_add_child(LRG_CONTAINER(self->shell), LRG_WIDGET(self->form_view));
 	g_object_unref(self->form_view);
 	lrg_widget_set_visible(LRG_WIDGET(self->form_view), FALSE);
