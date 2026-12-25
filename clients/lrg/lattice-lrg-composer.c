@@ -22,6 +22,9 @@
 #define MATCHES     (8)
 #define MATCH_ROW   (30.0f)
 
+/* What is written in a thread, with its controller */
+#define THREAD_DRAFT "lattice-lrg-draft"
+
 enum
 {
 	HIT_CANCEL,
@@ -497,11 +500,11 @@ lattice_lrg_composer_send(
 	/* never from under a page: what is typed there is not for the room */
 	if (pane->controller == NULL || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 		return;
-	if (lattice_lrg_voice_send(self))
+	if (lattice_lrg_voice_send(pane))
 		return;
 	text = g_strdup(lrg_text_area_get_text(pane->entry));
 	/* files first; with one the text is its caption */
-	if (!lattice_lrg_attach_send(self, text))
+	if (!lattice_lrg_attach_send(pane, text))
 		lattice_lrg_composer_send_text(pane);
 }
 
@@ -632,14 +635,32 @@ lattice_lrg_composer_key(
 /* Keeps what is written for the room being left. */
 void
 lattice_lrg_composer_save_draft(
-	LatticeLrgPane    *pane
+	LatticeLrgPane *pane
 ){
-	LatticeLrgBackend *self = pane->self;
-	if (pane->room_id == NULL || pane->thread_root != NULL || pane->controller == NULL ||
-	    lattice_chat_controller_get_editing(pane->controller) != NULL)
+	if (pane->room_id == NULL || pane->controller == NULL || lattice_chat_controller_get_editing(pane->controller) != NULL)
 		return;
-	(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), pane->room_id,
-	                              lrg_text_area_get_text(pane->entry), NULL);
+	lattice_lrg_composer_keep_draft(pane->self, pane->controller, lrg_text_area_get_text(pane->entry));
+}
+
+/*
+ * lattice_lrg_composer_keep_draft:
+ *
+ * @text is what is written in @controller's conversation: a room's goes to
+ * the drafts on disk, a thread's stays with its controller while lattice
+ * runs, as the drafts are kept by room.
+ */
+void
+lattice_lrg_composer_keep_draft(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
+){
+	if (lattice_chat_controller_get_thread_root(controller) != NULL)
+	{
+		g_object_set_data_full(G_OBJECT(controller), THREAD_DRAFT, *text != '\0' ? g_strdup(text) : NULL, g_free);
+		return;
+	}
+	(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), lattice_chat_controller_get_room_id(controller), text, NULL);
 	lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
 }
 
@@ -676,6 +697,8 @@ lattice_lrg_composer_room_changed(
 		lrg_text_area_set_submit_on_enter(pane->entry, lattice_config_get_boolean(self->config, "composer.send_on_enter"));
 		if (pane->thread_root == NULL)
 			draft = lattice_draft_store_get(lattice_app_get_drafts(self->app), pane->room_id);
+		else
+			draft = g_object_get_data(G_OBJECT(pane->controller), THREAD_DRAFT);
 		lattice_chat_controller_update_completion(pane->controller, pane->completion);
 		lattice_composer_completion_set_members(pane->completion, lattice_app_get_members(self->app, pane->room_id));
 		lattice_composer_completion_set_rooms(pane->completion, G_LIST_MODEL(self->rooms));

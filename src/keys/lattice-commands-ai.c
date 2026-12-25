@@ -178,8 +178,11 @@ on_request_done(
 	if (lattice_ai_result_get_feature(answer) == LATTICE_AI_FEATURE_ASK_HISTORY &&
 	    lattice_ai_result_get_lql(answer) != NULL)
 	{
-		/* a query to read and run, never run for the user */
-		lattice_commands_emit_open_query_internal(self, lattice_ai_result_get_lql(answer));
+		/* a query to read and run, never run for the user; the frontend that
+		 * waits for an answer in words hears that there is none */
+		lattice_commands_emit_ai_failed_internal(self, "It wrote a query: check it, then run it");
+		if (!lattice_commands_emit_propose_query_internal(self, lattice_ai_result_get_lql(answer)))
+			lattice_commands_emit_show_text_internal(self, "Query", lattice_ai_result_get_lql(answer));
 		say(self, "AI wrote a query: check it, then run it");
 	}
 	else if (!lattice_commands_emit_ai_result_internal(self, answer))
@@ -371,6 +374,7 @@ lattice_commands_ai_answer(
 	if (!accepted)
 	{
 		say(self, "Nothing was sent");
+		lattice_commands_emit_ai_failed_internal(self, "Nothing was sent.");
 		return;
 	}
 	app = lattice_commands_get_app_internal(self);

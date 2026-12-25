@@ -668,6 +668,12 @@ lattice_tui_query_open(
 );
 
 void
+lattice_tui_query_propose(
+	LatticeTuiBackend *self,
+	const gchar       *query
+);
+
+void
 lattice_tui_query_jump(
 	LatticeTuiBackend *self,
 	const gchar       *room_id,

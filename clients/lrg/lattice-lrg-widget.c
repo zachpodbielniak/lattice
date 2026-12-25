@@ -328,6 +328,7 @@ page_closed(
 
 	g_clear_signal_handler(&p->changed_id, p->widget);
 	lattice_widget_instance_set_visible(p->widget, FALSE);
+	lattice_lrg_dashboard_forget(form->self, p->widget);
 }
 
 static void

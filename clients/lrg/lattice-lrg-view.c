@@ -65,11 +65,21 @@ view_paint(
 	gfloat h = lrg_widget_get_height(widget);
 
 	g_array_set_size(self->hits, 0);
+	self->clip_top = self->clip_bottom = 0.0f;
 	if (self->funcs->paint != NULL)
 		self->funcs->paint(self, list, x, y, w, h);
 	LRG_WIDGET_CLASS(lattice_lrg_view_parent_class)->paint(widget, list);
 	if (self->funcs->paint_over != NULL)
 		self->funcs->paint_over(self, list, x, y, w, h);
+}
+
+/* A button held down keeps its widget a moment after its pane closed. */
+static gboolean
+is_orphan(
+	LatticeLrgView *self
+){
+	return self->pane != NULL && (self->lattice == NULL || self->lattice->panes == NULL ||
+	                              !g_ptr_array_find(self->lattice->panes, self->pane, NULL));
 }
 
 static gboolean
@@ -79,7 +89,7 @@ view_step(
 ){
 	LatticeLrgView *self = LATTICE_LRG_VIEW(widget);
 
-	return self->funcs->step != NULL && self->funcs->step(self, delta);
+	return self->funcs->step != NULL && !is_orphan(self) && self->funcs->step(self, delta);
 }
 
 static gboolean
@@ -89,6 +99,8 @@ view_event(
 ){
 	LatticeLrgView *self = LATTICE_LRG_VIEW(widget);
 
+	if (is_orphan(self))
+		return FALSE;
 	switch (lrg_ui_event_get_event_type(event))
 	{
 	case LRG_UI_EVENT_MOUSE_MOVE:
@@ -181,6 +193,14 @@ lattice_lrg_view_hit(
 ){
 	LatticeLrgHit hit;
 
+	/* what is scrolled under something else is not there to be clicked */
+	if (view->clip_bottom > view->clip_top)
+	{
+		gfloat bottom = MIN(y + height, view->clip_bottom);
+
+		y = MAX(y, view->clip_top);
+		height = MAX(0.0f, bottom - y);
+	}
 	hit.x = x;
 	hit.y = y;
 	hit.width = width;

@@ -27,8 +27,11 @@ typedef struct
 	gulong              closed_id;
 	gint                chosen;     /* a picture, or -1 */
 	gboolean            sending;
+	gboolean            below;      /* the keys are at "More", under the pictures */
 	GHashTable         *asked;      /* pictures whose preview was asked for */
 	guint               columns;    /* as it was drawn */
+	gfloat              pointer_x;  /* where the pointer was: one that rests chooses nothing */
+	gfloat              pointer_y;
 } Gif;
 
 static void
@@ -168,9 +171,12 @@ gif_draw(
 	gfloat clip_y;
 	gfloat clip_w;
 	gfloat clip_h;
+	gboolean moved = view->pointer_x != g->pointer_x || view->pointer_y != g->pointer_y;
 	guint i;
 
 	(void)id;
+	g->pointer_x = view->pointer_x;
+	g->pointer_y = view->pointer_y;
 	if (columns != g->columns)
 	{
 		/* the row is as tall as this many columns make it */
@@ -201,8 +207,11 @@ gif_draw(
 		}
 		over = lattice_lrg_view_hit(view, cx, MAX(cy, clip_y), CELL_W, MIN(cy + CELL_H, clip_y + clip_h) - MAX(cy, clip_y),
 		                            LATTICE_LRG_FORM_HIT + (gint)i, NULL);
-		if (over)
+		if (over && moved)
+		{
 			g->chosen = (gint)i;
+			g->below = FALSE;
+		}
 		lrg_paint_list_rect(list, cx, cy, CELL_W, CELL_H, 10.0f, &empty);
 		texture = lattice_lrg_media_adopted(self, key, mode == LATTICE_GIF_AUTOPLAY_ALWAYS || (mode == LATTICE_GIF_AUTOPLAY_HOVER && over));
 		if (texture != NULL)
@@ -269,6 +278,21 @@ gif_key(
 	            : strcmp(key, "Up") == 0 || strcmp(key, "k") == 0 ? -columns
 	            : strcmp(key, "Down") == 0 || strcmp(key, "j") == 0 ? columns : 0;
 
+	/* under the last row is "More" */
+	if (step == columns && n > 0 && lattice_lrg_form_find(form->rows, "more") != NULL && (g->below || g->chosen + columns >= n))
+	{
+		g->below = TRUE;
+		g->chosen = -1;
+		lattice_lrg_form_select(form, "more");
+		return TRUE;
+	}
+	if (g->below && step == -columns && n > 0)
+	{
+		g->below = FALSE;
+		g->chosen = n - 1;
+		lattice_lrg_wake(form->self);
+		return TRUE;
+	}
 	if (step != 0 && n > 0)
 	{
 		g->chosen = CLAMP(g->chosen < 0 ? 0 : g->chosen + step, 0, n - 1);
@@ -276,7 +300,7 @@ gif_key(
 		lattice_lrg_wake(form->self);
 		return TRUE;
 	}
-	if (strcmp(key, "RET") == 0 && g->chosen >= 0 && g->chosen < n)
+	if (strcmp(key, "RET") == 0 && !g->below && g->chosen >= 0 && g->chosen < n)
 	{
 		gif_hit(form, g->chosen);
 		return TRUE;

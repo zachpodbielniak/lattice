@@ -153,6 +153,23 @@ select_place(
 	form->reveal = TRUE;
 }
 
+/* For a page with keys of its own: they are at the row @id now. */
+void
+lattice_lrg_form_select(
+	LatticeLrgForm *form,
+	const gchar    *id
+){
+	guint i;
+
+	for (i = 0; i < form->visible->len; i++)
+		if (strcmp(row_at(form, i)->id, id) == 0)
+		{
+			select_place(form, (gint)i);
+			lattice_lrg_wake(form->self);
+			return;
+		}
+}
+
 /* Which rows are shown: after a search, another section, other rows. */
 static void
 refresh_visible(

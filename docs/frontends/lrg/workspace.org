@@ -47,6 +47,7 @@ Without a room open the window shows the [[file:../../widgets/dashboard.org][das
 | the arrows (=h j k l=) | the card beside, above, below |
 | =Enter= | the card as a page, with all its rows |
 | =e=, =r=, =a= | its settings; refresh it; add a widget |
+| =d= | takes the card away, after a question |
 
 =dashboard-edit= lets the mouse drag cards to another place. =dashboard-menu= has the rest: another dashboard, its name and columns, the size of a card, removing one, starting over (asked about first). A widget refreshes only while it can be seen. What a widget opens (a room, a link, a command) it opens on your click; a web address is shown before.
 
@@ -63,8 +64,8 @@ In a build with =AI=1= the =M-x ai-…= commands ([[file:../../ai/index.org][wha
 [[file:../../screenshots/lrg-ai.png]]
 
 - What has to be agreed to first is asked in the library's words, every step of it; Enter does not answer, =y= or a click does.
-- =ai-rephrase= takes what is in the composer. "Replace" puts the answer there, in the room it was written for, and sends nothing.
-- =ai-ask= writes a query: "Open" shows it in the query pane, where you run it, or not.
+- =ai-rephrase= takes what is in the composer. "Replace" puts the answer there, in the room or thread it was written for, and sends nothing.
+- =ai-ask= writes a query. It opens in the query pane and is not run: read it, then press =Enter=, or not.
 - =ai-caption= describes the first picture that waits to be sent, into an empty composer.
 - "Capture" is there for to-dos and call notes when the org-capture plugin is on.
 
@@ -72,4 +73,4 @@ An answer is text: never markup, no link in it can be clicked, and nothing in it
 
 * Your editor
 
-=M-x edit-in-editor= opens the draft in =composer.editor=. The entry waits meanwhile, and gets the text when the editor closes. If you went to another room in between, the text becomes the draft of the room it was for; for a thread, which has no draft of its own, it is shown to copy.
+=M-x edit-in-editor= opens the draft in =composer.editor=. The entry waits meanwhile, and gets the text when the editor closes. If you went to another room in between, the text becomes the draft of the room or thread it was for. (A thread keeps its draft while lattice runs; a room's is on disk.) What you wrote there meanwhile is kept under it.

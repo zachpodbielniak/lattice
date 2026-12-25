@@ -24,7 +24,7 @@ typedef struct
 	LatticeLrgBackend     *self;
 	LatticeAiConfirmation *confirmation;
 	guint                  step;
-	void                 (*done)(LatticeLrgBackend *self, gboolean agreed, gpointer data);
+	void                 (*done)(LatticeLrgBackend *self, LatticeAiConfirmation *agreed, gpointer data);
 	gpointer               data;
 } Agree;
 
@@ -33,7 +33,8 @@ agree_end(
 	Agree    *a,
 	gboolean  agreed
 ){
-	a->done(a->self, agreed, a->data);
+	/* what the user read, not what would be asked by now */
+	a->done(a->self, agreed ? a->confirmation : NULL, a->data);
 	lattice_ai_confirmation_unref(a->confirmation);
 	g_object_unref(a->self);
 	g_free(a);
@@ -77,7 +78,7 @@ static void
 ask_agreement(
 	LatticeLrgBackend     *self,
 	LatticeAiConfirmation *confirmation,
-	void                 (*done)(LatticeLrgBackend *self, gboolean agreed, gpointer data),
+	void                 (*done)(LatticeLrgBackend *self, LatticeAiConfirmation *agreed, gpointer data),
 	gpointer               data
 ){
 	Agree *a = g_new0(Agree, 1);
@@ -91,13 +92,13 @@ ask_agreement(
 
 static void
 on_command_answer(
-	LatticeLrgBackend *self,
-	gboolean           agreed,
-	gpointer           data
+	LatticeLrgBackend     *self,
+	LatticeAiConfirmation *agreed,
+	gpointer               data
 ){
 	(void)data;
 	if (self->commands != NULL)
-		lattice_commands_ai_answer(self->commands, agreed);
+		lattice_commands_ai_answer(self->commands, agreed != NULL);
 }
 
 static gboolean
@@ -117,6 +118,7 @@ typedef struct
 {
 	LatticeAiFeature  feature;
 	gchar            *room_id;
+	LatticeChatController *controller; /* the conversation it was asked in, or NULL */
 	gchar            *source;     /* where it goes, then where it came from */
 	gboolean          remote;
 	gboolean          running;
@@ -131,6 +133,7 @@ answer_free(
 ){
 	Answer *a = data;
 
+	g_clear_object(&a->controller);
 	g_free(a->room_id);
 	g_free(a->source);
 	g_free(a->trouble);
@@ -162,6 +165,13 @@ answer_fill(
 		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, NULL, a->trouble, NULL);
 	if (a->result != NULL && lattice_ai_result_get_notice(a->result) != NULL)
 		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, NULL, lattice_ai_result_get_notice(a->result), NULL);
+	/* what was heard in a recording: read here, so that the notes can be checked */
+	if (a->result != NULL && lattice_ai_result_get_transcript(a->result) != NULL)
+	{
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_HEADING, NULL, NULL, "Transcript", NULL);
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, "transcript", lattice_ai_result_get_transcript(a->result),
+		                           NULL);
+	}
 	if (a->running)
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, "stop", "It is still writing", NULL, "Stop");
 	if (a->result == NULL)
@@ -210,12 +220,12 @@ answer_act(
 		lattice_lrg_show_query(self, lattice_ai_result_get_lql(a->result));
 	else if (strcmp(id, "replace") == 0)
 	{
-		LatticeLrgPane *pane = lattice_lrg_pane_showing(self, a->room_id, NULL);
+		LatticeLrgPane *pane = lattice_lrg_pane_with(self, a->controller);
 
 		/* into the conversation the draft came from, or nowhere */
 		if (pane == NULL)
 		{
-			lattice_lrg_form_say(form, "That draft was in a room that is not open now");
+			lattice_lrg_form_say(form, "The conversation it was written in is not open now");
 			return;
 		}
 		lrg_text_area_set_text(pane->entry, text);
@@ -251,6 +261,19 @@ answer_form(
 	return NULL;
 }
 
+/* The library has something better to show than an answer in words. */
+void
+lattice_lrg_ai_close(
+	LatticeLrgBackend *self
+){
+	LatticeLrgForm *form = answer_form(self);
+
+	if (form == NULL)
+		return;
+	((Answer *)form->data)->running = FALSE;
+	lattice_lrg_close_form(form);
+}
+
 static void
 on_ai_started(
 	LatticeCommands  *commands,
@@ -273,6 +296,8 @@ on_ai_started(
 	a = g_new0(Answer, 1);
 	a->feature = lattice_ai_request_get_feature(request);
 	a->room_id = g_strdup(room != NULL ? room : self->pane->room_id);
+	if (g_strcmp0(a->room_id, self->pane->room_id) == 0)
+		g_set_object(&a->controller, self->pane->controller);
 	a->source = g_strdup_printf("Asked: %s", destination);
 	a->running = TRUE;
 	a->streamed = g_string_new(NULL);
@@ -351,6 +376,7 @@ typedef struct
 {
 	LatticeLrgBackend *self;
 	gchar             *room_id;
+	LatticeChatController *controller; /* whose picture it is */
 	gchar             *mime;
 	GBytes            *bytes;
 } Caption;
@@ -359,6 +385,7 @@ static void
 caption_free(
 	Caption *c
 ){
+	g_object_unref(c->controller);
 	g_object_unref(c->self);
 	g_free(c->room_id);
 	g_free(c->mime);
@@ -380,20 +407,18 @@ caption_confirmation(
 
 static void
 on_caption_agreed(
-	LatticeLrgBackend *self,
-	gboolean           agreed,
-	gpointer           data
+	LatticeLrgBackend     *self,
+	LatticeAiConfirmation *agreed,
+	gpointer               data
 ){
 	Caption *c = data;
-	g_autoptr(LatticeAiConfirmation) confirmation = agreed && self->app != NULL ? caption_confirmation(c) : NULL;
 
-	if (!agreed || self->app == NULL)
+	if (agreed == NULL || self->app == NULL)
 	{
 		caption_free(c);
 		return;
 	}
-	if (confirmation != NULL)
-		lattice_ai_confirmation_accept(confirmation, self->config);
+	lattice_ai_confirmation_accept(agreed, self->config);
 	lattice_config_save_in_background(self->config);
 	caption_run(c);
 }
@@ -408,7 +433,7 @@ on_caption(
 	LatticeLrgBackend *self = c->self;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(LatticeAiResult) answer = lattice_ai_run_finish(LATTICE_AI(source), result, &error);
-	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_showing(self, c->room_id, NULL) : NULL;
+	LatticeLrgPane *pane = self->app != NULL ? lattice_lrg_pane_with(self, c->controller) : NULL;
 
 	if (answer == NULL && self->app != NULL && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 	{
@@ -481,6 +506,7 @@ lattice_lrg_ai_caption(
 	c = g_new0(Caption, 1);
 	c->self = g_object_ref(self);
 	c->room_id = g_strdup(self->pane->room_id);
+	c->controller = g_object_ref(self->pane->controller);
 	c->mime = g_steal_pointer(&mime);
 	file = g_file_new_for_path(path);
 	g_file_load_bytes_async(file, NULL, on_caption_read, c);

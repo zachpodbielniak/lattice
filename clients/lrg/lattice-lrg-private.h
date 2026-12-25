@@ -128,6 +128,8 @@ struct _LatticeLrgView
 	gfloat                     pointer_y;
 	gboolean                   inside;
 	gint                       pressed;    /* id of the hit pressed, -1 none */
+	gfloat                     clip_top;   /* while painting something clipped: what of a hit counts */
+	gfloat                     clip_bottom;
 };
 
 LatticeLrgView *
@@ -241,11 +243,6 @@ struct _LatticeLrgDashboard
 	gboolean           editing;    /* cards can be dragged */
 	gboolean           painted;    /* since the widgets were last told */
 	gchar             *dragged;
-	gfloat             scroll;
-	gfloat             content;    /* how tall all of it was */
-	gfloat             left;       /* the grid as it was drawn, for a drop */
-	gfloat             top;
-	gfloat             column;     /* one with its gap; 0 when they are one below another */
 };
 
 
@@ -832,8 +829,8 @@ lattice_lrg_attach_paste(
 
 gboolean
 lattice_lrg_attach_send(
-	LatticeLrgBackend *self,
-	const gchar       *text
+	LatticeLrgPane *pane,
+	const gchar    *text
 );
 
 void
@@ -874,6 +871,12 @@ lattice_lrg_voice_record(
 
 gboolean
 lattice_lrg_voice_send(
+	LatticeLrgPane *pane
+);
+
+/* The microphone closes when nothing on screen says that it is open; what was said is kept. */
+void
+lattice_lrg_voice_in_sight(
 	LatticeLrgBackend *self
 );
 
@@ -1019,6 +1022,12 @@ lattice_lrg_form_section(
 void
 lattice_lrg_form_update(
 	LatticeLrgForm *form
+);
+
+void
+lattice_lrg_form_select(
+	LatticeLrgForm *form,
+	const gchar    *id
 );
 
 void
@@ -1208,7 +1217,19 @@ lattice_lrg_panes_step(
 void
 lattice_lrg_open_beside(
 	LatticeLrgBackend *self,
-	const gchar       *room_id
+	const gchar       *room_id,
+	const gchar       *layout
+);
+
+void
+lattice_lrg_set_layout(
+	LatticeLrgBackend *self,
+	const gchar       *layout
+);
+
+void
+lattice_lrg_tell_shown(
+	LatticeLrgBackend *self
 );
 
 void
@@ -1251,6 +1272,12 @@ lattice_lrg_open_media_picker(
 
 void
 lattice_lrg_ai_connect(
+	LatticeLrgBackend *self
+);
+
+/* The page with an answer goes, when there is one. */
+void
+lattice_lrg_ai_close(
 	LatticeLrgBackend *self
 );
 
@@ -1343,6 +1370,13 @@ lattice_lrg_open_widget_add(
 LatticeLrgView *
 lattice_lrg_dashboard_view_new(
 	LatticeLrgPane *pane
+);
+
+/* @widget is not seen any more by a page: who else shows it takes notice. */
+void
+lattice_lrg_dashboard_forget(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget
 );
 
 gboolean
@@ -1610,6 +1644,13 @@ lattice_lrg_composer_room_changed(
 void
 lattice_lrg_composer_save_draft(
 	LatticeLrgPane    *pane
+);
+
+void
+lattice_lrg_composer_keep_draft(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
 );
 
 void

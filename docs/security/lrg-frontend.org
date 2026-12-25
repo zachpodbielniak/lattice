@@ -23,7 +23,7 @@ A file is sent because its path was chosen, dropped, pasted or typed by the user
 
 A sound is downloaded on a click, written to such a directory, and wiped when it stops or ends. It is played as sound only: a stranger's "audio" with a video track opens no window.
 
-The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs. =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
+The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs: when a window becomes too narrow for its pane, it stops, and what was said is kept. =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
 
 * The app lock
 
@@ -39,7 +39,7 @@ A message is marked as read only while its end is on the screen of a focused, un
 
 The accounts, keys and the store are the daemon's; this program gets decrypted messages over its socket and nothing it could sign in with ([[file:../architecture/daemon.org::*Security][what crosses it]]). "Send anyway" is checked again there. A password, or the store's passphrase, is typed here and crosses once.
 
-It tells the daemon honestly who looks: a room counts as seen only while it, or a thread of it, is open in a focused, unlocked window (what arrives in the room meanwhile shows on its badge in the list). The notification of everything else is the daemon's to give or to keep quiet about.
+It tells the daemon honestly who looks: a room counts as seen only while it is open itself, not a thread of it, in the focused pane of a focused, unlocked window. The notification of everything else is the daemon's to give or to keep quiet about.
 
 * Secrets
 

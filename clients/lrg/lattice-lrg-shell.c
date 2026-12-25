@@ -480,7 +480,18 @@ shell_paint_over(
 		lattice_lrg_paint_bursts(view->lattice, list);
 }
 
-static const LatticeLrgViewFuncs shell_funcs = { NULL, shell_layout, NULL, shell_paint_over, NULL, NULL };
+static gboolean
+shell_step(
+	LatticeLrgView *view,
+	gfloat          delta
+){
+	(void)delta;
+	if (view->lattice->width < NARROW)
+		lattice_lrg_voice_in_sight(view->lattice);
+	return FALSE;
+}
+
+static const LatticeLrgViewFuncs shell_funcs = { NULL, shell_layout, NULL, shell_paint_over, shell_step, NULL };
 
 /* Darkens what is behind a page, and keeps the pointer from it. */
 static void

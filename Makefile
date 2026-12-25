@@ -1143,6 +1143,13 @@ lrg-cli-check: $(BIN_TARGET)
 	tools/lattice-lrg-cli-check.sh $(BIN_TARGET)
 
 ifeq ($(LRG_BACKEND),1)
+lrg-cli-check: lrg-nogst-check
+
+.PHONY: lrg-nogst-check  ## The libregnum frontend's sources as a build without GStreamer (GST=0) compiles them (LRG_BACKEND=1)
+lrg-nogst-check:
+	$(CC) $(CLIENT_ALL_CFLAGS) $(LRG_CFLAGS) -ULATTICE_HAVE_GST -Werror -fsyntax-only $(wildcard clients/lrg/*.c)
+	@echo "lrg-nogst-check: passed"
+
 .PHONY: lrg-smoke  ## Sign the libregnum frontend in to a mock homeserver, headless: send and receive (LRG_BACKEND=1)
 lrg-smoke: $(BIN_TARGET) $(MOCK_HS)
 	tools/lattice-lrg-smoke.sh $(OUTDIR)

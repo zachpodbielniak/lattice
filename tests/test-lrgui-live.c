@@ -543,7 +543,7 @@ test_looking(void)
 	th_spin(50);
 
 	/* beside another one it is on the screen, not read: it counts, and is told of */
-	lattice_lrg_open_beside(l.c.self, OTHER);
+	lattice_lrg_open_beside(l.c.self, OTHER, NULL);
 	g_assert_cmpuint(l.c.self->panes->len, ==, 2);
 	th_spin(50);
 	say(&l, ROOM, "beside");
@@ -559,6 +559,19 @@ test_looking(void)
 	th_spin(100);
 	if (test_bus != NULL)
 		g_assert_cmpuint(shown, ==, 2);
+	/* it comes to the front while nobody looks (the other one was left elsewhere): read when somebody does */
+	lattice_lrg_set_focused(l.c.self, FALSE);
+	th_spin(50);
+	say(&l, OTHER, "nobody looks");
+	LIVE_UNTIL(&l, unread(&l, OTHER) > 0);
+	if (test_bus != NULL)
+		LIVE_UNTIL(&l, shown == 3);
+	lattice_lrg_panes_step(l.c.self, 1);
+	g_assert_cmpstr(l.c.self->pane->room_id, ==, OTHER);
+	th_spin(200);
+	g_assert_cmpuint(unread(&l, OTHER), >, 0);
+	lattice_lrg_set_focused(l.c.self, TRUE);
+	LIVE_UNTIL(&l, unread(&l, OTHER) == 0);
 	lattice_lrg_panes_close_others(l.c.self);
 
 	/* the room closed: it is on nobody's screen any more */
@@ -566,7 +579,7 @@ test_looking(void)
 	th_spin(50);
 	say(&l, ROOM, "closed");
 	if (test_bus != NULL)
-		LIVE_UNTIL(&l, shown == 3);
+		LIVE_UNTIL(&l, shown == 4);
 	live_clear(&l);
 }
 

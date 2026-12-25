@@ -526,6 +526,8 @@ typedef struct
 	LatticeAiConfirmation *confirm;
 	gchar                 *query;
 	gboolean               handle_confirm;
+	gboolean               ran;     /* ::open-query, which runs it */
+	guint                  ended;   /* ::ai-failed: no answer in words will come */
 } Sink;
 
 static gboolean
@@ -564,8 +566,35 @@ on_open_query(
 ){
 	Sink *k = data;
 
+	(void)cmds;
+	(void)query;
+	k->ran = TRUE;
+}
+
+/* a query the model wrote comes this way only: to be read, not run */
+static gboolean
+on_propose_query(
+	LatticeCommands *cmds,
+	const gchar     *query,
+	gpointer         data
+){
+	Sink *k = data;
+
+	(void)cmds;
 	g_free(k->query);
 	k->query = g_strdup(query);
+	return TRUE;
+}
+
+static void
+on_ai_ended(
+	LatticeCommands *cmds,
+	const gchar     *message,
+	gpointer         data
+){
+	(void)cmds;
+	(void)message;
+	((Sink *)data)->ended++;
 }
 
 static void
@@ -600,6 +629,8 @@ test_commands(
 	g_signal_connect(cmds, "ai-result", G_CALLBACK(on_ai_result), &k);
 	g_signal_connect(cmds, "ai-confirm", G_CALLBACK(on_ai_confirm), &k);
 	g_signal_connect(cmds, "open-query", G_CALLBACK(on_open_query), &k);
+	g_signal_connect(cmds, "propose-query", G_CALLBACK(on_propose_query), &k);
+	g_signal_connect(cmds, "ai-failed", G_CALLBACK(on_ai_ended), &k);
 	g_assert_true(lattice_commands_has(cmds, "ai-summarize"));
 	g_assert_true(lattice_commands_has(cmds, "ai-catch-up"));
 
@@ -646,6 +677,8 @@ test_commands(
 	g_assert_null(k.result);
 	lattice_commands_ai_answer(cmds, FALSE);
 	g_assert_cmpuint(f->fake->calls->len, ==, 0);
+	/* who waits for an answer hears that none comes */
+	g_assert_cmpuint(k.ended, ==, 1);
 	g_assert_null(lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE) );
 	{
 		g_autoptr(LatticeAiConfirmation) still = lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, TRUE);
@@ -685,6 +718,8 @@ test_commands(
 	g_assert_true(lattice_commands_run(cmds, "ai-ask which rooms are unread"));
 	spin_until_result(&k);
 	g_assert_cmpstr(k.query, ==, "rooms | filter unread > 0");
+	g_assert_false(k.ran);
+	g_assert_cmpuint(k.ended, ==, 3);
 	sink_clear(&k);
 
 	/* rephrase: a tone, then the answer for the frontend to offer */

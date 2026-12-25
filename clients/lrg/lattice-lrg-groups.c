@@ -225,7 +225,7 @@ room_menu_act(
 	else if (strcmp(id, "open") == 0)
 		lattice_lrg_open_room(self, room);
 	else if (strcmp(id, "beside") == 0)
-		lattice_lrg_open_beside(self, room);
+		lattice_lrg_open_beside(self, room, NULL);
 	else if (strcmp(id, "info") == 0)
 		lattice_lrg_open_room_page(self, room, "about");
 	else if (strcmp(id, "export") == 0)

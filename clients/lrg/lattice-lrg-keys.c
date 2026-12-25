@@ -301,8 +301,8 @@ cmd_close_pane(
 	lattice_lrg_pane_close(owner(commands)->pane);
 }
 
-static void
-set_layout(
+void
+lattice_lrg_set_layout(
 	LatticeLrgBackend *self,
 	const gchar       *layout
 ){
@@ -339,8 +339,7 @@ on_split_room(
 
 	if (value == NULL || candidate == NULL)
 		return;
-	set_layout(s->self, s->layout);
-	lattice_lrg_open_beside(s->self, value);
+	lattice_lrg_open_beside(s->self, value, s->layout);
 }
 
 static void
@@ -392,7 +391,7 @@ cmd_next_layout(
 	const gchar *next = argument != NULL && *argument != '\0' ? argument : lattice_lrg_tiles_next(now);
 
 	(void)user_data;
-	set_layout(self, next);
+	lattice_lrg_set_layout(self, next);
 	lattice_lrg_set_status(self, next);
 }
 
@@ -763,8 +762,7 @@ typedef struct
 {
 	LatticeLrgBackend     *self;
 	LatticeChatController *controller;   /* whose draft it is */
-	gchar                 *room_id;
-	gboolean               thread;
+	gchar                 *before;       /* what was given to the editor */
 } Editing;
 
 static void
@@ -782,27 +780,26 @@ on_edited(
 	(void)source;
 	if (pane != NULL)
 	{
+		const gchar *now = lrg_text_area_get_text(pane->entry);
+
 		lrg_text_area_set_editable(pane->entry, TRUE);
 		if (text != NULL)
 		{
-			lrg_text_area_set_text(pane->entry, text);
-			lrg_text_area_set_cursor(pane->entry, strlen(text));
+			/* left and opened again, and written in meanwhile: both are kept */
+			g_autofree gchar *both = *now != '\0' && strcmp(now, e->before) != 0 ? g_strconcat(text, "\n", now, NULL) : g_strdup(text);
+
+			lrg_text_area_set_text(pane->entry, both);
+			lrg_text_area_set_cursor(pane->entry, strlen(both));
 		}
 	}
-	/* closed meanwhile: what was written becomes the room's draft */
-	else if (text != NULL && self->app != NULL && !e->thread)
-	{
-		(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), e->room_id, text, NULL);
-		lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
-	}
-	/* a thread's text has no draft of its own to go to: it is shown, not lost */
+	/* closed meanwhile: it is that conversation's draft */
 	else if (text != NULL && self->app != NULL)
-		lattice_lrg_show_text(self, "What you wrote", text);
+		lattice_lrg_composer_keep_draft(self, e->controller, text);
 	if (error != NULL && self->app != NULL)
 		lattice_lrg_set_status(self, error->message);
 	g_object_unref(e->controller);
 	g_object_unref(e->self);
-	g_free(e->room_id);
+	g_free(e->before);
 	g_free(e);
 }
 
@@ -828,8 +825,7 @@ cmd_edit_in_editor(
 	e = g_new0(Editing, 1);
 	e->self = g_object_ref(self);
 	e->controller = g_object_ref(pane->controller);
-	e->room_id = g_strdup(pane->room_id);
-	e->thread = pane->thread_root != NULL;
+	e->before = g_strdup(lrg_text_area_get_text(pane->entry));
 	/* one place at a time to write it in */
 	lrg_text_area_set_editable(pane->entry, FALSE);
 	lattice_editor_edit_async(self->config, lrg_text_area_get_text(pane->entry), NULL, on_edited, e);
@@ -1008,6 +1004,19 @@ on_attach_file(
 ){
 	(void)commands;
 	lattice_lrg_attach_path(user_data, path);
+}
+
+/* A model wrote it: in place of the page that waited for an answer, and not run. */
+static gboolean
+on_propose_query(
+	LatticeCommands *commands,
+	const gchar     *query,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_lrg_ai_close(user_data);
+	lattice_lrg_show_query(user_data, query);
+	return TRUE;
 }
 
 static void
@@ -1369,6 +1378,7 @@ lattice_lrg_keys_init(
 	g_signal_connect(self->commands, "open-event", G_CALLBACK(on_open_event), self);
 	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);
 	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
+	g_signal_connect(self->commands, "propose-query", G_CALLBACK(on_propose_query), self);
 	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);
 	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
 	g_signal_connect(self->commands, "copy-text", G_CALLBACK(on_copy_text), self);

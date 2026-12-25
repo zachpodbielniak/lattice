@@ -320,9 +320,16 @@ open_view(
 	if (controller != NULL)
 	{
 		if (root != NULL)
+		{
+			/* the room itself is not on this screen any more */
 			lattice_app_mark_thread_read(self->app, room, root);
+			lattice_lrg_tell_shown(self);
+		}
 		else if (!lattice_lrg_is_locked(self))
+		{
+			self->room_untold = FALSE;
 			lattice_app_open_room(self->app, room);
+		}
 		else
 			self->room_untold = TRUE;
 		lattice_lrg_sidebar_reveal(self);
@@ -346,6 +353,9 @@ lattice_lrg_set_focused(
 ){
 	self->focused = focused;
 	lattice_app_set_user_active(self->app, focused);
+	/* a room that came to the front while nobody looked */
+	if (focused && self->room_untold && !lattice_lrg_is_locked(self))
+		lattice_lrg_tell_shown(self);
 	lattice_lrg_timeline_seen(self->pane);
 	lattice_lrg_wake(self);
 }
@@ -662,9 +672,7 @@ lattice_lrg_setup(
 	lattice_lrg_shell_relayout(self);
 	if (self->shot_path != NULL && lattice_app_get_demo(app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
 	{
-		g_autoptr(LatticeMediaPicker) picker = lattice_media_picker_new_demo();
-
-		lattice_lrg_open_media_picker(self, picker);
+		lattice_app_open_demo_media_picker(app, LATTICE_DEMO_ROOM_ID);
 	}
 
 	/* what needs the disk, once there is something to look at */

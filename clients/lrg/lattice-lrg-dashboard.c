@@ -16,6 +16,7 @@
 #include "lattice-lrg-private.h"
 
 #include <math.h>
+#include <raylib.h>
 #include <string.h>
 
 #define ROW_HEIGHT (150.0f)
@@ -34,6 +35,19 @@ enum
 	HIT_CARD,
 	HIT_SETTINGS
 };
+
+/* A window narrower than this shows the room list or a room, and no home */
+#define NARROW (820)
+
+/* How one pane has it: two may show it, in sizes of their own. */
+typedef struct
+{
+	gfloat scroll;
+	gfloat left;       /* where the grid begins, as it was drawn */
+	gfloat top;
+	gfloat column;     /* a column with its gap; 0 while they are one below another */
+	gfloat content;
+} Home;
 
 static LatticeDashboardBoard *
 board_of(
@@ -87,7 +101,7 @@ on_screen(
 
 	if (self->app == NULL || lattice_lrg_is_locked(self))
 		return FALSE;
-	if (self->width < 820 && self->pane->controller != NULL)
+	if (self->width < NARROW || (self->has_window && (IsWindowHidden() || IsWindowMinimized())))
 		return FALSE;
 	for (i = 0; i < self->panes->len; i++)
 		if (((LatticeLrgPane *)g_ptr_array_index(self->panes, i))->controller == NULL)
@@ -108,6 +122,20 @@ lattice_lrg_dashboard_settle(
 		return;
 	self->dashboard->painted = FALSE;
 	settle(self->dashboard);
+}
+
+/* A page that showed @widget closed, and told it that nobody looks: the next
+ * frame tells it again if its card is still there. */
+void
+lattice_lrg_dashboard_forget(
+	LatticeLrgBackend     *self,
+	LatticeWidgetInstance *widget
+){
+	if (self->dashboard == NULL || !g_hash_table_contains(self->dashboard->shown, widget))
+		return;
+	g_signal_handlers_disconnect_by_data(widget, self);
+	g_hash_table_remove(self->dashboard->shown, widget);
+	lattice_lrg_wake(self);
 }
 
 static LatticeLrgDashboard *
@@ -225,6 +253,7 @@ home_paint(
 ){
 	LatticeLrgBackend *self = view->lattice;
 	LatticeLrgDashboard *d = dashboard_of(self);
+	Home *at = view->data;
 	LatticeDashboardBoard *board = board_of(self);
 	GListModel *widgets = board != NULL ? lattice_dashboard_board_get_widgets(board) : NULL;
 	guint n = widgets != NULL ? g_list_model_get_n_items(widgets) : 0;
@@ -267,12 +296,14 @@ home_paint(
 		g_ptr_array_add(sorted, g_list_model_get_item(widgets, i));
 	g_ptr_array_sort(sorted, by_place);
 
-	d->scroll = CLAMP(d->scroll, 0.0f, MAX(0.0f, d->content - room));
-	d->left = x + PAD;
-	d->top = area - d->scroll;
-	d->column = stacked ? 0.0f : each + gap;
-	d->content = 0.0f;
+	at->scroll = CLAMP(at->scroll, 0.0f, MAX(0.0f, at->content - room));
+	at->left = x + PAD;
+	at->top = area - at->scroll;
+	at->column = stacked ? 0.0f : each + gap;
+	at->content = 0.0f;
 	lrg_paint_list_push_clip(list, x, area, width, room);
+	view->clip_top = area;
+	view->clip_bottom = area + room;
 	for (i = 0; i < n; i++)
 	{
 		LatticeWidgetInstance *widget = g_ptr_array_index(sorted, i);
@@ -301,8 +332,8 @@ home_paint(
 			cw = (gfloat)w * each + (gfloat)(MAX(w, 1) - 1) * gap;
 			cy = (gfloat)r * (ROW_HEIGHT + gap);
 		}
-		d->content = MAX(d->content, cy + ch + gap);
-		cy += area - d->scroll;
+		at->content = MAX(at->content, cy + ch + gap);
+		cy += area - at->scroll;
 		if (cy + ch <= area || cy >= area + room)
 			continue;
 		g_hash_table_add(d->drawn, g_object_ref(widget));
@@ -312,13 +343,14 @@ home_paint(
 		else
 			paint_card(view, list, widget, cx, cy, cw, ch);
 	}
+	view->clip_top = view->clip_bottom = 0.0f;
 	lrg_paint_list_pop_clip(list);
-	if (d->content > room)
+	if (at->content > room)
 	{
 		GrlColor bar = lattice_lrg_color(self->palette.dim, 0.45);
-		gfloat h = MAX(24.0f, room * room / d->content);
+		gfloat h = MAX(24.0f, room * room / at->content);
 
-		lrg_paint_list_rect(list, x + width - 7.0f, area + (room - h) * d->scroll / (d->content - room), 3.0f, h, 1.5f, &bar);
+		lrg_paint_list_rect(list, x + width - 7.0f, area + (room - h) * at->scroll / (at->content - room), 3.0f, h, 1.5f, &bar);
 	}
 }
 
@@ -337,6 +369,7 @@ cursor_widget(
 static void
 set_cursor(
 	LatticeLrgDashboard   *d,
+	Home                  *at,
 	LatticeWidgetInstance *widget
 ){
 	guint r;
@@ -348,8 +381,8 @@ set_cursor(
 	/* into view, as the grid has it */
 	lattice_widget_instance_get_geometry(widget, NULL, &r, NULL, &h);
 	top = (gfloat)r * (ROW_HEIGHT + 12.0f);
-	if (d->column > 0.0f)
-		d->scroll = CLAMP(d->scroll, top + (gfloat)h * (ROW_HEIGHT + 12.0f) - MAX(200.0f, (gfloat)d->self->height - 200.0f), top);
+	if (at->column > 0.0f)
+		at->scroll = CLAMP(at->scroll, top + (gfloat)h * (ROW_HEIGHT + 12.0f) - MAX(200.0f, (gfloat)d->self->height - 200.0f), top);
 	lattice_lrg_wake(d->self);
 }
 
@@ -360,6 +393,7 @@ home_event(
 ){
 	LatticeLrgBackend *self = view->lattice;
 	LatticeLrgDashboard *d = dashboard_of(self);
+	Home *at = view->data;
 	LatticeDashboardBoard *board = board_of(self);
 	const LatticeLrgHit *hit;
 	g_autofree gchar *data = NULL;
@@ -370,12 +404,12 @@ home_event(
 	switch (lrg_ui_event_get_event_type(event))
 	{
 	case LRG_UI_EVENT_SCROLL:
-		d->scroll -= lrg_ui_event_get_scroll_y(event) * 60.0f;
+		at->scroll -= lrg_ui_event_get_scroll_y(event) * 60.0f;
 		lattice_lrg_wake(self);
 		return TRUE;
 	case LRG_UI_EVENT_MOUSE_BUTTON_DOWN:
 		hit = lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event));
-		if (d->editing && d->column > 0.0f && hit != NULL && hit->id == HIT_CARD)
+		if (d->editing && at->column > 0.0f && hit != NULL && hit->id == HIT_CARD)
 		{
 			g_free(d->dragged);
 			d->dragged = g_strdup(hit->data);
@@ -391,8 +425,8 @@ home_event(
 		if (d->dragged != NULL)
 		{
 			g_autofree gchar *moved = g_steal_pointer(&d->dragged);
-			gfloat c = (lrg_ui_event_get_x(event) - 40.0f - d->left) / d->column;
-			gfloat r = (lrg_ui_event_get_y(event) - d->top) / (ROW_HEIGHT + 12.0f);
+			gfloat c = (lrg_ui_event_get_x(event) - 40.0f - at->left) / at->column;
+			gfloat r = (lrg_ui_event_get_y(event) - at->top) / (ROW_HEIGHT + 12.0f);
 
 			view->pressed = -1;
 			(void)lattice_dashboard_board_move(board, moved, (guint)CLAMP(roundf(c), 0.0f, 64.0f), (guint)CLAMP(floorf(r), 0.0f, 1000.0f));
@@ -429,7 +463,7 @@ home_event(
 
 		if (widget == NULL)
 			break;
-		set_cursor(d, widget);
+		set_cursor(d, at, widget);
 		if (id == HIT_SETTINGS)
 			lattice_lrg_open_widget_settings(self, widget, NULL);
 		else if (!d->editing)
@@ -461,7 +495,7 @@ LatticeLrgView *
 lattice_lrg_dashboard_view_new(
 	LatticeLrgPane *pane
 ){
-	LatticeLrgView *view = lattice_lrg_view_new(pane->self, &home_funcs, NULL, NULL);
+	LatticeLrgView *view = lattice_lrg_view_new(pane->self, &home_funcs, g_new0(Home, 1), g_free);
 
 	view->pane = pane;
 	return view;
@@ -520,6 +554,20 @@ lattice_lrg_dashboard_refresh(
 	}
 }
 
+static void
+on_take_away(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	g_autofree gchar *id = user_data;
+	LatticeDashboardBoard *board = board_of(self);
+
+	if (yes && board != NULL && !lattice_dashboard_board_remove(board, id))
+		lattice_lrg_set_status(self, "It is not on this dashboard any more");
+	lattice_lrg_wake(self);
+}
+
 /*
  * lattice_lrg_dashboard_key:
  *
@@ -538,14 +586,14 @@ lattice_lrg_dashboard_key(
 	gint dx = strcmp(key, "Left") == 0 || strcmp(key, "h") == 0 ? -1 : strcmp(key, "Right") == 0 || strcmp(key, "l") == 0 ? 1 : 0;
 	gint dy = strcmp(key, "Up") == 0 || strcmp(key, "k") == 0 ? -1 : strcmp(key, "Down") == 0 || strcmp(key, "j") == 0 ? 1 : 0;
 
-	if (self->pane->controller != NULL || lrg_canvas_get_focused_widget(self->canvas) != NULL || (board = board_of(self)) == NULL)
+	if (self->pane->controller != NULL || !on_screen(self) || lrg_canvas_get_focused_widget(self->canvas) != NULL || (board = board_of(self)) == NULL)
 		return FALSE;
 	at = cursor_widget(self);
 	if (dx != 0 || dy != 0)
 	{
 		next = lattice_dashboard_board_find_neighbour(board, at != NULL ? self->dashboard->cursor : NULL, dx, dy);
 		if (next != NULL)
-			set_cursor(dashboard_of(self), next);
+			set_cursor(dashboard_of(self), self->pane->home->data, next);
 		return TRUE;
 	}
 	if (strcmp(key, "a") == 0)
@@ -561,6 +609,9 @@ lattice_lrg_dashboard_key(
 		lattice_lrg_open_widget_settings(self, at, NULL);
 	else if (strcmp(key, "r") == 0)
 		lattice_widget_instance_refresh(at);
+	else if (strcmp(key, "d") == 0 || strcmp(key, "Delete") == 0)
+		lattice_lrg_ask_text(self, "Remove this widget?", lattice_widget_instance_get_title(at), "Remove", on_take_away,
+		                     g_strdup(lattice_widget_instance_get_id(at)), g_free);
 	else
 		return FALSE;
 	return TRUE;

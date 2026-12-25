@@ -77,7 +77,7 @@ Messages come from the search index through LQL (=lattice_query_engine_run_async
 - =::ai-confirm (LatticeAiConfirmation)=: the frontend shows the steps and calls =lattice_commands_ai_answer()=. Fallback: the minibuffer, Cancel first.
 - =::ai-result (LatticeAiResult)=: the frontend shows the answer. Fallback: =::show-text=.
 
-An ask-history answer goes to =::open-query= instead. =ai-rephrase= is registered again by each frontend, which knows the composer's text, and calls =lattice_commands_ai_rephrase()=.
+An ask-history answer goes to =::propose-query= instead, never to =::open-query=, which runs what it is given: the frontend opens its query pane with it and leaves running it to the user. =::ai-failed= comes first, so that a page waiting for words stops waiting. =ai-rephrase= is registered again by each frontend, which knows the composer's text, and calls =lattice_commands_ai_rephrase()=.
 
 * Adding a feature
 

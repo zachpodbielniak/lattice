@@ -922,9 +922,8 @@ lattice_lrg_lock_changed(
 			lattice_lrg_close_page(self);
 		lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 		/* a room opened behind the lock was kept from the account */
-		if (self->room_untold && self->pane->room_id != NULL)
-			lattice_app_open_room(self->app, self->pane->room_id);
-		self->room_untold = FALSE;
+		if (self->room_untold)
+			lattice_lrg_tell_shown(self);
 		lattice_lrg_accounts_check(self);
 		return;
 	}

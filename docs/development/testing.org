@@ -411,4 +411,4 @@ Not part of =make tests=: they need tmux, a headless compositor, or podman.
 
 - =make LRG_BACKEND=1 lrg-smoke= (=tools/lattice-lrg-smoke.sh=): two accounts against =lattice-mock-hs=, first =--standalone= in memory, then each behind a daemon of its own with a passphrase store. A wrong password is refused, history fills the view and more comes on scrolling, the question about an unverified session is answered, the encrypted message arrives and is read; then no file and no log holds a password or token.
 - =make LRG_BACKEND=1 lrg-drive= (=tools/lattice-lrg-drive.sh=): the demo by mouse, by typing, by keys, with a GIF, the viewer, the menu, the pickers, the pages, several panes, the query pane, widgets and a wall of pictures in real windows, and a scene whose shader is saved, broken and mended while it shows.
-- =make lrg-cli-check= (=tools/lattice-lrg-cli-check.sh=): the command line in either kind of build.
+- =make lrg-cli-check= (=tools/lattice-lrg-cli-check.sh=): the command line in either kind of build; with =LRG_BACKEND=1= also that its sources compile as for =GST=0=.

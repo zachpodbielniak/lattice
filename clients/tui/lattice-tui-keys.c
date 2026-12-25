@@ -493,6 +493,17 @@ on_open_thread(
 	lattice_tui_open_thread(user_data, room_id, root_id);
 }
 
+static gboolean
+on_propose_query(
+	LatticeCommands *commands,
+	const gchar     *query,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_tui_query_propose(user_data, query);
+	return TRUE;
+}
+
 static void
 on_open_query(
 	LatticeCommands *commands,
@@ -677,6 +688,7 @@ lattice_tui_keys_init(
 	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
 	g_signal_connect(self->commands, "open-event", G_CALLBACK(on_open_event), self);
 	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
+	g_signal_connect(self->commands, "propose-query", G_CALLBACK(on_propose_query), self);
 	g_signal_connect(self->commands, "copy-text", G_CALLBACK(on_copy_text), self);
 	g_signal_connect(self->commands, "show-text", G_CALLBACK(on_show_text), self);
 	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);

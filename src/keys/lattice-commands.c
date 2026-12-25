@@ -98,6 +98,7 @@ enum
 	SIGNAL_AI_STARTED,
 	SIGNAL_AI_DELTA,
 	SIGNAL_AI_FAILED,
+	SIGNAL_PROPOSE_QUERY,
 	N_SIGNALS
 };
 
@@ -216,7 +217,8 @@ lattice_commands_class_init(
 	 *
 	 * The frontend opens its query pane with @query, and runs it when it
 	 * is not empty (the query command, a saved or past query, RET on a
-	 * search that is not a list of messages).
+	 * search that is not a list of messages).  One that a model wrote
+	 * comes with #LatticeCommands::propose-query instead.
 	 */
 	signals[SIGNAL_OPEN_QUERY] = g_signal_new("open-query", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
 	                                          NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
@@ -319,6 +321,21 @@ lattice_commands_class_init(
 	 */
 	signals[SIGNAL_AI_FAILED] = g_signal_new("ai-failed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
 	                                         NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::propose-query:
+	 * @self: the registry
+	 * @query: a query that a model wrote, checked to be LQL
+	 *
+	 * The frontend opens its query pane with @query and does not run it:
+	 * the user reads it first and runs it, or not.  Unhandled, it is shown
+	 * as text (#LatticeCommands::show-text).
+	 *
+	 * Returns: %TRUE when a frontend shows it
+	 */
+	signals[SIGNAL_PROPOSE_QUERY] = g_signal_new("propose-query", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                             g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 1,
+	                                             G_TYPE_STRING);
 
 	signals[SIGNAL_AI_RESULT] = g_signal_new("ai-result", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                         g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 1,
@@ -4702,6 +4719,17 @@ lattice_commands_emit_open_query_internal(
 	const gchar     *query
 ){
 	g_signal_emit(self, signals[SIGNAL_OPEN_QUERY], 0, query);
+}
+
+gboolean
+lattice_commands_emit_propose_query_internal(
+	LatticeCommands *self,
+	const gchar     *query
+){
+	gboolean handled = FALSE;
+
+	g_signal_emit(self, signals[SIGNAL_PROPOSE_QUERY], 0, query, &handled);
+	return handled;
 }
 
 GPtrArray *

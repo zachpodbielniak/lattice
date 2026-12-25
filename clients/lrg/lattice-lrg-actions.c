@@ -221,7 +221,16 @@ lattice_lrg_leave_thread(
 
 	if (root == NULL)
 		return FALSE;
-	lattice_lrg_open_room(self, room);
+	/* the room is beside it already: this pane has done its part */
+	if (lattice_lrg_pane_showing(self, room, NULL) != NULL)
+	{
+		LatticeLrgPane *thread = self->pane;
+
+		lattice_lrg_pane_focus(lattice_lrg_pane_showing(self, room, NULL));
+		lattice_lrg_pane_close_later(thread);
+	}
+	else
+		lattice_lrg_open_room(self, room);
 	position = selecting && self->pane->timeline != NULL
 	           ? lattice_timeline_cursor_find(G_LIST_MODEL(self->pane->timeline), root) : -1;
 	if (position >= 0)

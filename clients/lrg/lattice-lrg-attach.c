@@ -696,21 +696,21 @@ send_next(
  */
 gboolean
 lattice_lrg_attach_send(
-	LatticeLrgBackend *self,
-	const gchar       *text
+	LatticeLrgPane *pane,
+	const gchar    *text
 ){
-	Strip *strip = strip_of(self->pane->controller);
+	Strip *strip = strip_of(pane->controller);
 	Sending *s;
 
 	if (strip->sending)
 		return TRUE;
 	/* a slash command or an edit is not a caption */
-	if (strip->files->len == 0 || text[0] == '/' || lattice_chat_controller_get_editing(self->pane->controller) != NULL)
+	if (strip->files->len == 0 || text[0] == '/' || lattice_chat_controller_get_editing(pane->controller) != NULL)
 		return FALSE;
 	strip->sending = TRUE;
 	s = g_new0(Sending, 1);
-	s->self = g_object_ref(self);
-	s->controller = g_object_ref(self->pane->controller);
+	s->self = g_object_ref(pane->self);
+	s->controller = g_object_ref(pane->controller);
 	s->left = strip->files->len;
 	s->single = s->left == 1;
 	s->text = g_strdup(text);

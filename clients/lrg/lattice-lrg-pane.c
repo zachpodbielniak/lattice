@@ -105,6 +105,25 @@ lattice_lrg_panes_foreach(
 }
 
 /*
+ * lattice_lrg_tell_shown:
+ *
+ * Tells the account which room is looked at: what arrives there does not
+ * notify, and what is there counts as read.  That is one room, itself and
+ * not a thread of it, and only when somebody looks: under the lock, or while
+ * another window has the focus, it is told later (room_untold).
+ */
+void
+lattice_lrg_tell_shown(
+	LatticeLrgBackend *self
+){
+	const gchar *room = self->pane->thread_root == NULL ? self->pane->room_id : NULL;
+
+	self->room_untold = room != NULL && (lattice_lrg_is_locked(self) || !self->focused);
+	if (!lattice_lrg_is_locked(self))
+		lattice_app_open_room(self->app, self->room_untold ? NULL : room);
+}
+
+/*
  * lattice_lrg_pane_focus:
  *
  * The keys, the commands, the room list and the daemon are about @pane from
@@ -127,11 +146,7 @@ lattice_lrg_pane_focus(
 	self->pane = pane;
 	if (self->commands != NULL)
 		lattice_commands_set_room_id(self->commands, pane->room_id);
-	/* what it was told is on screen it does not notify of: that is one room */
-	if (lattice_lrg_is_locked(self))
-		self->room_untold = pane->room_id != NULL;
-	else
-		lattice_app_open_room(self->app, pane->thread_root == NULL ? pane->room_id : NULL);
+	lattice_lrg_tell_shown(self);
 	if (pane->room_id != NULL)
 		lattice_lrg_sidebar_reveal(self);
 	if (!lattice_lrg_is_covered(self) && !lattice_lrg_is_locked(self))
@@ -186,9 +201,10 @@ lattice_lrg_panes_step(
 static gboolean
 fits(
 	LatticeLrgBackend *self,
-	guint              n
+	guint              n,
+	const gchar       *wanted
 ){
-	g_autofree gchar *layout = lattice_config_get_string(self->config, "ui.tile_layout");
+	g_autofree gchar *layout = wanted != NULL ? g_strdup(wanted) : lattice_config_get_string(self->config, "ui.tile_layout");
 	gfloat width = lrg_widget_get_width(LRG_WIDGET(self->tiles));
 	gfloat height = lrg_widget_get_height(LRG_WIDGET(self->tiles));
 	guint i;
@@ -208,11 +224,13 @@ fits(
  *
  * Opens @room_id in a pane of its own after the focused one.  A room that is
  * open already gets the focus instead: it has one draft and one place.
+ * @layout is how the panes are arranged from then on, NULL as they are.
  */
 void
 lattice_lrg_open_beside(
 	LatticeLrgBackend *self,
-	const gchar       *room_id
+	const gchar       *room_id,
+	const gchar       *layout
 ){
 	g_autofree gchar *room = g_strdup(room_id);
 	LatticeRoomListItem *item = lattice_room_list_model_lookup(self->rooms, room);
@@ -226,11 +244,14 @@ lattice_lrg_open_beside(
 		lattice_lrg_open_room(self, room);
 		return;
 	}
-	if (self->panes->len >= LATTICE_LRG_MAX_PANES || !fits(self, self->panes->len + 1))
+	if (self->panes->len >= LATTICE_LRG_MAX_PANES || !fits(self, self->panes->len + 1, layout))
 	{
 		lattice_lrg_set_status(self, "There is no space for another pane: make the window larger or close one");
 		return;
 	}
+	/* arranged another way only when there is one more to arrange */
+	if (layout != NULL)
+		lattice_lrg_set_layout(self, layout);
 	pane = g_new0(LatticeLrgPane, 1);
 	pane->self = self;
 	(void)g_ptr_array_find(self->panes, self->pane, &at);
