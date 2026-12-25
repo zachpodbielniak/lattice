@@ -2257,6 +2257,32 @@ message_action_choices(
 	return choices;
 }
 
+/**
+ * lattice_commands_message_actions:
+ * @self: a #LatticeCommands
+ * @room_id: the room @item is in
+ * @item: a message
+ *
+ * What can be done with @item, for a menu: what the room and the message
+ * allow, in the order to show it.  A candidate's value is the action;
+ * "message-actions EVENT-ID ACTION" (lattice_commands_run()) does it.
+ *
+ * Returns: (transfer full) (element-type LatticeCandidate): the actions
+ */
+GPtrArray *
+lattice_commands_message_actions(
+	LatticeCommands     *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), NULL);
+	g_return_val_if_fail(room_id != NULL, NULL);
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(item), NULL);
+	if (self->app == NULL || lattice_timeline_item_is_virtual(item))
+		return g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	return message_action_choices(self, room_id, item);
+}
+
 /* the link to the message, with routing servers (the sender's, yours) */
 static gchar *
 msg_link(

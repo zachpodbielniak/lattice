@@ -89,6 +89,7 @@
 | =lattice-thread.h= | =src/model/= | =LatticeThread= (one thread: root, reply count, newest reply, participation, unread counts; =lattice_thread_describe()=) |
 | =lattice-timeline-item.h= | =src/model/= | =LatticeTimelineItem= (=get_thread()= on a thread root), =LatticeReaction= |
 | =lattice-timeline-model.h= | =src/model/= | =LatticeTimelineModel= |
+| =lattice-timeline-cursor.h= | =src/model/= | the message cursor of the modal key maps, the same in every frontend: what it stops on, its steps, its ends |
 | =lattice-composer-completion.h= | =src/model/= | =LatticeComposerCompletion=, =LatticeCompletionItem=, =LatticeCompletionKind= |
 | =lattice-draft-store.h= | =src/model/= | =LatticeDraftStore= |
 | =lattice-room-list-item.h= | =src/model/= | =LatticeRoomData= (boxed), =LatticeRoomFlags=, =LatticeRoomListItem= |

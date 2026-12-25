@@ -881,6 +881,59 @@ test_url_preview_values(void)
 	g_assert_null(lattice_url_preview_find_link(NULL));
 }
 
+/* The message cursor: what it stops on, its steps, its ends. */
+static void
+test_cursor(void)
+{
+	g_autoptr(LatticeTimelineModel) m = lattice_timeline_model_new(ME);
+	GListModel *list = G_LIST_MODEL(m);
+	gint first;
+	gint second;
+	gint last;
+
+	/* nothing to select */
+	g_assert_cmpint(lattice_timeline_cursor_step(list, -1, -1, 1), ==, -1);
+	g_assert_cmpint(lattice_timeline_cursor_end(list, TRUE), ==, -1);
+	g_assert_cmpint(lattice_timeline_cursor_find(list, NULL), ==, -1);
+
+	append(m, "$1", ALICE, utc_ms(1, 10, 0), "one");
+	append(m, "$2", BOB, utc_ms(1, 10, 1), "two");
+	{
+		g_autoptr(LatticeEventData) d = lattice_event_data_new("$s", BOB, utc_ms(2, 9, 0),
+		                                                       LATTICE_TIMELINE_ITEM_KIND_STATE);
+
+		lattice_event_data_set_body(d, "Bob changed the topic", NULL);
+		lattice_timeline_model_append_event(m, d);
+	}
+	append(m, "$3", ALICE, utc_ms(2, 10, 0), "three");
+	first = lattice_timeline_cursor_find(list, "$1");
+	second = lattice_timeline_cursor_find(list, "$2");
+	last = lattice_timeline_cursor_find(list, "$3");
+	g_assert_cmpint(first, >=, 0);
+	g_assert_cmpint(lattice_timeline_cursor_find(list, "$nobody"), ==, -1);
+
+	/* the day dividers and the topic change are passed over */
+	g_assert_false(lattice_timeline_cursor_accepts(item_at(m, 0)));
+	g_assert_cmpint(last - second, >, 1);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, second, -1, 1), ==, last);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, last, -1, -1), ==, second);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, last, -1, -2), ==, first);
+
+	/* it stops at the ends, however far it is sent */
+	g_assert_cmpint(lattice_timeline_cursor_step(list, first, -1, -1), ==, first);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, second, -1, G_MAXINT), ==, last);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, second, -1, G_MININT), ==, first);
+	g_assert_cmpint(lattice_timeline_cursor_end(list, FALSE), ==, first);
+	g_assert_cmpint(lattice_timeline_cursor_end(list, TRUE), ==, last);
+
+	/* with nothing selected the first step is the message being read */
+	g_assert_cmpint(lattice_timeline_cursor_step(list, -1, second, 1), ==, second);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, -1, second, -2), ==, first);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, -1, -1, -1), ==, last);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, -1, 0, -1), ==, first);
+	g_assert_cmpint(lattice_timeline_cursor_step(list, 9999, 9999, 1), ==, last);
+}
+
 int
 main(
 	int    argc,
@@ -903,5 +956,6 @@ main(
 	g_test_add_func("/timeline/replace", test_replace_event);
 	g_test_add_func("/timeline/random", test_random_operations);
 	g_test_add_func("/timeline/url-preview-values", test_url_preview_values);
+	g_test_add_func("/timeline/cursor", test_cursor);
 	return g_test_run();
 }

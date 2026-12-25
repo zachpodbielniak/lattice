@@ -914,17 +914,17 @@ lattice_tui_timeline_draw(
 			jump_from_bottom = (gint)lines->len;
 		}
 		/* the selection, and every message a selection can start from */
-		if (lattice_tui_cursor_selectable(item) && chunk->len > 0)
+		if (lattice_timeline_cursor_accepts(item) && chunk->len > 0)
 		{
 			gint at[2] = { (gint)lines->len, (gint)chunk->len };
 
 			if (self->cursor_id != NULL && cursor_lines < 0 &&
-			    g_strcmp0(lattice_tui_cursor_key(item), self->cursor_id) == 0)
+			    g_strcmp0(lattice_timeline_cursor_key(item), self->cursor_id) == 0)
 			{
 				cursor_lines = (gint)chunk->len;
 				cursor_from_bottom = (gint)lines->len;
 			}
-			g_ptr_array_add(shown, g_strdup(lattice_tui_cursor_key(item)));
+			g_ptr_array_add(shown, g_strdup(lattice_timeline_cursor_key(item)));
 			g_array_append_vals(shown_at, at, 2);
 		}
 		if ((gint)lines->len >= body_h + self->scroll + 1 &&

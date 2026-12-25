@@ -135,6 +135,13 @@ lattice_commands_room_candidates(
 	LatticeCommands *self
 );
 
+GPtrArray *
+lattice_commands_message_actions(
+	LatticeCommands     *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+);
+
 void
 lattice_commands_save_video(
 	LatticeCommands *self,
