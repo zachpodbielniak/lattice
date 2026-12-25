@@ -747,7 +747,13 @@ activate(
 		id = g_strdup(row->id);
 		(void)lattice_lrg_form_ref(form);
 		g_clear_pointer(&form->note, g_free);
-		if (form->funcs->act != NULL)
+		/* the file chooser, for the entry above */
+		if (g_str_has_prefix(id, "choose:"))
+			lattice_lrg_choose_for(form, id + 7, strcmp(id, "choose:path") == 0 ? LATTICE_LRG_CHOOSE_SAVE
+			                       : strcmp(id, "choose:theme") == 0 ? LATTICE_LRG_CHOOSE_THEME : LATTICE_LRG_CHOOSE_PICTURE,
+			                       strcmp(id, "choose:path") == 0 ? "Where to write it"
+			                       : strcmp(id, "choose:theme") == 0 ? "Import a theme" : "Choose a picture", NULL);
+		else if (form->funcs->act != NULL)
 			form->funcs->act(form, id);
 		lattice_lrg_form_unref(form);
 		break;

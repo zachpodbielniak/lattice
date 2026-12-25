@@ -37,7 +37,9 @@ If even =off= is slow, OpenGL is probably computed by the processor: =glxinfo -B
 - *Only one flat colour behind the panels.* =lrg.effects= is =off= or =subtle=, or the scene's effect is =none=. If a line at the bottom says the shader has a mistake, see [[file:custom-scenes.org::*When it does not work][custom scenes]].
 - *Bold text looks smeared.* The font has no bold file and is thickened instead. Install one that has, or name one in =ui.font=, such as ="Inter"= from =rsms-inter-fonts=.
 - *Empty boxes instead of letters.* No installed font has them; =google-noto-sans-cjk-fonts= and =google-noto-color-emoji-fonts= cover most.
-- *Arabic or Devanagari letters are not joined.* A [[file:index.org::*Known gaps][known gap]].
+- *Arabic or Devanagari letters are not joined.* The build found no HarfBuzz (=harfbuzz-devel=, 7.0 or newer) when it compiled libregnum. Install it, then =make -C $LRG_DIR clean= and build again.
+- *Misspelled words are not underlined.* =composer.spellcheck= is off, no dictionary of your language is installed (=hunspell-en=, =hunspell-de=, …), or lattice was built without =enchant2-devel=.
+- *Messages too small, the rest is fine.* A size in =ui.font=, such as ="Inter 13"=, is that of messages.
 - *Everything too small or too large.* =ui.zoom=, or =M-x zoom-in= and =zoom-out=. The desktop's own scale is followed.
 
 * The title bar is plain

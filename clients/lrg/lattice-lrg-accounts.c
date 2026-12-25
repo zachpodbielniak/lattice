@@ -88,6 +88,7 @@ struct _LatticeLrgNotifier
 	LatticeLrgBackend *backend;
 	GDBusConnection   *bus;
 	GHashTable        *shown;       /* room id -> the daemon's id, to replace it */
+	guint              clicks;      /* listening for a click on one */
 };
 
 static void lattice_lrg_notifier_iface_init(LatticeNotifierInterface *iface);
@@ -139,6 +140,7 @@ notifier_show(
 	const gchar *body = lattice_notification_get_body(notification);
 	const gchar *room = lattice_notification_get_room_id(notification);
 	g_autofree gchar *text = g_markup_escape_text(body != NULL ? body : "New message", -1);
+	static const gchar *actions[] = { "default", "Open", NULL };
 	GVariantBuilder hints;
 	guint replaces;
 	Shown *s;
@@ -161,8 +163,9 @@ notifier_show(
 	s->room = g_strdup(room);
 	g_dbus_connection_call(self->bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
 	                       "org.freedesktop.Notifications", "Notify",
-	                       g_variant_new("(susssasa{sv}i)", "lattice", replaces, "org.lattice.Client",
-	                                     lattice_notification_get_title(notification), text, NULL, &hints, -1),
+	                       g_variant_new("(sus@s@s@as@a{sv}i)", "lattice", replaces, "org.lattice.Client",
+	                                     g_variant_new_string(lattice_notification_get_title(notification)), g_variant_new_string(text),
+	                                     g_variant_new_strv(actions, -1), g_variant_builder_end(&hints), -1),
 	                       G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000, NULL, on_notified, s);
 	return TRUE;
 }
@@ -199,6 +202,8 @@ lattice_lrg_notifier_finalize(
 ){
 	LatticeLrgNotifier *self = LATTICE_LRG_NOTIFIER(object);
 
+	if (self->clicks != 0)
+		g_dbus_connection_signal_unsubscribe(self->bus, self->clicks);
 	g_clear_object(&self->bus);
 	g_clear_pointer(&self->shown, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_lrg_notifier_parent_class)->finalize(object);
@@ -218,6 +223,46 @@ lattice_lrg_notifier_init(
 	self->shown = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
 
+/* A click on a notification of ours: the window, and the room. */
+static void
+on_clicked(
+	GDBusConnection *bus,
+	const gchar     *sender,
+	const gchar     *path,
+	const gchar     *interface,
+	const gchar     *name,
+	GVariant        *parameters,
+	gpointer         user_data
+){
+	LatticeLrgNotifier *self = user_data;
+	GHashTableIter iter;
+	gpointer room;
+	gpointer known;
+	const gchar *action;
+	guint id;
+
+	(void)bus;
+	(void)sender;
+	(void)path;
+	(void)interface;
+	(void)name;
+	if (self->backend == NULL || self->backend->app == NULL || !g_variant_is_of_type(parameters, G_VARIANT_TYPE("(us)")))
+		return;
+	g_variant_get(parameters, "(u&s)", &id, &action);
+	g_hash_table_iter_init(&iter, self->shown);
+	while (g_hash_table_iter_next(&iter, &room, &known))
+		if (GPOINTER_TO_UINT(known) == id)
+		{
+			g_autofree gchar *opened = g_strdup(room);
+
+			lattice_lrg_raise(self->backend);
+			/* locked: the lock page is all there is to show */
+			if (!lattice_lrg_is_locked(self->backend))
+				lattice_lrg_open_room(self->backend, opened);
+			return;
+		}
+}
+
 static void
 on_bus(
 	GObject      *source,
@@ -228,6 +273,10 @@ on_bus(
 
 	(void)source;
 	self->bus = g_bus_get_finish(result, NULL);
+	if (self->bus != NULL && self->backend != NULL)
+		self->clicks = g_dbus_connection_signal_subscribe(self->bus, "org.freedesktop.Notifications", "org.freedesktop.Notifications",
+		                                                  "ActionInvoked", "/org/freedesktop/Notifications", NULL,
+		                                                  G_DBUS_SIGNAL_FLAGS_NONE, on_clicked, self, NULL);
 	g_object_unref(self);
 }
 
@@ -396,7 +445,7 @@ lattice_lrg_accounts_check(
 		self->accounts_again = FALSE;
 		lattice_account_manager_load_async(lattice_app_get_accounts(self->app), NULL, on_loaded, g_object_ref(self));
 	}
-	else if (self->accounts_loaded && (self->account == NULL || !lattice_account_get_signed_in(self->account)))
+	else if (self->accounts_loaded && !lattice_app_get_demo(self->app) && (self->account == NULL || !lattice_account_get_signed_in(self->account)))
 		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
 }
 

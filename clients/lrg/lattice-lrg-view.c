@@ -231,6 +231,45 @@ lattice_lrg_view_hit_at(
 	return NULL;
 }
 
+/*
+ * lattice_lrg_view_tip_at:
+ *
+ * What to say when the pointer rests in this place: the name of an icon, the
+ * address behind a name.  The shell draws it, over everything.  Plain text.
+ */
+void
+lattice_lrg_view_tip_at(
+	LatticeLrgView *view,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height,
+	const gchar    *text
+){
+	LatticeLrgBackend *self = view->lattice;
+
+	if (text == NULL || *text == '\0' || !view->inside || view->pressed >= 0 || view->pointer_x < x || view->pointer_x >= x + width ||
+	    view->pointer_y < y || view->pointer_y >= y + height)
+		return;
+	g_free(self->tip_next);
+	self->tip_next = g_strdup(text);
+	self->tip_x = x + width * 0.5f;
+	self->tip_y = y;
+	self->tip_height = height;
+}
+
+/* The same for what was last made to be clicked. */
+void
+lattice_lrg_view_tip(
+	LatticeLrgView *view,
+	const gchar    *text
+){
+	const LatticeLrgHit *hit = view->hits->len > 0 ? &g_array_index(view->hits, LatticeLrgHit, view->hits->len - 1) : NULL;
+
+	if (hit != NULL)
+		lattice_lrg_view_tip_at(view, hit->x, hit->y, hit->width, hit->height, text);
+}
+
 /* The button a left click just ended on, or NULL. */
 const LatticeLrgHit *
 lattice_lrg_view_clicked(

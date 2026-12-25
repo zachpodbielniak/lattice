@@ -961,7 +961,7 @@ test_tiles(void)
 
 			for (i = 0; i < n; i++)
 			{
-				LatticeLrgTile a = lattice_lrg_tiles_place(names[l], n, i, w, h, gap);
+				LatticeLrgTile a = lattice_lrg_tiles_place(names[l], NULL, n, i, w, h, gap);
 
 				g_assert_cmpfloat(a.width, >, 0.0);
 				g_assert_cmpfloat(a.height, >, 0.0);
@@ -971,7 +971,7 @@ test_tiles(void)
 				bottom = MAX(bottom, a.y + a.height);
 				for (k = 0; k < i; k++)
 				{
-					LatticeLrgTile b = lattice_lrg_tiles_place(names[l], n, k, w, h, gap);
+					LatticeLrgTile b = lattice_lrg_tiles_place(names[l], NULL, n, k, w, h, gap);
 
 					g_assert_true(a.x >= b.x + b.width + gap - 0.01 || b.x >= a.x + a.width + gap - 0.01 ||
 					              a.y >= b.y + b.height + gap - 0.01 || b.y >= a.y + a.height + gap - 0.01);
@@ -981,7 +981,7 @@ test_tiles(void)
 			g_assert_cmpfloat_with_epsilon(bottom, h, 0.01);
 		}
 	/* less space than the gaps alone: nothing is negative */
-	g_assert_cmpfloat(lattice_lrg_tiles_place("columns", 6, 5, 20.0, 20.0, gap).width, >=, 0.0);
+	g_assert_cmpfloat(lattice_lrg_tiles_place("columns", NULL, 6, 5, 20.0, 20.0, gap).width, >=, 0.0);
 	g_assert_cmpstr(lattice_lrg_tiles_next("columns"), ==, "rows");
 	g_assert_cmpstr(lattice_lrg_tiles_next("main"), ==, "columns");
 	g_assert_cmpstr(lattice_lrg_tiles_next("?"), ==, "columns");
@@ -1095,6 +1095,106 @@ test_frame_is_sound(void)
 	g_assert_false(lattice_lrg_frame_is_sound(16, G_MAXUINT / 4 + 2, 1, 4, 4096));
 }
 
+/* Every divider is found where it is drawn, moves to the pointer, and leaves room on both sides */
+static void
+test_tile_edges(void)
+{
+	static const gchar *names[] = { "columns", "rows", "grid", "main" };
+	/* dividers: between columns, between rows, for 2 to 6 panes */
+	static const guint wanted[4][5] = { { 1, 2, 3, 4, 5 }, { 1, 2, 3, 4, 5 }, { 1, 2, 2, 3, 3 }, { 1, 2, 3, 4, 5 } };
+	const gdouble w = 1600.0;
+	const gdouble h = 1000.0;
+	const gdouble gap = 12.0;
+	guint l;
+	guint n;
+
+	for (l = 0; l < G_N_ELEMENTS(names); l++)
+		for (n = 1; n <= LATTICE_LRG_MAX_PANES; n++)
+		{
+			LatticeLrgTileShares shares;
+			LatticeLrgTileEdge edge = { 0 };
+			g_autoptr(GHashTable) found = g_hash_table_new(g_direct_hash, g_direct_equal);
+			gdouble x;
+			gdouble y;
+
+			lattice_lrg_tile_shares_init(&shares, names[l]);
+			for (y = 1.0; y < h; y += 5.0)
+				for (x = 1.0; x < w; x += 5.0)
+				{
+					gboolean inside = FALSE;
+					gboolean on;
+					guint i;
+
+					for (i = 0; i < n; i++)
+					{
+						LatticeLrgTile t = lattice_lrg_tiles_place(names[l], &shares, n, i, w, h, gap);
+
+						inside = inside || (x >= t.x && x < t.x + t.width && y >= t.y && y < t.y + t.height);
+					}
+					on = lattice_lrg_tiles_edge_at(names[l], &shares, n, w, h, gap, x, y, &edge);
+					g_assert_false(on && inside);
+					if (on)
+						g_hash_table_add(found, GUINT_TO_POINTER(1 + edge.index * 2 + (edge.column ? 1 : 0)));
+				}
+			g_assert_cmpuint(g_hash_table_size(found), ==, n < 2 ? 0 : wanted[l][n - 2]);
+		}
+	{
+		LatticeLrgTileShares shares;
+		LatticeLrgTileEdge edge = { TRUE, 0, 3 };
+		LatticeLrgTile last;
+		LatticeLrgTile t;
+
+		lattice_lrg_tile_shares_init(&shares, "columns");
+		last = lattice_lrg_tiles_place("columns", &shares, 3, 2, w, h, gap);
+		lattice_lrg_tiles_move_edge(&shares, &edge, w, gap, 700.0, 280.0);
+		t = lattice_lrg_tiles_place("columns", &shares, 3, 0, w, h, gap);
+		g_assert_cmpfloat_with_epsilon(t.width, 694.0, 0.01);
+		/* only the two beside it */
+		t = lattice_lrg_tiles_place("columns", &shares, 3, 2, w, h, gap);
+		g_assert_cmpfloat_with_epsilon(t.x, last.x, 0.01);
+		g_assert_cmpfloat_with_epsilon(t.width, last.width, 0.01);
+		/* never to nothing, on either side */
+		lattice_lrg_tiles_move_edge(&shares, &edge, w, gap, -500.0, 280.0);
+		g_assert_cmpfloat_with_epsilon(lattice_lrg_tiles_place("columns", &shares, 3, 0, w, h, gap).width, 280.0, 0.01);
+		lattice_lrg_tiles_move_edge(&shares, &edge, w, gap, 5000.0, 280.0);
+		g_assert_cmpfloat_with_epsilon(lattice_lrg_tiles_place("columns", &shares, 3, 1, w, h, gap).width, 280.0, 0.01);
+		/* no space to give: nothing moves */
+		lattice_lrg_tile_shares_init(&shares, "columns");
+		lattice_lrg_tiles_move_edge(&shares, &edge, 600.0, gap, 100.0, 280.0);
+		g_assert_cmpfloat(shares.columns[0], ==, 1.0);
+	}
+}
+
+static void
+test_poll_answers(void)
+{
+	g_autoptr(GPtrArray) answers = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	lattice_lrg_poll_answers_settle(answers);
+	g_assert_cmpuint(answers->len, ==, LATTICE_POLL_MIN_ANSWERS);
+	g_free(answers->pdata[1]);
+	answers->pdata[1] = g_strdup(" tea ");
+	lattice_lrg_poll_answers_settle(answers);
+	g_assert_cmpuint(answers->len, ==, 2);
+	g_assert_cmpstr(answers->pdata[0], ==, "tea");
+	g_assert_cmpstr(answers->pdata[1], ==, "");
+	g_free(answers->pdata[1]);
+	answers->pdata[1] = g_strdup("coffee");
+	lattice_lrg_poll_answers_settle(answers);
+	g_assert_cmpuint(answers->len, ==, 3);
+	g_assert_cmpstr(answers->pdata[2], ==, "");
+	/* full: no line for one more */
+	for (i = 0; i < LATTICE_POLL_MAX_ANSWERS + 5; i++)
+	{
+		g_free(answers->pdata[answers->len - 1]);
+		answers->pdata[answers->len - 1] = g_strdup_printf("%u", i);
+		lattice_lrg_poll_answers_settle(answers);
+	}
+	g_assert_cmpuint(answers->len, ==, LATTICE_POLL_MAX_ANSWERS);
+	g_assert_cmpstr(answers->pdata[answers->len - 1], !=, "");
+}
+
 int
 main(
 	int   argc,
@@ -1126,6 +1226,8 @@ main(
 	g_test_add_func("/lrg/room/rows", test_room_rows);
 	g_test_add_func("/lrg/room/choices", test_room_choices);
 	g_test_add_func("/lrg/panes/tiles", test_tiles);
+	g_test_add_func("/lrg/panes/edges", test_tile_edges);
+	g_test_add_func("/lrg/poll/answers", test_poll_answers);
 	g_test_add_func("/lrg/call/tiles", test_call_tiles);
 	g_test_add_func("/lrg/game/squares", test_chess_squares);
 	g_test_add_func("/lrg/call/cover", test_picture_cover);

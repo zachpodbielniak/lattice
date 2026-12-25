@@ -257,3 +257,59 @@ lattice_lrg_copied_text(
 	g_string_append_len(out, text + from, (gssize)(to - from));
 	return g_string_free(out, FALSE);
 }
+
+/* What is wrong with who sent it, in two words, or NULL; the library's judgement. */
+const gchar *
+lattice_lrg_row_doubt(
+	LatticeTimelineItem *item
+){
+	if (!lattice_timeline_item_get_encrypted(item))
+		return NULL;
+	switch (lattice_timeline_item_get_verification(item))
+	{
+	case LATTICE_VERIFICATION_UNVERIFIED:
+		return "Unverified session";
+	case LATTICE_VERIFICATION_UNKNOWN_DEVICE:
+		return "Unknown session";
+	case LATTICE_VERIFICATION_UNTRUSTED_FORWARDED:
+		return "Sender not confirmed";
+	default:
+		return NULL;
+	}
+}
+
+/*
+ * lattice_lrg_seen_by:
+ *
+ * "Seen by Alice, Bob and 4 more".  @names are the first of @total people,
+ * ended with NULL.
+ */
+gchar *
+lattice_lrg_seen_by(
+	const gchar * const *names,
+	guint                total
+){
+	GString *text = g_string_new("Seen by ");
+	guint given = g_strv_length((gchar **)names);
+	guint shown = MIN(given, total > 3 ? 3 : total);
+	guint i;
+
+	for (i = 0; i < shown; i++)
+	{
+		if (i > 0)
+			g_string_append(text, i == shown - 1 && total == shown ? " and " : ", ");
+		g_string_append(text, names[i]);
+	}
+	if (total > shown)
+		g_string_append_printf(text, " and %u more", total - shown);
+	return g_string_free(text, FALSE);
+}
+
+/* How wide the messages are in a list of @width: ui.chat_width, or all of it for 0. */
+gfloat
+lattice_lrg_chat_column(
+	gfloat width,
+	gint64 wanted
+){
+	return wanted <= 0 ? width : MIN(width, (gfloat)MAX(wanted, 360));
+}

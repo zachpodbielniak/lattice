@@ -39,7 +39,7 @@ ui:
   # type: string, default: ""
   # monospace_font: "JetBrains Mono 10"
 
-  # Width of the message column (GTK): 0 follows the window (ui.chat_fill of the conversation's width); a number is a fixed maximum in pixels (at least 360), wider windows centre it.
+  # Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); a number is a fixed maximum in pixels (at least 360), wider windows centre it.
   # type: integer 0..4000, default: 0
   chat_width: 0
 
@@ -51,7 +51,7 @@ ui:
   # one of: none|doom|emacs|vim, default: none
   keymap: none
 
-  # How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: copying gives them back.
+  # How many columns a tab advances in messages and code blocks (GTK, terminal, web, libregnum). The text keeps its tabs: copying gives them back.
   # type: integer 1..16, default: 4
   tab_width: 4
 
@@ -107,7 +107,7 @@ ui:
   # type: boolean, default: true
   animations: true
 
-  # How far one notch of a mouse wheel scrolls, in percent (GTK and terminal). 100 moves a tall transcript about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK a notch glides instead of jumping while ui.animations is on. Touchpads scroll as far as the fingers move and are not changed by this.
+  # How far one notch of a mouse wheel scrolls, in percent (GTK, terminal and libregnum). 100 moves a tall transcript about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK a notch glides instead of jumping while ui.animations is on. Touchpads scroll as far as the fingers move and are not changed by this.
   # type: integer 25..400, default: 100
   scroll_speed: 100
 

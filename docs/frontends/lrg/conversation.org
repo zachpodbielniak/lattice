@@ -23,7 +23,7 @@ A jump to a message (a reply's target, a pin, a search result) loads the history
 
 [[file:../../screenshots/lrg-viewer.png]]
 
-A click opens a picture as large as the window: the original, not the server's small copy. The wheel zooms at the pointer, a drag moves it, the arrows at the sides go to the room's other pictures. "Save" asks where to.
+A click opens a picture as large as the window: the original, not the server's small copy. The wheel zooms at the pointer, a drag moves it, the arrows at the sides go to the room's other pictures. "Save" asks where to; "Copy" (=c=) puts it on the clipboard as a PNG, newly written, so nothing but its pixels goes along. A person's picture opens the same way, with a click on it beside their message.
 
 *GIFs, animated WebP and PNG* play as =ui.gif_autoplay= says: =always=, =hover=, =click= (a button starts it) or =never=; in the viewer always. With =ui.animations: false= none starts by itself. One plays only while its row is on screen: scrolled away it costs nothing. The decoder and its limits: [[file:../../media/animated-images.org][animated images]].
 
@@ -35,14 +35,14 @@ A click opens a picture as large as the window: the original, not the server's s
 
 The buttons beside the entry open a grid with a search. Emoji go into what you write, with the custom ones of the room's packs first; a sticker is sent at once, and what you were writing stays. The heart in a message's toolbar opens the same grid for a reaction; it offers only emoji every client can show.
 
-=/sticker= opens the stickers, =/sticker NAME= sends one. Packs: [[file:../../stickers/index.org][stickers]].
+=/sticker= opens the stickers, =/sticker NAME= sends one. =M-x sticker-packs= has every pack that is offered here: one from this computer can be published to your account (then it is on every device) or, where you may, to the open room; a room's pack can be offered in every room, or taken from its room for everybody, which asks first. More on packs: [[file:../../stickers/index.org][stickers]].
 
 * Files
 
 Four ways to put a file with your message:
 
-- *The plus button* opens the desktop's file chooser (its FileChooser portal). Without one, the minibuffer asks for the path, with completion.
-- *Drop* files on the window.
+- *The plus button*, "Files" (or =M-x add=): the desktop's file chooser (its FileChooser portal). Without one, the minibuffer asks for the path, with completion. The same button has polls, places, games, sending later and sticker packs.
+- *Drop* files on a conversation; with several panes, on the one they are for.
 - *Paste* (=Ctrl+V=) files copied in a file manager, or a picture. If the clipboard has text too, the text is pasted: an office program offers its text as a picture as well. Pictures come from the clipboard on Wayland only.
 - =attach-file= in the minibuffer, =C-x C-f= with Emacs keys.
 
@@ -54,7 +54,7 @@ What is done to it first (metadata taken out, the server's size limit) is [[file
 
 The microphone button, or =/voice=, opens the microphone; nothing else does. A red light, the time and the level stand where you write. Stop, listen to it, send it or throw it away. Opening another room, the app lock and closing the window end the recording and throw it away.
 
-Sounds in messages have a play button and their waveform; a click in the waveform goes there. One plays at a time.
+Sounds in messages have a play button and their waveform; a click in the waveform goes there, one on the small slider beside it sets how loud. One plays at a time. An audio file, unlike a voice message, can go to another player (=media.video.external_player=) with the arrow at its end.
 
 Both need a build with GStreamer (=GST=1=, found by itself); without it they say so.
 
@@ -62,15 +62,35 @@ Both need a build with GStreamer (=GST=1=, found by itself); without it they say
 
 [[file:../../screenshots/lrg-cards.png]]
 
-Click an answer to vote; click another to change your mind, or, where several are allowed, to add it. Counts show when the poll allows it. "End poll" is there for whoever may, and asks first. =/poll Question? | Answer | Answer= starts one.
+Click an answer to vote; click another to change your mind, or, where several are allowed, to add it. Counts show when the poll allows it. "End poll" is there for whoever may, and asks first. "A poll" behind the plus button (=M-x new-poll=) has a page to make one: up to twenty answers, how many a person may choose, whether the results are hidden until the end. =/poll Question? | Answer | Answer= does it in a line.
 
-A place shows its name and coordinates. No map is ever fetched: "Open map" opens OpenStreetMap in the browser when you click it. =/location 52.5,13.4 Name= sends one, =/location live 30= shares yours for half an hour. More: [[file:../../models/polls-location.org][polls and places]].
+[[file:../../screenshots/lrg-poll.png]]
+
+A place shows its name and coordinates. No map is ever fetched: "Open map" opens OpenStreetMap in the browser when you click it. "A place" behind the plus button (=M-x share-place=) takes coordinates and a description, and can share them live. "Use my location" is there when the desktop has a location portal; it is asked once, when you press it, and may ask you. =/location 52.5,13.4 Name= sends one in a line, =/location live 30= shares yours for half an hour. More: [[file:../../models/polls-location.org][polls and places]].
 
 * Pins, live locations, threads
 
 Under the header, one line has the pinned messages: a click goes to the one shown, and the next click to the next. Its button lists them all. Each running live location has a line too, with "Stop" on your own. A window too low for these lines does without.
 
-The button with three lines in the header lists the room's threads, those with something new first; =/threads= does the same. A thread opens in place of the room; the arrow (=h=) goes back.
+The button with three lines in the header lists the room's threads, those with something new first; =/threads= does the same. A thread opens in place of the room; the arrow (=h=) goes back, and "Room beside it" opens the room in a second pane.
+
+* Whom to trust
+
+A message whose sender could not be confirmed says so in words under it: "Unverified session", "Unknown session" or "Sender not confirmed". It stands under every such message, not only the first of several; rest the pointer on it for what it means. A message that cannot be decrypted says why. When somebody's identity changed, a red card stands in the conversation at that place, with "Verify…" and "I understand". What each means: [[file:../../e2ee-ux/index.org][encryption]].
+
+Who has read up to a message is shown at the right edge, five pictures and how many more; rest the pointer there for the names.
+
+[[file:../../screenshots/lrg-trust.png]]
+
+* What you write
+
+Words that are not in the dictionary are underlined (=composer.spellcheck=; [[file:troubleshooting.org::*It looks wrong][not there?]]). =M-x spell-suggest= (=Alt+$=) offers others for the one at the cursor, or leaves it as right until lattice ends.
+
+A right click on the send button, or =M-x send-later=, sends what is written at a time you choose: one of four, or typed (=18:30=, =fri 9:00=). While something waits, "Scheduled (2)" stands over the composer; a click lists it, to change it or take it back.
+
+* Lines instead of bubbles
+
+=ui.compact: true= draws messages as lines, with the time at the left and no pictures of people. =ui.chat_width= keeps the messages in a column of that width in the middle, =ui.message_spacing= sets the space between them, =ui.tab_width= how far a tab goes.
 
 * Writing Chinese, Japanese, Korean
 

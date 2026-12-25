@@ -700,6 +700,11 @@ lattice_lrg_teardown(
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
 	lattice_lrg_keys_clear(self);
 	lattice_lrg_close_menu(self);
+	lattice_lrg_drag_cancel(self);
+	g_clear_pointer(&self->tip, g_free);
+	g_clear_pointer(&self->tip_next, g_free);
+	g_clear_pointer(&self->shares_layout, g_free);
+	g_clear_object(&self->spell);
 	g_clear_object(&self->shell);
 	g_clear_object(&self->canvas);
 	lattice_lrg_pane_clear(self->pane);

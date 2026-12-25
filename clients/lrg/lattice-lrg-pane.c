@@ -199,6 +199,24 @@ lattice_lrg_panes_step(
 
 /* ── one more, one less ───────────────────────────────────────────────── */
 
+/* How the space is shared now; another arrangement starts anew. */
+LatticeLrgTileShares *
+lattice_lrg_pane_shares(
+	LatticeLrgBackend *self,
+	const gchar       *layout
+){
+	if (self->shares_n != self->panes->len || g_strcmp0(self->shares_layout, layout) != 0)
+	{
+		lattice_lrg_tile_shares_init(&self->shares, layout);
+		g_free(self->shares_layout);
+		self->shares_layout = g_strdup(layout);
+		self->shares_n = self->panes->len;
+		if (self->dragging == LATTICE_LRG_DRAG_DIVIDER)
+			self->dragging = LATTICE_LRG_DRAG_NOTHING;
+	}
+	return &self->shares;
+}
+
 /* Whether @n panes would each be large enough to use. */
 static gboolean
 fits(
@@ -213,7 +231,7 @@ fits(
 
 	for (i = 0; i < n; i++)
 	{
-		LatticeLrgTile t = lattice_lrg_tiles_place(layout, n, i, width, height, self->look_gap);
+		LatticeLrgTile t = lattice_lrg_tiles_place(layout, NULL, n, i, width, height, self->look_gap);
 
 		if (t.width < LATTICE_LRG_PANE_MIN_WIDTH || t.height < LATTICE_LRG_PANE_MIN_HEIGHT)
 			return FALSE;

@@ -589,3 +589,51 @@ lattice_lrg_scene_nick(
 		g_string_truncate(out, out->len - 1);
 	return g_string_free(out, out->len == 0);
 }
+
+/* ── the size of messages ─────────────────────────────────────────────── */
+
+/*
+ * lattice_lrg_font_size:
+ *
+ * The size in "Inter 11", a font as Pango writes it, in the canvas's units
+ * (points are a third larger); the usual one without a size.
+ */
+gfloat
+lattice_lrg_font_size(
+	const gchar *font
+){
+	const gchar *last = font != NULL ? strrchr(font, ' ') : NULL;
+	gdouble points;
+
+	last = last != NULL ? last + 1 : font;
+	if (last == NULL || !g_ascii_isdigit(*last))
+		return LATTICE_LRG_TEXT_SIZE;
+	points = g_ascii_strtod(last, NULL);
+	return points < 1.0 ? LATTICE_LRG_TEXT_SIZE : (gfloat)CLAMP(points * 4.0 / 3.0, 8.0, 48.0);
+}
+
+/* ── a new poll ───────────────────────────────────────────────────────── */
+
+/*
+ * lattice_lrg_poll_answers_settle:
+ *
+ * An answer was typed or emptied: those that are written close up, and one
+ * empty line follows for the next, two lines at least.
+ */
+void
+lattice_lrg_poll_answers_settle(
+	GPtrArray *answers
+){
+	guint i;
+
+	for (i = answers->len; i > 0; i--)
+	{
+		g_strstrip(g_ptr_array_index(answers, i - 1));
+		if (*(gchar *)g_ptr_array_index(answers, i - 1) == '\0')
+			g_ptr_array_remove_index(answers, i - 1);
+	}
+	do
+		if (answers->len < LATTICE_POLL_MAX_ANSWERS)
+			g_ptr_array_add(answers, g_strdup(""));
+	while (answers->len < LATTICE_POLL_MIN_ANSWERS);
+}

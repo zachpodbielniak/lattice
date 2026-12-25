@@ -31,6 +31,7 @@ enum
 	HIT_SEND,
 	HIT_LATEST,
 	HIT_ATTACH,
+	HIT_SCHEDULED,
 	HIT_EMOJI,
 	HIT_STICKER,
 	HIT_RECORD,
@@ -279,6 +280,8 @@ bar_paint(
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgPalette *p = &self->palette;
 	g_autofree gchar *mode = mode_text(pane);
+	GListModel *waiting = lattice_app_get_scheduled_messages(self->app);
+	guint scheduled = waiting != NULL ? g_list_model_get_n_items(waiting) : 0;
 
 	if (mode != NULL)
 	{
@@ -300,17 +303,31 @@ bar_paint(
 		if (width >= NARROW_BAR)
 		{
 			lattice_lrg_paint_tool(view, list, LATTICE_LRG_GLYPH_MICROPHONE, at, top, TOOL, HIT_RECORD);
+			lattice_lrg_view_tip(view, "Record a voice message");
 			at -= TOOL;
 			lattice_lrg_paint_tool(view, list, LATTICE_LRG_GLYPH_STICKER, at, top, TOOL, HIT_STICKER);
+			lattice_lrg_view_tip(view, "Stickers");
 			at -= TOOL;
 			lattice_lrg_paint_tool(view, list, LATTICE_LRG_GLYPH_SMILE, at, top, TOOL, HIT_EMOJI);
+			lattice_lrg_view_tip(view, "Emoji");
 			at -= TOOL;
 		}
 		lattice_lrg_paint_button(view, list, LRG_ICON_PLUS, NULL, at, top, TOOL, TOOL, FALSE, HIT_ATTACH);
+		lattice_lrg_view_tip(view, "Add files, a poll, a place, a game");
 		lattice_lrg_paint_button(view, list, LRG_ICON_ARROW_RIGHT, NULL, x + width - MARGIN - SEND_SIZE,
 		                         y + height - MARGIN - SEND_SIZE, SEND_SIZE, SEND_SIZE,
 		                         lrg_text_area_get_text(pane->entry)[0] != '\0' || lattice_lrg_attach_count(pane) > 0,
 		                         HIT_SEND);
+		lattice_lrg_view_tip(view, "Send; a right click sends it later");
+	}
+	/* what waits for its time, the account's */
+	if (scheduled > 0)
+	{
+		g_autofree gchar *text = g_strdup_printf("Scheduled (%u)", scheduled);
+		gfloat w = lattice_lrg_label_width(self, text, 13.0f, LRG_FACE_BOLD) + 24.0f;
+
+		lattice_lrg_paint_button(view, list, LRG_ICON_NONE, text, x + width - MARGIN - w, y - 38.0f, w, 30.0f, FALSE, HIT_SCHEDULED);
+		lattice_lrg_view_tip(view, "Messages to be sent later");
 	}
 
 	/* scrolled up: the way back down */
@@ -345,8 +362,19 @@ bar_event(
 ){
 	LatticeLrgPane *pane = view->pane;
 	LatticeLrgBackend *self = view->lattice;
-	const LatticeLrgHit *hit = lattice_lrg_view_clicked(view, event);
+	const LatticeLrgHit *hit;
 
+	/* a right click on Send: later */
+	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN && lrg_ui_event_get_button(event) == 1)
+	{
+		hit = lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event));
+		if (hit != NULL && hit->id == HIT_SEND)
+		{
+			lattice_lrg_open_send_later(self);
+			return TRUE;
+		}
+	}
+	hit = lattice_lrg_view_clicked(view, event);
 	if (hit == NULL)
 		return FALSE;
 	switch (hit->id)
@@ -360,8 +388,11 @@ bar_event(
 	case HIT_LATEST:
 		lrg_flow_list_scroll_to_end(pane->timeline_list, TRUE);
 		break;
+	case HIT_SCHEDULED:
+		(void)lattice_commands_run(self->commands, "scheduled-messages");
+		break;
 	case HIT_ATTACH:
-		lattice_lrg_attach_choose(self);
+		lattice_lrg_open_add(self);
 		break;
 	case HIT_EMOJI:
 		lattice_lrg_open_picker(self, LATTICE_LRG_PICK_EMOJI, NULL);
@@ -569,6 +600,7 @@ on_changed(
 	/* a command is not something being written to the room */
 	lattice_app_set_typing(self->app, pane->room_id, *text != '\0' && *text != '/');
 	update_matches(pane);
+	lattice_lrg_spell_mark(pane);
 	lattice_lrg_wake(self);
 }
 
@@ -736,7 +768,7 @@ lattice_lrg_composer_build(
 	pane->entry = lrg_text_area_new();
 	lrg_text_layout_set_fonts(lrg_text_area_get_layout(pane->entry), self->faces[LRG_FACE_REGULAR],
 	                          self->faces[LRG_FACE_BOLD], NULL, self->faces[LRG_FACE_MONO]);
-	lrg_text_layout_set_font_size(lrg_text_area_get_layout(pane->entry), 14.5f);
+	lrg_text_layout_set_font_size(lrg_text_area_get_layout(pane->entry), self->text_size);
 	lrg_text_area_set_max_height(pane->entry, 220.0f);
 	g_signal_connect(pane->entry, "submit", G_CALLBACK(on_submit), pane);
 	g_signal_connect(pane->entry, "changed", G_CALLBACK(on_changed), pane);

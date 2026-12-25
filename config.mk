@@ -435,6 +435,7 @@ Clone it there (git clone --recursive https://gitlab.com/copyleft-games/libregnu
                     $(if $(shell pkg-config --exists libdex-1 && echo y),-DLRG_HAS_LIBDEX=1) \
                     $(if $(shell pkg-config --exists luajit && echo y),-DLRG_HAS_LUAJIT=1) \
                     $(if $(shell pkg-config --exists fribidi && echo y),-DLRG_HAS_FRIBIDI=1) \
+                    $(if $(shell pkg-config --exists 'harfbuzz >= 7.0' && echo y),-DLRG_HAS_HARFBUZZ=1) \
                     $(if $(shell pkg-config --exists python3-embed && echo y),-DLRG_HAS_PYTHON=1) \
                     $(if $(wildcard $(LRG_DIR)/deps/crispy/src/crispy.h),-DLRG_HAS_CRISPY=1)
     # -include stdbool.h: in gnu89 <raylib.h> declares bool as an int-sized
@@ -444,7 +445,7 @@ Clone it there (git clone --recursive https://gitlab.com/copyleft-games/libregnu
                     -isystem $(LRG_DIR)/deps/graylib/src -isystem $(LRG_DIR)/deps/graylib/deps/raylib/src \
                     $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libdex-1 json-glib-1.0 2>/dev/null))
     LRG_PKG_DEPS  = zlib libpq openssl sqlite3 fribidi wayland-client wayland-cursor wayland-egl xkbcommon \
-                    $(foreach p,libdex-1 luajit python3-embed girepository-2.0 gjs-1.0 openxr alsa,$(if \
+                    $(foreach p,harfbuzz libdex-1 luajit python3-embed girepository-2.0 gjs-1.0 openxr alsa,$(if \
                     $(shell pkg-config --exists $(p) && echo y),$(p)))
     LRG_SYS_LIBS := $(foreach p,$(LRG_PKG_DEPS),$(shell pkg-config --libs $(p) 2>/dev/null)) \
                     -lGL -lX11 -lreadline -lm -lpthread -ldl -lrt

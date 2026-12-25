@@ -15,6 +15,8 @@
  *                      Escape, All for Ctrl+A)
  *   click:X,Y          the left button, in window pixels
  *   rclick:X,Y         the right button
+ *   drag:X,Y,X2,Y2     the left button held from one place to the other
+ *   hover:X,Y          the pointer rests there
  *   wheel:X,Y,N        the wheel over a place, N notches (up is positive)
  *   text:WORD          put into the composer; SEND sends it
  *   wait:MS            time passes
@@ -25,7 +27,7 @@
  * choices=N (ways to sign in, at least), room=ID (empty for none), rooms=N and rows=N (at least N), message=WORD, sent=WORD (it is on
  * the server), draft=TEXT, scene=NAME, background=EFFECT, scale=N,
  * prompt=TEXT and matches=N (at least),
- * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
+ * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, side=N (how wide the room list is, at least), tip=WORD (what the pointer rests on), call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
  * screen), files=N, locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
  *
  * What is typed and clicked goes in as the frame's input, so it takes the
@@ -41,6 +43,9 @@
 /* How long await: waits, and the pause after a word */
 #define AWAIT_US (30 * G_USEC_PER_SEC)
 #define WORD_US  (60000)
+
+/* Over how many frames the pointer goes from one end of a drag to the other */
+#define DRAG_FRAMES (10)
 
 /* Reads the script; the picture's path is what turns it on. */
 void
@@ -166,6 +171,10 @@ holds(
 		return lattice_lrg_video_any(self, value);
 	if (strcmp(name, "panes") == 0)
 		return self->panes->len == (guint)g_ascii_strtoull(value, NULL, 10);
+	if (strcmp(name, "side") == 0)
+		return at_least((guint)lrg_widget_get_width(LRG_WIDGET(self->side)), value);
+	if (strcmp(name, "tip") == 0)
+		return g_strcmp0(self->tip != NULL ? self->tip : "none", value) == 0;
 	if (strcmp(name, "playing") == 0)
 		return (self->frame_due != 0) == (strcmp(value, "yes") == 0);
 	if (strcmp(name, "files") == 0)
@@ -239,12 +248,23 @@ lattice_lrg_script_input(
 	if (self->script_button == 1)
 	{
 		input->buttons_pressed = input->buttons_down = LRG_CANVAS_BUTTON_MASK(self->script_right ? GRL_MOUSE_BUTTON_RIGHT : GRL_MOUSE_BUTTON_LEFT);
-		self->script_button = 2;
+		self->script_button = self->script_drags ? 2 + DRAG_FRAMES : 2;
+	}
+	else if (self->script_button > 2)
+	{
+		gfloat left = (gfloat)(self->script_button - 2);
+
+		self->script_x += (self->script_to_x - self->script_x) / left;
+		self->script_y += (self->script_to_y - self->script_y) / left;
+		input->pointer_x = self->script_x;
+		input->pointer_y = self->script_y;
+		input->buttons_down = LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT);
+		self->script_button--;
 	}
 	else if (self->script_button == 2)
 	{
 		input->buttons_released = LRG_CANVAS_BUTTON_MASK(self->script_right ? GRL_MOUSE_BUTTON_RIGHT : GRL_MOUSE_BUTTON_LEFT);
-		self->script_right = FALSE;
+		self->script_right = self->script_drags = FALSE;
 		self->script_button = 0;
 	}
 	input->wheel_y += self->script_wheel;
@@ -321,6 +341,8 @@ run_word(
 	gint x = 0;
 	gint y = 0;
 	gint n = 0;
+	gint to_x = 0;
+	gint to_y = 0;
 
 	if (*word == '\0')
 		return 0;
@@ -375,6 +397,20 @@ run_word(
 		self->script_y = (gfloat)y;
 		self->script_button = 1;
 		self->script_right = TRUE;
+	}
+	else if (sscanf(word, "drag:%d,%d,%d,%d", &x, &y, &to_x, &to_y) == 4)
+	{
+		self->script_x = (gfloat)x;
+		self->script_y = (gfloat)y;
+		self->script_to_x = (gfloat)to_x;
+		self->script_to_y = (gfloat)to_y;
+		self->script_button = 1;
+		self->script_drags = TRUE;
+	}
+	else if (sscanf(word, "hover:%d,%d", &x, &y) == 2)
+	{
+		self->script_x = (gfloat)x;
+		self->script_y = (gfloat)y;
 	}
 	else if (sscanf(word, "wheel:%d,%d,%d", &x, &y, &n) == 3)
 	{

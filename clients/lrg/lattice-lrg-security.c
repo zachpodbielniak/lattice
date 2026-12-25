@@ -176,6 +176,8 @@ verify_fill(
 		if (lattice_verification_session_can_scan_qr(v->session) && lattice_qr_can_decode())
 			(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "scan", "Scan its code from a picture",
 			                           "The path of a photo or a screenshot of the other session's code.");
+		if (lattice_verification_session_can_scan_qr(v->session) && lattice_qr_can_decode())
+			(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "choose:scan", "Choose the picture\xe2\x80\xa6", NULL);
 		if (lattice_verification_session_can_scan_qr(v->session) && lattice_lrg_scan_is_available())
 			(void)button(form, "camera", "Scan its code with the camera", "It opens now, and closes with the first code.", "Scan");
 		break;
@@ -1180,6 +1182,8 @@ link_fill(
 		if (lattice_qr_can_decode())
 			(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "scan", "Scan its code from a picture",
 			                           "The path of a photo or a screenshot of the other device's code.");
+		if (lattice_qr_can_decode())
+			(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "choose:scan", "Choose the picture\xe2\x80\xa6", NULL);
 		if (lattice_lrg_scan_is_available())
 			(void)button(form, "camera", "Scan its code with the camera", "It opens now, and closes with the first code.", "Scan");
 		break;

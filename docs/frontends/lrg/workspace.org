@@ -16,7 +16,7 @@
 | =next-layout= | columns, rows, grid, main (one large, the others at its side); saved as =ui.tile_layout=, which GTK follows too |
 | =close-pane=, =close-other-panes= | closes this one; all but this one |
 
-One pane has the focus, with a bright edge: keys, commands and the room list act on it. Only its room counts as looked at. A message in another pane is on your screen, but it stays unread and notifies, because nothing says that you saw it. In a narrow window only the focused pane is drawn, and =other-pane= still goes through them. Panes share the space evenly; their borders cannot be dragged.
+One pane has the focus, with a bright edge: keys, commands and the room list act on it. Only its room counts as looked at. A message in another pane is on your screen, but it stays unread and notifies, because nothing says that you saw it. In a narrow window only the focused pane is drawn, and =other-pane= still goes through them. Drag the space between two panes to share it another way, and between the room list and the conversations for a wider list (=ui.sidebar_width=); a second press puts it back. How panes share the space is kept until one is opened or closed, or the arrangement changes.
 
 * The query pane
 

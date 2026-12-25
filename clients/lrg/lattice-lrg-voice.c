@@ -828,6 +828,8 @@ lattice_lrg_voice_paint(
 	gint64 at = 0;
 	guint n = 0;
 	gdouble heard = progress(self, item, &active, &loading, &at);
+	gboolean voice = lattice_timeline_item_get_is_voice(item);
+	gfloat wide = width - 50.0f;
 	gint64 length = lattice_timeline_item_get_audio_duration(item);
 	g_autofree gchar *time = NULL;
 	gboolean over;
@@ -839,12 +841,38 @@ lattice_lrg_voice_paint(
 	lrg_paint_list_icon(list, active ? LRG_ICON_STOP : loading ? LRG_ICON_DOWNLOAD : LRG_ICON_PLAY, x + 10.0f, y + 10.0f, 18.0f,
 	                    1.8f, ink);
 	wave = lattice_timeline_item_get_waveform(item, &n);
-	(void)lattice_lrg_view_hit(view, x + 50.0f, y, width - 50.0f, 24.0f, wave_hit, NULL);
-	paint_wave(list, wave, n, x + 50.0f, y + 1.0f, width - 50.0f, 22.0f, heard, ink, soft);
+	/* a file, unlike a voice message, can go to the player of the desktop */
+	if (!voice)
+	{
+		gboolean on;
+
+		wide -= 30.0f;
+		on = lattice_lrg_view_hit(view, x + width - 26.0f, y, 24.0f, 24.0f, LATTICE_LRG_HIT_SOUND_OUTSIDE, NULL);
+		lattice_lrg_view_tip(view, "Open in another player");
+		lrg_paint_list_icon(list, LRG_ICON_UPLOAD, x + width - 21.0f, y + 5.0f, 14.0f, 1.6f, on ? ink : soft);
+	}
+#ifdef LATTICE_HAVE_GST
+	/* how loud, while it can be heard */
+	if (active)
+	{
+		gfloat loud = (gfloat)lattice_voice_play_get_volume();
+		GrlColor rest = *soft;
+
+		wide -= 70.0f;
+		rest.a = 80;
+		(void)lattice_lrg_view_hit(view, x + 58.0f + wide, y, 60.0f, 24.0f, LATTICE_LRG_HIT_SOUND_VOLUME, NULL);
+		lattice_lrg_view_tip(view, "How loud");
+		lrg_paint_list_rect(list, x + 58.0f + wide, y + 10.0f, 60.0f, 4.0f, 2.0f, &rest);
+		lrg_paint_list_rect(list, x + 58.0f + wide, y + 10.0f, 60.0f * loud, 4.0f, 2.0f, ink);
+		lrg_paint_list_circle(list, x + 58.0f + wide + 60.0f * loud, y + 12.0f, 5.0f, ink);
+	}
+#endif
+	(void)lattice_lrg_view_hit(view, x + 50.0f, y, wide, 24.0f, wave_hit, NULL);
+	paint_wave(list, wave, n, x + 50.0f, y + 1.0f, wide, 22.0f, heard, ink, soft);
 	time = loading ? g_strdup("Loading\xe2\x80\xa6") : active || length > 0 ? lattice_voice_format_duration(active ? at : length)
 	       : lattice_text_format_size((guint64)MAX(lattice_timeline_item_get_media_size(item), 0));
 	lattice_lrg_paint_label(self, list, time, x + 50.0f, y + 25.0f, 90.0f, 11.5f, LRG_FACE_REGULAR, soft);
-	if (!lattice_timeline_item_get_is_voice(item))
+	if (!voice)
 	{
 		const gchar *name = lattice_timeline_item_get_media_filename(item);
 

@@ -37,10 +37,11 @@
 
 /* 0.35.1: the text layout, the text area, the flow list, checked effects;
  * 0.35.2: a password entry that wipes the texts it held
- * 0.35.4: input methods and clipboard pictures */
-#if LRG_CHECK_VERSION(0, 35, 4)
+ * 0.35.4: input methods and clipboard pictures
+ * 0.36.1: joined scripts, tab width, copying pictures */
+#if LRG_CHECK_VERSION(0, 36, 1)
 #else
-#error "clients/lrg needs libregnum 0.35.4 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.36.1 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
@@ -50,6 +51,14 @@ G_DECLARE_FINAL_TYPE(LatticeLrgBackend, lattice_lrg_backend, LATTICE, LRG_BACKEN
 
 #define LRG_MIN_WIDTH  (640)
 #define LRG_MIN_HEIGHT (420)
+
+typedef enum
+{
+	LATTICE_LRG_DRAG_NOTHING,
+	LATTICE_LRG_DRAG_SIDE,
+	LATTICE_LRG_DRAG_DIVIDER,
+	LATTICE_LRG_DRAG_ROOM
+} LatticeLrgDrag;
 
 typedef enum
 {
@@ -138,6 +147,22 @@ lattice_lrg_view_new(
 	const LatticeLrgViewFuncs *funcs,
 	gpointer                   data,
 	GDestroyNotify             destroy
+);
+
+void
+lattice_lrg_view_tip(
+	LatticeLrgView *view,
+	const gchar    *text
+);
+
+void
+lattice_lrg_view_tip_at(
+	LatticeLrgView *view,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height,
+	const gchar    *text
 );
 
 gboolean
@@ -336,6 +361,34 @@ struct _LatticeLrgBackend
 	LrgParticleForce          *gravity[LRG_N_BURSTS];
 	gfloat                     look_radius;
 	gfloat                     look_gap;
+	gfloat                     text_size;      /* of messages: ui.font's */
+
+	/* what the pointer rests on */
+	gchar                     *tip;
+	gchar                     *tip_next;       /* this frame's */
+	gfloat                     tip_x;
+	gfloat                     tip_y;
+	gfloat                     tip_height;
+	gint64                     tip_since;
+
+	/* what is dragged: the room list's edge, a divider, a room */
+	LatticeLrgDrag             dragging;
+	gfloat                     drag_from;      /* where on the edge it was taken */
+	gfloat                     drag_width;     /* the room list's, until it is let go */
+	gint64                     edge_pressed;   /* for a second press */
+	LatticeLrgTileShares       shares;
+	gchar                     *shares_layout;  /* what they are for */
+	guint                      shares_n;
+	LatticeLrgTileEdge         edge;
+	gchar                     *drag_room;      /* pressed; dragged once dragging says so */
+	gchar                     *drag_name;
+	gchar                     *drag_group;     /* where it would go, or NULL */
+	LatticeLrgView            *drag_row;       /* the row that has the pointer; weak */
+	gfloat                     drag_x;
+	gfloat                     drag_y;
+	gfloat                     rail_scroll;
+	LatticeSpellChecker       *spell;          /* NULL until it is loaded, or without one */
+	gboolean                   spell_tried;
 
 	/* widgets */
 	LatticeLrgView            *shell;
@@ -428,10 +481,13 @@ struct _LatticeLrgBackend
 	gchar                     *script_text;    /* being typed; may be a password */
 	gsize                      script_offset;
 	gint                       script_key;
-	gint                       script_button;
+	gint                       script_button;  /* 1 to press, 2 to let go, more: frames of a drag left */
 	gboolean                   script_right;   /* the right one */
 	gfloat                     script_x;
 	gfloat                     script_y;
+	gfloat                     script_to_x;    /* where a drag ends */
+	gfloat                     script_to_y;
+	gboolean                   script_drags;
 	gfloat                     script_wheel;
 	gboolean                   script_failed;
 	GArray                    *script_frames;  /* gdouble: seconds each frame took */
@@ -763,6 +819,11 @@ lattice_lrg_timeline_seen(
 	LatticeLrgPane    *pane
 );
 
+const gchar *
+lattice_lrg_timeline_row_text(
+	LatticeLrgView *view
+);
+
 void
 lattice_lrg_timeline_redraw(
 	LatticeLrgPane    *pane
@@ -786,7 +847,9 @@ enum
 	LATTICE_LRG_HIT_FILM_VOLUME,
 	LATTICE_LRG_HIT_FILM_QUALITY,
 	LATTICE_LRG_HIT_FILM_LARGE,
-	LATTICE_LRG_HIT_FILM_OUTSIDE
+	LATTICE_LRG_HIT_FILM_OUTSIDE,
+	LATTICE_LRG_HIT_SOUND_OUTSIDE,
+	LATTICE_LRG_HIT_SOUND_VOLUME
 };
 
 gfloat
@@ -851,8 +914,8 @@ lattice_lrg_attach_remove(
 
 void
 lattice_lrg_attach_path(
-	LatticeLrgBackend *self,
-	const gchar       *path
+	LatticeLrgPane *pane,
+	const gchar    *path
 );
 
 void
@@ -1118,6 +1181,122 @@ gboolean
 lattice_lrg_form_key(
 	LatticeLrgBackend *self,
 	const gchar       *key
+);
+
+/* ── dragging ─────────────────────────────────────────────────────────── */
+
+LatticeLrgTileShares *
+lattice_lrg_pane_shares(
+	LatticeLrgBackend *self,
+	const gchar       *layout
+);
+
+void
+lattice_lrg_set_side_width(
+	LatticeLrgBackend *self,
+	gint               width
+);
+
+void
+lattice_lrg_drag_cancel(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_sidebar_paint_dragged(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list
+);
+
+void
+lattice_lrg_open_space_menu(
+	LatticeLrgBackend *self,
+	const gchar       *space_id
+);
+
+void
+lattice_lrg_media_copy(
+	LatticeLrgBackend *self,
+	const gchar       *mxc
+);
+
+void
+lattice_lrg_play_outside(
+	LatticeLrgBackend *self,
+	const gchar       *mxc,
+	const gchar       *name
+);
+
+/* ── spelling (lattice-lrg-spell.c) ───────────────────────────────────── */
+
+void
+lattice_lrg_spell_mark(
+	LatticeLrgPane *pane
+);
+
+void
+lattice_lrg_spell_offer(
+	LatticeLrgBackend *self
+);
+
+/* ── the desktop's file chooser (lattice-lrg-choose.c) ────────────────── */
+
+typedef enum
+{
+	LATTICE_LRG_CHOOSE_FILES,     /* any number of them */
+	LATTICE_LRG_CHOOSE_PICTURE,
+	LATTICE_LRG_CHOOSE_THEME,
+	LATTICE_LRG_CHOOSE_SAVE       /* where to write one */
+} LatticeLrgChoose;
+
+/* @files (GFile) is NULL where there is no chooser. */
+typedef void (*LatticeLrgChosen)(LatticeLrgBackend *self, GPtrArray *files, gpointer user_data);
+
+void
+lattice_lrg_choose(
+	LatticeLrgBackend *self,
+	LatticeLrgChoose   what,
+	const gchar       *title,
+	const gchar       *name,
+	LatticeLrgChosen   chosen,
+	gpointer           user_data,
+	GDestroyNotify     destroy
+);
+
+void
+lattice_lrg_choose_for(
+	LatticeLrgForm   *form,
+	const gchar      *id,
+	LatticeLrgChoose  what,
+	const gchar      *title,
+	const gchar      *name
+);
+
+/* ── what else goes into a conversation (lattice-lrg-add.c) ───────────── */
+
+void
+lattice_lrg_open_add(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_new_poll(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_share_place(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_sticker_packs(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_send_later(
+	LatticeLrgBackend *self
 );
 
 /* ── encryption (lattice-lrg-security.c) ─────────────────────────────── */

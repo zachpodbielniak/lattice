@@ -22,6 +22,10 @@
 
 #include "lattice-lrg-private.h"
 
+#ifdef LATTICE_HAVE_GST
+#include "../lattice-voice-client.h"
+#endif
+
 #include <math.h>
 #include <raylib.h>
 #include <string.h>
@@ -31,7 +35,8 @@
 #define GUTTER       (AVATAR + 12.0f)
 #define PAD_X        (13.0f)
 #define PAD_Y        (8.0f)
-#define FONT_SIZE    (14.5f)
+/* ui.compact: the column of times */
+#define COMPACT_TIME (58.0f)
 #define IMAGE_WIDTH  (440.0)
 #define IMAGE_HEIGHT (340.0)
 
@@ -49,7 +54,10 @@ enum
 	HIT_PLAY,
 	HIT_SOUND,
 	HIT_WAVE,
-	HIT_TOOL
+	HIT_TOOL,
+	HIT_AVATAR,
+	HIT_VERIFY,
+	HIT_UNDERSTAND
 };
 
 #define TOOL_SIZE (28.0f)
@@ -66,6 +74,15 @@ typedef struct
 	LatticeLrgRowKind    kind;
 	LrgTextLayout       *text;        /* NULL without any */
 	gfloat               laid_width;  /* what the numbers below are for */
+	gfloat               left;        /* ui.chat_width: the column of messages, in the middle of the list */
+	gfloat               column;
+	gboolean             compact;     /* ui.compact: lines, no bubbles */
+	gfloat               pad_x;
+	gfloat               pad_y;
+	guint                foot_lines;  /* lines of reactions */
+	GPtrArray           *readers;     /* Reader: the first ones who read up to here */
+	guint                n_readers;
+	gchar               *seen_by;
 	gfloat               bubble_x;
 	gfloat               bubble_y;
 	gfloat               bubble_w;
@@ -92,6 +109,26 @@ typedef struct
 	LrgSpring            flash;       /* a message jumped to */
 } Row;
 
+/* Somebody who has read up to a message. */
+typedef struct
+{
+	gchar *id;
+	gchar *name;
+	gchar *mxc;
+} Reader;
+
+static void
+reader_free(
+	gpointer data
+){
+	Reader *r = data;
+
+	g_free(r->id);
+	g_free(r->name);
+	g_free(r->mxc);
+	g_free(r);
+}
+
 static void
 row_free(
 	gpointer data
@@ -103,6 +140,8 @@ row_free(
 	g_free(row->card);
 	g_free(row->card_detail);
 	g_free(row->pressed_link);
+	g_clear_pointer(&row->readers, g_ptr_array_unref);
+	g_free(row->seen_by);
 	g_free(row);
 }
 
@@ -120,7 +159,7 @@ parse_hex(
  * text_from:
  *
  * The library's rich text as a layout: its spans become spans, with
- * colours moved until they read on @ground.
+ * colours moved until they read on @ground, and @before in front of it.
  */
 static LrgTextLayout *
 text_from(
@@ -128,17 +167,21 @@ text_from(
 	LatticeRichText   *rich,
 	const gchar       *plain,
 	LatticeLrgRgb      ground,
-	gboolean           own
+	gboolean           own,
+	const gchar       *before
 ){
 	const LatticeLrgPalette *p = &self->palette;
 	LatticeTheme *theme = lattice_app_get_theme(self->app);
-	LrgTextLayout *layout = lrg_text_layout_new(rich != NULL ? lattice_rich_text_get_text(rich) : plain);
+	g_autofree gchar *whole = g_strconcat(before, rich != NULL ? lattice_rich_text_get_text(rich) : plain, NULL);
+	LrgTextLayout *layout = lrg_text_layout_new(whole);
+	guint shift = (guint)strlen(before);
 	GListModel *spans = rich != NULL ? lattice_rich_text_get_spans(rich) : NULL;
 	guint i;
 
 	lrg_text_layout_set_fonts(layout, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL,
 	                          self->faces[LRG_FACE_MONO]);
-	lrg_text_layout_set_font_size(layout, FONT_SIZE);
+	lrg_text_layout_set_font_size(layout, self->text_size);
+	lrg_text_layout_set_tab_width(layout, (guint)lattice_config_get_int(self->config, "ui.tab_width"));
 	for (i = 0; spans != NULL && i < g_list_model_get_n_items(spans); i++)
 	{
 		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, i);
@@ -163,7 +206,7 @@ text_from(
 			if (texture == NULL)
 				continue;
 			w *= CLAMP((gfloat)grl_texture_get_width(texture) / (gfloat)MAX(1, grl_texture_get_height(texture)), 0.25f, 4.0f);
-			lrg_text_layout_add_object(layout, lattice_text_span_get_start(span), lattice_text_span_get_end(span), w,
+			lrg_text_layout_add_object(layout, shift + lattice_text_span_get_start(span), shift + lattice_text_span_get_end(span), w,
 			                           LATTICE_LRG_EMOTE_SIZE, texture);
 			continue;
 		}
@@ -248,19 +291,70 @@ text_from(
 		else if (has_color)
 			rgb = lattice_lrg_readable(rgb, ground, 4.5);
 		color = lattice_lrg_color(rgb, 1.0);
-		lrg_text_layout_add_span(layout, lattice_text_span_get_start(span), end, out,
+		lrg_text_layout_add_span(layout, shift + lattice_text_span_get_start(span), shift + end, out,
 		                         has_color ? &color : NULL, has_back ? &back : NULL, scale,
 		                         lattice_text_span_get_link(span));
 	}
 	return layout;
 }
 
+/* A member of the room, or NULL; the room's list keeps it. */
+static LatticeMember *
+member_of(
+	LatticeLrgPane *pane,
+	const gchar    *user_id
+){
+	GListModel *members = pane->room_id != NULL ? lattice_app_get_members(pane->self->app, pane->room_id) : NULL;
+	guint i;
+
+	for (i = 0; members != NULL && i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(LatticeMember) member = g_list_model_get_item(members, i);
+
+		if (g_strcmp0(lattice_member_get_user_id(member), user_id) == 0)
+			return member;
+	}
+	return NULL;
+}
+
+/* Who has read up to this message: the pictures shown, and all of it in words. */
+static void
+read_readers(
+	LatticeLrgPane *pane,
+	Row            *row
+){
+	const gchar * const *ids = lattice_timeline_item_get_read_by(row->item);
+	const gchar *names[LATTICE_LRG_READERS + 1] = { NULL };
+	guint i;
+
+	g_clear_pointer(&row->readers, g_ptr_array_unref);
+	g_clear_pointer(&row->seen_by, g_free);
+	row->n_readers = 0;
+	if (ids == NULL || ids[0] == NULL || !lattice_config_get_boolean(pane->self->config, "ui.show_read_receipts"))
+		return;
+	row->n_readers = g_strv_length((gchar **)ids);
+	row->readers = g_ptr_array_new_with_free_func(reader_free);
+	for (i = 0; ids[i] != NULL && i < LATTICE_LRG_READERS; i++)
+	{
+		LatticeMember *member = member_of(pane, ids[i]);
+		Reader *r = g_new0(Reader, 1);
+
+		r->id = g_strdup(ids[i]);
+		r->name = g_strdup(member != NULL ? lattice_member_get_display_name(member) : ids[i]);
+		r->mxc = member != NULL ? g_strdup(lattice_member_get_avatar_mxc(member)) : NULL;
+		names[i] = r->name;
+		g_ptr_array_add(row->readers, r);
+	}
+	row->seen_by = lattice_lrg_seen_by(names, row->n_readers);
+}
+
 /* (Re)reads the item: what the row will show. */
 static void
 row_read(
-	LatticeLrgBackend *self,
-	Row               *row
+	LatticeLrgPane *pane,
+	Row            *row
 ){
+	LatticeLrgBackend *self = pane->self;
 	const LatticeLrgPalette *p = &self->palette;
 	LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(row->item);
 	const gchar *body = lattice_timeline_item_get_body(row->item);
@@ -274,10 +368,19 @@ row_read(
 	row->head = lattice_timeline_item_get_run_start(row->item);
 	row->laid_width = -1.0f;
 	row->has_image = FALSE;
+	row->compact = lattice_config_get_boolean(self->config, "ui.compact");
+	row->pad_x = row->compact ? 0.0f : PAD_X;
+	row->pad_y = row->compact ? 1.0f : PAD_Y;
+	if (row->kind == LATTICE_LRG_ROW_WARNING)
+		row->text = text_from(self, NULL, body != NULL ? body : "", p->panel, FALSE, "");
 	if (row->kind != LATTICE_LRG_ROW_MESSAGE)
 		return;
+	read_readers(pane, row);
+	/* lines, not bubbles: everybody's look the same */
+	if (row->compact)
+		row->own = FALSE;
 
-	ground = row->own ? p->accent : p->bubble;
+	ground = row->own ? p->accent : row->compact ? p->panel : p->bubble;
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
 	{
 		const gchar *caption = lattice_timeline_item_get_caption(row->item);
@@ -289,7 +392,7 @@ row_read(
 		                     kind == LATTICE_TIMELINE_ITEM_KIND_STICKER ? 160.0 : IMAGE_HEIGHT, &row->image_w,
 		                     &row->image_h);
 		if (caption != NULL && *caption != '\0')
-			row->text = text_from(self, NULL, caption, ground, row->own);
+			row->text = text_from(self, NULL, caption, ground, row->own, "");
 		return;
 	}
 	row->card = lattice_lrg_row_card(row->item, &row->card_icon, &row->card_detail);
@@ -298,11 +401,24 @@ row_read(
 		const gchar *caption = lattice_timeline_item_get_caption(row->item);
 
 		if (caption != NULL && *caption != '\0')
-			row->text = text_from(self, NULL, caption, ground, row->own);
+			row->text = text_from(self, NULL, caption, ground, row->own, "");
 		return;
 	}
-	row->text = text_from(self, lattice_timeline_item_get_rich_text(row->item), body != NULL ? body : "", ground,
-	                      row->own);
+	{
+		const gchar *name = lattice_timeline_item_get_sender_name(row->item);
+		const gchar *why = kind == LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE
+		                   ? lattice_timeline_item_get_verification_detail(row->item) : NULL;
+		/* "/me waves": the name is part of the sentence */
+		g_autofree gchar *before = kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE
+		                           ? g_strdup_printf("* %s ", name != NULL ? name : lattice_timeline_item_get_sender_id(row->item))
+		                           : g_strdup("");
+		g_autofree gchar *with_why = why != NULL && *why != '\0' ? g_strdup_printf("%s\n%s", body != NULL ? body : "", why) : NULL;
+
+		row->text = text_from(self, with_why != NULL ? NULL : lattice_timeline_item_get_rich_text(row->item),
+		                      with_why != NULL ? with_why : body != NULL ? body : "", ground, row->own, before);
+		if (*before != '\0')
+			lrg_text_layout_add_span(row->text, 0, G_MAXSIZE, LRG_TEXT_LAYOUT_STYLE_ITALIC, NULL, NULL, 1.0f, NULL);
+	}
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED || kind == LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE ||
 	    kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
 	{
@@ -312,7 +428,7 @@ row_read(
 		lrg_text_layout_add_span(row->text, 0, G_MAXSIZE, LRG_TEXT_LAYOUT_STYLE_ITALIC, &c, NULL, 1.0f, NULL);
 	}
 	if (lattice_timeline_item_get_big_emoji(row->item))
-		lrg_text_layout_set_font_size(row->text, 44.0f);
+		lrg_text_layout_set_font_size(row->text, self->text_size * 3.0f);
 	lrg_text_layout_set_reveal(row->text, row->reveal);
 }
 
@@ -329,21 +445,78 @@ static gfloat
 preview_height(
 	Row *row
 ){
-	return lattice_timeline_item_get_url_preview(row->item) != NULL ? 58.0f : 0.0f;
+	return lattice_timeline_item_get_url_preview(row->item) != NULL ? 76.0f : 0.0f;
 }
 
-/* The line under the bubble: reactions, thread, failure. */
+/* The width of one reaction's pill, and what is in it. */
 static gfloat
-foot_height(
+reaction_width(
+	LatticeLrgBackend  *self,
+	LatticeReaction    *reaction,
+	gchar             **text
+){
+	*text = g_strdup_printf("%s %u", lattice_reaction_get_key(reaction), lattice_reaction_get_count(reaction));
+	return MIN(160.0f, lattice_lrg_label_width(self, *text, 12.5f, LRG_FACE_REGULAR)) + 18.0f;
+}
+
+/* Where the lines under the bubble begin: those of an own one may be longer than it. */
+static gfloat
+foot_left(
 	Row *row
 ){
-	GListModel *reactions = lattice_timeline_item_get_reactions(row->item);
-	gfloat h = 0.0f;
+	return row->own ? MAX(SIDE_PADDING, MIN(row->bubble_x, row->column - SIDE_PADDING - 300.0f)) : row->bubble_x;
+}
 
-	if (reactions != NULL && g_list_model_get_n_items(reactions) > 0)
-		h += 30.0f;
+/* How many reactions, from the @first, fit one line, and how wide they are. */
+static guint
+reactions_in_line(
+	LatticeLrgBackend *self,
+	Row               *row,
+	guint              first,
+	gfloat            *width
+){
+	GListModel *reactions = lattice_timeline_item_get_reactions(row->item);
+	gfloat space = row->column - SIDE_PADDING - foot_left(row);
+	guint n = 0;
+
+	*width = 0.0f;
+	while (reactions != NULL && first + n < g_list_model_get_n_items(reactions))
+	{
+		g_autoptr(LatticeReaction) reaction = g_list_model_get_item(reactions, first + n);
+		g_autofree gchar *text = NULL;
+		gfloat w = reaction_width(self, reaction, &text);
+
+		if (n > 0 && *width + 6.0f + w > space)
+			break;
+		*width += (n > 0 ? 6.0f : 0.0f) + w;
+		n++;
+	}
+	return n;
+}
+
+/* The lines under the bubble: reactions, thread, a warning, failure. */
+static gfloat
+foot_height(
+	LatticeLrgBackend *self,
+	Row               *row
+){
+	guint at = 0;
+	guint n;
+	gfloat h = 0.0f;
+	gfloat unused;
+
+	row->foot_lines = 0;
+	while ((n = reactions_in_line(self, row, at, &unused)) > 0)
+	{
+		at += n;
+		row->foot_lines++;
+	}
+	if (row->foot_lines > 0)
+		h += 28.0f * (gfloat)row->foot_lines + 2.0f;
 	if (lattice_timeline_item_get_thread(row->item) != NULL)
 		h += 30.0f;
+	if (lattice_lrg_row_doubt(row->item) != NULL)
+		h += 20.0f;
 	if (lattice_timeline_item_get_send_state(row->item) == LATTICE_SEND_STATE_FAILED)
 		h += 30.0f;
 	return h;
@@ -369,13 +542,22 @@ row_measure(
 	case LATTICE_LRG_ROW_DIVIDER:
 		return 44.0f;
 	case LATTICE_LRG_ROW_WARNING:
-		return 54.0f;
+		row->text_h = 0.0f;
+		if (row->text != NULL)
+		{
+			lrg_text_layout_set_width(row->text, MAX(80.0f, width - SIDE_PADDING * 2.0f - 50.0f));
+			lrg_text_layout_get_size(row->text, &row->text_w, &row->text_h);
+		}
+		return row->text_h + 98.0f;
 	default:
 		break;
 	}
 	if (row->laid_width != width)
 	{
-		max = MAX(120.0f, (width - SIDE_PADDING * 2.0f - GUTTER) * MIN(fill, 0.86f) - PAD_X * 2.0f);
+		row->column = lattice_lrg_chat_column(width, lattice_config_get_int(self->config, "ui.chat_width"));
+		row->left = floorf((width - row->column) * 0.5f);
+		max = row->compact ? MAX(120.0f, row->column - SIDE_PADDING * 2.0f - COMPACT_TIME)
+		      : MAX(120.0f, (row->column - SIDE_PADDING * 2.0f - GUTTER) * MIN(fill, 0.86f) - row->pad_x * 2.0f);
 		row->text_w = row->text_h = 0.0f;
 		if (row->text != NULL)
 		{
@@ -417,12 +599,16 @@ row_measure(
 			inner = MIN(max, 480.0f);
 			row->link_h = lattice_lrg_video_height(self, row->item, inner) + 8.0f;
 		}
-		row->bubble_w = ceilf(inner + PAD_X * 2.0f);
-		row->bubble_x = row->own ? width - SIDE_PADDING - row->bubble_w : SIDE_PADDING + GUTTER;
+		row->bubble_w = ceilf(inner + row->pad_x * 2.0f);
+		row->bubble_x = row->own ? row->column - SIDE_PADDING - row->bubble_w
+		                : SIDE_PADDING + (row->compact ? COMPACT_TIME : GUTTER);
 		row->laid_width = width;
 	}
 
-	y = row->head ? spacing + 22.0f : 3.0f;
+	if (row->compact)
+		y = row->head ? spacing * 0.5f + 19.0f : 1.0f;
+	else
+		y = row->head ? spacing + 22.0f : 3.0f;
 	row->bubble_y = y;
 	y += reply_height(row);
 	if (row->has_image)
@@ -433,9 +619,9 @@ row_measure(
 		y += 42.0f + (row->text != NULL ? 4.0f : 0.0f);
 	if (row->text != NULL)
 		y += row->text_h;
-	y += preview_height(row) + row->link_h + PAD_Y * 2.0f;
+	y += preview_height(row) + row->link_h + row->pad_y * 2.0f;
 	row->bubble_h = y - row->bubble_y;
-	return y + foot_height(row) + 1.0f;
+	return y + foot_height(self, row) + 1.0f;
 }
 
 /* ── drawing ──────────────────────────────────────────────────────────── */
@@ -461,6 +647,39 @@ paint_rect(
 	lrg_paint_list_rect(r->list, r->x + x, r->y + y, width, height, 3.0f, r->color);
 }
 
+/* Somebody's identity changed: what that means, and what can be done now. */
+static void
+paint_warning(
+	LatticeLrgView *view,
+	Row            *row,
+	LrgPaintList   *list,
+	gfloat          x,
+	gfloat          y,
+	gfloat          width,
+	gfloat          height
+){
+	LatticeLrgBackend *self = view->lattice;
+	const LatticeLrgPalette *p = &self->palette;
+	GrlColor bg = lattice_lrg_color(p->error, 0.14);
+	GrlColor bad = lattice_lrg_color(p->error, 1.0);
+	GrlColor fg = lattice_lrg_color(p->text, 1.0);
+
+	x += SIDE_PADDING;
+	y += 8.0f;
+	width -= SIDE_PADDING * 2.0f;
+	height -= 16.0f;
+	lrg_paint_list_rect(list, x, y, width, height, 10.0f, &bg);
+	lrg_paint_list_border(list, x, y, width, height, 10.0f, 1.0f, &bad);
+	lrg_paint_list_icon(list, LRG_ICON_WARNING, x + 12.0f, y + 11.0f, 16.0f, 1.8f, &bad);
+	lattice_lrg_paint_label(self, list, "Encryption identity changed", x + 38.0f, y + 10.0f, width - 50.0f, 14.0f, LRG_FACE_BOLD, &bad);
+	if (row->text != NULL)
+		lrg_text_layout_paint(row->text, list, x + 38.0f, y + 32.0f, &fg);
+	lattice_lrg_paint_button(view, list, LRG_ICON_NONE, "Verify\xe2\x80\xa6", x + 34.0f, y + height - 40.0f, 90.0f, 30.0f, TRUE,
+	                         HIT_VERIFY);
+	lattice_lrg_paint_button(view, list, LRG_ICON_NONE, "I understand", x + 132.0f, y + height - 40.0f, 116.0f, 30.0f, FALSE,
+	                         HIT_UNDERSTAND);
+}
+
 /* Lines and words of rows that are no message. */
 static void
 paint_plain_row(
@@ -480,18 +699,6 @@ paint_plain_row(
 
 	if (text == NULL || *text == '\0')
 		text = unread ? "New messages" : "";
-	if (row->kind == LATTICE_LRG_ROW_WARNING)
-	{
-		GrlColor bg = lattice_lrg_color(p->error, 0.14);
-
-		c = lattice_lrg_color(p->error, 1.0);
-		lrg_paint_list_rect(list, x + SIDE_PADDING, y + 8.0f, width - SIDE_PADDING * 2.0f, 38.0f, 10.0f, &bg);
-		lrg_paint_list_border(list, x + SIDE_PADDING, y + 8.0f, width - SIDE_PADDING * 2.0f, 38.0f, 10.0f, 1.0f, &c);
-		lrg_paint_list_icon(list, LRG_ICON_WARNING, x + SIDE_PADDING + 12.0f, y + 19.0f, 16.0f, 1.8f, &c);
-		lattice_lrg_paint_label(self, list, text, x + SIDE_PADDING + 38.0f, y + 18.0f, width - SIDE_PADDING * 2.0f - 50.0f,
-		                        13.0f, LRG_FACE_REGULAR, &c);
-		return;
-	}
 	w = MIN(max, lattice_lrg_label_width(self, text, 12.0f, row->kind == LATTICE_LRG_ROW_DIVIDER ? LRG_FACE_BOLD
 	                                     : LRG_FACE_REGULAR));
 	if (row->kind == LATTICE_LRG_ROW_NOTE)
@@ -660,28 +867,30 @@ paint_foot(
 	const LatticeLrgPalette *p = &self->palette;
 	GListModel *reactions = lattice_timeline_item_get_reactions(row->item);
 	LatticeThread *thread = lattice_timeline_item_get_thread(row->item);
-	gfloat left = x + row->bubble_x;
+	const gchar *doubt = lattice_lrg_row_doubt(row->item);
+	gfloat left = x + foot_left(row);
 	gfloat limit = x + width - SIDE_PADDING;
+	guint first = 0;
+	guint line_no;
 	guint i;
 
-	if (reactions != NULL && g_list_model_get_n_items(reactions) > 0)
+	for (line_no = 0; line_no < row->foot_lines; line_no++)
 	{
-		gfloat at = left;
+		gfloat wide;
+		guint n = reactions_in_line(self, row, first, &wide);
+		gfloat at = row->own ? limit - wide : left;
 
-		for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+		for (i = first; i < first + n; i++)
 		{
 			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
 			gboolean mine = lattice_reaction_get_mine(r);
-			g_autofree gchar *text = g_strdup_printf("%s %u", lattice_reaction_get_key(r), lattice_reaction_get_count(r));
-			gfloat w = MIN(160.0f, lattice_lrg_label_width(self, text, 12.5f, LRG_FACE_REGULAR)) + 18.0f;
+			g_autofree gchar *text = NULL;
+			gfloat w = reaction_width(self, r, &text);
 			GrlColor bg;
 			GrlColor line;
 			GrlColor fg = lattice_lrg_color(p->text, 1.0);
-			gboolean over;
+			gboolean over = lattice_lrg_view_hit(view, at, y + 5.0f, w, 23.0f, HIT_REACTION, lattice_reaction_get_key(r));
 
-			if (at + w > limit)
-				break;
-			over = lattice_lrg_view_hit(view, at, y + 5.0f, w, 23.0f, HIT_REACTION, lattice_reaction_get_key(r));
 			bg = lattice_lrg_color(mine ? p->accent : p->bubble, mine ? 0.45 : over ? 1.0 : 0.85);
 			line = lattice_lrg_color(p->highlight, mine ? 0.9 : over ? 0.6 : 0.2);
 			lrg_paint_list_rect(list, at, y + 5.0f, w, 23.0f, 11.5f, &bg);
@@ -689,7 +898,23 @@ paint_foot(
 			lattice_lrg_paint_label(self, list, text, at + 9.0f, y + 8.5f, 160.0f, 12.5f, LRG_FACE_REGULAR, &fg);
 			at += w + 6.0f;
 		}
-		y += 30.0f;
+		first += n;
+		y += 28.0f;
+	}
+	if (row->foot_lines > 0)
+		y += 2.0f;
+	/* on every message it is true of, not only on the first of a run */
+	if (doubt != NULL)
+	{
+		GrlColor c = lattice_lrg_color(p->warning, 1.0);
+		gfloat w = lattice_lrg_label_width(self, doubt, 11.5f, LRG_FACE_BOLD);
+		gfloat at = row->own ? limit - w - 18.0f : left;
+
+		lrg_paint_list_icon(list, LRG_ICON_WARNING, at, y + 4.0f, 12.0f, 1.6f, &c);
+		lattice_lrg_paint_label(self, list, doubt, at + 18.0f, y + 3.0f, limit - at - 18.0f, 11.5f, LRG_FACE_BOLD, &c);
+		lattice_lrg_view_tip_at(view, at, y + 2.0f, w + 18.0f, 18.0f,
+		                        lattice_verification_describe(lattice_timeline_item_get_verification(row->item)));
+		y += 20.0f;
 	}
 	if (thread != NULL)
 	{
@@ -726,27 +951,39 @@ paint_foot(
 	}
 }
 
-/* The small pictures of who has read up to here. */
+/* The small pictures of who has read up to here, and how many more. */
 static void
 paint_receipts(
-	LatticeLrgBackend *self,
-	Row               *row,
-	LrgPaintList      *list,
-	gfloat             right,
-	gfloat             y
+	LatticeLrgView *view,
+	Row            *row,
+	LrgPaintList   *list,
+	gfloat          right,
+	gfloat          y
 ){
-	const gchar * const *read_by = lattice_timeline_item_get_read_by(row->item);
+	LatticeLrgBackend *self = view->lattice;
+	gboolean pictures = lattice_config_get_boolean(self->config, "ui.show_avatars");
+	gfloat at = right;
 	guint i;
 
-	if (read_by == NULL || !lattice_config_get_boolean(self->config, "ui.show_read_receipts"))
+	if (row->readers == NULL)
 		return;
-	for (i = 0; read_by[i] != NULL && i < 6; i++)
+	if (row->n_readers > row->readers->len)
 	{
-		const gchar *id = read_by[i];
+		g_autofree gchar *more = g_strdup_printf("+%u", row->n_readers - row->readers->len);
+		GrlColor dim = lattice_lrg_color(self->palette.dim, 1.0);
+		gfloat w = lattice_lrg_label_width(self, more, 10.5f, LRG_FACE_REGULAR);
 
-		lattice_lrg_paint_avatar(self, list, id, id[0] == '@' ? id + 1 : id, NULL, right - 14.0f - (gfloat)i * 11.0f, y,
-		                         14.0f);
+		lattice_lrg_paint_label(self, list, more, at - w, y, 0.0f, 10.5f, LRG_FACE_REGULAR, &dim);
+		at -= w + 3.0f;
 	}
+	for (i = 0; i < row->readers->len; i++)
+	{
+		const Reader *r = g_ptr_array_index(row->readers, i);
+
+		at -= i == 0 ? 14.0f : 11.0f;
+		lattice_lrg_paint_avatar(self, list, r->id, r->name, pictures ? r->mxc : NULL, at, y, 14.0f);
+	}
+	lattice_lrg_view_tip_at(view, at, y - 2.0f, right - at, 18.0f, row->seen_by);
 }
 
 /*
@@ -762,9 +999,9 @@ paint_tools(
 	gfloat          y,
 	gfloat          width
 ){
-	static const struct { const gchar *action; LrgIcon icon; } tools[] = {
-		{ "react", LRG_ICON_HEART }, { "reply", LRG_ICON_ARROW_LEFT }, { "thread", LRG_ICON_MENU },
-		{ "menu", LRG_ICON_CHEVRON_DOWN }
+	static const struct { const gchar *action; LrgIcon icon; const gchar *tip; } tools[] = {
+		{ "react", LRG_ICON_HEART, "React" }, { "reply", LRG_ICON_ARROW_LEFT, "Reply" }, { "thread", LRG_ICON_MENU, "Reply in a thread" },
+		{ "menu", LRG_ICON_CHEVRON_DOWN, "More" }
 	};
 	LatticeLrgBackend *self = view->lattice;
 	gfloat w = TOOL_SIZE * (gfloat)G_N_ELEMENTS(tools) + 6.0f;
@@ -779,6 +1016,7 @@ paint_tools(
 		gboolean over = lattice_lrg_view_hit(view, at, y + 2.0f, TOOL_SIZE, TOOL_SIZE, HIT_TOOL, tools[i].action);
 		GrlColor fg = lattice_lrg_color(over ? self->palette.highlight : self->palette.dim, 1.0);
 
+		lattice_lrg_view_tip(view, tools[i].tip);
 		if (over)
 			lattice_lrg_paint_selection(self, list, at, y + 2.0f, TOOL_SIZE, TOOL_SIZE, 0.6);
 		lrg_paint_list_icon(list, tools[i].icon, at + 7.0f, y + 9.0f, 14.0f, 1.8f, &fg);
@@ -797,15 +1035,20 @@ row_paint(
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgPalette *p = &self->palette;
 	Row *row = view->data;
-	GrlColor ink = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 1.0);
+	GrlColor ink = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 1.0);
 	GrlColor dim = lattice_lrg_color(p->dim, 1.0);
-	gfloat bx = x + row->bubble_x;
-	gfloat by = y + row->bubble_y;
-	gfloat at = by + PAD_Y;
-	gfloat inner = row->bubble_w - PAD_X * 2.0f;
+	gfloat bx;
+	gfloat by;
+	gfloat at;
+	gfloat inner;
 	LatticeUrlPreview *preview;
 	gboolean selected;
 
+	if (row->kind == LATTICE_LRG_ROW_WARNING)
+	{
+		paint_warning(view, row, list, x, y, width, height);
+		return;
+	}
 	if (row->kind != LATTICE_LRG_ROW_MESSAGE)
 	{
 		paint_plain_row(self, row, list, x, y, width);
@@ -813,6 +1056,13 @@ row_paint(
 	}
 	if (row->laid_width != width)
 		(void)row_measure(view, width);
+	/* from here on in the column of messages */
+	x += row->left;
+	width = row->column;
+	bx = x + row->bubble_x;
+	by = y + row->bubble_y;
+	at = by + row->pad_y;
+	inner = row->bubble_w - row->pad_x * 2.0f;
 	selected = view->pane->cursor_id != NULL && lattice_timeline_cursor_accepts(row->item) &&
 	           (g_strcmp0(view->pane->cursor_id, lattice_timeline_item_get_event_id(row->item)) == 0 ||
 	            g_strcmp0(view->pane->cursor_id, lattice_timeline_item_get_txn_id(row->item)) == 0);
@@ -829,7 +1079,27 @@ row_paint(
 		GrlColor c = lattice_lrg_color(bad ? p->warning : p->success, 1.0);
 		gfloat wt = lattice_lrg_label_width(self, when, 11.0f, LRG_FACE_REGULAR);
 
-		if (row->head && row->own)
+		/* a doubt is said in words, under each message it is about */
+		if (bad)
+			shield = NULL;
+		if (row->compact)
+		{
+			const gchar *id = lattice_timeline_item_get_sender_id(row->item);
+			const gchar *name = lattice_timeline_item_get_sender_name(row->item);
+
+			lattice_lrg_paint_label(self, list, when, x + SIDE_PADDING, by + 3.0f, COMPACT_TIME - 6.0f, 11.0f, LRG_FACE_REGULAR, &dim);
+			if (row->head)
+			{
+				GrlColor own = lattice_lrg_color(lattice_lrg_sender_color(p, id), 1.0);
+				gfloat w = lattice_lrg_paint_label(self, list, name != NULL ? name : id, bx, by - 18.0f, width * 0.5f, 13.5f,
+				                                   LRG_FACE_BOLD, &own);
+
+				lattice_lrg_view_tip_at(view, bx, by - 18.0f, w, 18.0f, id);
+				if (shield != NULL)
+					lrg_paint_list_icon(list, lrg_paint_icon_from_name(shield), bx + w + 8.0f, by - 16.0f, 13.0f, 1.8f, &c);
+			}
+		}
+		else if (row->head && row->own)
 		{
 			lattice_lrg_paint_label(self, list, when, bx + row->bubble_w - wt, by - 18.0f, 0.0f, 11.0f, LRG_FACE_REGULAR,
 			                        &dim);
@@ -846,8 +1116,11 @@ row_paint(
 
 			lattice_lrg_paint_avatar(self, list, id, name, lattice_timeline_item_get_avatar_mxc(row->item),
 			                         x + SIDE_PADDING, by - 18.0f, AVATAR);
+			if (lattice_timeline_item_get_avatar_mxc(row->item) != NULL)
+				(void)lattice_lrg_view_hit(view, x + SIDE_PADDING, by - 18.0f, AVATAR, AVATAR, HIT_AVATAR, NULL);
 			w = lattice_lrg_paint_label(self, list, name != NULL ? name : id, bx, by - 20.0f, width * 0.5f, 13.5f,
 			                            LRG_FACE_BOLD, &own);
+			lattice_lrg_view_tip_at(view, x + SIDE_PADDING, by - 20.0f, bx + w - x - SIDE_PADDING, 18.0f, id);
 			lattice_lrg_paint_label(self, list, when, bx + w + 8.0f, by - 18.0f, 0.0f, 11.0f, LRG_FACE_REGULAR, &dim);
 			if (shield != NULL)
 				lrg_paint_list_icon(list, lrg_paint_icon_from_name(shield), bx + w + wt + 16.0f, by - 18.0f, 13.0f, 1.8f, &c);
@@ -861,7 +1134,7 @@ row_paint(
 	}
 
 	/* a sticker or a single big emoji floats; everything else has a bubble */
-	if (lattice_timeline_item_get_kind(row->item) != LATTICE_TIMELINE_ITEM_KIND_STICKER &&
+	if (!row->compact && lattice_timeline_item_get_kind(row->item) != LATTICE_TIMELINE_ITEM_KIND_STICKER &&
 	    !lattice_timeline_item_get_big_emoji(row->item))
 		paint_bubble(self, row, list, bx, by);
 
@@ -869,40 +1142,40 @@ row_paint(
 	{
 		const gchar *text = lattice_timeline_item_get_reply_preview(row->item);
 		GrlColor bar = lattice_lrg_color(row->own ? p->on_accent : p->highlight, 0.8);
-		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.82);
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 0.82);
 
 		(void)lattice_lrg_view_hit(view, bx, by, row->bubble_w, 28.0f, HIT_REPLY, lattice_timeline_item_get_reply_to(row->item));
-		lrg_paint_list_rect(list, bx + PAD_X, at + 1.0f, 3.0f, 18.0f, 1.5f, &bar);
-		lattice_lrg_paint_label(self, list, text != NULL ? text : "An earlier message", bx + PAD_X + 10.0f, at + 2.0f,
+		lrg_paint_list_rect(list, bx + row->pad_x, at + 1.0f, 3.0f, 18.0f, 1.5f, &bar);
+		lattice_lrg_paint_label(self, list, text != NULL ? text : "An earlier message", bx + row->pad_x + 10.0f, at + 2.0f,
 		                        inner - 10.0f, 12.0f, LRG_FACE_REGULAR, &soft);
 		at += 26.0f;
 	}
 	if (row->has_image)
 	{
-		paint_image(view, row, list, bx + PAD_X, at);
+		paint_image(view, row, list, bx + row->pad_x, at);
 		at += (gfloat)row->image_h + (row->text != NULL ? 6.0f : 0.0f);
 	}
 	if (row->panel_h > 0.0f)
 	{
-		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 0.80);
 
-		lattice_lrg_card_paint(view, row->item, list, bx + PAD_X, at, inner, &ink, &soft);
+		lattice_lrg_card_paint(view, row->item, list, bx + row->pad_x, at, inner, &ink, &soft);
 		at += row->panel_h;
 	}
 	else if (row->card != NULL)
 	{
 		GrlColor disc = lattice_lrg_color(row->own ? p->on_accent : p->highlight, 0.22);
-		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 0.80);
 
 		if (lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO)
-			lattice_lrg_voice_paint(view, row->item, list, bx + PAD_X, at, inner, &ink, &soft, HIT_SOUND, HIT_WAVE);
+			lattice_lrg_voice_paint(view, row->item, list, bx + row->pad_x, at, inner, &ink, &soft, HIT_SOUND, HIT_WAVE);
 		else
 		{
 			(void)lattice_lrg_view_hit(view, bx, at, row->bubble_w, 40.0f, HIT_CARD, NULL);
-			lrg_paint_list_circle(list, bx + PAD_X + 19.0f, at + 19.0f, 19.0f, &disc);
-			lrg_paint_list_icon(list, lrg_paint_icon_from_name(row->card_icon), bx + PAD_X + 10.0f, at + 10.0f, 18.0f, 1.8f, &ink);
-			lattice_lrg_paint_label(self, list, row->card, bx + PAD_X + 50.0f, at + 1.0f, inner - 50.0f, 14.0f, LRG_FACE_BOLD, &ink);
-			lattice_lrg_paint_label(self, list, row->card_detail, bx + PAD_X + 50.0f, at + 21.0f, inner - 50.0f, 12.0f,
+			lrg_paint_list_circle(list, bx + row->pad_x + 19.0f, at + 19.0f, 19.0f, &disc);
+			lrg_paint_list_icon(list, lrg_paint_icon_from_name(row->card_icon), bx + row->pad_x + 10.0f, at + 10.0f, 18.0f, 1.8f, &ink);
+			lattice_lrg_paint_label(self, list, row->card, bx + row->pad_x + 50.0f, at + 1.0f, inner - 50.0f, 14.0f, LRG_FACE_BOLD, &ink);
+			lattice_lrg_paint_label(self, list, row->card_detail, bx + row->pad_x + 50.0f, at + 21.0f, inner - 50.0f, 12.0f,
 			                        LRG_FACE_REGULAR, &soft);
 		}
 		at += 42.0f + (row->text != NULL ? 4.0f : 0.0f);
@@ -915,35 +1188,52 @@ row_paint(
 			RectPaint r;
 
 			r.list = list;
-			r.x = bx + PAD_X;
+			r.x = bx + row->pad_x;
 			r.y = at;
 			r.color = &c;
 			lrg_text_layout_foreach_rect(row->text, MIN(row->cursor, row->anchor), MAX(row->cursor, row->anchor), paint_rect, &r);
 		}
-		lrg_text_layout_paint(row->text, list, bx + PAD_X, at, &ink);
+		lrg_text_layout_paint(row->text, list, bx + row->pad_x, at, &ink);
 		at += row->text_h;
 	}
 	preview = lattice_timeline_item_get_url_preview(row->item);
 	if (preview != NULL)
 	{
 		GrlColor bar = lattice_lrg_color(row->own ? p->on_accent : p->link, 0.9);
-		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 0.80);
 
-		(void)lattice_lrg_view_hit(view, bx, at, row->bubble_w, 54.0f, HIT_PREVIEW, lattice_url_preview_get_url(preview));
-		lrg_paint_list_rect(list, bx + PAD_X, at + 10.0f, 3.0f, 40.0f, 1.5f, &bar);
-		lattice_lrg_paint_label(self, list, lattice_url_preview_get_title(preview), bx + PAD_X + 12.0f, at + 11.0f, inner - 12.0f,
-		                        13.0f, LRG_FACE_BOLD, &ink);
-		lattice_lrg_paint_label(self, list, lattice_url_preview_get_description(preview), bx + PAD_X + 12.0f, at + 31.0f,
-		                        inner - 12.0f, 12.0f, LRG_FACE_REGULAR, &soft);
+		const gchar *site = lattice_url_preview_get_site_name(preview);
+		GrlTexture *picture = lattice_lrg_media_get(self, lattice_url_preview_get_image_mxc(preview), 160);
+		gfloat from = bx + row->pad_x + 12.0f;
+		gfloat space = inner - 12.0f;
+
+		(void)lattice_lrg_view_hit(view, bx, at + 4.0f, row->bubble_w, 70.0f, HIT_PREVIEW, lattice_url_preview_get_url(preview));
+		lattice_lrg_view_tip(view, lattice_url_preview_get_url(preview));
+		lrg_paint_list_rect(list, bx + row->pad_x, at + 10.0f, 3.0f, 58.0f, 1.5f, &bar);
+		if (picture != NULL)
+		{
+			gdouble w = 0.0;
+			gdouble h = 0.0;
+
+			lattice_lrg_fit_size((guint)grl_texture_get_width(picture), (guint)grl_texture_get_height(picture), 58.0, 58.0, &w, &h);
+			lrg_paint_list_image(list, picture, NULL, from, at + 10.0f + (58.0f - (gfloat)h) * 0.5f, (gfloat)w, (gfloat)h, 6.0f, NULL);
+			from += (gfloat)w + 10.0f;
+			space -= (gfloat)w + 10.0f;
+		}
+		lattice_lrg_paint_label(self, list, site != NULL && *site != '\0' ? site : lattice_url_preview_get_url(preview), from, at + 9.0f,
+		                        space, 11.0f, LRG_FACE_REGULAR, &soft);
+		lattice_lrg_paint_label(self, list, lattice_url_preview_get_title(preview), from, at + 26.0f, space, 13.0f, LRG_FACE_BOLD, &ink);
+		lattice_lrg_paint_label(self, list, lattice_url_preview_get_description(preview), from, at + 48.0f, space, 12.0f,
+		                        LRG_FACE_REGULAR, &soft);
 	}
 	if (row->link_h > 0.0f)
 	{
-		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : p->bubble_text, 0.80);
+		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 0.80);
 
-		lattice_lrg_video_paint(view, row->item, list, bx + PAD_X, by + row->bubble_h - PAD_Y - row->link_h + 8.0f, inner, &ink, &soft);
+		lattice_lrg_video_paint(view, row->item, list, bx + row->pad_x, by + row->bubble_h - row->pad_y - row->link_h + 8.0f, inner, &ink, &soft);
 	}
 	paint_foot(view, row, list, x, by + row->bubble_h, width);
-	paint_receipts(self, row, list, row->own ? bx - 10.0f : x + width - SIDE_PADDING, by + row->bubble_h - 16.0f);
+	paint_receipts(view, row, list, row->own ? bx - 10.0f : x + width - SIDE_PADDING, by + row->bubble_h - 16.0f);
 	if (lattice_timeline_item_get_edited(row->item))
 	{
 		gfloat w = lattice_lrg_label_width(self, "edited", 10.5f, LRG_FACE_REGULAR);
@@ -985,8 +1275,8 @@ to_text(
 	gfloat         *x,
 	gfloat         *y
 ){
-	*x -= lrg_widget_get_world_x(LRG_WIDGET(view)) + row->bubble_x + PAD_X;
-	*y -= lrg_widget_get_world_y(LRG_WIDGET(view)) + row->bubble_y + PAD_Y + reply_height(row);
+	*x -= lrg_widget_get_world_x(LRG_WIDGET(view)) + row->left + row->bubble_x + row->pad_x;
+	*y -= lrg_widget_get_world_y(LRG_WIDGET(view)) + row->bubble_y + row->pad_y + reply_height(row);
 	if (row->has_image)
 		*y -= (gfloat)row->image_h + 6.0f;
 	if (row->card != NULL)
@@ -1046,12 +1336,35 @@ act(
 		if (!lattice_lrg_voice_seek(self, row->item, hit->width > 0.0f ? (self->pointer_x - hit->x) / hit->width : 0.0))
 			lattice_lrg_voice_toggle(self, row->item);
 		break;
+	case LATTICE_LRG_HIT_SOUND_OUTSIDE:
+		lattice_lrg_play_outside(self, lattice_timeline_item_get_media_mxc(row->item), lattice_timeline_item_get_media_filename(row->item));
+		break;
+#ifdef LATTICE_HAVE_GST
+	case LATTICE_LRG_HIT_SOUND_VOLUME:
+		lattice_voice_play_set_volume(hit->width > 0.0f ? (self->pointer_x - hit->x) / hit->width : 1.0);
+		break;
+#endif
 	case HIT_VIEW:
 		lattice_lrg_view_message(self, row->item);
 		break;
 	case HIT_PLAY:
 		row->playing = TRUE;
 		break;
+	case HIT_AVATAR:
+		lattice_lrg_view_picture(self, lattice_timeline_item_get_avatar_mxc(row->item), NULL,
+		                         lattice_timeline_item_get_sender_name(row->item));
+		break;
+	case HIT_VERIFY:
+		lattice_lrg_open_devices_of(self, pane->room_id, lattice_timeline_item_get_sender_id(row->item));
+		break;
+	case HIT_UNDERSTAND:
+	{
+		LatticeSecurityCenter *security = lattice_app_get_security(self->app);
+
+		if (security != NULL)
+			(void)lattice_security_center_acknowledge_identity(security, lattice_timeline_item_get_sender_id(row->item), &error);
+		break;
+	}
 	case HIT_TOOL:
 		if (strcmp(hit->data, "menu") == 0)
 			lattice_lrg_open_menu(self, row->item, hit->x, hit->y + hit->height + 4.0f);
@@ -1084,9 +1397,9 @@ row_event(
 	gfloat y = lrg_ui_event_get_y(event);
 	const LatticeLrgHit *hit;
 
-	if (row->kind != LATTICE_LRG_ROW_MESSAGE || view->pane->controller == NULL)
+	if ((row->kind != LATTICE_LRG_ROW_MESSAGE && row->kind != LATTICE_LRG_ROW_WARNING) || view->pane->controller == NULL)
 		return FALSE;
-	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN &&
+	if (row->kind == LATTICE_LRG_ROW_MESSAGE && lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN &&
 	    lrg_ui_event_get_button(event) == GRL_MOUSE_BUTTON_RIGHT)
 	{
 		lattice_lrg_open_menu(self, row->item, x, y);
@@ -1105,6 +1418,8 @@ row_event(
 		g_free(copy.data);
 		return TRUE;
 	}
+	if (row->kind != LATTICE_LRG_ROW_MESSAGE)
+		return view->pressed >= 0;
 	switch (lrg_ui_event_get_event_type(event))
 	{
 	case LRG_UI_EVENT_MOUSE_BUTTON_DOWN:
@@ -1141,7 +1456,10 @@ row_event(
 		}
 		else if (self->has_window)
 		{
-			g_autofree gchar *text = lattice_lrg_copied_text(row->has_image || row->card != NULL ? NULL
+			g_autofree gchar *text = lattice_lrg_copied_text(row->has_image || row->card != NULL ||
+			                                                 lattice_timeline_item_get_kind(row->item) == LATTICE_TIMELINE_ITEM_KIND_EMOTE ||
+			                                                 lattice_timeline_item_get_kind(row->item) ==
+			                                                 LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE ? NULL
 			                                                 : lattice_timeline_item_get_rich_text(row->item),
 			                                                 lrg_text_layout_get_text(row->text),
 			                                                 MIN(row->anchor, row->cursor), MAX(row->anchor, row->cursor),
@@ -1175,7 +1493,7 @@ create_row(
 	row->item = g_object_ref(item);
 	lrg_spring_init_full(&row->hover, 0.0f, 0.20f, 1.0f);
 	lrg_spring_init_full(&row->flash, 0.0f, 2.4f, 1.0f);
-	row_read(self, row);
+	row_read(pane, row);
 	view = lattice_lrg_view_new(self, &row_funcs, row, row_free);
 	view->pane = pane;
 
@@ -1219,7 +1537,7 @@ rebind_row(
 	g_set_object(&row->item, item);
 	row->anchor = row->cursor = 0;
 	row->selecting = FALSE;
-	row_read(((LatticeLrgPane *)user_data)->self, row);
+	row_read(user_data, row);
 	lrg_widget_queue_layout(widget);
 	return TRUE;
 }
@@ -1420,12 +1738,21 @@ lattice_lrg_timeline_rebind(
 		                                                   G_CALLBACK(on_timeline_changed), pane);
 }
 
+/* What a row says, as it is drawn, or NULL; for the tests. */
+const gchar *
+lattice_lrg_timeline_row_text(
+	LatticeLrgView *view
+){
+	const Row *row = view->data;
+
+	return row->text != NULL ? lrg_text_layout_get_text(row->text) : NULL;
+}
+
 /* Reads every row again: another theme, scene or font. */
 void
 lattice_lrg_timeline_redraw(
 	LatticeLrgPane    *pane
 ){
-	LatticeLrgBackend *self = pane->self;
 	guint n = pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(pane->timeline)) : 0;
 	guint i;
 
@@ -1437,7 +1764,7 @@ lattice_lrg_timeline_redraw(
 
 		if (widget == NULL)
 			continue;
-		row_read(self, LATTICE_LRG_VIEW(widget)->data);
+		row_read(pane, LATTICE_LRG_VIEW(widget)->data);
 		lrg_widget_queue_layout(widget);
 	}
 }

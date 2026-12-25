@@ -47,7 +47,7 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.monospace_font", T, CM, "", NULL, 0, 0, "JetBrains Mono 10",
 	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
 	{ "ui.chat_width", I, NF, "0", NULL, 0, 4000, NULL,
-	  "Width of the message column (GTK): 0 follows the window (ui.chat_fill of the conversation's width); "
+	  "Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); "
 	  "a number is a fixed maximum in pixels (at least 360), wider windows centre it." },
 	{ "ui.zoom", I, NF, "100", NULL, 50, 300, NULL,
 	  "Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages "
@@ -59,7 +59,7 @@ static const LatticeConfigOption schema[] = {
 	  "C-c C-c) and a SPC leader; emacs is the chords without modes; vim is navigation only. Half-typed chords "
 	  "list what may follow at the bottom of the window." },
 	{ "ui.tab_width", I, NF, "4", NULL, 1, 16, NULL,
-	  "How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: "
+	  "How many columns a tab advances in messages and code blocks (GTK, terminal, web, libregnum). The text keeps its tabs: "
 	  "copying gives them back." },
 	{ "ui.window_buttons", E, NF, "auto", "auto|show|hide", 0, 0, NULL,
 	  "The window's minimize, maximize and close buttons (GTK): auto hides them under a tiling window manager "
@@ -93,7 +93,7 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.animations", B, NF, "true", NULL, 0, 0, NULL,
 	  "Enable interface animations (GTK and libregnum)." },
 	{ "ui.scroll_speed", I, NF, "100", NULL, 25, 400, NULL,
-	  "How far one notch of a mouse wheel scrolls, in percent (GTK and terminal). 100 moves a tall transcript "
+	  "How far one notch of a mouse wheel scrolls, in percent (GTK, terminal and libregnum). 100 moves a tall transcript "
 	  "about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK "
 	  "a notch glides instead of jumping while ui.animations is on. Touchpads scroll as far as the fingers move "
 	  "and are not changed by this." },

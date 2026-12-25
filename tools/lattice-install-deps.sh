@@ -32,9 +32,9 @@ packages_for () {
 # finds python3, gjs and OpenXR by itself and links them when they are there.
 lrg_packages_for () {
 	case "${1}" in
-		fedora) echo "zlib-ng-compat-devel libpq-devel sqlite-devel fribidi-devel readline-devel wayland-devel wayland-protocols-devel libxkbcommon-devel libX11-devel libXcursor-devel libXext-devel libXfixes-devel libXi-devel libXinerama-devel libXrandr-devel mesa-libGL-devel alsa-lib-devel python3-devel" ;;
-		debian) echo "zlib1g-dev libpq-dev libsqlite3-dev libfribidi-dev libreadline-dev libwayland-dev wayland-protocols libxkbcommon-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libgl-dev libasound2-dev python3-dev" ;;
-		arch) echo "zlib postgresql-libs sqlite fribidi readline wayland wayland-protocols libxkbcommon libx11 libxcursor libxext libxfixes libxi libxinerama libxrandr mesa alsa-lib python" ;;
+		fedora) echo "zlib-ng-compat-devel libpq-devel sqlite-devel fribidi-devel harfbuzz-devel readline-devel wayland-devel wayland-protocols-devel libxkbcommon-devel libX11-devel libXcursor-devel libXext-devel libXfixes-devel libXi-devel libXinerama-devel libXrandr-devel mesa-libGL-devel alsa-lib-devel python3-devel" ;;
+		debian) echo "zlib1g-dev libpq-dev libsqlite3-dev libfribidi-dev libharfbuzz-dev libreadline-dev libwayland-dev wayland-protocols libxkbcommon-dev libx11-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxinerama-dev libxrandr-dev libgl-dev libasound2-dev python3-dev" ;;
+		arch) echo "zlib postgresql-libs sqlite fribidi harfbuzz readline wayland wayland-protocols libxkbcommon libx11 libxcursor libxext libxfixes libxi libxinerama libxrandr mesa alsa-lib python" ;;
 		*) return 1 ;;
 	esac
 }

@@ -24,12 +24,16 @@ A greyed row shows its value and takes nothing: you are not allowed to change it
 
 * Preferences
 
-=M-x preferences= has every option of the configuration, drawn from the same table as the documentation, with a search over all of them. =M-x preferences lrg.effects= opens at one. A change is applied and saved at once.
+=M-x preferences= has every option of the configuration, drawn from the same table as the documentation, with a search over all of them. =M-x preferences lrg.effects= opens at one. A change is applied and saved at once. An option that only another frontend uses says which in its text.
 
 - An option that protects you is only loosened after a question that says what it exposes. Tightening it asks nothing.
 - Leaving the computer with an AI feature asks as GTK does ([[file:../../ai/settings.org][AI settings]]).
 - API keys go to the secret store. A row says nothing about a key but its title.
 - Which plugins are on and what they may do is only shown here: their own page changes it, and asks.
+
+** Your own themes
+
+Under Interface, "Import a theme" takes a =.json= or =.css= file, typed or chosen. One that is more than colours, or that would replace yours, is asked about first ([[file:../../themes/index.org][themes]]). "Remove" is there while one of yours is in use.
 
 ** The scene editor
 
@@ -70,7 +74,7 @@ The sign-in page has "With a QR code": the other device scans it, and nothing ha
 
 What cannot be taken back or shuts somebody out is asked about first, and so are letting anyone join and making somebody an admin. Nothing can be changed before the room's settings have come from the daemon.
 
-A *right click* on a room, or =M-x room-menu=, has the short things: read, its group, what notifies, leaving. A right click on a group's heading moves, renames or deletes the group; =M-x room-groups= lists them.
+A *right click* on a room, or =M-x room-menu=, has the short things: read, its group, what notifies, leaving. A right click on a group's heading moves, renames or deletes the group; =M-x room-groups= lists them. A room can also be dragged onto a group, or onto a room of it. A right click on a space marks all of it as read.
 
 * Finding and making rooms
 

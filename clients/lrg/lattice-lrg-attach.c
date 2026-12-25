@@ -20,10 +20,6 @@
 
 #include <string.h>
 
-#define PORTAL_NAME    "org.freedesktop.portal.Desktop"
-#define PORTAL_PATH    "/org/freedesktop/portal/desktop"
-#define PORTAL_CHOOSER "org.freedesktop.portal.FileChooser"
-#define PORTAL_REQUEST "org.freedesktop.portal.Request"
 
 /* The largest picture taken from the clipboard */
 #define PASTE_MAX (64 * 1024 * 1024)
@@ -147,12 +143,13 @@ typedef struct
 
 static Adding *
 adding_new(
-	LatticeLrgBackend *self
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller
 ){
 	Adding *a = g_new0(Adding, 1);
 
 	a->self = g_object_ref(self);
-	a->controller = g_object_ref(self->pane->controller);
+	a->controller = g_object_ref(controller);
 	return a;
 }
 
@@ -233,151 +230,53 @@ add_file(
 
 void
 lattice_lrg_attach_path(
-	LatticeLrgBackend *self,
-	const gchar       *path
+	LatticeLrgPane *pane,
+	const gchar    *path
 ){
+	LatticeLrgBackend *self = pane->self;
 	g_autofree gchar *full = NULL;
 	g_autoptr(GFile) file = NULL;
 
-	if (self->pane->controller == NULL || lattice_lrg_is_locked(self))
+	if (pane->controller == NULL || lattice_lrg_is_locked(self))
 	{
 		lattice_lrg_set_status(self, "Open a conversation first");
 		return;
 	}
 	full = lattice_path_expand(path);
 	file = g_file_new_for_path(full);
-	add_file(adding_new(self), file);
+	add_file(adding_new(self, pane->controller), file);
 }
 
-/* ── the desktop's file chooser ───────────────────────────────────────── */
-
-typedef struct
-{
-	Adding          *adding;
-	GDBusConnection *bus;
-	guint            response;
-	gchar           *handle;
-} Chooser;
-
+/* What was chosen for a message; without a chooser the minibuffer asks. */
 static void
-chooser_free(
-	Chooser *c
+on_files_chosen(
+	LatticeLrgBackend *self,
+	GPtrArray         *files,
+	gpointer           user_data
 ){
-	if (c->response != 0)
-		g_dbus_connection_signal_unsubscribe(c->bus, c->response);
-	g_clear_object(&c->bus);
-	g_clear_pointer(&c->adding, adding_free);
-	g_free(c->handle);
-	g_free(c);
-}
-
-/* No chooser on this desktop: the minibuffer asks for the path. */
-static void
-ask_in_minibuffer(
-	Chooser *c
-){
-	LatticeLrgBackend *self = c->adding->self;
-
-	if (self->app != NULL && self->pane->controller == c->adding->controller)
-		(void)lattice_commands_run(self->commands, "attach-file");
-	chooser_free(c);
-}
-
-static void
-on_chosen(
-	GDBusConnection *bus,
-	const gchar     *sender,
-	const gchar     *path,
-	const gchar     *interface,
-	const gchar     *name,
-	GVariant        *parameters,
-	gpointer         user_data
-){
-	Chooser *c = user_data;
-	g_autoptr(GVariant) results = NULL;
-	g_autofree const gchar **uris = NULL;
-	guint32 response = 2;
+	LatticeChatController *controller = user_data;
 	guint i;
 
-	(void)bus;
-	(void)sender;
-	(void)path;
-	(void)interface;
-	(void)name;
-	if (g_variant_is_of_type(parameters, G_VARIANT_TYPE("(ua{sv})")))
-		g_variant_get(parameters, "(u@a{sv})", &response, &results);
-	if (response == 0 && results != NULL && g_variant_lookup(results, "uris", "^a&s", &uris))
-		for (i = 0; uris[i] != NULL && i < MAX_FILES; i++)
-		{
-			g_autoptr(GFile) file = g_file_new_for_uri(uris[i]);
-			Adding *a = g_new0(Adding, 1);
-
-			a->self = g_object_ref(c->adding->self);
-			a->controller = g_object_ref(c->adding->controller);
-			add_file(a, file);
-		}
-	chooser_free(c);
-}
-
-static void
-on_chooser_open(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	Chooser *c = user_data;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
-
-	if (reply != NULL)
-		return;
-	g_debug("no file chooser portal: %s", error->message);
-	ask_in_minibuffer(c);
-}
-
-static void
-on_chooser_bus(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	Chooser *c = user_data;
-	g_autofree gchar *token = g_strdup_printf("lattice%08x", g_random_int());
-	g_autofree gchar *name = NULL;
-	GVariantBuilder options;
-
-	(void)source;
-	c->bus = g_bus_get_finish(result, NULL);
-	if (c->bus == NULL || c->adding->self->app == NULL)
+	if (files == NULL && self->pane->controller == controller)
+		(void)lattice_commands_run(self->commands, "attach-file");
+	for (i = 0; files != NULL && i < MIN(files->len, MAX_FILES); i++)
 	{
-		ask_in_minibuffer(c);
-		return;
+		Adding *a = g_new0(Adding, 1);
+
+		a->self = g_object_ref(self);
+		a->controller = g_object_ref(controller);
+		add_file(a, g_ptr_array_index(files, i));
 	}
-	/* listened to before asking: the answer may be faster than the reply */
-	name = g_strdup(g_dbus_connection_get_unique_name(c->bus) + 1);
-	g_strdelimit(name, ".", '_');
-	c->handle = g_strdup_printf("%s/request/%s/%s", PORTAL_PATH, name, token);
-	c->response = g_dbus_connection_signal_subscribe(c->bus, PORTAL_NAME, PORTAL_REQUEST, "Response", c->handle, NULL,
-	                                                 G_DBUS_SIGNAL_FLAGS_NONE, on_chosen, c, NULL);
-	g_variant_builder_init(&options, G_VARIANT_TYPE("a{sv}"));
-	g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
-	g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(TRUE));
-	g_dbus_connection_call(c->bus, PORTAL_NAME, PORTAL_PATH, PORTAL_CHOOSER, "OpenFile",
-	                       g_variant_new("(ssa{sv})", "", "Send files", &options), G_VARIANT_TYPE("(o)"),
-	                       G_DBUS_CALL_FLAGS_NONE, -1, NULL, on_chooser_open, c);
 }
 
 void
 lattice_lrg_attach_choose(
 	LatticeLrgBackend *self
 ){
-	Chooser *c;
-
 	if (self->pane->controller == NULL || lattice_lrg_is_locked(self))
 		return;
-	c = g_new0(Chooser, 1);
-	c->adding = adding_new(self);
-	g_bus_get(G_BUS_TYPE_SESSION, NULL, on_chooser_bus, c);
+	lattice_lrg_choose(self, LATTICE_LRG_CHOOSE_FILES, "Send files", NULL, on_files_chosen, g_object_ref(self->pane->controller),
+	                   g_object_unref);
 }
 
 /* ── the clipboard ────────────────────────────────────────────────────── */
@@ -500,7 +399,7 @@ lattice_lrg_attach_bytes(
 	p = g_new0(Paste, 1);
 	p->bytes = g_bytes_ref(bytes);
 	p->extension = pictures[i].extension;
-	task = g_task_new(NULL, NULL, on_paste_written, adding_new(self));
+	task = g_task_new(NULL, NULL, on_paste_written, adding_new(self, self->pane->controller));
 	g_task_set_task_data(task, p, paste_free);
 	self->cleanups++;
 	g_task_run_in_thread(task, paste_thread);
@@ -537,7 +436,7 @@ on_clipboard_read(
 		{
 			g_autoptr(GFile) file = g_file_new_for_uri(uris[i]);
 
-			add_file(adding_new(r->self), file);
+			add_file(adding_new(r->self, r->controller), file);
 		}
 	}
 	else

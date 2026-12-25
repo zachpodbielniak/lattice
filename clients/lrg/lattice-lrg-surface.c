@@ -235,13 +235,25 @@ take_dropped_files(
 	LatticeLrgBackend *self
 ){
 	FilePathList files;
+	LatticeLrgPane *pane = self->pane;
 	guint i;
 
 	if (!IsFileDropped())
 		return;
 	files = LoadDroppedFiles();
+	/* to the conversation it was dropped on */
+	for (i = 0; i < self->panes->len; i++)
+	{
+		LatticeLrgPane *one = g_ptr_array_index(self->panes, i);
+		LrgWidget *chat = LRG_WIDGET(one->chat);
+		gfloat x = (gfloat)GetMouseX() / self->scale - lrg_widget_get_world_x(chat);
+		gfloat y = (gfloat)GetMouseY() / self->scale - lrg_widget_get_world_y(chat);
+
+		if (lrg_widget_get_visible(chat) && x >= 0.0f && y >= 0.0f && x < lrg_widget_get_width(chat) && y < lrg_widget_get_height(chat))
+			pane = one;
+	}
 	for (i = 0; i < files.count && !lattice_lrg_is_locked(self); i++)
-		lattice_lrg_attach_path(self, files.paths[i]);
+		lattice_lrg_attach_path(pane, files.paths[i]);
 	UnloadDroppedFiles(files);
 }
 
@@ -502,6 +514,8 @@ lattice_lrg_surface_run(
 		PollInputEvents();
 		lrg_canvas_input_init(&input);
 		lrg_canvas_input_poll(&input, 0.0f);
+		/* ui.scroll_speed: how far a notch of the wheel goes, everywhere */
+		input.wheel_y *= (gfloat)lattice_config_get_int(self->config, "ui.scroll_speed") / 100.0f;
 		look_for_user(&loop);
 		active = is_active(&loop, &input);
 		now = GetTime();

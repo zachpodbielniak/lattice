@@ -19,9 +19,11 @@
 #include "lattice-lrg-private.h"
 
 #include <math.h>
+#include <raylib.h>
 
 #define RAIL_WIDTH     (62.0f)
 #define SIDE_WIDTH     (296.0f)
+#define SIDE_MIN       (200.0f)
 #define HEADER_HEIGHT  (58.0f)
 #define NARROW         (820.0f)
 
@@ -33,6 +35,7 @@ enum
 	HIT_BACK,
 	HIT_THREADS,
 	HIT_CLOSE_PANE,
+	HIT_BESIDE,
 	HIT_LOCK,
 	HIT_CALL,
 	HIT_VOICE_CALL,
@@ -40,6 +43,17 @@ enum
 };
 
 /* ── the rail: every space, and all rooms ─────────────────────────────── */
+
+/* What stands at the rail's bottom: the menu, you, and a call. */
+static gfloat
+rail_foot(
+	LatticeLrgBackend *self,
+	gfloat             height
+){
+	if (self->active_call != NULL)
+		return height > 330.0f ? 164.0f : 110.0f;
+	return height > 260.0f ? 110.0f : 60.0f;
+}
 
 static void
 rail_paint(
@@ -57,6 +71,7 @@ rail_paint(
 	gfloat at = y + 12.0f;
 	gfloat size = 40.0f;
 	gfloat left = x + (width - size) * 0.5f;
+	gfloat bottom;
 	guint i;
 
 	lattice_lrg_paint_panel(self, list, x, y, width, height);
@@ -67,9 +82,23 @@ rail_paint(
 	lrg_paint_list_icon(list, LRG_ICON_HOME, left + 10.0f, at + 10.0f, 20.0f, 1.8f, &fg);
 	lattice_lrg_paint_badge(self, list, lattice_room_list_model_get_total_unread(self->rooms), FALSE,
 	                        left + size + 6.0f, at + 2.0f);
+	lattice_lrg_view_tip(view, "All rooms");
 	at += size + 14.0f;
-	for (i = 0; i < g_list_model_get_n_items(spaces) && at + size < y + height - 110.0f; i++)
+	bottom = y + height - rail_foot(self, height);
+	/* as many as there are: the wheel moves them */
 	{
+		gfloat all = (gfloat)g_list_model_get_n_items(spaces) * (size + 12.0f);
+
+		self->rail_scroll = CLAMP(self->rail_scroll, 0.0f, MAX(0.0f, all - (bottom - at)));
+	}
+	lrg_paint_list_push_clip(list, x, at - 9.0f, width, MAX(0.0f, bottom - at + 9.0f));
+	view->clip_top = at - 6.0f;
+	view->clip_bottom = MAX(at - 5.0f, bottom);
+	at -= self->rail_scroll;
+	for (i = 0; i < g_list_model_get_n_items(spaces) && at < bottom; i++, at += size + 12.0f)
+	{
+		if (at + size < view->clip_top)
+			continue;
 		g_autoptr(LatticeRoomListItem) space = g_list_model_get_item(spaces, i);
 		const gchar *id = lattice_room_list_item_get_room_id(space);
 		gboolean over = lattice_lrg_view_hit(view, left, at, size, size, HIT_SPACE, id);
@@ -80,10 +109,14 @@ rail_paint(
 		                         lattice_room_list_item_get_avatar_mxc(space), left, at, size);
 		lattice_lrg_paint_badge(self, list, lattice_room_list_model_get_space_unread(self->rooms, id), FALSE,
 		                        left + size + 6.0f, at + 2.0f);
-		at += size + 12.0f;
+		if (over)
+			lattice_lrg_view_tip_at(view, left, at, size, size, lattice_room_list_item_get_name(space));
 	}
+	lrg_paint_list_pop_clip(list);
+	view->clip_top = view->clip_bottom = 0.0f;
 	lattice_lrg_paint_button(view, list, LRG_ICON_MENU, NULL, left, y + height - size - 10.0f, size, size, FALSE,
 	                         HIT_MENU);
+	lattice_lrg_view_tip(view, "Every command");
 	/* in a call: said here too, for a window that shows no pane */
 	if (self->active_call != NULL)
 	{
@@ -92,6 +125,7 @@ rail_paint(
 
 		if (lattice_lrg_view_hit(view, left, top, size, size, HIT_CALL, NULL))
 			lattice_lrg_paint_selection(self, list, left - 4.0f, top - 4.0f, size + 8.0f, size + 8.0f, 0.5);
+		lattice_lrg_view_tip(view, "The call you are in");
 		lattice_lrg_paint_glyph(list, LATTICE_LRG_GLYPH_PHONE, left + size * 0.5f, top + size * 0.5f, 1.2f, &lit);
 	}
 	/* you, and your other accounts */
@@ -103,10 +137,18 @@ rail_paint(
 
 		if (lattice_lrg_view_hit(view, left, top, size, size, HIT_ACCOUNT, NULL))
 			lattice_lrg_paint_selection(self, list, left - 4.0f, top - 4.0f, size + 8.0f, size + 8.0f, 0.5);
+		lattice_lrg_view_tip(view, self->account != NULL && lattice_account_get_error(self->account) != NULL
+		                     ? lattice_account_get_error(self->account) : user_id);
 		lattice_lrg_paint_avatar(self, list, user_id != NULL ? user_id : "?",
 		                         label != NULL ? label : user_id != NULL ? user_id + 1 : "?",
 		                         self->account != NULL ? lattice_account_get_avatar_mxc(self->account) : NULL, left + 4.0f, top + 4.0f,
 		                         size - 8.0f);
+		if (self->account != NULL && lattice_account_get_error(self->account) != NULL)
+		{
+			GrlColor bad = lattice_lrg_color(self->palette.error, 1.0);
+
+			lrg_paint_list_circle(list, left + size - 4.0f, top + 6.0f, 5.0f, &bad);
+		}
 	}
 }
 
@@ -116,8 +158,27 @@ rail_event(
 	const LrgUIEvent *event
 ){
 	LatticeLrgBackend *self = view->lattice;
-	const LatticeLrgHit *hit = lattice_lrg_view_clicked(view, event);
+	const LatticeLrgHit *hit;
 
+	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_SCROLL)
+	{
+		self->rail_scroll -= lrg_ui_event_get_scroll_y(event) * 52.0f;
+		lattice_lrg_wake(self);
+		return TRUE;
+	}
+	/* a right click: what can be done with a space */
+	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN && lrg_ui_event_get_button(event) == 1)
+	{
+		hit = lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event));
+		if (hit != NULL && hit->id == HIT_SPACE)
+		{
+			g_autofree gchar *space = g_strdup(hit->data);
+
+			lattice_lrg_open_space_menu(self, space);
+		}
+		return TRUE;
+	}
+	hit = lattice_lrg_view_clicked(view, event);
 	if (hit == NULL)
 		return lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN;
 	if (hit->id == HIT_SPACE)
@@ -147,17 +208,20 @@ static const LatticeLrgViewFuncs rail_funcs = { NULL, NULL, rail_paint, NULL, NU
 /* ── the header of the open room ──────────────────────────────────────── */
 
 /* What to say about the connection; NULL while all is well. */
-static const gchar *
+static gchar *
 connection_text(
 	LatticeLrgBackend *self
 ){
 	const gchar *status = lattice_app_get_sync_status(self->app);
+	const gchar *why = self->account != NULL ? lattice_account_get_error(self->account) : NULL;
 
 	if (lattice_app_get_demo(self->app))
-		return "Demo";
+		return g_strdup("Demo");
 	if (lattice_app_get_sync_state(self->app) == LATTICE_SYNC_STATE_ONLINE)
-		return NULL;
-	return status != NULL && *status != '\0' ? status : lattice_sync_state_get_label(lattice_app_get_sync_state(self->app));
+		return g_strdup(why);
+	if (status == NULL || *status == '\0')
+		status = lattice_sync_state_get_label(lattice_app_get_sync_state(self->app));
+	return why != NULL ? g_strdup_printf("%s \xc2\xb7 %s", status, why) : g_strdup(status);
 }
 
 static void
@@ -175,7 +239,7 @@ header_paint(
 	GrlColor fg = lattice_lrg_color(p->text, 1.0);
 	GrlColor dim = lattice_lrg_color(p->dim, 1.0);
 	GrlColor line = lattice_lrg_color(p->highlight, 0.18);
-	const gchar *connection = connection_text(self);
+	g_autofree gchar *connection = connection_text(self);
 	LatticeRoomListItem *room = pane->room_id != NULL ? lattice_room_list_model_lookup(self->rooms, pane->room_id) : NULL;
 	gfloat left = x + 16.0f;
 	gfloat right = x + width - 14.0f;
@@ -184,6 +248,7 @@ header_paint(
 	if (self->panes->len > 1 && !narrow)
 	{
 		lattice_lrg_paint_button(view, list, LRG_ICON_CROSS, NULL, right - 28.0f, y + 13.0f, 32.0f, 32.0f, FALSE, HIT_CLOSE_PANE);
+		lattice_lrg_view_tip(view, "Close this pane");
 		right -= 36.0f;
 	}
 	/* said once */
@@ -194,6 +259,7 @@ header_paint(
 		                                 0.6 + 0.4 * sin(self->clock * 3.0));
 
 		lattice_lrg_paint_label(self, list, connection, right - w, y + 21.0f, w + 1.0f, 12.0f, LRG_FACE_REGULAR, &dim);
+		lattice_lrg_view_tip_at(view, right - w - 16.0f, y + 14.0f, w + 16.0f, 30.0f, connection);
 		lrg_paint_list_circle(list, right - w - 10.0f, y + 29.0f, 3.5f, &dot);
 		right -= w + 26.0f;
 	}
@@ -206,7 +272,14 @@ header_paint(
 	{
 		lattice_lrg_paint_button(view, list, LRG_ICON_ARROW_LEFT, NULL, left - 6.0f, y + 13.0f, 32.0f, 32.0f, FALSE,
 		                         HIT_BACK);
+		lattice_lrg_view_tip(view, pane->thread_root != NULL ? "Back to the room" : "Back to the rooms");
 		left += 32.0f;
+	}
+	/* a thread with its room beside it */
+	if (pane->thread_root != NULL && !narrow && lattice_lrg_pane_showing(self, pane->room_id, NULL) == NULL)
+	{
+		lattice_lrg_paint_button(view, list, LRG_ICON_PLUS, "Room beside it", right - 146.0f, y + 13.0f, 146.0f, 32.0f, FALSE, HIT_BESIDE);
+		right -= 152.0f;
 	}
 	if (pane->thread_root == NULL)
 	{
@@ -216,6 +289,7 @@ header_paint(
 
 		lattice_lrg_paint_button(view, list, LRG_ICON_LOCK, NULL, right - 32.0f, y + 13.0f, 32.0f, 32.0f, FALSE,
 		                         HIT_LOCK);
+		lattice_lrg_view_tip(view, "Lock lattice");
 		right -= 36.0f;
 		for (i = 0; threads != NULL && i < g_list_model_get_n_items(threads); i++)
 		{
@@ -227,6 +301,7 @@ header_paint(
 		{
 			lattice_lrg_paint_button(view, list, LRG_ICON_MENU, NULL, right - 32.0f, y + 13.0f, 32.0f, 32.0f, FALSE,
 			                         HIT_THREADS);
+			lattice_lrg_view_tip(view, "Threads");
 			lattice_lrg_paint_badge(self, list, unread, FALSE, right + 2.0f, y + 15.0f);
 			right -= 36.0f;
 		}
@@ -240,8 +315,14 @@ header_paint(
 		LatticeRoomFlags flags = lattice_room_list_item_get_flags(room);
 		LatticeTrustLevel trust = lattice_room_flags_get_trust(flags);
 		const gchar *topic = lattice_room_list_item_get_topic(room);
-		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, pane->room_id);
-		const gchar *under = pane->thread_root != NULL ? "Thread" : typing != NULL && *typing != '\0' ? typing : topic;
+		g_autofree gchar *typing = lattice_config_get_boolean(self->config, "ui.show_typing")
+		                           ? lattice_app_get_typing_label(self->app, pane->room_id) : NULL;
+		/* a direct chat: whether the other one is there */
+		g_autofree gchar *presence = (flags & LATTICE_ROOM_FLAGS_DM) != 0
+		                             ? lattice_presence_describe(lattice_room_list_item_get_presence(room),
+		                                                         lattice_room_list_item_get_status_message(room)) : NULL;
+		const gchar *under = pane->thread_root != NULL ? "Thread" : typing != NULL && *typing != '\0' ? typing
+		                     : presence != NULL && *presence != '\0' ? presence : topic;
 		gfloat name = lattice_lrg_paint_label(self, list, lattice_room_list_item_get_name(room), left,
 		                                      y + (under != NULL && *under != '\0' ? 10.0f : 19.0f),
 		                                      right - left - 24.0f, 16.0f, LRG_FACE_BOLD, &fg);
@@ -262,6 +343,7 @@ header_paint(
 			GrlColor c = under == typing ? lattice_lrg_color(p->highlight, 1.0) : dim;
 
 			lattice_lrg_paint_label(self, list, under, left, y + 32.0f, right - left, 12.0f, LRG_FACE_REGULAR, &c);
+			lattice_lrg_view_tip_at(view, left, y + 30.0f, right - left, 18.0f, under == topic ? topic : NULL);
 		}
 	}
 	lrg_paint_list_rect(list, x + 14.0f, y + height - 1.0f, width - 28.0f, 1.0f, 0.0f, &line);
@@ -286,6 +368,13 @@ header_event(
 	case HIT_CLOSE_PANE:
 		lattice_lrg_pane_close_later(view->pane);
 		return TRUE;
+	case HIT_BESIDE:
+	{
+		g_autofree gchar *room = g_strdup(view->pane->room_id);
+
+		lattice_lrg_open_beside(self, room, NULL);
+		return TRUE;
+	}
 	case HIT_THREADS:
 		lattice_lrg_show_threads(self);
 		return TRUE;
@@ -423,7 +512,8 @@ tiles_layout(
 	for (i = 0; i < self->panes->len; i++)
 	{
 		LatticeLrgPane *pane = g_ptr_array_index(self->panes, i);
-		LatticeLrgTile t = lattice_lrg_tiles_place(layout, n, one ? 0 : i, width, height, self->look_gap);
+		LatticeLrgTile t = lattice_lrg_tiles_place(layout, one ? NULL : lattice_lrg_pane_shares(self, layout), n, one ? 0 : i, width, height,
+		                                           self->look_gap);
 
 		if (pane->chat == NULL)
 			continue;
@@ -453,7 +543,8 @@ shell_layout(
 	gboolean side = !narrow || !open;
 	gboolean locked = lattice_lrg_is_locked(self);
 	gint wanted = (gint)lattice_config_get_int(self->config, "ui.sidebar_width");
-	gfloat side_width = wanted > 0 ? CLAMP((gfloat)wanted, 200.0f, width * 0.5f) : SIDE_WIDTH;
+	gfloat side_width = self->dragging == LATTICE_LRG_DRAG_SIDE ? self->drag_width
+	                    : wanted > 0 ? CLAMP((gfloat)wanted, SIDE_MIN, width * 0.5f) : SIDE_WIDTH;
 
 	if (self->tiles == NULL || self->side == NULL || self->minibuffer_view == NULL || self->page_view == NULL)
 		return;
@@ -506,6 +597,211 @@ shell_layout(
 	}
 }
 
+/* Between the room list and the conversations, when both show. */
+static gboolean
+on_side_edge(
+	LatticeLrgBackend *self,
+	gfloat             x
+){
+	gfloat right = lrg_widget_get_world_x(LRG_WIDGET(self->side)) + lrg_widget_get_width(LRG_WIDGET(self->side));
+	gfloat gap = MAX(self->look_gap, (gfloat)LATTICE_LRG_EDGE_MIN);
+
+	return self->width >= NARROW && lrg_widget_get_visible(LRG_WIDGET(self->side)) &&
+	       lrg_widget_get_visible(LRG_WIDGET(self->tiles)) && x >= right && x < right + gap;
+}
+
+/* The divider at a place of the window, if there is one. */
+static gboolean
+divider_at(
+	LatticeLrgBackend  *self,
+	gfloat              x,
+	gfloat              y,
+	LatticeLrgTileEdge *edge
+){
+	LrgWidget *tiles = LRG_WIDGET(self->tiles);
+	g_autofree gchar *layout = lattice_config_get_string(self->config, "ui.tile_layout");
+
+	return self->width >= NARROW && self->panes->len > 1 && lrg_widget_get_visible(tiles) &&
+	       lattice_lrg_tiles_edge_at(layout, lattice_lrg_pane_shares(self, layout), self->panes->len, lrg_widget_get_width(tiles),
+	                                 lrg_widget_get_height(tiles), self->look_gap, x - lrg_widget_get_world_x(tiles),
+	                                 y - lrg_widget_get_world_y(tiles), edge);
+}
+
+/* Drags the room list's edge and the dividers between panes; a second press
+ * puts them back to where they were at first. */
+static gboolean
+shell_event(
+	LatticeLrgView   *view,
+	const LrgUIEvent *event
+){
+	LatticeLrgBackend *self = view->lattice;
+	LrgWidget *tiles = LRG_WIDGET(self->tiles);
+	gfloat x = lrg_ui_event_get_x(event);
+	gfloat y = lrg_ui_event_get_y(event);
+	gint64 now = g_get_monotonic_time();
+	gboolean twice;
+
+	if (self->tiles == NULL || self->side == NULL)
+		return FALSE;
+	switch (lrg_ui_event_get_event_type(event))
+	{
+	case LRG_UI_EVENT_MOUSE_BUTTON_DOWN:
+		if (lrg_ui_event_get_button(event) != 0 || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
+			return FALSE;
+		twice = now - self->edge_pressed < 400 * 1000;
+		if (on_side_edge(self, x))
+		{
+			self->dragging = LATTICE_LRG_DRAG_SIDE;
+			self->drag_width = lrg_widget_get_width(LRG_WIDGET(self->side));
+			self->drag_from = x - self->drag_width;
+			if (twice)
+				lattice_lrg_set_side_width(self, 0);
+		}
+		else if (divider_at(self, x, y, &self->edge))
+		{
+			self->dragging = LATTICE_LRG_DRAG_DIVIDER;
+			if (twice)
+				lattice_lrg_tile_shares_init(&self->shares, self->shares_layout);
+		}
+		else
+			return FALSE;
+		self->edge_pressed = now;
+		if (twice)
+		{
+			self->dragging = LATTICE_LRG_DRAG_NOTHING;
+			self->edge_pressed = 0;
+		}
+		lattice_lrg_shell_relayout(self);
+		return TRUE;
+	case LRG_UI_EVENT_MOUSE_MOVE:
+		if (self->dragging == LATTICE_LRG_DRAG_SIDE)
+			self->drag_width = CLAMP(roundf(x - self->drag_from), SIDE_MIN, MAX(SIDE_MIN, (gfloat)self->width * 0.5f));
+		else if (self->dragging == LATTICE_LRG_DRAG_DIVIDER)
+			lattice_lrg_tiles_move_edge(&self->shares, &self->edge,
+			                            self->edge.column ? lrg_widget_get_width(tiles) : lrg_widget_get_height(tiles), self->look_gap,
+			                            self->edge.column ? x - lrg_widget_get_world_x(tiles) : y - lrg_widget_get_world_y(tiles),
+			                            self->edge.column ? LATTICE_LRG_PANE_MIN_WIDTH : LATTICE_LRG_PANE_MIN_HEIGHT);
+		else
+			return FALSE;
+		lattice_lrg_shell_relayout(self);
+		return TRUE;
+	case LRG_UI_EVENT_MOUSE_BUTTON_UP:
+		if (self->dragging != LATTICE_LRG_DRAG_SIDE && self->dragging != LATTICE_LRG_DRAG_DIVIDER)
+			return FALSE;
+		if (self->dragging == LATTICE_LRG_DRAG_SIDE)
+			lattice_lrg_set_side_width(self, (gint)self->drag_width);
+		self->dragging = LATTICE_LRG_DRAG_NOTHING;
+		lattice_lrg_shell_relayout(self);
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/* Keeps the room list's width; 0 is the usual one. */
+void
+lattice_lrg_set_side_width(
+	LatticeLrgBackend *self,
+	gint               width
+){
+	const LatticeConfigOption *option = lattice_config_schema_lookup("ui.sidebar_width");
+	g_autoptr(GError) error = NULL;
+
+	if (option != NULL && width != 0)
+		width = (gint)CLAMP((gint64)width, MAX(option->min, 1), option->max);
+	if (lattice_config_set_int(self->config, "ui.sidebar_width", width, &error))
+		lattice_config_save_in_background(self->config);
+	else
+		lattice_lrg_set_status(self, error->message);
+	lattice_lrg_shell_relayout(self);
+}
+
+/* The edge that would move, or does. */
+static void
+paint_edge(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list
+){
+	GrlColor c = lattice_lrg_color(self->palette.highlight, self->dragging != LATTICE_LRG_DRAG_NOTHING ? 0.95 : 0.5);
+	LrgWidget *tiles = LRG_WIDGET(self->tiles);
+	LatticeLrgTileEdge edge;
+
+	if (lattice_lrg_is_covered(self) || self->dragging == LATTICE_LRG_DRAG_ROOM || !IsWindowReady())
+		return;
+	if (self->dragging == LATTICE_LRG_DRAG_SIDE || (self->dragging == LATTICE_LRG_DRAG_NOTHING && on_side_edge(self, self->pointer_x)))
+	{
+		LrgWidget *side = LRG_WIDGET(self->side);
+		gfloat x = lrg_widget_get_world_x(side) + lrg_widget_get_width(side) + self->look_gap * 0.5f - 1.0f;
+
+		lrg_paint_list_rect(list, x, lrg_widget_get_world_y(side) + 12.0f, 2.0f, lrg_widget_get_height(side) - 24.0f, 1.0f, &c);
+	}
+	else if (self->dragging == LATTICE_LRG_DRAG_DIVIDER || divider_at(self, self->pointer_x, self->pointer_y, &edge))
+	{
+		gfloat at = self->look_gap * 0.5f - 1.0f;
+		LatticeLrgPane *pane;
+		guint i;
+
+		if (self->dragging == LATTICE_LRG_DRAG_DIVIDER)
+			edge = self->edge;
+		/* beside the panes that end there */
+		for (i = 0; i < self->panes->len; i++)
+		{
+			LatticeLrgTile t = lattice_lrg_tiles_place(self->shares_layout, &self->shares, self->panes->len, i, lrg_widget_get_width(tiles),
+			                                           lrg_widget_get_height(tiles), self->look_gap);
+			LatticeLrgTileEdge other;
+
+			pane = g_ptr_array_index(self->panes, i);
+			if (pane->chat == NULL ||
+			    !lattice_lrg_tiles_edge_at(self->shares_layout, &self->shares, self->panes->len, lrg_widget_get_width(tiles),
+			                               lrg_widget_get_height(tiles), self->look_gap,
+			                               edge.column ? t.x + t.width + at : t.x + t.width * 0.5,
+			                               edge.column ? t.y + t.height * 0.5 : t.y + t.height + at, &other) ||
+			    other.column != edge.column || other.index != edge.index)
+				continue;
+			if (edge.column)
+				lrg_paint_list_rect(list, lrg_widget_get_world_x(tiles) + (gfloat)(t.x + t.width) + at,
+				                    lrg_widget_get_world_y(tiles) + (gfloat)t.y + 12.0f, 2.0f, (gfloat)t.height - 24.0f, 1.0f, &c);
+			else
+				lrg_paint_list_rect(list, lrg_widget_get_world_x(tiles) + (gfloat)t.x + 12.0f,
+				                    lrg_widget_get_world_y(tiles) + (gfloat)(t.y + t.height) + at, (gfloat)t.width - 24.0f, 2.0f, 1.0f, &c);
+		}
+	}
+}
+
+/* Before what the pointer rests on is said. */
+#define TIP_AFTER_US (550 * 1000)
+
+/* The tip, once the pointer has rested, under what it is about. */
+static void
+paint_tip(
+	LatticeLrgBackend *self,
+	LrgPaintList      *list,
+	gfloat             width,
+	gfloat             height
+){
+	GrlColor fg = lattice_lrg_color(self->palette.text, 1.0);
+	gfloat w;
+	gfloat x;
+	gfloat y;
+
+	if (g_strcmp0(self->tip, self->tip_next) != 0)
+	{
+		g_free(self->tip);
+		self->tip = g_steal_pointer(&self->tip_next);
+		self->tip_since = g_get_monotonic_time();
+	}
+	g_clear_pointer(&self->tip_next, g_free);
+	if (self->tip == NULL || g_get_monotonic_time() - self->tip_since < TIP_AFTER_US || self->dragging != LATTICE_LRG_DRAG_NOTHING)
+		return;
+	w = MIN(MIN(460.0f, width - 24.0f), lattice_lrg_label_width(self, self->tip, 12.5f, LRG_FACE_REGULAR) + 22.0f);
+	x = CLAMP(self->tip_x - w * 0.5f, 8.0f, MAX(8.0f, width - w - 8.0f));
+	y = self->tip_y + self->tip_height + 6.0f;
+	if (y + 30.0f > height)
+		y = self->tip_y - 34.0f;
+	lattice_lrg_paint_sheet(self, list, x, y, w, 28.0f);
+	lattice_lrg_paint_label(self, list, self->tip, x + 11.0f, y + 6.0f, w - 20.0f, 12.5f, LRG_FACE_REGULAR, &fg);
+}
+
 static void
 shell_paint_over(
 	LatticeLrgView *view,
@@ -517,9 +813,20 @@ shell_paint_over(
 ){
 	(void)x;
 	(void)y;
-	(void)width;
-	(void)height;
 	view->lattice->painted = TRUE;
+	/* nothing of a room is said over the lock, by a tip or a dragged row */
+	if (lattice_lrg_is_locked(view->lattice))
+	{
+		g_clear_pointer(&view->lattice->tip, g_free);
+		g_clear_pointer(&view->lattice->tip_next, g_free);
+		lattice_lrg_drag_cancel(view->lattice);
+	}
+	else
+	{
+		paint_edge(view->lattice, list);
+		lattice_lrg_sidebar_paint_dragged(view->lattice, list);
+		paint_tip(view->lattice, list, width, height);
+	}
 	if (view->lattice->page == LRG_PAGE_NONE)
 		lattice_lrg_paint_bursts(view->lattice, list);
 }
@@ -534,10 +841,11 @@ shell_step(
 	lattice_lrg_video_settle(view->lattice);
 	if (view->lattice->width < NARROW)
 		lattice_lrg_voice_in_sight(view->lattice);
-	return FALSE;
+	/* a tip on its way needs the frame it comes with */
+	return view->lattice->tip != NULL && g_get_monotonic_time() - view->lattice->tip_since < TIP_AFTER_US + 100 * 1000;
 }
 
-static const LatticeLrgViewFuncs shell_funcs = { NULL, shell_layout, NULL, shell_paint_over, shell_step, NULL };
+static const LatticeLrgViewFuncs shell_funcs = { NULL, shell_layout, NULL, shell_paint_over, shell_step, shell_event };
 
 /* Darkens what is behind a page, and keeps the pointer from it. */
 static void
