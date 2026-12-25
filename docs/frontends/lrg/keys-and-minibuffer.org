@@ -67,4 +67,4 @@ A command another frontend has and this one does not yet is listed with "(not in
 
 * Pages
 
-Questions, signing in and the lock are pages over the window. =Tab= moves, =Enter= goes on, =Escape= closes what may be closed. A question is answered with =y= or a click, never with =Enter=, which may still have been meant for the composer.
+Questions, signing in and the lock are pages over the window. On the sign-in page a digit chooses the way with that number. =Tab= moves, =Enter= goes on, =Escape= closes what may be closed. A question is answered with =y= or a click, never with =Enter=, which may still have been meant for the composer.

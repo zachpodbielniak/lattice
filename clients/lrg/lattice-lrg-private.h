@@ -254,7 +254,8 @@ struct _LatticeLrgBackend
 	LatticeAccount            *account;
 	GObject                   *prompt;
 	GObject                   *notifier;
-	GObject                   *login;          /* the page's state */
+	gpointer                   parked;         /* a sign-in page under the lock or a question */
+	gboolean                   room_untold;    /* opened while locked: the account does not know */
 	gboolean                   accounts_loaded;
 	gboolean                   accounts_again; /* loading was cut short by the lock */
 	gchar                     *login_address;  /* while the store is being unlocked */
@@ -280,6 +281,7 @@ struct _LatticeLrgBackend
 	gfloat                     script_y;
 	gfloat                     script_wheel;
 	gboolean                   script_failed;
+	GArray                    *script_frames;  /* gdouble: seconds each frame took */
 };
 
 /* ── colours and drawing (lattice-lrg-scene.c, lattice-lrg-view.c) ───── */
@@ -489,6 +491,12 @@ lattice_lrg_script_step(
 	LatticeLrgBackend *self
 );
 
+void
+lattice_lrg_script_frame(
+	LatticeLrgBackend *self,
+	gdouble            seconds
+);
+
 /* ── the parts ───────────────────────────────────────────────────────── */
 
 gint
@@ -619,6 +627,16 @@ lattice_lrg_dialog_n_choices(
 	LatticeLrgBackend *self
 );
 
+void
+lattice_lrg_dialog_clear(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_dialog_back(
+	LatticeLrgBackend *self
+);
+
 gboolean
 lattice_lrg_dialog_key(
 	LatticeLrgBackend *self,
@@ -703,6 +721,18 @@ void
 lattice_lrg_set_status(
 	LatticeLrgBackend *self,
 	const gchar       *text
+);
+
+void
+lattice_lrg_set_focused(
+	LatticeLrgBackend *self,
+	gboolean           focused
+);
+
+gboolean
+lattice_lrg_shows_room(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
 );
 
 void

@@ -141,11 +141,11 @@ header_paint(
 
 	if (connection != NULL)
 	{
-		gfloat w = MIN(lattice_lrg_label_width(self, connection, 12.0f, LRG_FACE_REGULAR), 200.0f);
+		gfloat w = MIN(lattice_lrg_label_width(self, connection, 12.0f, LRG_FACE_REGULAR), narrow ? 150.0f : 260.0f);
 		GrlColor dot = lattice_lrg_color(lattice_app_get_demo(self->app) ? p->highlight : p->warning,
 		                                 0.6 + 0.4 * sin(self->clock * 3.0));
 
-		lattice_lrg_paint_label(self, list, connection, right - w, y + 21.0f, 200.0f, 12.0f, LRG_FACE_REGULAR, &dim);
+		lattice_lrg_paint_label(self, list, connection, right - w, y + 21.0f, w + 1.0f, 12.0f, LRG_FACE_REGULAR, &dim);
 		lrg_paint_list_circle(list, right - w - 10.0f, y + 29.0f, 3.5f, &dot);
 		right -= w + 26.0f;
 	}

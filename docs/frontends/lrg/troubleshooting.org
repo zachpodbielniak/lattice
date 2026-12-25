@@ -12,6 +12,15 @@
 | =cannot open a window with OpenGL 3.3= | the graphics driver is missing or too old; =glxinfo -B= shows what it offers |
 | =--lrg 3d is reserved for a later version= | only =2d= exists |
 
+* The daemon
+
+| What you see | What to do |
+|--------------+------------|
+| "The lattice daemon is not running" in the header | =lattice daemon start=, or start any lattice; the window connects by itself |
+| no notifications | a window or terminal in front with the room open keeps them away; =lattice daemon status= lists who is connected |
+| =already running with these accounts= at the start | a lattice runs with =--standalone=: close it |
+| something works with =--standalone= only | a bug; say so in the report |
+
 * It is slow
 
 In this order, each more than the next:
@@ -45,4 +54,5 @@ It runs on either, on Wayland when =WAYLAND_DISPLAY= is set. To try the other: =
 - desktop, Wayland or X11, scale of the display
 - =lrg.*=, =ui.theme= and =ui.zoom= from the configuration, and the scene file if it is yours
 - the log with =logging.level: debug=: it holds no message text and no tokens
+- =lattice daemon status=, and whether =--standalone= shows it too
 - whether =lattice --lrg --demo= shows it too; a picture of the demo gives nothing away

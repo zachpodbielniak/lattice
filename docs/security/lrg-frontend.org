@@ -25,6 +25,12 @@ While locked the panels are not laid out, not blurred behind the page, not there
 
 A message is marked as read only while its end is on the screen of a focused, unlocked window with no page over it.
 
+* Behind the daemon
+
+The accounts, keys and the store are the daemon's; this program gets decrypted messages over its socket and nothing it could sign in with ([[file:../architecture/daemon.org::*Security][what crosses it]]). "Send anyway" is checked again there. A password, or the store's passphrase, is typed here and crosses once.
+
+It tells the daemon honestly who looks: a room counts as seen only while it, or a thread of it, is open in a focused, unlocked window (what arrives in the room meanwhile shows on its badge in the list). The notification of everything else is the daemon's to give or to keep quiet about.
+
 * Secrets
 
 Passwords, PINs and passphrases are typed into masked entries. Their memory is overwritten with every key (libregnum's entry does that from 0.35.2 on), when they are taken, when the page changes and when it closes. They are not written anywhere and not logged. =make lrg-smoke= signs in with two accounts and then searches every file and log of the run for the passwords and access tokens.

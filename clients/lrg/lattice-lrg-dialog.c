@@ -59,6 +59,7 @@ typedef struct
 	GTask            *task;           /* a passphrase being asked for */
 	gboolean          create;
 	gboolean          busy;
+	gchar            *late_error;     /* of a sign-in that ended while the page was put aside */
 	gint              asked;          /* the button answered next, see ask() */
 
 	LoginStep         step;
@@ -120,6 +121,7 @@ page_free(
 	g_free(page->yes);
 	g_free(page->error);
 	g_free(page->address);
+	g_free(page->late_error);
 	g_clear_object(&page->layout);
 	if (page->task != NULL)
 	{
@@ -327,6 +329,7 @@ page_paint(
 }
 
 static void page_accept(LatticeLrgBackend *self, Page *page);
+static void probe(LatticeLrgBackend *self, Page *page);
 static void login_step(LatticeLrgBackend *self, LoginStep step);
 static void login_browser(LatticeLrgBackend *self, Page *page, gboolean oidc);
 
@@ -505,6 +508,16 @@ new_page(
 
 	if (old != NULL)
 		drop_fields(self, old);
+	/* A sign-in goes on under the lock, and under the question for the
+	 * store's passphrase, which a daemon asks in the middle of one: its
+	 * page comes back afterwards (lattice_lrg_close_page()) */
+	if (old != NULL && old->page == LRG_PAGE_LOGIN && (which == LRG_PAGE_LOCK || which == LRG_PAGE_PASSPHRASE))
+	{
+		self->page_view->data = NULL;
+		self->page_view->destroy = NULL;
+		g_clear_pointer(&self->parked, page_free);
+		self->parked = old;
+	}
 	if (self->page_view != NULL)
 	{
 		LatticeLrgView *gone = self->page_view;
@@ -514,7 +527,9 @@ new_page(
 		lrg_canvas_set_focused_widget(self->canvas, NULL);
 		lrg_container_remove_child(LRG_CONTAINER(self->shell), LRG_WIDGET(gone));
 	}
-	if (which != LRG_PAGE_NONE)
+	if (which == LRG_PAGE_LOGIN && self->parked != NULL)
+		page = g_steal_pointer(&self->parked);
+	else if (which != LRG_PAGE_NONE)
 	{
 		page = g_new0(Page, 1);
 		page->page = which;
@@ -553,8 +568,8 @@ lattice_lrg_dialog_n_choices(
 /*
  * lattice_lrg_dialog_key:
  *
- * A key on a page without an entry: Enter takes the first way to sign in or
- * puts a text away; "y" answers a question, never Enter, which may still be
+ * A key on a page without an entry: Enter takes the first way to sign in, a
+ * digit the one with that number, and Enter puts a text away; "y" answers a question, never Enter, which may still be
  * meant for what was there before.  Returns whether it was used.
  */
 gboolean
@@ -570,11 +585,44 @@ lattice_lrg_dialog_key(
 	if (enter && n_choices(page) > 0)
 		ask(self, page, lattice_homeserver_supports_password(page->server) ? HIT_METHOD_PASSWORD
 		                : lattice_homeserver_supports_sso(page->server) ? HIT_METHOD_SSO : HIT_METHOD_OIDC);
+	else if (key[0] >= '1' && key[0] <= '9' && key[1] == '\0' && (guint)(key[0] - '0') <= n_choices(page))
+	{
+		const gint ways[] = {
+			lattice_homeserver_supports_password(page->server) ? HIT_METHOD_PASSWORD : 0,
+			lattice_homeserver_supports_sso(page->server) ? HIT_METHOD_SSO : 0,
+			lattice_homeserver_supports_oidc(page->server) ? HIT_METHOD_OIDC : 0
+		};
+		gint left = key[0] - '0';
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(ways); i++)
+			if (ways[i] != 0 && --left == 0)
+				ask(self, page, ways[i]);
+	}
 	else if ((enter && page->page == LRG_PAGE_TEXT) || (page->page == LRG_PAGE_CONFIRM && strcmp(key, "y") == 0))
 		ask(self, page, HIT_YES);
 	else
 		return FALSE;
 	return TRUE;
+}
+
+/* The page's Back or Cancel, as its button gives it. */
+void
+lattice_lrg_dialog_back(
+	LatticeLrgBackend *self
+){
+	Page *page = page_of(self);
+
+	if (page != NULL && no_label(page) != NULL)
+		ask(self, page, HIT_NO);
+}
+
+/* Forgets a sign-in that was put aside; for the end. */
+void
+lattice_lrg_dialog_clear(
+	LatticeLrgBackend *self
+){
+	g_clear_pointer(&self->parked, page_free);
 }
 
 void
@@ -588,6 +636,19 @@ lattice_lrg_close_page(
 	if (lattice_lrg_is_locked(self))
 	{
 		lattice_lrg_open_page(self, LRG_PAGE_LOCK);
+		return;
+	}
+	if (self->parked != NULL)
+	{
+		Page *page = new_page(self, LRG_PAGE_LOGIN);
+		g_autofree gchar *late = g_steal_pointer(&page->late_error);
+
+		login_step(self, page->step);
+		/* the server's answer went by unseen, unless the store comes first */
+		if (page->step == LOGIN_PROBING && self->login_address == NULL)
+			probe(self, page);
+		if (late != NULL)
+			set_error(self, late);
 		return;
 	}
 	if (self->controller != NULL && !lattice_keymap_is_modal(self->keymap))
@@ -660,6 +721,32 @@ lattice_lrg_ask(
 	focus_first(self, page);
 }
 
+/* A question that was withdrawn: its page goes, if it is still there. */
+static gboolean
+on_withdrawn_idle(
+	gpointer user_data
+){
+	GTask *task = user_data;
+	LatticeLrgBackend *self = g_object_get_data(G_OBJECT(task), "lattice-lrg-backend");
+	Page *page = self->canvas != NULL ? page_of(self) : NULL;
+
+	if (page != NULL && page->page == LRG_PAGE_PASSPHRASE && page->task == task)
+		lattice_lrg_close_page(self);
+	return G_SOURCE_REMOVE;
+}
+
+/* Another client of the daemon answered first.  From the main loop: this is
+ * called while the cancellable is locked, and the page's end finishes the
+ * task that listens to it. */
+static void
+on_withdrawn(
+	GCancellable *cancellable,
+	gpointer      user_data
+){
+	(void)cancellable;
+	g_idle_add_full(G_PRIORITY_DEFAULT, on_withdrawn_idle, g_object_ref(user_data), g_object_unref);
+}
+
 /* The passphrase of the secret store; @task gets it or is cancelled. */
 void
 lattice_lrg_ask_passphrase(
@@ -674,6 +761,9 @@ lattice_lrg_ask_passphrase(
 	set_text(self, page, title, detail);
 	page->create = create;
 	page->task = g_object_ref(task);
+	g_object_set_data_full(G_OBJECT(task), "lattice-lrg-backend", g_object_ref(self), g_object_unref);
+	if (g_task_get_cancellable(task) != NULL)
+		g_signal_connect_object(g_task_get_cancellable(task), "cancelled", G_CALLBACK(on_withdrawn), task, 0);
 	add_field(self, page, "Passphrase", NULL, TRUE);
 	if (create)
 		add_field(self, page, "The same again", NULL, TRUE);
@@ -737,6 +827,10 @@ lattice_lrg_lock_changed(
 	{
 		if (self->page == LRG_PAGE_LOCK)
 			lattice_lrg_close_page(self);
+		/* a room opened behind the lock was kept from the account */
+		if (self->room_untold && self->room_id != NULL)
+			lattice_app_open_room(self->app, self->room_id);
+		self->room_untold = FALSE;
 		lattice_lrg_accounts_check(self);
 		return;
 	}
@@ -799,8 +893,8 @@ probe(
 /*
  * on_store_unlocked:
  *
- * The secret store is open, or not.  Asking for its passphrase took the
- * place of the sign-in page, which comes back here with what was typed.
+ * The secret store is open, or not: only then is the server asked.  Asking
+ * for the passphrase may have put the sign-in page aside.
  */
 static void
 on_store_unlocked(
@@ -812,27 +906,30 @@ on_store_unlocked(
 	g_autoptr(GError) error = NULL;
 	gboolean ok = lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
 	g_autofree gchar *address = g_steal_pointer(&self->login_address);
-	Page *page;
+	Page *page = self->parked != NULL ? self->parked : page_of(self);
 
-	/* closing, locked meanwhile (the sign-in page returns with the lock's
-	 * end), or gone back */
-	if (self->app == NULL || lattice_lrg_is_locked(self) || address == NULL)
+	/* closing, or gone back */
+	if (self->app != NULL && address != NULL && page != NULL && page->page == LRG_PAGE_LOGIN &&
+	    page->step == LOGIN_PROBING)
 	{
-		g_object_unref(self);
-		return;
-	}
-	if (self->page == LRG_PAGE_NONE)
-		lattice_lrg_open_page(self, LRG_PAGE_LOGIN);
-	page = page_of(self);
-	if (page != NULL && page->page == LRG_PAGE_LOGIN)
-	{
-		g_free(page->address);
-		page->address = g_steal_pointer(&address);
-		login_step(self, ok ? LOGIN_PROBING : LOGIN_SERVER);
-		if (ok)
-			probe(self, page);
+		/* put aside: it goes on, or says why not, when it comes back */
+		if (page == self->parked)
+		{
+			if (!ok)
+			{
+				page->step = LOGIN_SERVER;
+				g_free(page->late_error);
+				page->late_error = g_strdup(error->message);
+			}
+		}
 		else
-			set_error(self, error->message);
+		{
+			login_step(self, ok ? LOGIN_PROBING : LOGIN_SERVER);
+			if (ok)
+				probe(self, page);
+			else
+				set_error(self, error->message);
+		}
 	}
 	g_object_unref(self);
 }
@@ -846,20 +943,34 @@ on_signed_in(
 	LatticeLrgBackend *self = user_data;
 	g_autoptr(GError) error = NULL;
 	gboolean ok = lattice_account_login_finish(LATTICE_ACCOUNT(source), result, &error);
-	Page *page = page_of(self);
+	Page *page = self->parked != NULL ? self->parked : page_of(self);
 
 	/* only the sign-in the page is waiting for: one that was cancelled with
 	 * Back, or belongs to a page that is gone, has nothing to say here */
 	if (page != NULL && page->page == LRG_PAGE_LOGIN && page->account == LATTICE_ACCOUNT(source) &&
 	    (page->step == LOGIN_BROWSER || page->step == LOGIN_WORKING))
 	{
-		if (ok)
+		LoginStep back = page->step == LOGIN_BROWSER ? LOGIN_METHOD : LOGIN_PASSWORD;
+		const gchar *why = ok || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ? NULL : error->message;
+
+		if (page == self->parked)
+		{
+			if (ok)
+				g_clear_pointer(&self->parked, page_free);
+			else
+			{
+				page->step = back;
+				g_free(page->late_error);
+				page->late_error = g_strdup(why);
+			}
+		}
+		else if (ok)
 			lattice_lrg_close_page(self);
 		else
 		{
-			login_step(self, page->step == LOGIN_BROWSER ? LOGIN_METHOD : LOGIN_PASSWORD);
-			if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-				set_error(self, error->message);
+			login_step(self, back);
+			if (why != NULL)
+				set_error(self, why);
 		}
 	}
 	g_object_unref(self);
@@ -1121,6 +1232,10 @@ lattice_lrg_leave_login(
 	Page *page = page_of(self);
 	g_autofree gchar *typed = NULL;
 
+	/* under the lock or a question: nothing typed there was kept */
+	if (self->parked != NULL && ((Page *)self->parked)->step == LOGIN_SERVER &&
+	    ((Page *)self->parked)->address == NULL)
+		g_clear_pointer(&self->parked, page_free);
 	if (page == NULL || page->page != LRG_PAGE_LOGIN || page->step != LOGIN_SERVER || page->n_fields == 0)
 		return;
 	typed = field_text(page->fields[0]);

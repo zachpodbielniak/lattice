@@ -2469,9 +2469,12 @@ lattice_app_get_room(
 /**
  * lattice_app_open_room:
  * @self: a #LatticeApp
- * @room_id: the room a frontend now shows
+ * @room_id: (nullable): the room a frontend now shows, or %NULL when it
+ *   shows none
  *
- * Tells the active account (the `room_opened` hook, read marker).
+ * Tells the active account (the `room_opened` hook, read marker; to the
+ * daemon also whose notifications are not needed), see
+ * lattice_account_open_room().
  */
 void
 lattice_app_open_room(

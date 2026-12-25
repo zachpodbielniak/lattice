@@ -99,6 +99,9 @@ lattice_lrg_open_uri(
 	for (i = 0; scheme != NULL && i < G_N_ELEMENTS(schemes); i++)
 		if (g_ascii_strcasecmp(scheme, schemes[i]) == 0)
 		{
+			/* without a window (a test) nobody is there to read it */
+			if (!self->has_window)
+				return;
 			g_app_info_launch_default_for_uri_async(uri, NULL, NULL, on_uri_opened, g_object_ref(self));
 			return;
 		}
@@ -199,17 +202,49 @@ open_view(
 	lattice_lrg_timeline_rebind(self);
 	lattice_lrg_composer_room_changed(self);
 	lattice_lrg_media_trim(self);
+	/* nothing on screen: the daemon may notify of that room again */
+	if (controller == NULL)
+		lattice_app_open_room(self->app, NULL);
 	if (controller != NULL)
 	{
 		if (root != NULL)
 			lattice_app_mark_thread_read(self->app, room, root);
 		else if (!lattice_lrg_is_locked(self))
 			lattice_app_open_room(self->app, room);
+		else
+			self->room_untold = TRUE;
 		lattice_lrg_sidebar_reveal(self);
 		if (!lattice_keymap_is_modal(self->keymap) && self->page == LRG_PAGE_NONE)
 			lrg_canvas_set_focused_widget(self->canvas, LRG_WIDGET(self->entry));
 	}
 	lattice_lrg_shell_relayout(self);
+}
+
+/*
+ * lattice_lrg_set_focused:
+ *
+ * Somebody came to the window or left it.  Presence follows, notifications
+ * do (the daemon's, or this client's own when it runs alone), and what
+ * arrived meanwhile is seen now.
+ */
+void
+lattice_lrg_set_focused(
+	LatticeLrgBackend *self,
+	gboolean           focused
+){
+	self->focused = focused;
+	lattice_app_set_user_active(self->app, focused);
+	lattice_lrg_timeline_seen(self);
+	lattice_lrg_wake(self);
+}
+
+/* Whether somebody is looking at @room_id. */
+gboolean
+lattice_lrg_shows_room(
+	LatticeLrgBackend *self,
+	const gchar       *room_id
+){
+	return self->focused && !lattice_lrg_is_locked(self) && room_id != NULL && g_strcmp0(self->room_id, room_id) == 0;
 }
 
 /* Shows a room; NULL closes the one that is open. */
@@ -444,6 +479,7 @@ lattice_lrg_teardown(
 	LatticeLrgBackend *self
 ){
 	leave_room(self);
+	lattice_lrg_dialog_clear(self);
 	lattice_lrg_accounts_stop(self);
 	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(self->app), self);
 	if (self->rooms != NULL)

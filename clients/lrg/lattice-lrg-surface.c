@@ -51,6 +51,7 @@ typedef struct
 	guint              fd_source;
 	guint              signals[2];
 	gboolean           event;          /* the window system has something */
+	gboolean           looked;         /* the focus was asked for once */
 	gdouble            frame_time;     /* seconds between frames at full rate */
 	gdouble            last_frame;
 	gdouble            settle_until;   /* stay at full rate a moment after input */
@@ -206,6 +207,25 @@ is_active(
 	       input->buttons_released != 0 || input->wheel_x != 0.0f || input->wheel_y != 0.0f || input->n_touches > 0;
 }
 
+/*
+ * look_for_user:
+ *
+ * Whether somebody is at the window.  Asked on every turn of the loop, not
+ * with a frame: a window that lost the focus may have nothing to draw, and
+ * the daemon has to know at once that nobody sees what arrives.
+ */
+static void
+look_for_user(
+	Loop *loop
+){
+	gboolean focused = IsWindowFocused() && !IsWindowHidden() && !IsWindowMinimized();
+
+	if (loop->looked && focused == loop->self->focused)
+		return;
+	loop->looked = TRUE;
+	lattice_lrg_set_focused(loop->self, focused);
+}
+
 /* Files dropped on the window go to the composer. */
 static void
 take_dropped_files(
@@ -236,11 +256,6 @@ draw_frame(
 
 	self->dirty = FALSE;
 	self->clock += dt;
-	if (self->focused != IsWindowFocused())
-	{
-		self->focused = !self->focused;
-		lattice_lrg_timeline_seen(self);
-	}
 	self->scale = (gfloat)lattice_config_get_int(self->config, "ui.zoom") / 100.0f;
 	self->width = (gint)lroundf(GetScreenWidth() / self->scale);
 	self->height = (gint)lroundf(GetScreenHeight() / self->scale);
@@ -411,6 +426,7 @@ lattice_lrg_surface_run(
 		PollInputEvents();
 		lrg_canvas_input_init(&input);
 		lrg_canvas_input_poll(&input, 0.0f);
+		look_for_user(&loop);
 		active = is_active(&loop, &input);
 		now = GetTime();
 		if (active)
@@ -430,6 +446,7 @@ lattice_lrg_surface_run(
 		loop.last_frame = now;
 		lattice_lrg_script_step(self);
 		EndDrawing();
+		lattice_lrg_script_frame(self, GetTime() - now);
 	}
 
 	lattice_lrg_teardown(self);

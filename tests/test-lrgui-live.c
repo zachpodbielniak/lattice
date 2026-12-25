@@ -1,0 +1,742 @@
+/* test-lrgui-live.c - the libregnum frontend on an account
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The real client, laid out without a window, signed in to the scripted
+ * homeserver through its own sign-in page.  With LATTICE_TEST_DAEMON
+ * (`make test-through-daemon`) a lattice daemon has the account and the
+ * client is one of its clients, as `lattice --lrg` is; without, it has the
+ * account itself, as with --standalone.  The same assertions hold in both,
+ * but for the cases about the daemon, which are skipped without one.
+ */
+
+#include "lattice-test-e2ee.h"
+#include "lattice-test-lrg.h"
+
+#define ROOM  "!secret:mock.test"
+#define OTHER "!other:mock.test"
+
+/* ── a desktop that counts notifications ─────────────────────────────── */
+
+/* On a private D-Bus (GTestDBus), never the real session's.  Whoever has
+ * the account notifies: the daemon, or the client that runs alone. */
+static GTestDBus *test_bus;
+static guint      shown;
+static gchar     *shown_summary;
+static gchar     *shown_body;
+
+static void
+on_notify(
+	GDBusConnection       *connection,
+	const gchar           *sender,
+	const gchar           *path,
+	const gchar           *interface,
+	const gchar           *method,
+	GVariant              *parameters,
+	GDBusMethodInvocation *invocation,
+	gpointer               user_data
+){
+	(void)connection;
+	(void)sender;
+	(void)path;
+	(void)interface;
+	(void)user_data;
+	if (g_strcmp0(method, "Notify") == 0)
+	{
+		g_free(shown_summary);
+		g_free(shown_body);
+		g_variant_get_child(parameters, 3, "s", &shown_summary);
+		g_variant_get_child(parameters, 4, "s", &shown_body);
+		g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", ++shown));
+	}
+	else
+		g_dbus_method_invocation_return_value(invocation, NULL);
+}
+
+static void
+desktop_up(void)
+{
+	static const GDBusInterfaceVTable vtable = { on_notify, NULL, NULL, { NULL } };
+	static const gchar xml[] =
+		"<node><interface name='org.freedesktop.Notifications'>"
+		"<method name='Notify'><arg type='s' direction='in'/><arg type='u' direction='in'/>"
+		"<arg type='s' direction='in'/><arg type='s' direction='in'/><arg type='s' direction='in'/>"
+		"<arg type='as' direction='in'/><arg type='a{sv}' direction='in'/><arg type='i' direction='in'/>"
+		"<arg type='u' direction='out'/></method>"
+		"<method name='CloseNotification'><arg type='u' direction='in'/></method>"
+		"</interface></node>";
+	g_autoptr(GDBusNodeInfo) info = g_dbus_node_info_new_for_xml(xml, NULL);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GVariant) reply = NULL;
+	GDBusConnection *service;
+	g_autoptr(GDBusConnection) shared = NULL;
+
+	test_bus = g_test_dbus_new(G_TEST_DBUS_NONE);
+	g_test_dbus_up(test_bus);
+	/* the end of the bus is not the end of the test */
+	shared = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+	g_assert_no_error(error);
+	g_dbus_connection_set_exit_on_close(shared, FALSE);
+	/* kept for the life of the program */
+	service = g_dbus_connection_new_for_address_sync(g_test_dbus_get_bus_address(test_bus),
+	                                                 G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
+	                                                 G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, &error);
+	g_assert_no_error(error);
+	g_dbus_connection_register_object(service, "/org/freedesktop/Notifications", info->interfaces[0], &vtable, NULL,
+	                                  NULL, &error);
+	g_assert_no_error(error);
+	reply = g_dbus_connection_call_sync(service, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+	                                    "RequestName", g_variant_new("(su)", "org.freedesktop.Notifications", 4), NULL,
+	                                    G_DBUS_CALL_FLAGS_NONE, -1, NULL, &error);
+	g_assert_no_error(error);
+}
+
+/* ── the two ends ────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	E2Server            *server;
+	Client               c;
+	gchar               *dir;
+	GObject             *secrets;
+	gboolean             passphrase;  /* the store asks for one */
+
+	/* the daemon's side; NULL when the client has the account itself */
+	LatticeApp          *app;
+	LatticeDaemon       *daemon;
+	LatticeDaemonClient *link;
+} Live;
+
+static gboolean
+no_daemon(void)
+{
+	if (g_getenv("LATTICE_TEST_DAEMON") != NULL)
+		return FALSE;
+	g_test_skip("only through a daemon: make test-through-daemon");
+	return TRUE;
+}
+
+static void
+daemon_up(
+	Live *l
+){
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(GError) error = NULL;
+
+	if (l->passphrase)
+		g_assert_true(lattice_config_set_string(config, "security.secret_backend", "passphrase", NULL));
+	l->app = lattice_app_new(config);
+	lattice_account_manager_set_data_dir(lattice_app_get_accounts(l->app), l->dir);
+	if (!l->passphrase)
+		g_assert_true(lattice_account_manager_set_secret_store(lattice_app_get_accounts(l->app), l->secrets, &error));
+	l->daemon = lattice_daemon_new(l->app);
+	g_assert_true(lattice_daemon_start(l->daemon, &error));
+	g_assert_no_error(error);
+}
+
+static void
+daemon_down(
+	Live *l
+){
+	gpointer app = l->app;
+
+	lattice_daemon_shutdown(l->daemon);
+	g_object_add_weak_pointer(app, &app);
+	g_clear_object(&l->daemon);
+	g_clear_object(&l->app);
+	/* its account is a device: the next one must not meet it */
+	TH_WAIT_UNTIL(app == NULL);
+}
+
+/* An event of @sender in @room, given to every device that is waiting. */
+static void
+post(
+	Live        *l,
+	const gchar *room,
+	const gchar *type,
+	const gchar *sender,
+	const gchar *content
+){
+	JsonObject *event = json_object_new();
+	g_autofree gchar *id = g_strdup_printf("$live%u", ++l->server->next_event);
+
+	json_object_set_string_member(event, "type", type);
+	json_object_set_string_member(event, "event_id", id);
+	json_object_set_string_member(event, "sender", sender);
+	json_object_set_int_member(event, "origin_server_ts", g_get_real_time() / 1000);
+	if (g_str_has_prefix(type, "m.room.name"))
+		json_object_set_string_member(event, "state_key", "");
+	json_object_set_object_member(event, "content", e2_parse(content));
+	json_array_add_object_element(e2_array(json_object_get_object_member(l->server->rooms, room), "events"), event);
+	e2_kick(l->server);
+}
+
+static void
+say(
+	Live        *l,
+	const gchar *room,
+	const gchar *text
+){
+	g_autofree gchar *content = g_strdup_printf("{\"msgtype\":\"m.text\",\"body\":\"%s\"}", text);
+
+	post(l, room, "m.room.message", TH_BOB, content);
+}
+
+/* The client with its sign-in page, and what is behind it. */
+static void
+live_init_store(
+	Live     *l,
+	gboolean  passphrase
+){
+	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
+	g_autoptr(GError) error = NULL;
+
+	memset(l, 0, sizeof(*l));
+	l->passphrase = passphrase;
+	l->server = e2_server_new();
+	e2_create_room(l->server, ROOM, both);
+	post(l, ROOM, "m.room.name", TH_BOB, "{\"name\":\"Kitchen\"}");
+	say(l, ROOM, "soup is on");
+	e2_create_room(l->server, OTHER, both);
+	post(l, OTHER, "m.room.name", TH_BOB, "{\"name\":\"Garden\"}");
+	l->dir = th_fresh_dir();
+	l->secrets = G_OBJECT(matrix_secret_store_memory_new());
+	if (g_getenv("LATTICE_TEST_DAEMON") != NULL)
+		daemon_up(l);
+
+	l->c.config = th_config_new();
+	if (passphrase)
+		g_assert_true(lattice_config_set_string(l->c.config, "security.secret_backend", "passphrase", NULL));
+	l->c.app = lattice_app_new(l->c.config);
+	lattice_account_manager_set_data_dir(lattice_app_get_accounts(l->c.app), l->dir);
+	if (l->daemon != NULL)
+	{
+		lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(l->c.app));
+		l->link = lattice_daemon_client_attach(l->c.app, "libregnum", LATTICE_DAEMON_CLIENT_WINDOW, NULL, &error);
+		g_assert_no_error(error);
+		g_assert_nonnull(l->link);
+	}
+	else if (!passphrase)
+		g_assert_true(lattice_account_manager_set_secret_store(lattice_app_get_accounts(l->c.app), l->secrets, &error));
+	l->c.self = g_object_new(LATTICE_TYPE_LRG_BACKEND, NULL);
+	lattice_lrg_setup(l->c.self, l->c.app);
+	lattice_lrg_set_focused(l->c.self, TRUE);
+	until_page(&l->c, LRG_PAGE_LOGIN, 1);
+}
+
+static void
+live_init(
+	Live *l
+){
+	live_init_store(l, FALSE);
+}
+
+static void
+live_clear(
+	Live *l
+){
+	client_down(&l->c);
+	g_clear_object(&l->link);
+	if (l->daemon != NULL)
+		daemon_down(l);
+	g_clear_object(&l->secrets);
+	g_free(l->dir);
+	th_spin(20);
+	e2_server_free(l->server);
+}
+
+/* Lets the main loop run until @cond, drawing on. */
+#define LIVE_UNTIL(l, cond) \
+	G_STMT_START { \
+		gint64 until_ = g_get_monotonic_time() + 20 * G_USEC_PER_SEC; \
+		while (!(cond)) \
+		{ \
+			if (g_get_monotonic_time() > until_) \
+				g_error("timed out waiting for: %s", #cond); \
+			frames(&(l)->c, 1280, 800, 1); \
+			g_usleep(2000); \
+		} \
+	} G_STMT_END
+
+/* From the server's address to the ways it offers. */
+static void
+ask_server(
+	Live *l
+){
+	frames(&l->c, 1280, 800, 2);
+	fill(&l->c, th_url(l->server->th));
+	LIVE_UNTIL(l, lattice_lrg_dialog_n_choices(l->c.self) == 2);
+}
+
+static void
+sign_in(
+	Live        *l,
+	const gchar *password
+){
+	press(&l->c, "RET");
+	until_page(&l->c, LRG_PAGE_LOGIN, 2);
+	frames(&l->c, 1280, 800, 2);
+	fill(&l->c, "alice");
+	fill(&l->c, password);
+}
+
+static LatticeTimelineItem *
+find(
+	Live        *l,
+	const gchar *text
+){
+	guint n = l->c.self->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(l->c.self->timeline)) : 0;
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(l->c.self->timeline), i);
+
+		if (g_strcmp0(lattice_timeline_item_get_body(item), text) == 0)
+			return item;
+	}
+	return NULL;
+}
+
+static gboolean
+is_state(
+	Live             *l,
+	const gchar      *text,
+	LatticeSendState  state
+){
+	LatticeTimelineItem *item = find(l, text);
+
+	return item != NULL && lattice_timeline_item_get_send_state(item) == state;
+}
+
+static guint
+unread(
+	Live        *l,
+	const gchar *room
+){
+	LatticeRoomListItem *item = l->c.self->rooms != NULL ? lattice_room_list_model_lookup(l->c.self->rooms, room) : NULL;
+
+	return item != NULL ? lattice_room_list_item_get_unread_count(item) : 0;
+}
+
+/* Signed in, @room open and its first message there. */
+static void
+live_ready(
+	Live *l
+){
+	live_init(l);
+	ask_server(l);
+	sign_in(l, "correct horse");
+	LIVE_UNTIL(l, l->c.self->page == LRG_PAGE_NONE);
+	LIVE_UNTIL(l, l->c.self->rooms != NULL && lattice_room_list_model_lookup(l->c.self->rooms, ROOM) != NULL &&
+	              lattice_room_list_model_lookup(l->c.self->rooms, OTHER) != NULL);
+	lattice_lrg_open_room(l->c.self, ROOM);
+	LIVE_UNTIL(l, find(l, "soup is on") != NULL);
+}
+
+/* ── the cases ───────────────────────────────────────────────────────── */
+
+/* A wrong password stays on the page; the right one leads to the rooms, and
+ * a message goes and comes. */
+static void
+test_sign_in(void)
+{
+	Live l;
+
+	if (no_font())
+		return;
+	live_init(&l);
+	ask_server(&l);
+	sign_in(&l, "not it");
+	LIVE_UNTIL(&l, lattice_lrg_dialog_n_fields(l.c.self) == 0);
+	until_page(&l.c, LRG_PAGE_LOGIN, 2);
+	frames(&l.c, 1280, 800, 2);
+	fill(&l.c, "alice");
+	fill(&l.c, "correct horse");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
+	lattice_lrg_open_room(l.c.self, ROOM);
+	LIVE_UNTIL(&l, find(&l, "soup is on") != NULL);
+	lrg_text_area_set_text(l.c.self->entry, "coming");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, is_state(&l, "coming", LATTICE_SEND_STATE_SENT));
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->entry), ==, "");
+	say(&l, ROOM, "bring bread");
+	LIVE_UNTIL(&l, find(&l, "bring bread") != NULL);
+	live_clear(&l);
+}
+
+/*
+ * A daemon with a passphrase store asks in the middle of signing in.  The
+ * sign-in page waits under the question: a wrong password is said there.
+ */
+static void
+test_sign_in_store(void)
+{
+	Live l;
+	guint i;
+
+	if (no_font() || no_daemon())
+		return;
+	live_init_store(&l, TRUE);
+	ask_server(&l);
+	sign_in(&l, "not it");
+	until_page(&l.c, LRG_PAGE_PASSPHRASE, 2);
+	frames(&l.c, 1280, 800, 2);
+	fill(&l.c, "open sesame");
+	fill(&l.c, "open sesame");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_LOGIN && lattice_lrg_dialog_n_fields(l.c.self) == 2);
+	for (i = 0; i < 10; i++)
+		frames(&l.c, 1280, 800, 1);
+	g_assert_true(drew(&l.c, "Invalid username or password"));
+	fill(&l.c, "alice");
+	fill(&l.c, "correct horse");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
+	live_clear(&l);
+}
+
+static void
+pin(
+	Live *l
+){
+	gboolean set = FALSE;
+
+	lattice_app_lock_set_secret_async(lattice_app_get_app_lock(l->c.app), "1234-secret", NULL, on_secret_set, &set);
+	LIVE_UNTIL(l, set);
+}
+
+/* The lock over the sign-in page: it goes on where it was, a sign-in that
+ * fails meanwhile says so afterwards, and one that succeeds is done. */
+static void
+test_sign_in_locked(void)
+{
+	Live l;
+	LatticeAppLock *lock;
+	guint i;
+
+	if (no_font())
+		return;
+	live_init(&l);
+	pin(&l);
+	lock = lattice_app_get_app_lock(l.c.app);
+
+	/* while the server is asked how to sign in */
+	frames(&l.c, 1280, 800, 2);
+	fill(&l.c, th_url(l.server->th));
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	for (i = 0; i < 50; i++)
+	{
+		frames(&l.c, 1280, 800, 1);
+		g_usleep(2000);
+	}
+	fill(&l.c, "1234-secret");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_LOGIN && lattice_lrg_dialog_n_choices(l.c.self) == 2);
+
+	/* while it refuses the password */
+	sign_in(&l, "not it");
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	for (i = 0; i < 100; i++)
+	{
+		frames(&l.c, 1280, 800, 1);
+		g_usleep(2000);
+	}
+	g_assert_false(drew(&l.c, "Invalid username or password"));
+	fill(&l.c, "1234-secret");
+	until_page(&l.c, LRG_PAGE_LOGIN, 2);
+	frames(&l.c, 1280, 800, 3);
+	g_assert_true(drew(&l.c, "Invalid username or password"));
+
+	/* while it takes it */
+	fill(&l.c, "alice");
+	fill(&l.c, "correct horse");
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	LIVE_UNTIL(&l, l.c.self->account != NULL && lattice_account_get_signed_in(l.c.self->account));
+	fill(&l.c, "1234-secret");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, ROOM) != NULL);
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_NONE);
+	live_clear(&l);
+}
+
+/* Back while the browser has the sign-in: to the server's name, and what
+ * the cancelled sign-in says later changes nothing. */
+static void
+test_browser_back(void)
+{
+	Live l;
+	guint i;
+
+	if (no_font())
+		return;
+	live_init(&l);
+	ask_server(&l);
+	press(&l.c, "2");
+	frames(&l.c, 1280, 800, 3);
+	g_assert_true(drew(&l.c, "Continue in your browser"));
+	lattice_lrg_dialog_back(l.c.self);
+	for (i = 0; i < 100; i++)
+	{
+		frames(&l.c, 1280, 800, 1);
+		g_usleep(2000);
+	}
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_LOGIN);
+	g_assert_cmpuint(lattice_lrg_dialog_n_fields(l.c.self), ==, 1);
+	live_clear(&l);
+}
+
+/* What arrives is read while somebody looks at the room, and only then; of
+ * everything else there is a notification. */
+static void
+test_looking(void)
+{
+	Live l;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	if (test_bus == NULL)
+		g_test_message("no dbus-daemon: only the reading marks are checked");
+	th_spin(100);
+	shown = 0;
+	say(&l, ROOM, "seen");
+	LIVE_UNTIL(&l, find(&l, "seen") != NULL && unread(&l, ROOM) == 0);
+	g_assert_true(lattice_lrg_shows_room(l.c.self, ROOM));
+	g_assert_false(lattice_lrg_shows_room(l.c.self, OTHER));
+	th_spin(100);
+	g_assert_cmpuint(shown, ==, 0);
+
+	/* the window behind another one */
+	lattice_lrg_set_focused(l.c.self, FALSE);
+	g_assert_false(lattice_lrg_shows_room(l.c.self, ROOM));
+	th_spin(50);
+	say(&l, ROOM, "behind");
+	LIVE_UNTIL(&l, find(&l, "behind") != NULL && unread(&l, ROOM) > 0);
+	if (test_bus != NULL)
+	{
+		LIVE_UNTIL(&l, shown == 1);
+		g_assert_nonnull(strstr(shown_summary, "Kitchen"));
+	}
+	lattice_lrg_set_focused(l.c.self, TRUE);
+	LIVE_UNTIL(&l, unread(&l, ROOM) == 0);
+	th_spin(50);
+
+	/* the room closed: it is on nobody's screen any more */
+	lattice_lrg_open_room(l.c.self, NULL);
+	th_spin(50);
+	say(&l, ROOM, "closed");
+	if (test_bus != NULL)
+		LIVE_UNTIL(&l, shown == 2);
+	live_clear(&l);
+}
+
+/* The lock is this client's: what arrives is not read behind it, and its
+ * notification says nothing about it.  A room that opens behind the lock is
+ * the one on screen afterwards. */
+static void
+test_lock(void)
+{
+	Live l;
+	LatticeAppLock *lock;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	lock = lattice_app_get_app_lock(l.c.app);
+	pin(&l);
+	th_spin(50);
+	shown = 0;
+	g_assert_true(lattice_app_lock_lock(lock, NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	g_hash_table_remove_all(l.c.self->labels);
+	say(&l, ROOM, "while locked");
+	LIVE_UNTIL(&l, unread(&l, ROOM) > 0);
+	frames(&l.c, 1280, 800, 5);
+	g_assert_false(drew(&l.c, "Kitchen"));
+	g_assert_false(drew(&l.c, "while locked"));
+	if (test_bus != NULL)
+	{
+		LIVE_UNTIL(&l, shown == 1);
+		g_assert_null(strstr(shown_summary, "Kitchen"));
+		g_assert_null(strstr(shown_body, "while locked"));
+	}
+	lattice_lrg_open_room(l.c.self, OTHER);
+	fill(&l.c, "1234-secret");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	th_spin(50);
+	shown = 0;
+	say(&l, OTHER, "here now");
+	LIVE_UNTIL(&l, find(&l, "here now") != NULL && unread(&l, OTHER) == 0);
+	th_spin(100);
+	g_assert_cmpuint(shown, ==, 0);
+	/* and the one left is not */
+	say(&l, ROOM, "over there");
+	if (test_bus != NULL)
+		LIVE_UNTIL(&l, shown == 1);
+	live_clear(&l);
+}
+
+/* The daemon goes and comes back: the room stays on screen, what is being
+ * written stays, what could not be sent stays and goes out afterwards. */
+static void
+test_daemon_restarts(void)
+{
+	Live l;
+	LatticeTimelineItem *item;
+	g_autofree gchar *txn_id = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	if (no_font() || no_daemon())
+		return;
+	live_ready(&l);
+	daemon_down(&l);
+	LIVE_UNTIL(&l, !lattice_daemon_client_get_connected(l.link));
+	LIVE_UNTIL(&l, drew(&l.c, "The lattice daemon is not running"));
+	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	g_assert_nonnull(find(&l, "soup is on"));
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_NONE);
+	lrg_text_area_set_text(l.c.self->entry, "into the void");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, is_state(&l, "into the void", LATTICE_SEND_STATE_FAILED));
+	lrg_text_area_set_text(l.c.self->entry, "half a thought");
+
+	daemon_up(&l);
+	lattice_account_manager_load_async(lattice_app_get_accounts(l.app), NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(lattice_app_get_accounts(l.app), result, &error));
+	g_clear_object(&result);
+	LIVE_UNTIL(&l, lattice_daemon_client_get_connected(l.link));
+	LIVE_UNTIL(&l, lattice_app_get_sync_state(l.c.app) == LATTICE_SYNC_STATE_ONLINE);
+	th_spin(200);
+	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->entry), ==, "half a thought");
+	LIVE_UNTIL(&l, find(&l, "soup is on") != NULL);
+	g_assert_true(is_state(&l, "into the void", LATTICE_SEND_STATE_FAILED));
+	item = find(&l, "into the void");
+	txn_id = g_strdup(lattice_timeline_item_get_txn_id(item));
+	g_assert_true(lattice_chat_controller_retry(l.c.self->controller, txn_id, &error));
+	g_assert_no_error(error);
+	LIVE_UNTIL(&l, is_state(&l, "into the void", LATTICE_SEND_STATE_SENT));
+
+	/* the new daemon knows what is on this screen */
+	shown = 0;
+	say(&l, ROOM, "welcome back");
+	LIVE_UNTIL(&l, find(&l, "welcome back") != NULL && unread(&l, ROOM) == 0);
+	th_spin(100);
+	g_assert_cmpuint(shown, ==, 0);
+	live_clear(&l);
+}
+
+/* Another program signs in while this one asks who to be. */
+static void
+test_signed_in_elsewhere(void)
+{
+	Live l;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	if (no_font() || no_daemon())
+		return;
+	live_init(&l);
+	/* the page is under the lock meanwhile */
+	pin(&l);
+	g_assert_true(lattice_app_lock_lock(lattice_app_get_app_lock(l.c.app), NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	frames(&l.c, 1280, 800, 2);
+	account = lattice_account_manager_new_account(lattice_app_get_accounts(l.app), th_url(l.server->th), &error);
+	g_assert_no_error(error);
+	lattice_account_login_password_async(account, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_clear_object(&result);
+	/* unlocked, there is nobody left to ask for */
+	th_spin(100);
+	fill(&l.c, "1234-secret");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	/* its icon was clicked for a room */
+	LIVE_UNTIL(&l, lattice_room_list_model_lookup(l.c.self->rooms, OTHER) != NULL);
+	lattice_daemon_present(l.daemon, TH_ALICE, OTHER, NULL);
+	LIVE_UNTIL(&l, g_strcmp0(l.c.self->room_id, OTHER) == 0);
+	g_clear_object(&account);
+	live_clear(&l);
+}
+
+/* The passphrase answered in another client: the question goes here too. */
+static void
+on_answered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *answer = g_task_propagate_pointer(G_TASK(result), &error);
+
+	(void)source;
+	g_assert_null(answer);
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	(*(guint *)user_data)++;
+}
+
+static void
+test_question_withdrawn(void)
+{
+	Live l;
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	GTask *task;
+	guint answers = 0;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	task = g_task_new(NULL, cancellable, on_answered, &answers);
+	lattice_lrg_ask_passphrase(l.c.self, "Unlock", "The store needs its passphrase", FALSE, task);
+	g_object_unref(task);
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_PASSPHRASE);
+	frames(&l.c, 1280, 800, 2);
+	g_cancellable_cancel(cancellable);
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE && answers == 1);
+	th_spin(50);
+	g_assert_cmpuint(answers, ==, 1);
+	g_assert_cmpstr(l.c.self->room_id, ==, ROOM);
+	live_clear(&l);
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	gint status;
+
+	/* with a session bus GIO would load gvfs, for files that are all here */
+	g_setenv("GIO_USE_VFS", "local", TRUE);
+	g_test_init(&argc, &argv, NULL);
+	{
+		g_autofree gchar *program = g_find_program_in_path("dbus-daemon");
+
+		if (program != NULL)
+			desktop_up();
+	}
+	g_test_add_func("/lrgui-live/sign-in", test_sign_in);
+	g_test_add_func("/lrgui-live/sign-in-store", test_sign_in_store);
+	g_test_add_func("/lrgui-live/sign-in-locked", test_sign_in_locked);
+	g_test_add_func("/lrgui-live/browser-back", test_browser_back);
+	g_test_add_func("/lrgui-live/looking", test_looking);
+	g_test_add_func("/lrgui-live/lock", test_lock);
+	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
+	g_test_add_func("/lrgui-live/daemon-restarts", test_daemon_restarts);
+	g_test_add_func("/lrgui-live/signed-in-elsewhere", test_signed_in_elsewhere);
+	status = g_test_run();
+	if (test_bus != NULL)
+		g_test_dbus_down(test_bus);
+	return status;
+}

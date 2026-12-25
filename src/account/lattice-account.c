@@ -3620,9 +3620,12 @@ lattice_account_attach_controller(
 /**
  * lattice_account_open_room:
  * @self: a #LatticeAccount
- * @room_id: the room a frontend now shows
+ * @room_id: (nullable): the room a frontend now shows, or %NULL when it
+ *   shows none
  *
- * Runs the `room_opened` plugin hook and marks the room read.
+ * Runs the `room_opened` plugin hook and marks the room read.  A client of
+ * the daemon tells it so as well: the daemon notifies of a message unless
+ * its room is on somebody's screen.  %NULL only takes that back.
  */
 void
 lattice_account_open_room(
@@ -3632,15 +3635,18 @@ lattice_account_open_room(
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	if (self->remote != NULL)
 	{
-		JsonObject *params = json_object_new();
+		JsonObject *params;
 
-		lattice_ipc_set_string(params, "room", room_id);
 		lattice_daemon_client_set_focus_internal(lattice_account_manager_get_daemon_client_internal(self->manager),
 		                                         self, room_id);
+		if (room_id == NULL)
+			return;
+		params = json_object_new();
+		lattice_ipc_set_string(params, "room", room_id);
 		lattice_remote_account_tell(self->remote, "room.shown", params);
 		return;
 	}
-	if (self->bridge != NULL)
+	if (self->bridge != NULL && room_id != NULL)
 		lattice_matrix_bridge_open_room(self->bridge, room_id);
 }
 

@@ -44,6 +44,19 @@ The loop belongs to GLib as much as to the screen. When nothing is due it sleeps
 
 Everything here runs on the main thread, and nothing here waits. Downloads, decoding, the store, scene files: the library does them on its own threads and calls back. Only textures are uploaded here, because OpenGL lives here.
 
+* The daemon
+
+Nothing in =clients/lrg/= knows a socket. =clients/main.c= attaches the app before the frontend runs, and the same library calls then ask the daemon. What a frontend has to do for it is in four places:
+
+- =lattice_lrg_set_focused()= tells whether somebody is at the window. =look_for_user()= asks on every turn of the loop, not with a frame: a window that lost the focus may have nothing to draw.
+- =open_view()= tells which room is shown, and =NULL= when none is. The daemon notifies of a room unless somebody sees it, so forgetting either swallows notifications.
+- =on_daemon_show()= brings the window up and opens the room asked for.
+- =lattice_lrg_ask_passphrase()= takes its page away when the task's cancellable is cancelled.
+
+A sign-in page that something else has to cover (the lock, the store's passphrase) is put aside in =parked= with its state, and =lattice_lrg_close_page()= puts it back. A sign-in that ends meanwhile leaves its error there.
+
+A feature that does not work through the daemon is mended in the library, never here.
+
 * Pictures
 
 =lattice_lrg_media_get(self, mxc, size)= returns a texture or =NULL= while it is on its way; ask again in the next frame. Pictures come decoded at the size they are drawn at. At most 400 are kept; the one unused for longest goes first. All are dropped when the lock closes.
@@ -69,8 +82,9 @@ The three places where text is worked with are libregnum widgets: =LrgFlowList= 
 | scene files | =tests/test-scene.c= | no |
 | models | =tests/test-lrg-models.c= | no |
 | the real client, laid out and recorded with no window | =tests/test-lrgui.c= | yes |
+| the real client signed in to a mock homeserver, alone and (=make test-through-daemon=) behind a daemon | =tests/test-lrgui-live.c= | yes |
 | the command line and the build | =make lrg-cli-check= | either |
-| the real window, headless | =make LRG_BACKEND=1 lrg-smoke lrg-drive= | yes |
+| the real window, headless | =make LRG_BACKEND=1 lrg-smoke lrg-drive daemon-smoke= | yes |
 | how it looks | =make LRG_BACKEND=1 lrg-screenshots= | yes |
 
 The runs with a window always go through =tools/lattice-headless.sh=. What they do is a script of words in =LATTICE_GUI_SMOKE_KEYS=, listed at the top of =lattice-lrg-script.c=: =type:=, =press:=, =click:=, =wheel:=, =await:= a condition, =expect:= one. Typing and clicking enter as the frame's input, so they take the way a person's do. The script does nothing without =LATTICE_SCREENSHOT=.

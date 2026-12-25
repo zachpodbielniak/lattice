@@ -38,6 +38,16 @@ The window draws when there is something to draw:
 
 Measured on a Radeon 890M in a 1280x763 window: a frame of the =deep-space= scene takes 1.8 to 2.6 ms. With nothing happening the program used no processor time at =off= and =subtle= and 7 to 8 % of one core at =balanced= and =full=. These are the author's machine, not a promise.
 
+Without a graphics card, computed by the processor (Mesa's llvmpipe, 24 threads), a frame of the same window takes:
+
+| Level | Usual | One in ten is slower than |
+|-------+-------+---------------------------|
+| =off= | 7 ms | 8 ms |
+| =subtle= | 19 ms | 23 ms |
+| =balanced=, =full= | 26 ms | 36 ms |
+
+So =off= is smooth there and the others are not. A headless run prints these figures for your own machine: =lrg-frames:= at its end ([[file:architecture.org::*Tests][scripts]]). With a card they are the processor's share only.
+
 * Reduced motion, and battery
 
 - To have no motion at all: =ui.animations: false=. Backgrounds stand still, panels and rows appear in place, no particles.

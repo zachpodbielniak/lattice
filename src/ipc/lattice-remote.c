@@ -33,6 +33,7 @@ typedef struct
 	LatticeTimelineModel *model;
 	gboolean              older;    /* there is older history to load */
 	gboolean              loading;
+	gboolean              opening;  /* its rows are on their way, in several parts */
 	gchar                *unverified; /* what to ask before sending, or NULL */
 	gboolean              encrypted;
 	GPtrArray            *games;    /* LatticeGame: whose moves are sent here */
@@ -60,8 +61,52 @@ struct _LatticeRemoteAccount
 	GHashTable           *by_room;      /* room id -> Room */
 	GPtrArray            *controllers;  /* weak */
 	GPtrArray            *reaches;      /* LatticeSearchReach (borrowed) */
+	GPtrArray            *unsent;       /* Unsent, as they were written */
 	GCancellable         *cancellable;
 };
+
+/*
+ * A message the daemon never took: it was away, or refused it.  Only this
+ * client has it, so it is put back when the daemon's rows replace those on
+ * screen, or a reconnect would lose what somebody wrote.
+ */
+typedef struct
+{
+	LatticeEventData     *data;         /* its transaction id is the key */
+	gchar                *path;         /* the file it sends, or NULL */
+	LatticeTimelineModel *timeline;     /* ref */
+	gchar                *error;
+} Unsent;
+
+static void
+unsent_free(
+	gpointer data
+){
+	Unsent *unsent = data;
+
+	lattice_event_data_free(unsent->data);
+	g_free(unsent->path);
+	g_object_unref(unsent->timeline);
+	g_free(unsent->error);
+	g_free(unsent);
+}
+
+static Unsent *
+find_unsent(
+	LatticeRemoteAccount *self,
+	const gchar          *txn_id
+){
+	guint i;
+
+	for (i = 0; txn_id != NULL && i < self->unsent->len; i++)
+	{
+		Unsent *unsent = self->unsent->pdata[i];
+
+		if (g_strcmp0(unsent->data->txn_id, txn_id) == 0)
+			return unsent;
+	}
+	return NULL;
+}
 
 /* ── small helpers ───────────────────────────────────────────────────── */
 
@@ -393,6 +438,7 @@ lattice_remote_account_new(
 	self->account = account;
 	self->rooms = lattice_room_list_model_new();
 	self->timelines = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, timeline_free);
+	self->unsent = g_ptr_array_new_with_free_func(unsent_free);
 	self->by_room = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, room_free);
 	self->controllers = g_ptr_array_new();
 	self->reaches = g_ptr_array_new();
@@ -435,6 +481,7 @@ lattice_remote_account_free(
 	g_ptr_array_unref(self->controllers);
 	g_ptr_array_unref(self->reaches);
 	g_hash_table_unref(self->timelines);
+	g_ptr_array_unref(self->unsent);
 	g_hash_table_unref(self->by_room);
 	g_object_unref(self->rooms);
 	g_object_unref(self->cancellable);
@@ -518,6 +565,33 @@ set_typing(
 	lattice_account_emit_typing_changed_internal(self->account, room_id);
 }
 
+/* Puts back what the daemon does not know of (see Unsent), below its rows
+ * and in order; one that got there after all is forgotten here. */
+static void
+keep_unsent(
+	LatticeRemoteAccount *self,
+	Timeline             *t
+){
+	guint i = 0;
+
+	while (i < self->unsent->len)
+	{
+		Unsent *unsent = self->unsent->pdata[i];
+		const gchar *txn_id = unsent->data->txn_id;
+
+		if (unsent->timeline != t->model)
+			i++;
+		else if (lattice_timeline_model_lookup_txn(t->model, txn_id) != NULL)
+			g_ptr_array_remove_index(self->unsent, i);
+		else
+		{
+			lattice_timeline_model_add_local_echo(t->model, unsent->data);
+			lattice_timeline_model_set_send_failed(t->model, txn_id, unsent->error);
+			i++;
+		}
+	}
+}
+
 static void
 on_timeline_opened(
 	GObject      *source,
@@ -533,6 +607,13 @@ on_timeline_opened(
 	(void)source;
 	reply = lattice_daemon_client_finish_internal(result, &error);
 	t = self != NULL ? find_timeline(self, opening->room_id, opening->root_id) : NULL;
+	if (t != NULL)
+	{
+		/* the answer comes after all of the rows */
+		t->opening = FALSE;
+		if (reply != NULL)
+			keep_unsent(self, t);
+	}
 	if (reply == NULL)
 		g_debug("daemon: a timeline did not open: %s", error->message);
 	else if (t != NULL)
@@ -552,6 +633,7 @@ open_timeline(
 	LatticeRemoteAccount *self,
 	Timeline             *t
 ){
+	t->opening = TRUE;
 	lattice_daemon_client_request_internal(self->client, self->account, "timeline.open",
 	                                       room_params(t->room_id, t->root_id), self->cancellable,
 	                                       on_timeline_opened, opening_new(self, t->room_id, t->root_id));
@@ -639,6 +721,7 @@ take_changes(
 	Timeline *t = find_timeline(self, room_id, lattice_ipc_get_string(params, "thread"));
 	JsonArray *changes = lattice_ipc_get_array(params, "changes");
 	Room *room;
+	gboolean cleared = FALSE;
 	guint i;
 
 	if (t == NULL || changes == NULL)
@@ -653,11 +736,15 @@ take_changes(
 
 		if (!JSON_NODE_HOLDS_OBJECT(node))
 			continue;
+		cleared = cleared || g_strcmp0(lattice_ipc_get_string(json_node_get_object(node), "op"), "clear") == 0;
 		if (g_strcmp0(lattice_ipc_get_string(json_node_get_object(node), "op"), "game") == 0)
 			take_game(t, lattice_ipc_get_object(json_node_get_object(node), "game"));
 		else
 			lattice_ipc_change_apply_json(json_node_get_object(node), t->model, room_id, room->threads, room->polls);
 	}
+	/* the daemon started that timeline afresh by itself */
+	if (cleared && !t->opening)
+		keep_unsent(self, t);
 	lattice_timeline_model_thaw_internal(t->model);
 }
 
@@ -1391,6 +1478,8 @@ typedef struct
 	LatticeAccount       *account;   /* ref */
 	LatticeTimelineModel *timeline;  /* ref */
 	gchar                *txn_id;    /* the echo it made, or NULL */
+	LatticeEventData     *data;      /* that echo, or NULL */
+	gchar                *path;      /* the file it sends, or NULL */
 } Sending;
 
 static void
@@ -1400,6 +1489,7 @@ on_sent(
 	gpointer      user_data
 ){
 	Sending *sending = user_data;
+	LatticeRemoteAccount *self = lattice_account_get_remote_internal(sending->account);
 	g_autoptr(JsonObject) reply = NULL;
 	g_autoptr(GError) error = NULL;
 
@@ -1407,9 +1497,32 @@ on_sent(
 	reply = lattice_daemon_client_finish_internal(result, &error);
 	/* refused before it was queued: the echo says so, and can be retried */
 	if (reply == NULL && sending->txn_id != NULL)
-		lattice_timeline_model_set_send_failed(sending->timeline, sending->txn_id, error->message);
+	{
+		gboolean there = lattice_timeline_model_set_send_failed(sending->timeline, sending->txn_id, error->message);
+		Unsent *unsent = self != NULL ? find_unsent(self, sending->txn_id) : NULL;
+
+		if (unsent != NULL)
+		{
+			g_free(unsent->error);
+			unsent->error = g_strdup(error->message);
+		}
+		/* discarded while it was on its way: gone is gone */
+		else if (self != NULL && there)
+		{
+			unsent = g_new0(Unsent, 1);
+			unsent->data = g_steal_pointer(&sending->data);
+			unsent->path = g_steal_pointer(&sending->path);
+			unsent->timeline = g_object_ref(sending->timeline);
+			unsent->error = g_strdup(error->message);
+			g_ptr_array_add(self->unsent, unsent);
+		}
+	}
 	else if (reply == NULL)
 		lattice_account_report_internal(sending->account, error->message);
+	else if (self != NULL && sending->txn_id != NULL)
+		g_ptr_array_remove(self->unsent, find_unsent(self, sending->txn_id));
+	g_clear_pointer(&sending->data, lattice_event_data_free);
+	g_free(sending->path);
 	g_object_unref(sending->account);
 	g_object_unref(sending->timeline);
 	g_free(sending->txn_id);
@@ -1434,11 +1547,22 @@ on_outgoing(
 	LatticeRemoteAccount *self = user_data;
 	JsonObject *params = controller_params(controller);
 	Sending *sending = g_new0(Sending, 1);
+	Unsent *unsent = find_unsent(self, data->txn_id);
 
+	/* tried again: as it was written.  The controller makes it from the row,
+	 * which knows neither the file nor whom it mentions */
+	if (unsent != NULL)
+	{
+		data = unsent->data;
+		local_path = unsent->path;
+	}
 	sending->account = g_object_ref(self->account);
 	sending->timeline = g_object_ref(lattice_chat_controller_get_timeline(controller));
 	if (data->relation == LATTICE_EVENT_RELATION_NONE)
+	{
 		sending->txn_id = g_strdup(data->txn_id);
+		sending->data = lattice_event_data_copy(data);
+	}
 	json_object_set_object_member(params, "event", lattice_ipc_event_to_json(data));
 	/* the daemon runs on this machine as this user: it reads the file */
 	if (local_path != NULL)
@@ -1446,6 +1570,7 @@ on_outgoing(
 		g_autofree gchar *full = g_canonicalize_filename(local_path, NULL);
 
 		lattice_ipc_set_string(params, "path", full);
+		sending->path = g_steal_pointer(&full);
 	}
 	/* not cancelled with the client: what was sent is sent */
 	lattice_daemon_client_request_internal(self->client, self->account, "chat.send", params, NULL, on_sent, sending);
@@ -1457,10 +1582,12 @@ on_discard(
 	const gchar           *txn_id,
 	gpointer               user_data
 ){
+	LatticeRemoteAccount *self = user_data;
 	JsonObject *params = controller_params(controller);
 
+	g_ptr_array_remove(self->unsent, find_unsent(self, txn_id));
 	lattice_ipc_set_string(params, "txn_id", txn_id);
-	lattice_remote_account_tell(user_data, "chat.discard", params);
+	lattice_remote_account_tell(self, "chat.discard", params);
 }
 
 /* The commands the daemon runs; the others are a frontend's. */

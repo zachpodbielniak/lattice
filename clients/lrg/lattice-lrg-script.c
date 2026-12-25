@@ -60,7 +60,38 @@ lattice_lrg_script_stop(
 	g_clear_pointer(&self->shot_path, g_free);
 	g_clear_pointer(&self->smoke_keys, g_strfreev);
 	lattice_secret_free(g_steal_pointer(&self->script_text));
+	g_clear_pointer(&self->script_frames, g_array_unref);
 	self->smoke_next = 0;
+}
+
+static gint
+compare_seconds(
+	gconstpointer a,
+	gconstpointer b
+){
+	gdouble x = *(const gdouble *)a;
+	gdouble y = *(const gdouble *)b;
+
+	return x < y ? -1 : x > y;
+}
+
+/* How long a frame took to draw and hand over, for the summary at the end. */
+void
+lattice_lrg_script_frame(
+	LatticeLrgBackend *self,
+	gdouble            seconds
+){
+	if (self->shot_path == NULL)
+		return;
+	if (self->script_frames == NULL)
+		self->script_frames = g_array_new(FALSE, FALSE, sizeof(gdouble));
+	g_array_append_val(self->script_frames, seconds);
+	if (!self->quit)
+		return;
+	g_array_sort(self->script_frames, compare_seconds);
+	g_print("lrg-frames: %u, median %.1f ms, slowest tenth from %.1f ms\n", self->script_frames->len,
+	        g_array_index(self->script_frames, gdouble, self->script_frames->len / 2) * 1000.0,
+	        g_array_index(self->script_frames, gdouble, self->script_frames->len * 9 / 10) * 1000.0);
 }
 
 /* ── what holds ───────────────────────────────────────────────────────── */

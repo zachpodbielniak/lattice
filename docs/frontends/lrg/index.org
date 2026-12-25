@@ -34,6 +34,17 @@ To start it every time, set =ui.backend: libregnum= in the configuration.
 
 Every refusal exits with status 1. =lattice --version= says =libregnum: yes= or =libregnum: no=.
 
+* It is a client of the daemon
+
+Like every frontend, =lattice --lrg= shows accounts that =lattice daemon= has, and starts it when none runs ([[file:../../architecture/daemon.org][the daemon]]). Several windows and terminals can be open at once, closing this one leaves the notifications on, and a click on one brings the window up at its room.
+
+- Notifications come from the daemon. It says nothing of the room you are looking at: this window tells it which that is, and when it loses the focus, is minimized or closes the room.
+- When the daemon goes, the header says "The lattice daemon is not running". What is on screen stays, what you are writing stays, and a message that could not go is marked "Not sent" and can be retried once it is back.
+- The daemon's store may need its passphrase in the middle of signing in. The question lies over the sign-in page, which comes back after it. Answered in another window, it goes away here.
+- The app lock is this window's own.
+
+=lattice --lrg --standalone= runs without it; then only one lattice can.
+
 * A tour
 
 - *The rail* on the left: all rooms, then your spaces. The button at its foot opens the command list.
@@ -97,7 +108,7 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-audio.c= | playing sound | shown as a card |
 | =lattice-gtk-voice.c= | voice messages | shown as a card |
 | =lattice-gtk-video.c=, =lattice-gtk-player.c= | video | shown as a card |
-| =lattice-gtk-accounts.c= | accounts, notifications, the passphrase prompt | yes; switching accounts not yet |
+| =lattice-gtk-accounts.c= | accounts, notifications, the passphrase prompt | yes; behind the daemon the notifications are its; switching accounts not yet |
 | =lattice-gtk-login.c= | signing in | password, single sign-on, account page; by QR code not yet |
 | =lattice-gtk-lock.c= | the app lock | yes |
 | =lattice-gtk-spaces.c= | spaces | the rail; browsing and managing not yet |
@@ -113,7 +124,7 @@ The aim is everything the GTK frontend does, in several releases. What is not th
 | =lattice-gtk-directory.c= | the room directory | not yet; =/join= works |
 | =lattice-gtk-export.c= | exporting a chat | not yet |
 | =lattice-gtk-plugins.c= | plugins | those turned on run; the page to turn them on not yet |
-| =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | not yet |
+| =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; with =--standalone= not yet |
 | =lattice-gtk-tiles.c= | several panes | not yet |
 | =lattice-gtk-query.c= | the search pane | searching from the minibuffer only |
 | =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | not yet |
