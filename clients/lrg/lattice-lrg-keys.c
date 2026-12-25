@@ -650,6 +650,18 @@ cmd_room_page(
 	lattice_lrg_open_room_page(owner(commands), NULL, user_data);
 }
 
+/* The room's panel at the right edge; its page where there is no space. */
+static void
+cmd_room_info(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_info_toggle(owner(commands));
+}
+
 /* The pages that are not about the open room; @user_data says which. */
 static void
 cmd_page(
@@ -964,7 +976,8 @@ register_commands(
 	lattice_commands_register(c, "preferences", "Every setting (with a name: that one)", cmd_preferences, NULL, NULL);
 	lattice_commands_register(c, "accounts", "Your accounts: switch, add, profile, password, sign out", cmd_accounts, NULL, NULL);
 	lattice_commands_register(c, "security", "Verification, recovery, key backup, your sessions", cmd_security, NULL, NULL);
-	lattice_commands_register(c, "room-info", "About the room: people, threads, pins, settings", cmd_room_page, "about", NULL);
+	lattice_commands_register(c, "room-info", "Show or hide the room info (members, pins, files, widgets)", cmd_room_info, NULL, NULL);
+	lattice_commands_register(c, "room-about", "The room's page: people, settings, moderation, widgets", cmd_room_page, "about", NULL);
 	lattice_commands_register(c, "room-people", "The room's members", cmd_room_page, "people", NULL);
 	lattice_commands_register(c, "room-settings", "The room's settings", cmd_room_page, "settings", NULL);
 	lattice_commands_register(c, "room-moderation", "Server access, spaces, upgrading and reporting the room", cmd_room_page,

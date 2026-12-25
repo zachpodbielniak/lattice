@@ -141,6 +141,7 @@ lattice_lrg_view_finalize(
 	if (self->destroy != NULL)
 		self->destroy(self->data);
 	g_clear_pointer(&self->hits, g_array_unref);
+	g_clear_pointer(&self->pressed_data, g_free);
 	G_OBJECT_CLASS(lattice_lrg_view_parent_class)->finalize(object);
 }
 
@@ -296,11 +297,13 @@ lattice_lrg_view_clicked(
 	case LRG_UI_EVENT_MOUSE_BUTTON_DOWN:
 		hit = lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event));
 		view->pressed = hit != NULL ? hit->id : -1;
+		g_free(view->pressed_data);
+		view->pressed_data = hit != NULL ? g_strdup(hit->data) : NULL;
 		return NULL;
 	case LRG_UI_EVENT_MOUSE_BUTTON_UP:
 		view->pressed = -1;
 		hit = lattice_lrg_view_hit_at(view, lrg_ui_event_get_x(event), lrg_ui_event_get_y(event));
-		return hit != NULL && hit->id == pressed ? hit : NULL;
+		return hit != NULL && hit->id == pressed && g_strcmp0(hit->data, view->pressed_data) == 0 ? hit : NULL;
 	default:
 		return NULL;
 	}

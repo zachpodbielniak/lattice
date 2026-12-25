@@ -67,7 +67,7 @@ The sign-in page has "With a QR code": the other device scans it, and nothing ha
 
 * A room
 
-=M-x room-info=, =room-people=, =room-settings= and =room-moderation= are four sections of one page.
+=M-x room-info= shows the room at the right edge of the window, beside the conversation ([[file:../../widgets/room-sidebar.org::*In the libregnum frontend][room info]]). =M-x room-about=, =room-people=, =room-settings= and =room-moderation= are four sections of one page.
 
 [[file:../../screenshots/lrg-room.png]]
 

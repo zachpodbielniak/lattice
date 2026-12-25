@@ -34,6 +34,7 @@ readonly -a SHOTS=(
 	'cards|aurora|catppuccin-mocha|none|1360x1000||LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'preferences|deep-space|catppuccin-mocha|emacs|1360x860|wait:600 M-x p r e f e r e n c e s RET await:form=preferences wait:400|'
 	'scene-editor|aurora|tokyo-night|emacs|1360x860|wait:600 M-x e d i t - s c e n e RET await:form=scene wait:400|'
+	'room-info|deep-space|catppuccin-mocha|emacs|1500x940|wait:600 M-x r o o m - i n f o RET await:info=yes wait:900|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'room|underwater|catppuccin-mocha|emacs|1360x860|wait:600 M-x r o o m - s e t t i n g s RET await:form=room wait:400|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'panes|deep-space|catppuccin-mocha|emacs|1600x900|wait:600 M-x s p l i t - r i g h t RET wait:200 a l i c e await:matches=1 RET wait:600|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'dashboard|aurora|dracula|emacs|1360x860|wait:900 M-x d a s h b o a r d RET wait:900|'

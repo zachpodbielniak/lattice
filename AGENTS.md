@@ -269,8 +269,8 @@ clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-
 clients/web/                 LatticeWebBackend (htmx-glib): lattice-web-{backend (server, guard, sessions, SSE),render,routes,picker}.c
 clients/lrg/                 LatticeLrgBackend (libregnum, LRG_BACKEND=1): lattice-lrg-{backend,surface (window, frame loop),scene,shaders,view,
                              shell,sidebar,timeline,composer,actions,cards,attach,choose,add,spell,voice,picker,viewer,media,keys,dialog,accounts,form,
-                             settings,security,profile,room,find,groups,notify,plugins,export,tray,script,pane,query,chart,dashboard,widget,gif,ai,call,
-                             video,game,scan}.c;
+                             settings,security,profile,room,info,find,groups,notify,plugins,export,tray,script,pane,query,chart,dashboard,widget,gif,ai,call,
+                             video,game,scan,frame}.c;
                              *-model.c without libregnum
 clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
                              account,overlay,security,export,qr-login,notifications,threads,poll,spaces,stickers,

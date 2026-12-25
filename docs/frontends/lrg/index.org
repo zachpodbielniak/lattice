@@ -128,7 +128,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-account-admin.c= | password, devices, deactivation | yes |
 | =lattice-gtk-notifications.c= | notification settings | yes |
 | =lattice-gtk-pushers.c= | push gateways | yes |
-| =lattice-gtk-room-info.c=, =lattice-gtk-room-settings.c= | a room's pages | yes, with its files, polls, extensions and widgets |
+| =lattice-gtk-room-info.c=, =lattice-gtk-room-settings.c= | the room info at the right edge (=lattice-lrg-info.c=), and a room's pages | yes, with its files, polls, extensions and widgets |
 | =lattice-gtk-moderation.c= | moderation | yes |
 | =lattice-gtk-directory.c= | finding rooms | yes |
 | =lattice-gtk-export.c= | exporting a chat | yes |

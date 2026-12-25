@@ -45,6 +45,9 @@ readonly HOME_SPACE='click:43,44'
 readonly FIRST_SPACE='click:43,98'
 readonly FILTER='click:230,43'
 readonly ENTRY='click:700,725'
+readonly INFO_BUTTON='click:1176,41'
+readonly INFO_PEOPLE='click:1042,420'
+readonly INFO_CLOSE='click:1234,36'
 readonly SEND_BUTTON='click:1226,725'
 readonly EMOJI_BUTTON='click:1116,725'
 readonly STICKER_BUTTON='click:1150,725'
@@ -221,6 +224,10 @@ main () {
 	pids+=($!)
 	drive "${build}" frame-maximize none "await:rows=5 expect:maximized=no await:maximized=yes await:size=1280x800" \
 		"wait:500 move:500,15 wait:300 double:500,15" &
+	pids+=($!)
+	# the room info: by the header's button, an entry of it, and its cross
+	drive "${build}" hands-info none "await:rows=5 expect:info=no await:info=yes await:form=room press:Escape await:form=none await:info=no" \
+		"${INFO_BUTTON} wait:900 ${INFO_PEOPLE} wait:2500 ${INFO_CLOSE}" &
 	pids+=($!)
 	# copied and pasted: what is selected by itself, then once more behind it
 	drive "${build}" hands-paste none "await:rows=5 await:draft=twicetwice." \

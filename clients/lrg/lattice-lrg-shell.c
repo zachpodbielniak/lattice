@@ -10,6 +10,7 @@
  *   | es |           |                              |
  *   |    |           |  composer                    |
  *   +----+-----------+------------------------------+
+ *   (and, when it is wanted, the room's panel at the right: lattice-lrg-info.c)
  *   |  minibuffer, over the bottom, when it is used |
  *
  * In a narrow window the rail and then the room list make way: with a room
@@ -25,7 +26,7 @@
 #define SIDE_WIDTH     (296.0f)
 #define SIDE_MIN       (200.0f)
 #define HEADER_HEIGHT  (58.0f)
-#define NARROW         (820.0f)
+#define NARROW         ((gfloat)LATTICE_LRG_NARROW)
 
 enum
 {
@@ -39,7 +40,8 @@ enum
 	HIT_LOCK,
 	HIT_CALL,
 	HIT_VOICE_CALL,
-	HIT_VIDEO_CALL
+	HIT_VIDEO_CALL,
+	HIT_INFO
 };
 
 /* ── the rail: every space, and all rooms ─────────────────────────────── */
@@ -287,6 +289,9 @@ header_paint(
 		guint unread = 0;
 		guint i;
 
+		lattice_lrg_paint_button(view, list, LRG_ICON_INFO, NULL, right - 32.0f, y + 13.0f, 32.0f, 32.0f, FALSE, HIT_INFO);
+		lattice_lrg_view_tip(view, "Room info");
+		right -= 36.0f;
 		lattice_lrg_paint_button(view, list, LRG_ICON_LOCK, NULL, right - 32.0f, y + 13.0f, 32.0f, 32.0f, FALSE,
 		                         HIT_LOCK);
 		lattice_lrg_view_tip(view, "Lock lattice");
@@ -357,6 +362,9 @@ header_event(
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgHit *hit = lattice_lrg_view_clicked(view, event);
 
+	/* the press gives this pane the focus, and the panel follows */
+	if (lrg_ui_event_get_event_type(event) == LRG_UI_EVENT_MOUSE_BUTTON_DOWN)
+		view->pane->info_shown = lattice_lrg_info_shows(self, view->pane->room_id);
 	if (hit == NULL)
 		return FALSE;
 	switch (hit->id)
@@ -375,6 +383,9 @@ header_event(
 		lattice_lrg_open_beside(self, room, NULL);
 		return TRUE;
 	}
+	case HIT_INFO:
+		lattice_lrg_info_set_shown(self, !view->pane->info_shown);
+		return TRUE;
 	case HIT_THREADS:
 		lattice_lrg_show_threads(self);
 		return TRUE;
@@ -492,6 +503,7 @@ tiles_step(
 ){
 	(void)delta;
 	lattice_lrg_panes_follow(view->lattice);
+	lattice_lrg_info_follow(view->lattice);
 	lattice_lrg_dashboard_settle(view->lattice);
 	return FALSE;
 }
@@ -579,7 +591,18 @@ shell_layout(
 		lrg_widget_allocate(LRG_WIDGET(self->side), x, top, side_width, inner);
 		x += side_width + gap;
 	}
-	lrg_widget_allocate(LRG_WIDGET(self->tiles), x, top, MAX(0.0f, width - x - gap), inner);
+	/* the room's panel at the right, beside a room and with the space for it */
+	{
+		gfloat rest = MAX(0.0f, width - x - gap);
+		gfloat info = lattice_lrg_info_place(self, narrow || locked ? 0.0f : rest);
+
+		if (self->info_view != NULL)
+		{
+			lrg_widget_set_visible(LRG_WIDGET(self->info_view), info > 0.0f);
+			lrg_widget_allocate(LRG_WIDGET(self->info_view), x + rest - info, top, info, inner);
+		}
+		lrg_widget_allocate(LRG_WIDGET(self->tiles), x, top, info > 0.0f ? MAX(0.0f, rest - info - gap) : rest, inner);
+	}
 	lrg_widget_allocate(LRG_WIDGET(self->minibuffer_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->menu_view), 0.0f, 0.0f, width, height);
 	lrg_widget_allocate(LRG_WIDGET(self->viewer_view), 0.0f, bar, width, height - bar);
@@ -952,6 +975,7 @@ lattice_lrg_shell_build(
 	lattice_lrg_sidebar_build(self);
 	self->tiles = add(self, self->shell, &tiles_funcs);
 	lattice_lrg_shell_build_pane(self->pane);
+	lattice_lrg_info_build(self);
 	lattice_lrg_video_build(self);
 	lattice_lrg_form_build(self);
 	lattice_lrg_viewer_build(self);
