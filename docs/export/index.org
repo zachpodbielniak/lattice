@@ -67,6 +67,7 @@ Every string in a timeline came from a stranger: bodies, formatted bodies, displ
 * Frontends
 
 - *GTK* (=clients/gtk/lattice-gtk-export.c=): the "Export chat…" button in the room header (and =/export=) opens a dialog: Format (Org, JSON, HTML, Plain text), Days back (0 = everything loaded), Include media, Include room events, and a warning row in an encrypted room. "Export…" opens a save dialog with the suggested name; then the plaintext alert if the library asks; a toast reports the number of events written. Screenshot: [[file:../screenshots/gtk-export.png][gtk-export.png]].
+- *libregnum* (=clients/lrg/lattice-lrg-export.c=): =M-x export-room=, =/export=, or a right click on the room: format, days, files, room events, and the path, typed (one is offered in the documents folder). The library's question for plaintext, and one before a file that exists is replaced ([[file:../frontends/lrg/pages.org::*Export][page]]).
 - *Terminal* (=clients/tui/lattice-tui-export.c=): =/export= with the grammar above; the plaintext question is an overlay (=y= export, =Esc= cancel); the status line reports the result. =make tui-smoke= exports the demo's encrypted room this way and checks the file is =0600=.
 
 * Tests

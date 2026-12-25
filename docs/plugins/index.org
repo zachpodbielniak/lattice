@@ -17,7 +17,7 @@
 
 Nine built-in plugins come with lattice (=$(DATADIR)/lattice/plugins/=, from =data/plugins/builtin/=): ready to use, and all of them off until you turn them on.
 
-1. Open Preferences > Plugins (GTK) or type =/plugins= (terminal).
+1. Open Preferences > Plugins (GTK) or type =/plugins= (terminal, libregnum).
 2. Turn one on. A dialog lists everything it asks for, for example for =org-capture=:
    #+begin_example
    Turn on "Org capture"?
@@ -518,7 +518,7 @@ The log line for a failed plugin names the plugin and the hook only: the reason 
 
 * Consent
 
-Preferences > Plugins (GTK) and =/plugins= (terminal) list every installed plugin:
+Preferences > Plugins (GTK), =/plugins= (terminal) and =M-x plugins= (libregnum) list every installed plugin. GTK and libregnum ask with the same text, =lattice_plugin_describe_consent()=:
 
 - Its switch (GTK: the expander's switch; terminal: Enter on the plugin's line) turns it on only after the consent dialog: the description, each permission (=lattice_plugin_capability_describe()=) and, for =files= and =network=, every folder and site. "Turn on and allow" (=y=) calls =lattice_plugin_manager_approve()=.
 - Turned off (the switch; =d= in the terminal), it is unloaded and every grant it had is removed (=lattice_plugin_manager_set_enabled()=).

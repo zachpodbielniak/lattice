@@ -27,9 +27,19 @@ Rules first: =clients/lrg/= is presentation only, like every frontend ([[file:..
 | =lattice-lrg-media.c= | pictures as textures, moving ones too |
 | =lattice-lrg-keys.c= | keys, commands, the minibuffer |
 | =lattice-lrg-dialog.c= | pages: questions, sign-in, the lock |
+| =lattice-lrg-form.c= | the page with rows every setting is on: a stack of them, drawing, keys, the search |
+| =lattice-lrg-settings.c= | the preferences, changing an option (and asking first), the scene editor |
+| =lattice-lrg-security.c= | verification, recovery, backup, sessions, QR codes |
+| =lattice-lrg-profile.c= | your accounts |
+| =lattice-lrg-room.c= | a room's pages, a member's |
+| =lattice-lrg-find.c= | the directory, a preview, an invitation, a new room, a space's rooms |
+| =lattice-lrg-groups.c= | the menus of a room and of a group |
+| =lattice-lrg-notify.c= | push rules, keywords, gateways, ignored people |
+| =lattice-lrg-plugins.c=, =lattice-lrg-export.c= | plugins and their consent; a room into a file |
+| =lattice-lrg-tray.c= | the icon of a =--standalone= window |
 | =lattice-lrg-accounts.c= | accounts, notifications, the passphrase prompt |
 | =lattice-lrg-script.c= | headless runs driven by a script |
-| =*-model.c=, =lattice-lrg-models.h= | decisions without libregnum: colours, sections, rows, key names, frames, zoom, the grid |
+| =*-model.c=, =lattice-lrg-models.h= | decisions without libregnum: a page's rows, a room's and the preferences', colours, sections, rows, key names, frames, zoom, the grid |
 
 A =*-model.c= never includes libregnum. That is what lets =test-lrg-models= compile and test them in every build, with or without =LRG_BACKEND=1=.
 
@@ -108,3 +118,13 @@ The runs with a window always go through =tools/lattice-headless.sh=. What they 
 * 3D and VR
 
 =lattice_lrg_setup()= builds the client on an =LrgCanvas= and needs no window; =test-lrgui= uses it that way. A 3D or VR mode is a second =lattice-lrg-surface.c=: it gives the canvas a size, input and time, and draws it on something in a room instead of a window. =--lrg 3d=, =3dvr= and =vr= are kept free for that.
+
+* Adding a page with rows
+
+Most pages are a =LatticeLrgForm=: a table of functions (=LatticeLrgFormFuncs=) and some data. =fill()= makes the rows from what is true now, and runs again after every change (=lattice_lrg_form_update()=), so it keeps nothing: a pointer to a row is only good until then, and what was typed and not applied belongs in the page's data. =set()= gets an entry's or a switch's new value, =act()= a button's or an item's id.
+
+- An answer that comes later holds the page with =lattice_lrg_form_ref()= and lets go of it with =lattice_lrg_form_unref()=. The page may have been closed meanwhile, by the user or by the app lock: =form->closed= says so, =lattice_lrg_form_say()= and =_update()= then do nothing on screen. Never open a room for an answer to a page that was put away.
+- =closed()= is where signal handlers go that must not outlive the page.
+- A question is =lattice_lrg_ask_full()=: its answer function owns the data on yes, the destroy function frees it otherwise. A switch that asks first stays where it was until the answer, because =fill()= shows what is, not what was wished for.
+- A secret is a =LATTICE_LRG_FORM_SECRET= row: masked, without a value, wiped after =set()=.
+- Rows with decisions in them (what may be changed, which choices there are) go into a =*-model.c= and get a case in =test-lrg-models=.

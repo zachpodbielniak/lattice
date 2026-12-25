@@ -30,6 +30,9 @@ readonly -a SHOTS=(
 	'viewer|holographic|tokyo-night|none|1360x860|await:playing=yes click:560,490 await:open=viewer wait:600|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
 	'picker|underwater|dracula|none|1360x860|click:1196,790 await:open=picker wait:600|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo'
 	'cards|aurora|catppuccin-mocha|none|1360x1000||LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
+	'preferences|deep-space|catppuccin-mocha|emacs|1360x860|wait:600 M-x p r e f e r e n c e s RET await:form=preferences wait:400|'
+	'scene-editor|aurora|tokyo-night|emacs|1360x860|wait:600 M-x e d i t - s c e n e RET await:form=scene wait:400|'
+	'room|underwater|catppuccin-mocha|emacs|1360x860|wait:600 M-x r o o m - s e t t i n g s RET await:form=room wait:400|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo'
 	'narrow|holographic|catppuccin-mocha|none|560x760||'
 	'login|deep-space|catppuccin-mocha|none|1100x760||LATTICE_SCREENSHOT_LOGIN=1'
 )

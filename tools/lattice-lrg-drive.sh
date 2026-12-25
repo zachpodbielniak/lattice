@@ -153,6 +153,13 @@ main () {
 	drive "${build}" cursor vim \
 		"${DEV} wait:300 ESC ESC G k k RET await:open=menu ESC await:open=none + await:open=picker q await:open=none r type:answered wait:100 press:Return await:message=answered ESC g g wait:300 G l h" &
 	pids+=($!)
+	# the pages with rows, one after another: what only a real window draws
+	drive "${build}" pages emacs \
+		"${DEV} wait:300 M-x p r e f e r e n c e s RET await:form=preferences wait:200 press:Escape await:form=none M-x e d i t - s c e n e RET await:form=scene Down Right wait:200 press:Escape await:form=none M-x s e c u r i t y RET await:form=security wait:200 press:Escape await:form=none M-x a c c o u n t s RET await:form=accounts wait:200 press:Escape await:form=none M-x p l u g i n s RET await:form=plugins wait:200 press:Escape await:form=none expect:page=none" &
+	pids+=($!)
+	drive "${build}" rooms emacs \
+		"${DEV} wait:300 M-x r o o m - p e o p l e RET await:form=room Down Down RET await:form=member wait:200 press:Escape await:form=room press:Escape await:form=none rclick:200,232 await:form=room-menu wait:200 press:Escape await:form=none M-x r o o m - d i r e c t o r y RET await:form=directory press:Escape await:form=none M-x n o t i f i c a t i o n - r u l e s RET await:form=notifications press:Escape await:form=none M-x e x p o r t - r o o m RET await:form=export wait:200 press:Escape await:form=none expect:room=!lattice-dev:lattice.demo" &
+	pids+=($!)
 	write_scene "${home}/scenes" 1 'fx.uv.x'
 	rm -f -- "${build}/lrg-drive-scenes.log"
 	drive "${build}" scenes doom \

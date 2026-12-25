@@ -5,6 +5,8 @@
 
 Keep =lattice --lrg --demo= open beside your editor. Every time you save, the window changes.
 
+Or let lattice write the file: =M-x edit-scene= has every key with a slider or a list, and saves what you changed ([[file:pages.org::*The scene editor][the scene editor]]). A shader of your own still wants an editor.
+
 * A first scene
 
 Make the folder and a file in it:
