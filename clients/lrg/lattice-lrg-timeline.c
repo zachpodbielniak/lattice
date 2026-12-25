@@ -68,6 +68,13 @@ enum
 /* The same for a moving one, whose every frame is kept */
 #define ANIMATION_SIDE (480)
 
+/* A line of reactions: how many, and how wide together. */
+typedef struct
+{
+	guint  n;
+	gfloat width;
+} FootLine;
+
 typedef struct
 {
 	LatticeTimelineItem *item;
@@ -79,7 +86,8 @@ typedef struct
 	gboolean             compact;     /* ui.compact: lines, no bubbles */
 	gfloat               pad_x;
 	gfloat               pad_y;
-	guint                foot_lines;  /* lines of reactions */
+	GArray              *foot;        /* FootLine: the lines of reactions */
+	guint                foot_more;   /* kinds of reactions there is no place for */
 	GPtrArray           *readers;     /* Reader: the first ones who read up to here */
 	guint                n_readers;
 	gchar               *seen_by;
@@ -141,6 +149,7 @@ row_free(
 	g_free(row->card_detail);
 	g_free(row->pressed_link);
 	g_clear_pointer(&row->readers, g_ptr_array_unref);
+	g_clear_pointer(&row->foot, g_array_unref);
 	g_free(row->seen_by);
 	g_free(row);
 }
@@ -298,23 +307,99 @@ text_from(
 	return layout;
 }
 
-/* A member of the room, or NULL; the room's list keeps it. */
+static void read_readers(LatticeLrgPane *pane, Row *row);
+
+/* Forgets the members, and the list they are of. */
+void
+lattice_lrg_timeline_forget_members(
+	LatticeLrgPane *pane
+){
+	if (pane->members_from != NULL)
+		g_signal_handlers_disconnect_by_data(pane->members_from, pane);
+	g_clear_object(&pane->members_from);
+	g_clear_pointer(&pane->members, g_hash_table_unref);
+	g_clear_handle_id(&pane->members_due, g_source_remove);
+}
+
+/* The names of those who read, again: some came, or were changed. */
+static gboolean
+on_members_due(
+	gpointer user_data
+){
+	LatticeLrgPane *pane = user_data;
+	guint n = pane->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(pane->timeline)) : 0;
+	guint i;
+
+	pane->members_due = 0;
+	g_clear_pointer(&pane->members, g_hash_table_unref);
+	for (i = 0; pane->timeline_list != NULL && i < n; i++)
+	{
+		LrgWidget *widget = lrg_flow_list_get_row(pane->timeline_list, i);
+		Row *row = widget != NULL ? LATTICE_LRG_VIEW(widget)->data : NULL;
+
+		if (row != NULL && row->n_readers > 0)
+			read_readers(pane, row);
+	}
+	lattice_lrg_wake(pane->self);
+	return G_SOURCE_REMOVE;
+}
+
+/* Behind the daemon the list is empty at first and comes in pieces. */
+static void
+on_members_changed(
+	GListModel *members,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	LatticeLrgPane *pane = user_data;
+
+	(void)members;
+	(void)position;
+	(void)removed;
+	(void)added;
+	if (pane->members_due == 0)
+		pane->members_due = g_timeout_add(100, on_members_due, pane);
+}
+
+/*
+ * A member of the pane's room, or NULL; the pane keeps it.
+ *
+ * The list may have tens of thousands, and every row asks for several: they
+ * are looked up in a table, made again when the list is another or changed.
+ */
 static LatticeMember *
 member_of(
 	LatticeLrgPane *pane,
 	const gchar    *user_id
 ){
 	GListModel *members = pane->room_id != NULL ? lattice_app_get_members(pane->self->app, pane->room_id) : NULL;
+	guint n = members != NULL ? g_list_model_get_n_items(members) : 0;
 	guint i;
 
-	for (i = 0; members != NULL && i < g_list_model_get_n_items(members); i++)
+	if (members != pane->members_from)
 	{
-		g_autoptr(LatticeMember) member = g_list_model_get_item(members, i);
-
-		if (g_strcmp0(lattice_member_get_user_id(member), user_id) == 0)
-			return member;
+		lattice_lrg_timeline_forget_members(pane);
+		if (members != NULL)
+		{
+			pane->members_from = g_object_ref(members);
+			g_signal_connect(members, "items-changed", G_CALLBACK(on_members_changed), pane);
+		}
 	}
-	return NULL;
+	if (n == 0)
+		return NULL;
+	if (pane->members == NULL)
+	{
+		pane->members = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+		for (i = 0; i < n; i++)
+		{
+			LatticeMember *member = g_list_model_get_item(members, i);
+
+			g_hash_table_replace(pane->members, g_strdup(lattice_member_get_user_id(member)), member);
+		}
+	}
+	return g_hash_table_lookup(pane->members, user_id);
 }
 
 /* Who has read up to this message: the pictures shown, and all of it in words. */
@@ -467,52 +552,54 @@ foot_left(
 	return row->own ? MAX(SIDE_PADDING, MIN(row->bubble_x, row->column - SIDE_PADDING - 300.0f)) : row->bubble_x;
 }
 
-/* How many reactions, from the @first, fit one line, and how wide they are. */
-static guint
-reactions_in_line(
+/* The most kinds of reactions shown under one message: they are a stranger's
+ * to make up, and each is text to be laid out */
+#define REACTIONS_MAX (40)
+
+/* Breaks the reactions into lines, for the width the row was measured at. */
+static void
+break_reactions(
 	LatticeLrgBackend *self,
-	Row               *row,
-	guint              first,
-	gfloat            *width
+	Row               *row
 ){
 	GListModel *reactions = lattice_timeline_item_get_reactions(row->item);
+	guint n = reactions != NULL ? g_list_model_get_n_items(reactions) : 0;
 	gfloat space = row->column - SIDE_PADDING - foot_left(row);
-	guint n = 0;
+	FootLine line = { 0, 0.0f };
+	guint i;
 
-	*width = 0.0f;
-	while (reactions != NULL && first + n < g_list_model_get_n_items(reactions))
+	if (row->foot == NULL)
+		row->foot = g_array_new(FALSE, FALSE, sizeof(FootLine));
+	g_array_set_size(row->foot, 0);
+	for (i = 0; i < MIN(n, REACTIONS_MAX); i++)
 	{
-		g_autoptr(LatticeReaction) reaction = g_list_model_get_item(reactions, first + n);
+		g_autoptr(LatticeReaction) reaction = g_list_model_get_item(reactions, i);
 		g_autofree gchar *text = NULL;
 		gfloat w = reaction_width(self, reaction, &text);
 
-		if (n > 0 && *width + 6.0f + w > space)
-			break;
-		*width += (n > 0 ? 6.0f : 0.0f) + w;
-		n++;
+		if (line.n > 0 && line.width + 6.0f + w > space)
+		{
+			g_array_append_val(row->foot, line);
+			line.n = 0;
+			line.width = 0.0f;
+		}
+		line.width += (line.n > 0 ? 6.0f : 0.0f) + w;
+		line.n++;
 	}
-	return n;
+	if (line.n > 0)
+		g_array_append_val(row->foot, line);
+	row->foot_more = n - MIN(n, REACTIONS_MAX);
 }
 
 /* The lines under the bubble: reactions, thread, a warning, failure. */
 static gfloat
 foot_height(
-	LatticeLrgBackend *self,
-	Row               *row
+	Row *row
 ){
-	guint at = 0;
-	guint n;
 	gfloat h = 0.0f;
-	gfloat unused;
 
-	row->foot_lines = 0;
-	while ((n = reactions_in_line(self, row, at, &unused)) > 0)
-	{
-		at += n;
-		row->foot_lines++;
-	}
-	if (row->foot_lines > 0)
-		h += 28.0f * (gfloat)row->foot_lines + 2.0f;
+	if (row->foot != NULL && row->foot->len > 0)
+		h += 28.0f * (gfloat)row->foot->len + 2.0f + (row->foot_more > 0 ? 20.0f : 0.0f);
 	if (lattice_timeline_item_get_thread(row->item) != NULL)
 		h += 30.0f;
 	if (lattice_lrg_row_doubt(row->item) != NULL)
@@ -602,6 +689,7 @@ row_measure(
 		row->bubble_w = ceilf(inner + row->pad_x * 2.0f);
 		row->bubble_x = row->own ? row->column - SIDE_PADDING - row->bubble_w
 		                : SIDE_PADDING + (row->compact ? COMPACT_TIME : GUTTER);
+		break_reactions(self, row);
 		row->laid_width = width;
 	}
 
@@ -621,7 +709,7 @@ row_measure(
 		y += row->text_h;
 	y += preview_height(row) + row->link_h + row->pad_y * 2.0f;
 	row->bubble_h = y - row->bubble_y;
-	return y + foot_height(self, row) + 1.0f;
+	return y + foot_height(row) + 1.0f;
 }
 
 /* ── drawing ──────────────────────────────────────────────────────────── */
@@ -874,11 +962,12 @@ paint_foot(
 	guint line_no;
 	guint i;
 
-	for (line_no = 0; line_no < row->foot_lines; line_no++)
+	for (line_no = 0; reactions != NULL && row->foot != NULL && line_no < row->foot->len; line_no++)
 	{
-		gfloat wide;
-		guint n = reactions_in_line(self, row, first, &wide);
-		gfloat at = row->own ? limit - wide : left;
+		const FootLine *of = &g_array_index(row->foot, FootLine, line_no);
+		/* never more than there still are */
+		guint n = MIN(of->n, g_list_model_get_n_items(reactions) - MIN(first, g_list_model_get_n_items(reactions)));
+		gfloat at = row->own ? limit - of->width : left;
 
 		for (i = first; i < first + n; i++)
 		{
@@ -901,8 +990,16 @@ paint_foot(
 		first += n;
 		y += 28.0f;
 	}
-	if (row->foot_lines > 0)
+	if (line_no > 0)
 		y += 2.0f;
+	if (row->foot_more > 0)
+	{
+		g_autofree gchar *more = g_strdup_printf("and %u other kinds", row->foot_more);
+		GrlColor dim = lattice_lrg_color(p->dim, 1.0);
+
+		lattice_lrg_paint_label(self, list, more, left + 2.0f, y + 2.0f, 0.0f, 12.0f, LRG_FACE_REGULAR, &dim);
+		y += 20.0f;
+	}
 	/* on every message it is true of, not only on the first of a run */
 	if (doubt != NULL)
 	{
@@ -1377,7 +1474,7 @@ act(
 			lattice_lrg_message_action(self, row->item, "save");
 			break;
 		}
-		lattice_lrg_not_yet(self, row->card_detail != NULL ? row->card_detail : "Opening this");
+		lattice_lrg_set_status(self, "There is nothing to open here");
 		break;
 	default:
 		break;

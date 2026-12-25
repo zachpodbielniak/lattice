@@ -315,6 +315,9 @@ struct _LatticeLrgPane
 	GListModel                *matches;
 	gint                       match;
 	gboolean                   loading_draft;
+	GHashTable                *members;        /* user id -> LatticeMember, see member_of() */
+	GListModel                *members_from;   /* the list they are of */
+	guint                      members_due;    /* it changed: read again soon */
 };
 
 struct _LatticeLrgBackend
@@ -370,12 +373,16 @@ struct _LatticeLrgBackend
 	gfloat                     tip_y;
 	gfloat                     tip_height;
 	gint64                     tip_since;
+	gboolean                   tip_shown;      /* it is on the screen */
 
 	/* what is dragged: the room list's edge, a divider, a room */
 	LatticeLrgDrag             dragging;
 	gfloat                     drag_from;      /* where on the edge it was taken */
 	gfloat                     drag_width;     /* the room list's, until it is let go */
 	gint64                     edge_pressed;   /* for a second press */
+	LatticeLrgDrag             edge_kind;      /* on the same edge */
+	guint                      edge_index;
+	gboolean                   edge_moved;
 	LatticeLrgTileShares       shares;
 	gchar                     *shares_layout;  /* what they are for */
 	guint                      shares_n;
@@ -822,6 +829,11 @@ lattice_lrg_timeline_seen(
 const gchar *
 lattice_lrg_timeline_row_text(
 	LatticeLrgView *view
+);
+
+void
+lattice_lrg_timeline_forget_members(
+	LatticeLrgPane *pane
 );
 
 void
@@ -2156,6 +2168,11 @@ lattice_lrg_composer_keep_draft(
 );
 
 void
+lattice_lrg_composer_look(
+	LatticeLrgPane *pane
+);
+
+void
 lattice_lrg_composer_settings(
 	LatticeLrgPane    *pane
 );
@@ -2432,12 +2449,6 @@ lattice_lrg_reveal_event(
 	LatticeLrgBackend *self,
 	const gchar       *room_id,
 	const gchar       *event_id
-);
-
-void
-lattice_lrg_not_yet(
-	LatticeLrgBackend *self,
-	const gchar       *what
 );
 
 void

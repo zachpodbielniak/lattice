@@ -1,5 +1,5 @@
 #+title: The libregnum frontend
-#+description: lattice --lrg: the client drawn on the graphics card over a moving scene; starting it, a tour, what it does and what is still to come
+#+description: lattice --lrg: the client drawn on the graphics card over a moving scene; starting it, a tour, and what it does beside GTK
 #+authors: Zach Podbielniak
 #+created: 2026-12-24
 
@@ -48,9 +48,9 @@ Like every frontend, =lattice --lrg= shows accounts that =lattice daemon= has, a
 * A tour
 
 - *The rail* on the left: all rooms, then your spaces. The button at its foot opens the command list.
-- *The room list*: a filter at the top, then invitations, favourites, people, rooms, low priority. A click on a heading folds it.
+- *The room list*: a filter at the top, then invitations, favourites, people, rooms, low priority. A click on a heading folds it. A dot on somebody's picture says that they are there, a lock that the room is encrypted, a telephone that a call goes on.
 - *The conversation*: messages in runs, yours on the right in the accent colour; replies, edits, reactions, link previews, pictures, custom emoji, sound, polls, places, read receipts, the line above what is new. Under the header, the pinned messages and who shares where they are.
-- *The composer*: grows with what you write; completes commands, people, rooms and emoji. Beside it: a file, an emoji, a sticker, the microphone.
+- *The composer*: grows with what you write; completes commands, people, rooms and emoji. Beside it: what else can go into the room (files, a poll, a place, a game), an emoji, a sticker, the microphone.
 - *The minibuffer* over the bottom of the window: every command by name, rooms, search ([[file:keys-and-minibuffer.org][keys]]).
 - *A narrow window* (below 820 units) shows the room list or the conversation; the arrow in the header goes back.
 

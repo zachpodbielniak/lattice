@@ -88,6 +88,7 @@ struct _LatticeLrgNotifier
 	LatticeLrgBackend *backend;
 	GDBusConnection   *bus;
 	GHashTable        *shown;       /* room id -> the daemon's id, to replace it */
+	GHashTable        *accounts;    /* room id -> whose notification that is */
 	guint              clicks;      /* listening for a click on one */
 };
 
@@ -100,6 +101,7 @@ typedef struct
 {
 	LatticeLrgNotifier *self;
 	gchar              *room;
+	gchar              *account;
 } Shown;
 
 static void
@@ -116,10 +118,14 @@ on_notified(
 	{
 		g_variant_get(reply, "(u)", &id);
 		if (s->room != NULL)
+		{
 			g_hash_table_insert(s->self->shown, g_strdup(s->room), GUINT_TO_POINTER(id));
+			g_hash_table_insert(s->self->accounts, g_strdup(s->room), g_strdup(s->account));
+		}
 	}
 	g_object_unref(s->self);
 	g_free(s->room);
+	g_free(s->account);
 	g_free(s);
 }
 
@@ -161,6 +167,7 @@ notifier_show(
 	s = g_new0(Shown, 1);
 	s->self = g_object_ref(self);
 	s->room = g_strdup(room);
+	s->account = g_strdup(lattice_notification_get_account_id(notification));
 	g_dbus_connection_call(self->bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
 	                       "org.freedesktop.Notifications", "Notify",
 	                       g_variant_new("(sus@s@s@as@a{sv}i)", "lattice", replaces, "org.lattice.Client",
@@ -206,6 +213,7 @@ lattice_lrg_notifier_finalize(
 		g_dbus_connection_signal_unsubscribe(self->bus, self->clicks);
 	g_clear_object(&self->bus);
 	g_clear_pointer(&self->shown, g_hash_table_unref);
+	g_clear_pointer(&self->accounts, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_lrg_notifier_parent_class)->finalize(object);
 }
 
@@ -221,6 +229,32 @@ lattice_lrg_notifier_init(
 	LatticeLrgNotifier *self
 ){
 	self->shown = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->accounts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+}
+
+/* Brings the window up at a room of an account; that account is the one
+ * shown then, or an answer would go out under another name.  @room_id is
+ * NULL for the window alone. */
+static void
+show_room(
+	LatticeLrgBackend *self,
+	const gchar       *account_id,
+	const gchar       *room_id
+){
+	lattice_lrg_raise(self);
+	/* locked: the lock page is all there is to show */
+	if (room_id == NULL || lattice_lrg_is_locked(self))
+		return;
+	if (account_id != NULL)
+		lattice_account_manager_set_active(lattice_app_get_accounts(self->app), account_id, NULL);
+	if (self->rooms != NULL && lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
+		lattice_lrg_open_room(self, room_id);
+	else
+	{
+		/* a window just started: as soon as the room is listed */
+		g_free(self->pending_room);
+		self->pending_room = g_strdup(room_id);
+	}
 }
 
 /* A click on a notification of ours: the window, and the room. */
@@ -249,16 +283,16 @@ on_clicked(
 	if (self->backend == NULL || self->backend->app == NULL || !g_variant_is_of_type(parameters, G_VARIANT_TYPE("(us)")))
 		return;
 	g_variant_get(parameters, "(u&s)", &id, &action);
+	if (g_strcmp0(action, "default") != 0)
+		return;
 	g_hash_table_iter_init(&iter, self->shown);
 	while (g_hash_table_iter_next(&iter, &room, &known))
 		if (GPOINTER_TO_UINT(known) == id)
 		{
 			g_autofree gchar *opened = g_strdup(room);
+			g_autofree gchar *account = g_strdup(g_hash_table_lookup(self->accounts, room));
 
-			lattice_lrg_raise(self->backend);
-			/* locked: the lock page is all there is to show */
-			if (!lattice_lrg_is_locked(self->backend))
-				lattice_lrg_open_room(self->backend, opened);
+			show_room(self->backend, account, opened);
 			return;
 		}
 }
@@ -333,24 +367,9 @@ on_daemon_show(
 	const gchar         *token,
 	gpointer             user_data
 ){
-	LatticeLrgBackend *self = user_data;
-
 	(void)client;
 	(void)token;
-	lattice_lrg_raise(self);
-	/* locked: the lock page is all there is to show */
-	if (room_id == NULL || lattice_lrg_is_locked(self))
-		return;
-	if (account_id != NULL)
-		lattice_account_manager_set_active(lattice_app_get_accounts(self->app), account_id, NULL);
-	if (self->rooms != NULL && lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
-		lattice_lrg_open_room(self, room_id);
-	else
-	{
-		/* a window just started: as soon as the room is listed */
-		g_free(self->pending_room);
-		self->pending_room = g_strdup(room_id);
-	}
+	show_room(user_data, account_id, room_id);
 }
 
 static void

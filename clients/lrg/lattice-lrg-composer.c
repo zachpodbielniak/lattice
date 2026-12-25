@@ -326,7 +326,9 @@ bar_paint(
 		g_autofree gchar *text = g_strdup_printf("Scheduled (%u)", scheduled);
 		gfloat w = lattice_lrg_label_width(self, text, 13.0f, LRG_FACE_BOLD) + 24.0f;
 
-		lattice_lrg_paint_button(view, list, LRG_ICON_NONE, text, x + width - MARGIN - w, y - 38.0f, w, 30.0f, FALSE, HIT_SCHEDULED);
+		/* over the way down, where both have no place beside each other */
+		lattice_lrg_paint_button(view, list, LRG_ICON_NONE, text, x + width - MARGIN - w, y - (width < 460.0f ? 72.0f : 38.0f), w, 30.0f,
+		                         FALSE, HIT_SCHEDULED);
 		lattice_lrg_view_tip(view, "Messages to be sent later");
 	}
 
@@ -751,6 +753,23 @@ lattice_lrg_composer_settings(
 	lrg_text_area_set_submit_on_enter(pane->entry, lattice_config_get_boolean(self->config, "composer.send_on_enter"));
 	lattice_composer_completion_set_emoji_enabled(pane->completion,
 	                                              lattice_config_get_boolean(self->config, "composer.emoji_completion"));
+	lattice_lrg_spell_mark(pane);
+}
+
+/* The entry in the font, and the size, of messages. */
+void
+lattice_lrg_composer_look(
+	LatticeLrgPane *pane
+){
+	LatticeLrgBackend *self = pane->self;
+	LrgTextLayout *layout;
+
+	if (pane->entry == NULL)
+		return;
+	layout = lrg_text_area_get_layout(pane->entry);
+	lrg_text_layout_set_fonts(layout, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL, self->faces[LRG_FACE_MONO]);
+	lrg_text_layout_set_font_size(layout, self->text_size);
+	lattice_lrg_spell_mark(pane);
 }
 
 void
@@ -766,9 +785,7 @@ lattice_lrg_composer_build(
 	g_object_unref(pane->bar);
 
 	pane->entry = lrg_text_area_new();
-	lrg_text_layout_set_fonts(lrg_text_area_get_layout(pane->entry), self->faces[LRG_FACE_REGULAR],
-	                          self->faces[LRG_FACE_BOLD], NULL, self->faces[LRG_FACE_MONO]);
-	lrg_text_layout_set_font_size(lrg_text_area_get_layout(pane->entry), self->text_size);
+	lattice_lrg_composer_look(pane);
 	lrg_text_area_set_max_height(pane->entry, 220.0f);
 	g_signal_connect(pane->entry, "submit", G_CALLBACK(on_submit), pane);
 	g_signal_connect(pane->entry, "changed", G_CALLBACK(on_changed), pane);

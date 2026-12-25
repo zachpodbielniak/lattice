@@ -1264,7 +1264,7 @@ paint_control(
 		const gchar *text = *label != '\0' ? label : row->title;
 		gfloat w = MIN(width, lattice_lrg_label_width(self, text, 13.0f, LRG_FACE_BOLD) + 28.0f);
 		GrlColor c = lattice_lrg_color(row->danger ? p->error : p->highlight, row->enabled ? 1.0 : 0.45);
-		GrlColor bg = lattice_lrg_color(row->danger ? p->error : p->highlight, 0.14);
+		GrlColor bg = lattice_lrg_color(row->danger ? p->error : p->highlight, row->enabled ? 0.14 : 0.04);
 
 		lrg_paint_list_rect(list, x + width - w, middle - 15.0f, w, 30.0f, 9.0f, &bg);
 		lrg_paint_list_border(list, x + width - w, middle - 15.0f, w, 30.0f, 9.0f, 1.0f, &c);

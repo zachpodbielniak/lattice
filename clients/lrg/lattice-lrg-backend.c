@@ -55,17 +55,6 @@ lattice_lrg_set_status(
 	lattice_lrg_wake(self);
 }
 
-/* What this frontend cannot do yet, and which one can. */
-void
-lattice_lrg_not_yet(
-	LatticeLrgBackend *self,
-	const gchar       *what
-){
-	g_autofree gchar *text = g_strdup_printf("%s: not in this frontend yet. lattice --backend gtk has it.", what);
-
-	lattice_lrg_set_status(self, text);
-}
-
 static void
 on_uri_opened(
 	GObject      *source,
@@ -242,6 +231,7 @@ lattice_lrg_pane_leave(
 		lattice_lrg_voice_leave(self);
 	g_clear_object(&pane->timeline);
 	g_clear_object(&pane->controller);
+	lattice_lrg_timeline_forget_members(pane);
 	g_clear_pointer(&pane->room_id, g_free);
 	g_clear_pointer(&pane->thread_root, g_free);
 	g_clear_pointer(&pane->cursor_id, g_free);

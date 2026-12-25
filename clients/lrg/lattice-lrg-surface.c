@@ -236,18 +236,26 @@ take_dropped_files(
 ){
 	FilePathList files;
 	LatticeLrgPane *pane = self->pane;
+	gdouble at_x = GetMouseX();
+	gdouble at_y = GetMouseY();
 	guint i;
 
 	if (!IsFileDropped())
 		return;
 	files = LoadDroppedFiles();
-	/* to the conversation it was dropped on */
+	/* to the conversation it was dropped on; on Wayland the pointer has not
+	 * moved since the drag came in, and the clipboard's reader knows better */
+	if (self->clipboard != NULL)
+	{
+		lrg_clipboard_reader_update(self->clipboard);
+		(void)lrg_clipboard_reader_get_drag_position(self->clipboard, &at_x, &at_y);
+	}
 	for (i = 0; i < self->panes->len; i++)
 	{
 		LatticeLrgPane *one = g_ptr_array_index(self->panes, i);
 		LrgWidget *chat = LRG_WIDGET(one->chat);
-		gfloat x = (gfloat)GetMouseX() / self->scale - lrg_widget_get_world_x(chat);
-		gfloat y = (gfloat)GetMouseY() / self->scale - lrg_widget_get_world_y(chat);
+		gfloat x = (gfloat)at_x / self->scale - lrg_widget_get_world_x(chat);
+		gfloat y = (gfloat)at_y / self->scale - lrg_widget_get_world_y(chat);
 
 		if (lrg_widget_get_visible(chat) && x >= 0.0f && y >= 0.0f && x < lrg_widget_get_width(chat) && y < lrg_widget_get_height(chat))
 			pane = one;

@@ -648,9 +648,9 @@ shell_event(
 	case LRG_UI_EVENT_MOUSE_BUTTON_DOWN:
 		if (lrg_ui_event_get_button(event) != 0 || lattice_lrg_is_locked(self) || lattice_lrg_is_covered(self))
 			return FALSE;
-		twice = now - self->edge_pressed < 400 * 1000;
 		if (on_side_edge(self, x))
 		{
+			twice = now - self->edge_pressed < 400 * 1000 && self->edge_kind == LATTICE_LRG_DRAG_SIDE;
 			self->dragging = LATTICE_LRG_DRAG_SIDE;
 			self->drag_width = lrg_widget_get_width(LRG_WIDGET(self->side));
 			self->drag_from = x - self->drag_width;
@@ -659,13 +659,18 @@ shell_event(
 		}
 		else if (divider_at(self, x, y, &self->edge))
 		{
+			twice = now - self->edge_pressed < 400 * 1000 && self->edge_kind == LATTICE_LRG_DRAG_DIVIDER &&
+			        self->edge_index == self->edge.index * 2 + (self->edge.column ? 1 : 0);
 			self->dragging = LATTICE_LRG_DRAG_DIVIDER;
+			self->edge_index = self->edge.index * 2 + (self->edge.column ? 1 : 0);
 			if (twice)
 				lattice_lrg_tile_shares_init(&self->shares, self->shares_layout);
 		}
 		else
 			return FALSE;
 		self->edge_pressed = now;
+		self->edge_kind = self->dragging;
+		self->edge_moved = FALSE;
 		if (twice)
 		{
 			self->dragging = LATTICE_LRG_DRAG_NOTHING;
@@ -683,12 +688,14 @@ shell_event(
 			                            self->edge.column ? LATTICE_LRG_PANE_MIN_WIDTH : LATTICE_LRG_PANE_MIN_HEIGHT);
 		else
 			return FALSE;
+		self->edge_moved = TRUE;
 		lattice_lrg_shell_relayout(self);
 		return TRUE;
 	case LRG_UI_EVENT_MOUSE_BUTTON_UP:
 		if (self->dragging != LATTICE_LRG_DRAG_SIDE && self->dragging != LATTICE_LRG_DRAG_DIVIDER)
 			return FALSE;
-		if (self->dragging == LATTICE_LRG_DRAG_SIDE)
+		/* a press alone chooses no width */
+		if (self->dragging == LATTICE_LRG_DRAG_SIDE && self->edge_moved)
 			lattice_lrg_set_side_width(self, (gint)self->drag_width);
 		self->dragging = LATTICE_LRG_DRAG_NOTHING;
 		lattice_lrg_shell_relayout(self);
@@ -726,7 +733,8 @@ paint_edge(
 	LrgWidget *tiles = LRG_WIDGET(self->tiles);
 	LatticeLrgTileEdge edge;
 
-	if (lattice_lrg_is_covered(self) || self->dragging == LATTICE_LRG_DRAG_ROOM || !IsWindowReady())
+	if (lattice_lrg_is_covered(self) || lattice_lrg_viewer_is_open(self) || lattice_lrg_picker_is_open(self) ||
+	    lattice_lrg_menu_is_open(self) || lattice_lrg_theatre_is_open(self) || self->dragging == LATTICE_LRG_DRAG_ROOM || !IsWindowReady())
 		return;
 	if (self->dragging == LATTICE_LRG_DRAG_SIDE || (self->dragging == LATTICE_LRG_DRAG_NOTHING && on_side_edge(self, self->pointer_x)))
 	{
@@ -791,6 +799,7 @@ paint_tip(
 		self->tip_since = g_get_monotonic_time();
 	}
 	g_clear_pointer(&self->tip_next, g_free);
+	self->tip_shown = FALSE;
 	if (self->tip == NULL || g_get_monotonic_time() - self->tip_since < TIP_AFTER_US || self->dragging != LATTICE_LRG_DRAG_NOTHING)
 		return;
 	w = MIN(MIN(460.0f, width - 24.0f), lattice_lrg_label_width(self, self->tip, 12.5f, LRG_FACE_REGULAR) + 22.0f);
@@ -798,6 +807,7 @@ paint_tip(
 	y = self->tip_y + self->tip_height + 6.0f;
 	if (y + 30.0f > height)
 		y = self->tip_y - 34.0f;
+	self->tip_shown = TRUE;
 	lattice_lrg_paint_sheet(self, list, x, y, w, 28.0f);
 	lattice_lrg_paint_label(self, list, self->tip, x + 11.0f, y + 6.0f, w - 20.0f, 12.5f, LRG_FACE_REGULAR, &fg);
 }

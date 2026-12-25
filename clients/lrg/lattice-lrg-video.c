@@ -350,13 +350,13 @@ on_outside_players(
 	g_autoptr(GListModel) found = lattice_external_players_detect_finish(result, &error);
 
 	(void)source;
-	if (found != NULL && o->self->app != NULL)
+	if (found != NULL && o->self->app != NULL && !lattice_lrg_is_locked(o->self))
 	{
 		g_set_object(&o->self->players, found);
 		outside_go(o);
 		return;
 	}
-	if (o->self->app != NULL)
+	if (o->self->app != NULL && error != NULL)
 		lattice_lrg_set_status(o->self, error->message);
 	outside_free(o);
 }
@@ -373,7 +373,8 @@ on_outside_bytes(
 	g_autoptr(GBytes) bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
 	g_autoptr(LatticeExternalPlayer) player = NULL;
 
-	if (self->app != NULL)
+	/* what is in a room is not opened behind the lock's back */
+	if (self->app != NULL && !lattice_lrg_is_locked(self))
 	{
 		if (bytes != NULL)
 			player = lattice_external_players_choose(self->players, self->config, &error);

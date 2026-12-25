@@ -23,6 +23,7 @@ lattice_lrg_pane_clear(
 	g_clear_object(&pane->completion);
 	g_clear_object(&pane->matches);
 	g_clear_pointer(&pane->seen_reactions, g_hash_table_unref);
+	lattice_lrg_timeline_forget_members(pane);
 	g_clear_pointer(&pane->reveal_id, g_free);
 }
 

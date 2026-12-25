@@ -30,12 +30,24 @@ typedef struct
 	GDestroyNotify     destroy;
 	GDBusConnection   *bus;
 	guint              response;
+	gboolean           calling;    /* the portal has not said yet that it asks */
+	gboolean           over;       /* answered: only the call is waited for */
 } Chooser;
 
+/* The end of it.  An answer may be faster than the reply to the call, which
+ * still holds this. */
 static void
 chooser_free(
 	Chooser *c
 ){
+	if (c->calling)
+	{
+		c->over = TRUE;
+		if (c->response != 0)
+			g_dbus_connection_signal_unsubscribe(c->bus, c->response);
+		c->response = 0;
+		return;
+	}
 	if (c->response != 0)
 		g_dbus_connection_signal_unsubscribe(c->bus, c->response);
 	g_clear_object(&c->bus);
@@ -103,11 +115,18 @@ on_open(
 ){
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+	Chooser *c = user_data;
 
+	c->calling = FALSE;
+	if (c->over)
+	{
+		chooser_free(c);
+		return;
+	}
 	if (reply != NULL)
 		return;
 	g_debug("no file chooser portal: %s", error->message);
-	give(user_data, NULL);
+	give(c, NULL);
 }
 
 /* The files offered first; everything can be shown all the same. */
@@ -168,6 +187,7 @@ on_bus(
 	if (c->what == LATTICE_LRG_CHOOSE_SAVE && c->name != NULL)
 		g_variant_builder_add(&options, "{sv}", "current_name", g_variant_new_string(c->name));
 	add_filter(&options, c->what);
+	c->calling = TRUE;
 	g_dbus_connection_call(c->bus, PORTAL_NAME, PORTAL_PATH, PORTAL_CHOOSER,
 	                       c->what == LATTICE_LRG_CHOOSE_SAVE ? "SaveFile" : "OpenFile",
 	                       g_variant_new("(ssa{sv})", "", c->title, &options), G_VARIANT_TYPE("(o)"),

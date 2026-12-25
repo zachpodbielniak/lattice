@@ -45,6 +45,9 @@ checker(
 	return self->spell;
 }
 
+/* A draft longer than this is not looked through at every key */
+#define SPELL_MAX (8 * 1024)
+
 /* Underlines what is not in the dictionary.  A command is no sentence. */
 void
 lattice_lrg_spell_mark(
@@ -69,7 +72,7 @@ lattice_lrg_spell_mark(
 	layout = lrg_text_area_get_layout(pane->entry);
 	lrg_text_layout_clear_spans(layout);
 	c = lattice_lrg_color(self->palette.error, 1.0);
-	while (spell != NULL && *text != '/' && lattice_spell_checker_next_misspelled(spell, text, from, &start, &end))
+	while (spell != NULL && *text != '/' && strlen(text) <= SPELL_MAX && lattice_spell_checker_next_misspelled(spell, text, from, &start, &end))
 	{
 		/* not the one being written: its end is not known */
 		if (lrg_text_area_get_cursor(pane->entry) != end)

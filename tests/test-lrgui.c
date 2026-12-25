@@ -4138,6 +4138,10 @@ test_drag_edges(void)
 	frames(&c, 1280, 800, 3);
 	side = LRG_WIDGET(self->side);
 	edge = lrg_widget_get_world_x(side) + lrg_widget_get_width(side) + self->look_gap * 0.5f;
+	/* a press alone chooses nothing */
+	click(&c, edge, 400.0f, GRL_MOUSE_BUTTON_LEFT);
+	g_assert_cmpint(lattice_config_get_int(c.config, "ui.sidebar_width"), ==, 0);
+	self->edge_pressed = 0;
 	drag(&c, edge, 400.0f, edge + 80.0f, 420.0f, TRUE);
 	g_assert_cmpfloat_with_epsilon(lrg_widget_get_width(side), 376.0f, 1.5f);
 	g_assert_cmpint(lattice_config_get_int(c.config, "ui.sidebar_width"), ==, (gint64)lrg_widget_get_width(side));
@@ -4235,19 +4239,30 @@ test_drag_room(void)
 	g_assert_true(lattice_app_set_room_group(c.app, PLAIN, group, NULL));
 	lattice_lrg_open_room(self, ALICE);
 	frames(&c, 1280, 800, 3);
-	heading = side_row(&c, NULL, group);
-	g_assert_nonnull(heading);
+	/* both on the screen, or this proves nothing */
 	row = side_row(&c, DEV, NULL);
-	heading = side_row(&c, NULL, group);
-	row = side_row(&c, DEV, NULL);
-	if (heading != NULL && row != NULL && lrg_widget_get_visible(heading))
+	heading = NULL;
 	{
-		drag(&c, lrg_widget_get_world_x(row) + 100.0f, lrg_widget_get_world_y(row) + 20.0f, lrg_widget_get_world_x(heading) + 80.0f,
-		     lrg_widget_get_world_y(heading) + 12.0f, TRUE);
-		g_assert_cmpstr(lattice_room_list_model_get_group_id(self->rooms, DEV), ==, group);
-		/* it was not opened by that */
-		g_assert_cmpstr(self->pane->room_id, !=, DEV);
+		GListModel *list = lrg_flow_list_get_model(self->room_list);
+		guint i;
+
+		for (i = 0; i < g_list_model_get_n_items(list); i++)
+		{
+			g_autoptr(LatticeLrgSidebarEntry) entry = g_list_model_get_item(list, i);
+
+			if (lattice_lrg_sidebar_entry_get_room(entry) == NULL &&
+			    g_strcmp0(lattice_lrg_sidebar_entry_get_group(entry), group) == 0)
+				heading = lrg_flow_list_get_row(self->room_list, i);
+		}
 	}
+	g_assert_nonnull(heading);
+	g_assert_true(lrg_widget_get_visible(heading) && lrg_widget_get_visible(row));
+	g_assert_cmpstr(lattice_room_list_model_get_group_id(self->rooms, DEV), !=, group);
+	drag(&c, lrg_widget_get_world_x(row) + 100.0f, lrg_widget_get_world_y(row) + 20.0f, lrg_widget_get_world_x(heading) + 80.0f,
+	     lrg_widget_get_world_y(heading) + 12.0f, TRUE);
+	g_assert_cmpstr(lattice_room_list_model_get_group_id(self->rooms, DEV), ==, group);
+	/* it was not opened by that */
+	g_assert_cmpstr(self->pane->room_id, !=, DEV);
 	client_down(&c);
 }
 
@@ -4276,9 +4291,20 @@ test_tips(void)
 	}
 	g_assert_true(found);
 	g_assert_null(rest(&c, 700.0f, 799.0f));
+	/* said once the pointer has rested, not in passing */
 	hit = &g_array_index(self->pane->bar->hits, LatticeLrgHit, 0);
 	g_assert_nonnull(rest(&c, hit->x + hit->width * 0.5f, hit->y + hit->height * 0.5f));
+	g_assert_false(self->tip_shown);
+	self->tip_since -= 2 * G_USEC_PER_SEC;
+	frames(&c, 1280, 800, 1);
+	g_assert_true(self->tip_shown);
 	lock_it(&c);
+	/* whoever still wants to say something */
+	self->tip = g_strdup("a room's name");
+	self->tip_next = g_strdup("a room's name");
+	self->tip_shown = FALSE;
+	frames(&c, 1280, 800, 1);
+	g_assert_false(self->tip_shown);
 	g_assert_null(self->tip);
 	client_down(&c);
 }
@@ -4386,8 +4412,37 @@ test_reading_settings(void)
 	frames(&c, 1280, 800, 3);
 	row = row_of(&c, "$dev-06");
 	g_assert_cmpfloat(lrg_widget_get_height(LRG_WIDGET(row)), >, tall);
+	/* the entry too, at once */
+	g_assert_cmpfloat_with_epsilon(lrg_text_layout_get_font_size(lrg_text_area_get_layout(self->pane->entry)), 22.0f * 4.0f / 3.0f, 0.01f);
+	g_assert_true(lattice_config_set_string(c.config, "ui.font", "", NULL));
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpfloat_with_epsilon(lrg_text_layout_get_font_size(lrg_text_area_get_layout(self->pane->entry)), LATTICE_LRG_TEXT_SIZE, 0.01f);
+	/* a column in the middle: nothing of a message left or right of it */
 	g_assert_true(lattice_config_set_int(c.config, "ui.chat_width", 400, NULL));
 	frames(&c, 1280, 800, 3);
+	{
+		LrgWidget *list = LRG_WIDGET(self->pane->timeline_list);
+		gfloat middle = lrg_widget_get_world_x(list) + lrg_widget_get_width(list) * 0.5f;
+		guint seen = 0;
+		guint i;
+		guint k;
+
+		for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->pane->timeline)); i++)
+		{
+			LrgWidget *widget = lrg_flow_list_get_row(self->pane->timeline_list, i);
+
+			row = widget != NULL && lrg_widget_get_visible(widget) ? LATTICE_LRG_VIEW(widget) : NULL;
+			for (k = 0; row != NULL && k < row->hits->len; k++)
+			{
+				const LatticeLrgHit *hit = &g_array_index(row->hits, LatticeLrgHit, k);
+
+				g_assert_cmpfloat(hit->x, >=, middle - 201.0f);
+				g_assert_cmpfloat(hit->x + hit->width, <=, middle + 201.0f);
+				seen++;
+			}
+		}
+		g_assert_cmpuint(seen, >, 0);
+	}
 	client_down(&c);
 }
 
@@ -4422,10 +4477,17 @@ test_add(void)
 	form->funcs->set(form, "answer:1", "No");
 	g_assert_nonnull(lattice_lrg_form_find(form->rows, "answer:2"));
 	g_assert_true(lattice_lrg_form_find(form->rows, "create")->enabled);
-	form->funcs->act(form, "create");
-	frames(&c, 1280, 800, 3);
-	g_assert_false(lattice_lrg_form_is_open(self));
-	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(self->pane->timeline)), >, n);
+	{
+		/* another pane took the focus meanwhile: it goes where it was asked for */
+		LatticeLrgPane *asked = self->pane;
+
+		(void)lattice_lrg_form_ref(form);
+		form->funcs->act(form, "create");
+		lattice_lrg_form_unref(form);
+		frames(&c, 1280, 800, 3);
+		g_assert_false(lattice_lrg_form_is_open(self));
+		g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(asked->timeline)), >, n);
+	}
 
 	(void)lattice_commands_run(c.self->commands, "share-place");
 	form = lattice_lrg_form_top(self);
@@ -4455,7 +4517,40 @@ test_add(void)
 	form->funcs->set(form, "when", "whenever");
 	g_assert_nonnull(form->note);
 	g_assert_true(lattice_lrg_form_is_open(self));
-	lattice_lrg_close_forms(self);
+	{
+		/* with another pane in front when it is given: that one keeps its draft */
+		LatticeLrgPane *first = self->pane;
+		LatticeLrgPane *second;
+		GListModel *waiting = lattice_app_get_scheduled_messages(c.app);
+		guint before = waiting != NULL ? g_list_model_get_n_items(waiting) : 0;
+
+		lattice_lrg_close_forms(self);
+		lattice_lrg_open_beside(self, PLAIN, "columns");
+		second = self->pane;
+		g_assert_true(first != second);
+		lrg_text_area_set_text(second->entry, "not this");
+		lattice_lrg_pane_focus(first);
+		(void)lattice_commands_run(c.self->commands, "send-later");
+		form = lattice_lrg_form_top(self);
+		self->pane = second;
+		(void)lattice_lrg_form_ref(form);
+		form->funcs->act(form, "1h");
+		if (form->note == NULL)
+		{
+			g_assert_cmpstr(lrg_text_area_get_text(first->entry), ==, "");
+			waiting = lattice_app_get_scheduled_messages(c.app);
+			g_assert_cmpuint(g_list_model_get_n_items(waiting), ==, before + 1);
+		}
+		else
+			/* the demo may have nothing that sends later: said, and nothing is lost */
+			g_assert_cmpstr(lrg_text_area_get_text(first->entry), ==, "good morning");
+		lattice_lrg_form_unref(form);
+		g_assert_cmpstr(lrg_text_area_get_text(second->entry), ==, "not this");
+		self->pane = first;
+		lattice_lrg_close_forms(self);
+		lattice_lrg_pane_close(second);
+		frames(&c, 1280, 800, 2);
+	}
 
 	/* packs: every one there is, and nothing that writes in the demo */
 	(void)lattice_commands_run(c.self->commands, "sticker-packs");
@@ -4566,6 +4661,64 @@ test_spelling(void)
 	client_down(&c);
 }
 
+/* Reactions break into lines within the column, all of them, up to a limit:
+ * the kinds are a stranger's to make up. */
+static void
+test_many_reactions(void)
+{
+	Client c;
+	LatticeLrgBackend *self;
+	LatticeLrgView *row;
+	g_autoptr(GListModel) emoji = lattice_emoji_list();
+	gfloat right;
+	gfloat tall;
+	guint shown = 0;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	self = c.self;
+	lattice_lrg_open_room(self, DEV);
+	frames(&c, 900, 800, 3);
+	for (i = 0; i < 30; i++)
+	{
+		g_autoptr(LatticeCompletionItem) one = g_list_model_get_item(emoji, i);
+
+		g_assert_true(lattice_chat_controller_toggle_reaction(self->pane->controller, "$dev-06",
+		                                                      lattice_completion_item_get_label(one), NULL));
+	}
+	frames(&c, 1280, 800, 3);
+	row = row_of(&c, "$dev-06");
+	right = lrg_widget_get_world_x(LRG_WIDGET(row)) + lrg_widget_get_width(LRG_WIDGET(row));
+	for (i = 0; i < row->hits->len; i++)
+	{
+		const LatticeLrgHit *hit = &g_array_index(row->hits, LatticeLrgHit, i);
+		guint k;
+
+		g_assert_cmpfloat(hit->x + hit->width, <=, right);
+		for (k = 0; hit->data != NULL && k < 30; k++)
+		{
+			g_autoptr(LatticeCompletionItem) one = g_list_model_get_item(emoji, k);
+
+			shown += g_strcmp0(hit->data, lattice_completion_item_get_label(one)) == 0 ? 1 : 0;
+		}
+	}
+	g_assert_cmpuint(shown, ==, 30);
+	for (i = 30; i < 130; i++)
+	{
+		g_autoptr(LatticeCompletionItem) one = g_list_model_get_item(emoji, i);
+
+		(void)lattice_chat_controller_toggle_reaction(self->pane->controller, "$dev-06", lattice_completion_item_get_label(one), NULL);
+	}
+	frames(&c, 1280, 800, 3);
+	row = row_of(&c, "$dev-06");
+	tall = lrg_widget_get_height(LRG_WIDGET(row));
+	g_assert_cmpuint(row->hits->len, <, 60);
+	g_assert_cmpfloat(tall, <, 400.0f);
+	client_down(&c);
+}
+
 int
 main(
 	int   argc,
@@ -4620,6 +4773,7 @@ main(
 	g_test_add_func("/lrgui/add", test_add);
 	g_test_add_func("/lrgui/theme-file", test_theme_file);
 	g_test_add_func("/lrgui/spelling", test_spelling);
+	g_test_add_func("/lrgui/many-reactions", test_many_reactions);
 	g_test_add_func("/lrgui/find", test_find);
 	g_test_add_func("/lrgui/export", test_export);
 	g_test_add_func("/lrgui/plugins", test_plugins);

@@ -666,6 +666,7 @@ lattice_lrg_look_refresh(
 	if (self->shell != NULL)
 	{
 		lattice_lrg_shell_relayout(self);
+		lattice_lrg_panes_foreach(self, lattice_lrg_composer_look);
 		lattice_lrg_panes_foreach(self, lattice_lrg_timeline_redraw);
 	}
 	lattice_lrg_wake(self);
