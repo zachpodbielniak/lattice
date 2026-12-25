@@ -12,10 +12,17 @@
  * and an entry in lattice_config_get_warnings(), so a typo in one option
  * cannot stop the client from starting.  Writes are validated against the
  * schema and refused with LATTICE_ERROR_CONFIG.
+ *
+ * Several programs share the file: the daemon, its clients, an editor.
+ * Each remembers which options it changed itself and has not written yet
+ * (LatticeConfig::unsaved).  A save that finds another file than the one it
+ * knows reads it again and puts just those options on top, and a file that
+ * changed is read again (lattice_config_watch()) without giving them up.
  */
 
 #include "lattice.h"
 #include "config/lattice-config-private.h"
+#include "util/lattice-file-private.h"
 
 #include <string.h>
 #include <glib/gstdio.h>
@@ -39,6 +46,15 @@ struct _LatticeConfig
 	gchar      *loaded_hash; /* SHA-256 of the file as read (or last queued for saving), for conflict detection */
 	GPtrArray  *warnings;    /* (element-type utf8) */
 	guint       save_seq;    /* saves queued: a failed save resets the hash only if it was the last */
+	guint       saves_out;   /* saves not finished yet */
+	GHashTable *unsaved;     /* option -> the change_seq it was set at: ours, not on disk yet */
+	guint       change_seq;
+	gboolean    redirected;  /* lattice_config_set_save_path(): what is there is to be replaced */
+	gboolean    save_failed; /* a background save could not be done: again when the file changes */
+
+	GFileMonitor *monitor;   /* of save_path, once lattice_config_watch() was called */
+	guint         reload_id; /* debounce source */
+	gboolean      watching;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeConfig, lattice_config, G_TYPE_OBJECT)
@@ -53,9 +69,13 @@ enum
 
 static GParamSpec *props[N_PROPS];
 
+/* after the file changed: once, when the writer is done */
+#define RELOAD_MS (300)
+
 enum
 {
 	SIGNAL_CHANGED,
+	SIGNAL_SAVE_FAILED,
 	N_SIGNALS
 };
 
@@ -106,6 +126,8 @@ scalar_text(
 		return NULL;
 	return yaml_node_get_scalar(node);
 }
+
+static void follow_file(LatticeConfig *self);
 
 static void
 add_warning(
@@ -250,6 +272,14 @@ lattice_config_finalize(
 	LatticeConfig *self;
 
 	self = LATTICE_CONFIG(object);
+	g_clear_handle_id(&self->reload_id, g_source_remove);
+	if (self->monitor != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->monitor, self);
+		g_file_monitor_cancel(self->monitor);
+	}
+	g_clear_object(&self->monitor);
+	g_clear_pointer(&self->unsaved, g_hash_table_unref);
 	g_clear_pointer(&self->root, yaml_node_unref);
 	g_clear_pointer(&self->path, g_free);
 	g_clear_pointer(&self->save_path, g_free);
@@ -334,12 +364,28 @@ lattice_config_class_init(
 	 * @self: the config
 	 * @key: the dotted option key that changed
 	 *
-	 * Emitted after a setter changes a value (not on load).  Detailed by
-	 * the key, so `changed::ui.theme` observes one option.
+	 * Emitted after a setter changes a value (not on load), and for every
+	 * option that is another one after the file was changed by somebody
+	 * else and read again (lattice_config_watch(), or a save that met such
+	 * a file).  Detailed by the key, so `changed::ui.theme` observes one
+	 * option.
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass),
 	                                       G_SIGNAL_RUN_LAST | G_SIGNAL_DETAILED,
 	                                       0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeConfig::save-failed:
+	 * @self: the config
+	 * @message: why, for the user to read
+	 *
+	 * lattice_config_save_in_background() could not write the file (it
+	 * cannot be parsed after somebody edited it, the disk is full).  The
+	 * change is in force and goes on being tried: with the next save, and
+	 * when the file changes.  A frontend shows @message.
+	 */
+	signals[SIGNAL_SAVE_FAILED] = g_signal_new("save-failed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                           NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 static void
@@ -347,6 +393,7 @@ lattice_config_init(
 	LatticeConfig *self
 ){
 	self->warnings = g_ptr_array_new_with_free_func(g_free);
+	self->unsaved = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
 
 /* ── construction and search ─────────────────────────────────────────── */
@@ -399,6 +446,30 @@ lattice_config_new(void)
 	return self;
 }
 
+/* The contents of @origin as a config: any thread, the object is new. */
+static LatticeConfig *
+new_from_text(
+	const gchar  *path,
+	const gchar  *text,
+	gsize         len,
+	GError      **error
+){
+	g_autoptr(LatticeConfig) self = NULL;
+
+	if (memchr(text, '\0', len) != NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG, "%s: contains NUL bytes", path);
+		return NULL;
+	}
+	self = g_object_new(LATTICE_TYPE_CONFIG, NULL);
+	if (!parse_into(self, text, path, error))
+		return NULL;
+	self->path = g_strdup(path);
+	self->save_path = g_strdup(path);
+	self->loaded_hash = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)text, len);
+	return g_steal_pointer(&self);
+}
+
 /**
  * lattice_config_new_from_file:
  * @path: a YAML file
@@ -414,7 +485,6 @@ lattice_config_new_from_file(
 	const gchar  *path,
 	GError      **error
 ){
-	g_autoptr(LatticeConfig) self = NULL;
 	g_autofree gchar *text = NULL;
 	g_autoptr(GError) local = NULL;
 	gsize len;
@@ -427,18 +497,7 @@ lattice_config_new_from_file(
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "%s", local->message);
 		return NULL;
 	}
-	if (memchr(text, '\0', len) != NULL)
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG, "%s: contains NUL bytes", path);
-		return NULL;
-	}
-	self = g_object_new(LATTICE_TYPE_CONFIG, NULL);
-	if (!parse_into(self, text, path, error))
-		return NULL;
-	self->path = g_strdup(path);
-	self->save_path = g_strdup(path);
-	self->loaded_hash = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)text, len);
-	return g_steal_pointer(&self);
+	return new_from_text(path, text, len, error);
 }
 
 /**
@@ -560,7 +619,8 @@ lattice_config_get_save_path(
  * @self: a #LatticeConfig
  * @path: the new save destination
  *
- * Redirects saving (e.g. for tests or `--config` export).
+ * Redirects saving (e.g. for tests or `--config` export).  A file that is
+ * there already is replaced by the first save.
  */
 void
 lattice_config_set_save_path(
@@ -574,6 +634,9 @@ lattice_config_set_save_path(
 		return;
 	g_free(self->save_path);
 	self->save_path = g_strdup(path);
+	self->redirected = TRUE;
+	if (self->watching)
+		follow_file(self);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SAVE_PATH]);
 }
 
@@ -813,15 +876,15 @@ ensure_parent(
 }
 
 /*
- * replace_value:
+ * put_value:
  *
- * Stores @node at @key, carrying over the comments and blank line of the
- * node it replaces.  yaml-glib's setters drop a node's comments with its
- * old value, so they are copied across here; a new key gets its schema doc
- * as a leading comment instead.
+ * Stores @node (taken) at @key, carrying over the comments and blank line
+ * of the node it replaces.  yaml-glib's setters drop a node's comments with
+ * its old value, so they are copied across here; a new key gets its schema
+ * doc as a leading comment instead.  Nobody is told: see replace_value().
  */
 static void
-replace_value(
+put_value(
 	LatticeConfig *self,
 	const gchar   *key,
 	YamlNode      *node
@@ -841,7 +904,8 @@ replace_value(
 		yaml_node_set_trailing_comment(node, yaml_node_get_trailing_comment(old));
 		yaml_node_set_blank_before(node, yaml_node_get_blank_before(old));
 	}
-	else
+	/* one that brings its own (from another reading of the file) keeps them */
+	else if (yaml_node_get_leading_comments(node) == NULL)
 	{
 		opt = lattice_config_schema_lookup(key);
 		yaml_node_set_blank_before(node, TRUE);
@@ -856,7 +920,56 @@ replace_value(
 	}
 	yaml_mapping_set_member(parent, leaf, node);
 	yaml_node_unref(node); /* the mapping took its own reference */
+}
+
+/* A value set here: ours until it is on disk. */
+static void
+replace_value(
+	LatticeConfig *self,
+	const gchar   *key,
+	YamlNode      *node
+){
+	put_value(self, key, node);
+	g_hash_table_replace(self->unsaved, g_strdup(key), GUINT_TO_POINTER(++self->change_seq));
 	g_signal_emit(self, signals[SIGNAL_CHANGED], g_quark_from_string(key), key);
+}
+
+/* Puts @from's values of @keys into @self, without telling anybody. */
+static void
+overlay(
+	LatticeConfig *self,
+	LatticeConfig *from,
+	GPtrArray     *keys
+){
+	guint i;
+
+	for (i = 0; i < keys->len; i++)
+	{
+		YamlNode *node = lookup_node(from->root, keys->pdata[i]);
+
+		if (node != NULL)
+			put_value(self, keys->pdata[i], yaml_node_ref(node));
+	}
+}
+
+/* The options set here since change @since that no save has written. */
+static GPtrArray *
+unsaved_keys(
+	LatticeConfig *self,
+	guint          since
+){
+	GPtrArray *keys = g_ptr_array_new_with_free_func(g_free);
+	GHashTableIter it;
+	gpointer key;
+	gpointer seq;
+
+	g_hash_table_iter_init(&it, self->unsaved);
+	while (g_hash_table_iter_next(&it, &key, &seq))
+		if (GPOINTER_TO_UINT(seq) > since)
+			g_ptr_array_add(keys, g_strdup(key));
+	/* new options come in the order of their names, whatever the hash's */
+	g_ptr_array_sort_values(keys, (GCompareFunc)strcmp);
+	return keys;
 }
 
 /*
@@ -1072,16 +1185,227 @@ lattice_config_to_string(
 	return yaml_generator_to_data(gen, &len, error);
 }
 
+/* ── the file, read again ────────────────────────────────────────────── */
+
+/* The value at @key as text, for comparing: NULL when the file has none. */
+static gchar *
+value_text(
+	YamlNode    *root,
+	const gchar *key
+){
+	YamlNode *node = lookup_node(root, key);
+	YamlSequence *list;
+	GString *text;
+	guint i;
+
+	if (node == NULL)
+		return NULL;
+	if (yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
+		return g_strdup(scalar_text(node));
+	list = yaml_node_get_sequence(node);
+	text = g_string_new("[");
+	for (i = 0; i < yaml_sequence_get_length(list); i++)
+	{
+		const gchar *item = scalar_text(yaml_sequence_get_element(list, i));
+
+		g_string_append(text, item != NULL ? item : "");
+		g_string_append_c(text, '\n');
+	}
+	return g_string_free(text, FALSE);
+}
+
+/*
+ * adopt:
+ *
+ * Takes over the document of @fresh (the file as it is now) and announces
+ * every option that differs, so what follows ::changed follows the file.
+ * What was set here after change @since and is not on disk yet stays: it
+ * is what this program's user wants now, and the next save writes it.
+ *
+ * SECURITY options are taken like the others: whoever can write the file
+ * decides what the next start does anyway.  The app lock is the one thing
+ * that would differ from a start, and it does not follow (a lock that is
+ * closed stays closed: on_config_changed() in lattice-app-lock.c).
+ */
+static void
+adopt(
+	LatticeConfig *self,
+	LatticeConfig *fresh,
+	guint          since
+){
+	g_autoptr(GPtrArray) changed = g_ptr_array_new();
+	g_autoptr(GPtrArray) ours = unsaved_keys(self, since);
+	YamlNode *root;
+	GPtrArray *warnings;
+	guint i;
+
+	overlay(fresh, self, ours);
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+		g_autofree gchar *before = NULL;
+		g_autofree gchar *after = NULL;
+
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
+			continue;
+		before = value_text(self->root, opt->key);
+		after = value_text(fresh->root, opt->key);
+		if (g_strcmp0(before, after) != 0)
+			g_ptr_array_add(changed, (gpointer)opt->key);
+	}
+	root = self->root;
+	self->root = fresh->root;
+	fresh->root = root;
+	warnings = self->warnings;
+	self->warnings = fresh->warnings;
+	fresh->warnings = warnings;
+	for (i = 0; i < changed->len; i++)
+		g_signal_emit(self, signals[SIGNAL_CHANGED], g_quark_from_string(changed->pdata[i]), changed->pdata[i]);
+}
+
+static void
+set_path(
+	LatticeConfig *self,
+	const gchar   *path
+){
+	if (g_strcmp0(self->path, path) == 0)
+		return;
+	g_free(self->path);
+	self->path = g_strdup(path);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_PATH]);
+}
+
+/* the I/O thread, in turn with the saves */
+static void
+reload_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	GError *error = NULL;
+	LatticeConfig *fresh;
+
+	(void)source;
+	(void)cancellable;
+	fresh = lattice_config_new_from_file(data, &error);
+	if (fresh == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, fresh, g_object_unref);
+}
+
+static void
+on_reloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeConfig *self = LATTICE_CONFIG(source);
+	g_autoptr(LatticeConfig) fresh = NULL;
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	fresh = g_task_propagate_pointer(G_TASK(result), &error);
+	/* half written or broken: what is in force stays in force */
+	if (fresh == NULL)
+	{
+		g_warning("the configuration was not read again: %s", error->message);
+		return;
+	}
+	/* another file meanwhile, or this program's own save */
+	if (g_strcmp0(fresh->path, self->save_path) != 0 || g_strcmp0(fresh->loaded_hash, self->loaded_hash) == 0)
+		return;
+	/* a save on its way compares with what it knew, and takes in the rest */
+	if (self->saves_out == 0)
+	{
+		g_free(self->loaded_hash);
+		self->loaded_hash = g_strdup(fresh->loaded_hash);
+		set_path(self, self->save_path);
+	}
+	adopt(self, fresh, 0);
+	if (self->save_failed && g_hash_table_size(self->unsaved) > 0)
+		lattice_config_save_in_background(self);
+}
+
+static gboolean
+on_reload_due(
+	gpointer user_data
+){
+	LatticeConfig *self = user_data;
+	g_autoptr(GTask) task = g_task_new(self, NULL, on_reloaded, NULL);
+
+	self->reload_id = 0;
+	g_task_set_task_data(task, g_strdup(self->save_path), g_free);
+	lattice_io_run_in_thread(task, reload_thread);
+	return G_SOURCE_REMOVE;
+}
+
+/* Another program saved its settings, or an editor: they are everybody's. */
+static void
+on_file(
+	GFileMonitor      *monitor,
+	GFile             *file,
+	GFile             *other,
+	GFileMonitorEvent  event,
+	gpointer           user_data
+){
+	LatticeConfig *self = user_data;
+
+	(void)monitor;
+	(void)file;
+	(void)other;
+	if (event == G_FILE_MONITOR_EVENT_DELETED || event == G_FILE_MONITOR_EVENT_MOVED_OUT ||
+	    event == G_FILE_MONITOR_EVENT_PRE_UNMOUNT || event == G_FILE_MONITOR_EVENT_UNMOUNTED)
+		return;
+	g_clear_handle_id(&self->reload_id, g_source_remove);
+	self->reload_id = g_timeout_add(RELOAD_MS, on_reload_due, self);
+}
+
+static void
+follow_file(
+	LatticeConfig *self
+){
+	g_autoptr(GFile) file = NULL;
+
+	g_clear_handle_id(&self->reload_id, g_source_remove);
+	if (self->monitor != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->monitor, self);
+		g_file_monitor_cancel(self->monitor);
+	}
+	g_clear_object(&self->monitor);
+	if (self->save_path == NULL)
+		return;
+	file = g_file_new_for_path(self->save_path);
+	self->monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+	if (self->monitor != NULL)
+		g_signal_connect(self->monitor, "changed", G_CALLBACK(on_file), self);
+}
+
+void
+lattice_config_watch_internal(
+	LatticeConfig *self
+){
+	if (self->watching)
+		return;
+	self->watching = TRUE;
+	follow_file(self);
+}
+
 /* ── saving off the main loop ────────────────────────────────────────── */
 
 typedef struct
 {
-	gchar *path;      /* the file to write */
-	gchar *text;      /* the document */
-	gchar *expect;    /* (nullable) the hash the file must still have */
-	gchar *base;      /* (nullable) loaded_hash before this save */
-	gchar *new_hash;  /* the hash of @text */
-	guint  seq;
+	gchar     *path;      /* the file to write */
+	gchar     *text;      /* the document */
+	gchar     *expect;    /* (nullable) the hash the file must still have */
+	gboolean   absent;    /* there was no such file: one that is there now is another program's */
+	gchar     *base;      /* (nullable) loaded_hash before this save */
+	gchar     *new_hash;  /* the hash of @text, or of what was written instead */
+	GPtrArray *keys;      /* the options this program changed and nobody wrote yet */
+	guint      change;    /* the last change that is in @text */
+	guint      seq;
 } SaveJob;
 
 static void
@@ -1095,10 +1419,48 @@ save_job_free(
 	g_free(job->expect);
 	g_free(job->base);
 	g_free(job->new_hash);
+	g_ptr_array_unref(job->keys);
 	g_free(job);
 }
 
-/* the I/O thread: the conflict check and the atomic write */
+/*
+ * merge:
+ *
+ * The file is not the one this program knows.  What is in it now (@text)
+ * stays, with its comments and unknown keys, and only the options this
+ * program changed go on top: where both changed one, the newest wish of
+ * the user is the one being saved.  A file that cannot be read as a
+ * configuration is left alone.
+ *
+ * Returns: (nullable): what to write, as a config whose hash is not set yet
+ */
+static LatticeConfig *
+merge(
+	SaveJob      *job,
+	const gchar  *text,
+	gsize         len,
+	GError      **error
+){
+	g_autoptr(LatticeConfig) mine = NULL;
+	g_autoptr(LatticeConfig) theirs = NULL;
+	g_autoptr(GError) local = NULL;
+
+	theirs = new_from_text(job->path, text, len, &local);
+	if (theirs == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
+		            "%s changed on disk and cannot be read (%s); not overwriting it", job->path, local->message);
+		return NULL;
+	}
+	mine = new_from_text(job->path, job->text, strlen(job->text), error);
+	if (mine == NULL)
+		return NULL;
+	overlay(theirs, mine, job->keys);
+	return g_steal_pointer(&theirs);
+}
+
+/* the I/O thread: the conflict check and the atomic write; returns the
+ * merged configuration when there was a conflict, else NULL */
 static void
 save_thread(
 	GTask        *task,
@@ -1107,27 +1469,43 @@ save_thread(
 	GCancellable *cancellable
 ){
 	SaveJob *job = data;
-	g_autofree gchar *current = NULL;
+	g_autoptr(LatticeConfig) merged = NULL;
 	GError *error = NULL;
+	gint lock;
 
 	(void)source;
 	(void)cancellable;
-	if (job->expect != NULL)
+	lock = lattice_file_lock_dir_internal(job->path);
+	if (job->expect != NULL || job->absent)
 	{
-		current = lattice_file_sha256(job->path);
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *current = NULL;
+		gsize len = 0;
+
+		if (g_file_get_contents(job->path, &text, &len, NULL))
+			current = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)text, len);
 		if (current != NULL && g_strcmp0(current, job->expect) != 0)
 		{
-			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
-			                        "%s changed on disk since it was loaded; not overwriting it", job->path);
-			return;
+			merged = merge(job, text, len, &error);
+			g_clear_pointer(&job->text, g_free);
+			if (merged != NULL)
+				job->text = lattice_config_to_string(merged, &error);
 		}
 	}
-	if (!lattice_file_write_atomic(job->path, job->text, -1, 0600, &error))
+	if (error == NULL)
+		lattice_file_write_atomic(job->path, job->text, -1, 0600, &error);
+	lattice_file_unlock_dir_internal(lock);
+	if (error != NULL)
 	{
 		g_task_return_error(task, error);
 		return;
 	}
-	g_task_return_boolean(task, TRUE);
+	if (merged != NULL)
+	{
+		g_free(job->new_hash);
+		job->new_hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, job->text, -1);
+	}
+	g_task_return_pointer(task, g_steal_pointer(&merged), g_object_unref);
 }
 
 /**
@@ -1139,9 +1517,17 @@ save_thread(
  *
  * lattice_config_save() without blocking: the document is made here (in
  * memory), the conflict check and the write run on lattice's I/O thread,
- * one save after another in the order they were asked for.  Fails, like
- * the blocking form, with %LATTICE_ERROR_CONFLICT when the file was edited
- * on disk since it was loaded.  A frontend calls this after every change.
+ * one save after another in the order they were asked for.  A frontend
+ * calls this after every change.
+ *
+ * Where the blocking form refuses a file that was edited on disk since it
+ * was loaded, this one reads it again and writes it back with just the
+ * options that were set here on top; everything else in it (values,
+ * comments, unknown keys) stays, and the values it brings are announced
+ * with #LatticeConfig::changed.  An option changed on both sides gets the
+ * value set here.  Only a file that cannot be parsed is refused, with
+ * %LATTICE_ERROR_CONFLICT: it is left alone, and the values set here stay
+ * in force and are written by the next save that can.
  */
 void
 lattice_config_save_async(
@@ -1167,16 +1553,28 @@ lattice_config_save_async(
 	job = g_new0(SaveJob, 1);
 	job->path = g_strdup(self->save_path);
 	job->text = text;
-	if (self->path != NULL && g_strcmp0(self->path, self->save_path) == 0)
+	if (g_strcmp0(self->path, self->save_path) == 0)
 		job->expect = g_strdup(self->loaded_hash);
+	else if (!self->redirected)
+	{
+		/* a first save, or the one after it: another lattice that also
+		 * started without a file may have written it first */
+		job->absent = TRUE;
+		job->expect = self->saves_out > 0 ? g_strdup(self->loaded_hash) : NULL;
+	}
 	job->base = g_strdup(self->loaded_hash);
 	job->new_hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
+	job->keys = unsaved_keys(self, 0);
+	job->change = self->change_seq;
 	job->seq = ++self->save_seq;
+	self->saves_out++;
 
 	/* the next save (queued behind this one) expects this text on disk */
 	g_free(self->loaded_hash);
 	self->loaded_hash = g_strdup(job->new_hash);
 	g_task_set_task_data(task, job, save_job_free);
+	/* what is written has to be taken over, also when nobody waits */
+	g_task_set_check_cancellable(task, FALSE);
 	lattice_io_run_in_thread(task, save_thread);
 }
 
@@ -1194,46 +1592,65 @@ lattice_config_save_finish(
 	GAsyncResult   *result,
 	GError        **error
 ){
+	g_autoptr(LatticeConfig) merged = NULL;
+	GError *local = NULL;
 	SaveJob *job;
-	gboolean ok;
+	GHashTableIter it;
+	gpointer seq;
 
 	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
 	job = g_task_get_task_data(G_TASK(result));
-	ok = g_task_propagate_boolean(G_TASK(result), error);
-	if (job == NULL)
-		return ok;
-	if (!ok)
+	merged = g_task_propagate_pointer(G_TASK(result), &local);
+	if (job != NULL)
+		self->saves_out--;
+	if (local != NULL)
 	{
 		/* the file is not what this save wrote: the next save checks
 		 * against what was there before, unless a newer one followed */
-		if (job->seq == self->save_seq)
+		if (job != NULL && job->seq == self->save_seq)
 		{
 			g_free(self->loaded_hash);
 			self->loaded_hash = g_strdup(job->base);
 		}
+		g_propagate_error(error, local);
 		return FALSE;
 	}
-	if (g_strcmp0(self->path, job->path) != 0)
+	/* on disk: no longer only ours */
+	g_hash_table_iter_init(&it, self->unsaved);
+	while (g_hash_table_iter_next(&it, NULL, &seq))
+		if (GPOINTER_TO_UINT(seq) <= job->change)
+			g_hash_table_iter_remove(&it);
+	self->save_failed = FALSE;
+	if (job->seq == self->save_seq)
 	{
-		g_free(self->path);
-		self->path = g_strdup(job->path);
-		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_PATH]);
+		g_free(self->loaded_hash);
+		self->loaded_hash = g_strdup(job->new_hash);
 	}
+	if (g_strcmp0(job->path, self->save_path) == 0)
+		self->redirected = FALSE;
+	set_path(self, job->path);
+	if (merged != NULL)
+		adopt(self, merged, job->change);
 	return TRUE;
 }
 
-/* a save whose caller does not wait: a failure is logged */
+/* a save whose caller does not wait: a failure is logged, and told to
+ * whoever shows such things */
 static void
 on_saved_quietly(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	LatticeConfig *self = LATTICE_CONFIG(source);
 	g_autoptr(GError) error = NULL;
 
 	(void)user_data;
-	if (!lattice_config_save_finish(LATTICE_CONFIG(source), result, &error))
-		g_warning("the configuration was not saved: %s", error->message);
+	if (lattice_config_save_finish(self, result, &error))
+		return;
+	self->save_failed = TRUE;
+	g_warning("the configuration was not saved: %s", error->message);
+	g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0, error->message);
 }
 
 /**
@@ -1241,7 +1658,8 @@ on_saved_quietly(
  * @self: a #LatticeConfig
  *
  * lattice_config_save_async() for a caller with nothing to do afterwards:
- * a failure is logged as a warning.
+ * a failure is logged as a warning and emitted as
+ * #LatticeConfig::save-failed.
  */
 void
 lattice_config_save_in_background(
@@ -1259,6 +1677,7 @@ lattice_config_save_in_background(
  * Writes the configuration to the save path atomically with mode 0600.
  * Refuses with %LATTICE_ERROR_CONFLICT if the file was edited on disk
  * since it was loaded, rather than silently discarding that edit.
+ * (lattice_config_save_async() takes the edit in instead.)
  *
  * This blocks on the disk: it is for command-line tools and tests.  A
  * frontend uses lattice_config_save_async().
@@ -1293,6 +1712,7 @@ lattice_config_save(
 		return FALSE;
 
 	/* The written file is now the baseline for the next conflict check. */
+	g_hash_table_remove_all(self->unsaved);
 	g_free(self->loaded_hash);
 	self->loaded_hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
 	if (g_strcmp0(self->path, self->save_path) != 0)
@@ -1302,70 +1722,4 @@ lattice_config_save(
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_PATH]);
 	}
 	return TRUE;
-}
-
-/* The value at @key as text, for comparing: NULL when the file has none. */
-static gchar *
-value_text(
-	YamlNode    *root,
-	const gchar *key
-){
-	YamlNode *node = lookup_node(root, key);
-	YamlSequence *list;
-	GString *text;
-	guint i;
-
-	if (node == NULL)
-		return NULL;
-	if (yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
-		return g_strdup(scalar_text(node));
-	list = yaml_node_get_sequence(node);
-	text = g_string_new("[");
-	for (i = 0; i < yaml_sequence_get_length(list); i++)
-	{
-		const gchar *item = scalar_text(yaml_sequence_get_element(list, i));
-
-		g_string_append(text, item != NULL ? item : "");
-		g_string_append_c(text, '\n');
-	}
-	return g_string_free(text, FALSE);
-}
-
-/*
- * lattice_config_adopt_internal:
- *
- * Takes over the values of @fresh (the same file read again, after
- * another program saved it) and announces every option that differs, so
- * what follows ::changed follows the file.  Values set here and not saved
- * yet are given up: the file is what everybody shares.
- */
-void
-lattice_config_adopt_internal(
-	LatticeConfig *self,
-	LatticeConfig *fresh
-){
-	g_autoptr(GPtrArray) changed = g_ptr_array_new();
-	YamlNode *root;
-	guint i;
-
-	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
-	{
-		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
-		g_autofree gchar *before = NULL;
-		g_autofree gchar *after = NULL;
-
-		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
-			continue;
-		before = value_text(self->root, opt->key);
-		after = value_text(fresh->root, opt->key);
-		if (g_strcmp0(before, after) != 0)
-			g_ptr_array_add(changed, (gpointer)opt->key);
-	}
-	root = self->root;
-	self->root = fresh->root;
-	fresh->root = root;
-	g_free(self->loaded_hash);
-	self->loaded_hash = g_strdup(fresh->loaded_hash);
-	for (i = 0; i < changed->len; i++)
-		g_signal_emit(self, signals[SIGNAL_CHANGED], g_quark_from_string(changed->pdata[i]), changed->pdata[i]);
 }

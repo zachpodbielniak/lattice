@@ -17,6 +17,7 @@
 #include "lattice.h"
 #include "plugin/lattice-media-picker-private.h"
 #include "ai/lattice-ai-private.h"
+#include "config/lattice-config-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
@@ -418,6 +419,8 @@ lattice_app_constructed(
 	G_OBJECT_CLASS(lattice_app_parent_class)->constructed(object);
 	if (self->config == NULL)
 		self->config = lattice_config_new();
+	/* what another lattice (or an editor) saves is in force here as well */
+	lattice_config_watch_internal(self->config);
 	g_signal_connect(self->config, "changed::ui.theme", G_CALLBACK(on_theme_changed), self);
 	/* read once here, before any main loop runs; later changes to the user
 	 * theme folder are read again on a worker thread */

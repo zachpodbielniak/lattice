@@ -488,11 +488,23 @@ on_setting(
 		lattice_lrg_panes_foreach(self, lattice_lrg_composer_settings);
 }
 
+/* The change is in force, but not on disk. */
+static void
+on_save_failed(
+	LatticeConfig *config,
+	const gchar   *message,
+	gpointer       user_data
+){
+	(void)config;
+	lattice_lrg_set_status(user_data, message);
+}
+
 void
 lattice_lrg_settings_watch(
 	LatticeLrgBackend *self
 ){
 	g_signal_connect(self->config, "changed", G_CALLBACK(on_setting), self);
+	g_signal_connect(self->config, "save-failed", G_CALLBACK(on_save_failed), self);
 }
 
 /* ── the scene editor ─────────────────────────────────────────────────── */

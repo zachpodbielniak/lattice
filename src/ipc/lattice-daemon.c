@@ -29,7 +29,6 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
-#include "config/lattice-config-private.h"
 #include "ipc/lattice-daemon-private.h"
 
 #include <errno.h>
@@ -41,9 +40,6 @@
 
 /* more clients than this are refused */
 #define MAX_PEERS (32)
-
-/* after the configuration file changed: once, when the writer is done */
-#define RELOAD_MS (300)
 
 struct _LatticeDaemon
 {
@@ -71,8 +67,6 @@ struct _LatticeDaemon
 	gchar                 *present_room;
 
 	GFileMonitor          *socket_watch;
-	GFileMonitor          *config_watch;
-	guint                  reload_id;
 };
 
 static void lattice_daemon_prompt_iface_init(LatticeSecretPromptInterface *iface);
@@ -971,80 +965,6 @@ open_room(
 	lattice_daemon_present(user_data, account_id, room_id, token);
 }
 
-/* ── the configuration file ──────────────────────────────────────────── */
-
-static void
-reload_thread(
-	GTask        *task,
-	gpointer      source,
-	gpointer      data,
-	GCancellable *cancellable
-){
-	GError *error = NULL;
-	LatticeConfig *fresh;
-
-	(void)source;
-	(void)cancellable;
-	fresh = lattice_config_new_from_file(data, &error);
-	if (fresh == NULL)
-		g_task_return_error(task, error);
-	else
-		g_task_return_pointer(task, fresh, g_object_unref);
-}
-
-static void
-on_reloaded(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	LatticeDaemon *self = LATTICE_DAEMON(source);
-	g_autoptr(LatticeConfig) fresh = NULL;
-	g_autoptr(GError) error = NULL;
-
-	(void)user_data;
-	fresh = g_task_propagate_pointer(G_TASK(result), &error);
-	/* half written or broken: what is in force stays in force */
-	if (fresh == NULL)
-		g_warning("daemon: the configuration was not read again: %s", error->message);
-	else if (self->running)
-		lattice_config_adopt_internal(lattice_app_get_config(self->app), fresh);
-}
-
-static gboolean
-on_reload_due(
-	gpointer user_data
-){
-	LatticeDaemon *self = user_data;
-	g_autoptr(GTask) task = g_task_new(self, NULL, on_reloaded, NULL);
-
-	self->reload_id = 0;
-	g_task_set_task_data(task, g_strdup(lattice_config_get_save_path(lattice_app_get_config(self->app))), g_free);
-	g_task_run_in_thread(task, reload_thread);
-	return G_SOURCE_REMOVE;
-}
-
-/* A client saved its settings: they are everybody's. */
-static void
-on_config_file(
-	GFileMonitor      *monitor,
-	GFile             *file,
-	GFile             *other,
-	GFileMonitorEvent  event,
-	gpointer           user_data
-){
-	LatticeDaemon *self = user_data;
-
-	(void)monitor;
-	(void)file;
-	(void)other;
-	if (event == G_FILE_MONITOR_EVENT_DELETED || event == G_FILE_MONITOR_EVENT_PRE_UNMOUNT ||
-	    event == G_FILE_MONITOR_EVENT_UNMOUNTED)
-		return;
-	g_clear_handle_id(&self->reload_id, g_source_remove);
-	self->reload_id = g_timeout_add(RELOAD_MS, on_reload_due, self);
-}
-
 /* Our socket's file went (the runtime directory was cleared at the end of
  * the session, somebody removed it): nobody can connect or even ask us to
  * stop any more, so there is nothing left to run for. */
@@ -1160,7 +1080,6 @@ lattice_daemon_start(
 	GError        **error
 ){
 	LatticeAccountManager *manager;
-	const gchar *config_path;
 
 	g_return_val_if_fail(LATTICE_IS_DAEMON(self), FALSE);
 	g_return_val_if_fail(!self->running, FALSE);
@@ -1189,15 +1108,6 @@ lattice_daemon_start(
 	/* the message_received hooks of plugins run here, once per message */
 	lattice_plugin_manager_load_all(lattice_app_get_plugins(self->app));
 
-	config_path = lattice_config_get_save_path(lattice_app_get_config(self->app));
-	if (config_path != NULL)
-	{
-		g_autoptr(GFile) file = g_file_new_for_path(config_path);
-
-		self->config_watch = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
-		if (self->config_watch != NULL)
-			g_signal_connect(self->config_watch, "changed", G_CALLBACK(on_config_file), self);
-	}
 	{
 		g_autoptr(GFile) file = g_file_new_for_path(self->path);
 
@@ -1240,13 +1150,6 @@ lattice_daemon_shutdown(
 	g_signal_handlers_disconnect_by_data(self->service, self);
 	g_clear_object(&self->service);
 	g_unlink(self->path);
-	g_clear_handle_id(&self->reload_id, g_source_remove);
-	if (self->config_watch != NULL)
-	{
-		g_signal_handlers_disconnect_by_data(self->config_watch, self);
-		g_file_monitor_cancel(self->config_watch);
-	}
-	g_clear_object(&self->config_watch);
 	while (self->peers->len > 0)
 		lattice_ipc_link_close(((LatticePeer *)self->peers->pdata[0])->link);
 	g_clear_signal_handler(&self->accounts_id, lattice_account_manager_get_accounts(manager));

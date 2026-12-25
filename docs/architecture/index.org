@@ -107,10 +107,12 @@ GTK switch / TUI key
           └─> replace the node in the YAML tree, keeping its comments and blank line
           └─> emit LatticeConfig::changed::<key>
                  └─> LatticeApp reloads the theme (for ui.theme) ──> notify::theme ──> frontends redraw
-   └─> lattice_config_save()                                    conflict check (LATTICE_ERROR_CONFLICT)
+   └─> lattice_config_save_async()                              another program changed the file: this change on top of it
           └─> lattice_config_to_string() (yaml-glib with comments)
           └─> lattice_file_write_atomic(path, 0600)              temp file, fsync, rename; dirs 0700
 #+end_example
+
+The other way, =LatticeApp= has the configuration watch its file: when another program saves it, it is read again on the I/O thread and =changed= is emitted for every option that differs, so the same handlers run as for a change made here.
 
 ** A message from the network
 

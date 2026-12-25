@@ -69,12 +69,24 @@ The setters (=lattice_config_set_string()=, =_set_int()=, =_set_boolean()=, =_se
 - a missing section is created with its schema documentation as a comment; a malformed section (not a mapping) is replaced, keeping its comments;
 - the =changed= signal is emitted, detailed by key (=changed::ui.theme=).
 
-Setting a value does not save it. =lattice_config_save()=:
+Setting a value does not save it. =lattice_config_save_async()= (the frontends', on the I/O thread) and =lattice_config_save()= (blocking, for command-line tools):
 
-1. *Conflict detection.* When saving back to the file it was loaded from, the file's current SHA-256 is compared with the hash taken at load (or at the last save). If they differ, someone edited the file meanwhile, and the save is refused with =LATTICE_ERROR_CONFLICT= (=... changed on disk since it was loaded; not overwriting it=). The frontends show this message; restarting lattice reloads the edited file.
+1. *Conflict detection.* When saving back to the file it was loaded from, the file's current SHA-256 is compared with the hash taken at load (or at the last save). If they differ, someone changed the file meanwhile. The blocking save is refused with =LATTICE_ERROR_CONFLICT= (=... changed on disk since it was loaded; not overwriting it=). The asynchronous one never overwrites the change either: it takes it in, see [[*When the file changes][below]].
 2. *Serialization.* yaml-glib's generator emits the tree with comments (=lattice_config_to_string()=).
 3. *Atomic write.* =lattice_file_write_atomic()= writes a temporary file beside the target, fsyncs it and renames it over the target with mode =0600=, creating missing directories with mode =0700=. A crash leaves the old file or the new one, never a truncated mix.
 4. The written text's hash becomes the new baseline for the next conflict check.
+
+* When the file changes
+
+The daemon, every window and terminal, and the user's editor share one file. =LatticeConfig= therefore remembers which options this program set and has not written yet.
+
+*Reading again.* An application watches its file. A moment after somebody else wrote it (300 ms, so a burst of writes is one), it is read on the I/O thread, and =changed= is emitted for each option that differs. Options set here and not saved yet keep the value set here. A file that cannot be parsed changes nothing; a warning is logged.
+
+*Saving onto a changed file.* The file is read again and only the options set here go on top, each keeping the comments that are in the file now. Everything else in it stays: values, comments, layout, unknown keys. An option changed on both sides gets the value set here, the user's newest wish; the rest of the file's values are in force here afterwards. The same holds for two programs that both started without a file. The directory is locked (=flock(2)=) from the reading to the renaming, so no other lattice writes in between.
+
+*A file that is no configuration any more* (a half-finished edit) is left alone. The save fails with =LATTICE_ERROR_CONFLICT=, the frontends show why (=save-failed= for the saves nobody waits for), the value stays in force, and it is written with the next save or when the file is mended.
+
+*Security options* are followed like the others: whoever can write the file decides what the next start does anyway, and what a frontend asks before it loosens one ([[file:../security/secure-defaults.org][secure-defaults]]) protects against a slip of the hand, not against that. The app lock is the exception that needs no rule of its own: a lock that is closed stays closed, whatever the file says, until its PIN or passphrase is given ([[file:../security/app-lock.org][app-lock]]). An option that needs a restart needs one here too.
 
 Secrets are never in this file. There is no option that can hold a token, password or key, and none may be added; they live in the secret store (=security.secret_backend=).
 

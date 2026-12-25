@@ -1530,6 +1530,30 @@ on_theme_notify(
 	lattice_tui_queue_redraw(LATTICE_TUI_BACKEND(user_data));
 }
 
+/* An option changed, here or in another lattice: drawing reads them. */
+static void
+on_option_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	(void)config;
+	(void)key;
+	lattice_tui_queue_redraw(LATTICE_TUI_BACKEND(user_data));
+}
+
+/* A save nobody waited for: the change is in force, but not on disk. */
+static void
+on_save_failed(
+	LatticeConfig *config,
+	const gchar   *message,
+	gpointer       user_data
+){
+	(void)config;
+	lattice_tui_set_status(LATTICE_TUI_BACKEND(user_data), message);
+	lattice_tui_queue_redraw(LATTICE_TUI_BACKEND(user_data));
+}
+
 /*
  * on_log:
  *
@@ -1626,6 +1650,8 @@ tui_run(
 	guint winch_id;
 	guint term_id;
 	gulong theme_id;
+	gulong option_id;
+	gulong failed_id;
 	gulong show_id;
 	gulong picker_id;
 	GLogFunc log_handler;
@@ -1699,6 +1725,8 @@ tui_run(
 		mousemask(BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON4_PRESSED | BUTTON5_PRESSED, NULL);
 	apply_theme(self);
 	theme_id = g_signal_connect(app, "notify::theme", G_CALLBACK(on_theme_notify), self);
+	option_id = g_signal_connect(lattice_app_get_config(app), "changed", G_CALLBACK(on_option_changed), self);
+	failed_id = g_signal_connect(lattice_app_get_config(app), "save-failed", G_CALLBACK(on_save_failed), self);
 	show_id = g_signal_connect(app, "plugin-show", G_CALLBACK(on_plugin_show), self);
 	picker_id = g_signal_connect(app, "plugin-media-picker", G_CALLBACK(on_plugin_media_picker), self);
 
@@ -1752,6 +1780,8 @@ tui_run(
 	lattice_log_set_stderr(TRUE);
 
 	g_signal_handler_disconnect(app, theme_id);
+	g_signal_handler_disconnect(lattice_app_get_config(app), option_id);
+	g_signal_handler_disconnect(lattice_app_get_config(app), failed_id);
 	g_signal_handler_disconnect(app, show_id);
 	g_signal_handler_disconnect(app, picker_id);
 	if (self->media_picker != NULL)
