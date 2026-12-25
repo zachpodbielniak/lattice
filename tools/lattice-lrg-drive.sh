@@ -23,9 +23,10 @@
 #   video    a video file played, and paused when it is not on screen
 #   games    a chess piece picked up, a new game looked at
 #   ai       a draft put another way by a stand-in model
+#   zoom     made larger from the keyboard, and rooms clicked where they are then
 #   keys     doom keys: M-x, choosing a scene, the next one, the room prompt
 #
-# Fails when any check fails or GLib logs a warning.
+# Fails when any check fails, GLib logs a warning or the picture is empty.
 #
 # Example (what `make LRG_BACKEND=1 lrg-drive` runs):
 #   tools/lattice-lrg-drive.sh build/release
@@ -43,6 +44,12 @@ readonly ENTRY='click:700,725'
 readonly SEND_BUTTON='click:1226,725'
 readonly EMOJI_BUTTON='click:1116,725'
 readonly STICKER_BUTTON='click:1150,725'
+# the same rooms at 120 %
+readonly ALICE_120='click:276,450'
+readonly DEV_120='click:276,270'
+
+# A picture with fewer colours than this has no interface in it
+readonly MIN_COLOURS=300
 
 cleanup () {
 	if [[ -n "${home:-}" && -d "${home}" ]]
@@ -98,6 +105,7 @@ drive () {
 	local mine="${home}/${subject}"
 	local log="${build}/lrg-drive-${subject}.log"
 	local out="${build}/lrg-drive-${subject}.png"
+	local colours
 	local rc=0
 
 	rm -f -- "${out}"
@@ -123,6 +131,13 @@ drive () {
 	then
 		sed "s/^/lrg-drive: ${subject}: /" "${log}" >&2
 		echo "lrg-drive: ${subject} failed; see ${out}" >&2
+		return 1
+	fi
+	# a window can answer every question and still show nothing
+	colours="$(sed -n 's/^lrg-picture: \([0-9]*\) colours$/\1/p' "${log}")"
+	if (( ${colours:-0} < MIN_COLOURS ))
+	then
+		echo "lrg-drive: ${subject}: the window is empty (${colours:-0} colours); see ${out}" >&2
 		return 1
 	fi
 	echo "lrg-drive: ${subject}: $(grep -c '^lrg-smoke:' "${log}") checks"
@@ -155,6 +170,9 @@ main () {
 	pids+=($!)
 	drive "${build}" keys doom \
 		"${DEV} wait:200 ESC M-x await:prompt=M-x n e x t - s c e n e RET await:scene=holographic M-x s w i t c h - s c e n e RET await:matches=4 a u r o r a RET await:scene=aurora C-x b await:prompt=Switch_to_room: a l i c e await:matches=1 RET wait:300 ${room}" &
+	pids+=($!)
+	drive "${build}" zoom emacs \
+		"${DEV} wait:200 M-x z o o m - i n RET wait:200 M-x z o o m - i n RET wait:600 ${ALICE_120} wait:300 ${room} ${DEV_120} wait:300 expect:room=!lattice-dev:lattice.demo ${ALICE_120} wait:600 ${room}" &
 	pids+=($!)
 	# pictures that move, the viewer, the menu and the pickers, in a real window
 	drive "${build}" pictures none \

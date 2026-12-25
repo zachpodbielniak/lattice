@@ -444,7 +444,14 @@ record_scene(
 		paint_particles(self, self->scene_list, LRG_BURST_AMBIENT);
 }
 
-/* Draws the scene into the window, blooming when it should. */
+/*
+ * lattice_lrg_scene_render:
+ *
+ * Draws the scene into the window, blooming when it should.  Call it with
+ * no matrix pushed: binding a render target, or the window again, makes
+ * raylib forget that one is, and the pop after it then leaves the scale in
+ * place.  Every frame would be ui.zoom times larger than the one before.
+ */
 void
 lattice_lrg_scene_render(
 	LatticeLrgBackend *self,
@@ -455,7 +462,11 @@ lattice_lrg_scene_render(
 	record_scene(self);
 	if (!bloom)
 	{
+		rlPushMatrix();
+		rlScalef(self->scale, self->scale, 1.0f);
 		lrg_paint_renderer_render(self->scene_renderer, self->scene_list);
+		rlDrawRenderBatchActive();
+		rlPopMatrix();
 		return;
 	}
 	if (self->post == NULL)

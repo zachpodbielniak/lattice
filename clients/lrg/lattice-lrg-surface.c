@@ -308,9 +308,12 @@ draw_frame(
 	self->frame_due = 0;
 	BeginDrawing();
 	ClearBackground(BLACK);
+
+	/* the scene scales itself: its bloom changes the render target, which
+	 * must not happen under a pushed matrix (lattice_lrg_scene_render()) */
+	lattice_lrg_scene_render(self, dt);
 	rlPushMatrix();
 	rlScalef(self->scale, self->scale, 1.0f);
-	lattice_lrg_scene_render(self, dt);
 	lrg_canvas_render(self->canvas);
 	rlDrawRenderBatchActive();
 	rlPopMatrix();

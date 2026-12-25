@@ -30,6 +30,9 @@
  * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, side=N (how wide the room list is, at least), tip=WORD (what the pointer rests on), call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
  * screen), files=N, locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
  *
+ * With the picture comes "lrg-picture: N colours": how many different ones
+ * a coarse look at it finds.  A window that lost its interface has a few.
+ *
  * What is typed and clicked goes in as the frame's input, so it takes the
  * way a person's takes.  Nothing here runs without LATTICE_SCREENSHOT.
  */
@@ -46,6 +49,9 @@
 
 /* Over how many frames the pointer goes from one end of a drag to the other */
 #define DRAG_FRAMES (10)
+
+/* Every how many pixels the picture is looked at for its colours */
+#define LOOK_STEP (8)
 
 /* Reads the script; the picture's path is what turns it on. */
 void
@@ -427,6 +433,21 @@ run_word(
 	return WORD_US;
 }
 
+/* Different colours in @shot, looked at every few pixels. */
+static guint
+count_colours(
+	Image shot
+){
+	g_autoptr(GHashTable) seen = g_hash_table_new(NULL, NULL);
+	gint x;
+	gint y;
+
+	for (y = 0; y < shot.height; y += LOOK_STEP)
+		for (x = 0; x < shot.width; x += LOOK_STEP)
+			g_hash_table_add(seen, GUINT_TO_POINTER((guint)ColorToInt(GetImageColor(shot, x, y))));
+	return g_hash_table_size(seen);
+}
+
 /*
  * lattice_lrg_script_step:
  *
@@ -459,6 +480,7 @@ lattice_lrg_script_step(
 		return;
 	}
 	shot = LoadImageFromScreen();
+	g_print("lrg-picture: %u colours\n", count_colours(shot));
 	if (!ExportImage(shot, self->shot_path))
 	{
 		g_printerr("lattice: cannot write %s\n", self->shot_path);
