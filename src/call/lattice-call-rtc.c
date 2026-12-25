@@ -68,6 +68,8 @@ struct _LatticeCallRtc
 	MatrixRtcSession     *watch;         /* never joined: memberships and rings */
 	MatrixRtcCall        *rtc;           /* while joined, else NULL */
 	GHashTable           *by_identity;   /* identity -> LatticeCallParticipant (ref) */
+	GHashTable           *camera_sinks;  /* identity -> GstAppSink (ref): the camera track's sink */
+	GHashTable           *screen_sinks;  /* identity -> GstAppSink (ref): the shared screen's sink */
 	GPtrArray            *watched;       /* MatrixRtcParticipant refs whose ::notify we follow */
 	guint                 sync_id;       /* coalesced participant sync */
 	guint                 drop_id;       /* dropping a failed call, outside its signal */
@@ -487,6 +489,11 @@ weak_ref_free(
  * appsink (@preview_width wide, square pixels) calling @on_sample with a
  * weak reference to the call; the bin's ghost "src" pad is what
  * matrix-glib encodes.  NULL when an element is missing.
+ *
+ * The source is asked for square pixels first and for anything second:
+ * PipeWire's V4L2 cameras announce a pixel shape of 1/2147483647 when
+ * nobody asks, and a preview scaled by that is one line high (a tile of
+ * one flat colour).
  */
 static GstElement *
 wrap_with_preview(
@@ -497,6 +504,7 @@ wrap_with_preview(
 	GstAppSinkNewSampleCallback  on_sample
 ){
 	GstElement *bin;
+	GstElement *square;
 	GstElement *tee;
 	GstElement *out_queue;
 	GstElement *preview_queue;
@@ -507,8 +515,10 @@ wrap_with_preview(
 	GstPad *pad;
 	GstAppSinkCallbacks callbacks = { 0 };
 	g_autoptr(GstCaps) caps = NULL;
+	g_autoptr(GstCaps) square_caps = NULL;
 	GWeakRef *ref;
 
+	square = gst_element_factory_make("capsfilter", NULL);
 	tee = gst_element_factory_make("tee", NULL);
 	out_queue = gst_element_factory_make("queue", NULL);
 	preview_queue = gst_element_factory_make("queue", NULL);
@@ -516,10 +526,10 @@ wrap_with_preview(
 	scale = gst_element_factory_make("videoscale", NULL);
 	filter = gst_element_factory_make("capsfilter", NULL);
 	sink = gst_element_factory_make("appsink", NULL);
-	if (source == NULL || tee == NULL || out_queue == NULL || preview_queue == NULL || convert == NULL ||
+	if (source == NULL || square == NULL || tee == NULL || out_queue == NULL || preview_queue == NULL || convert == NULL ||
 	    scale == NULL || filter == NULL || sink == NULL)
 	{
-		GstElement *all[] = { source, tee, out_queue, preview_queue, convert, scale, filter, sink };
+		GstElement *all[] = { source, square, tee, out_queue, preview_queue, convert, scale, filter, sink };
 		guint i;
 
 		for (i = 0; i < G_N_ELEMENTS(all); i++)
@@ -531,14 +541,16 @@ wrap_with_preview(
 	caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT, preview_width,
 	                           "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 	g_object_set(filter, "caps", caps, NULL);
+	square_caps = gst_caps_from_string("video/x-raw, pixel-aspect-ratio=(fraction)1/1; video/x-raw");
+	g_object_set(square, "caps", square_caps, NULL);
 	g_object_set(preview_queue, "leaky", 2, "max-size-buffers", 2u, NULL);
 	g_object_set(sink, "drop", TRUE, "max-buffers", 1u, "sync", FALSE, NULL);
 	ref = g_new0(GWeakRef, 1);
 	g_weak_ref_init(ref, self->call);
 	callbacks.new_sample = on_sample;
 	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, ref, weak_ref_free);
-	gst_bin_add_many(GST_BIN(bin), source, tee, out_queue, preview_queue, convert, scale, filter, sink, NULL);
-	if (!gst_element_link(source, tee) || !gst_element_link(tee, out_queue) ||
+	gst_bin_add_many(GST_BIN(bin), source, square, tee, out_queue, preview_queue, convert, scale, filter, sink, NULL);
+	if (!gst_element_link_many(source, square, tee, NULL) || !gst_element_link(tee, out_queue) ||
 	    !gst_element_link_many(tee, preview_queue, convert, scale, filter, sink, NULL))
 	{
 		gst_object_unref(gst_object_ref_sink(bin));
@@ -741,6 +753,55 @@ on_participant_notify(
 	sync_participants(user_data);
 }
 
+/*
+ * attach_sinks:
+ *
+ * Hands @identity's video sinks to @p, the tile of the member with that
+ * identity.  The SFU often announces a device, and its tracks, before the
+ * room's call membership has come down the sync: the sinks are kept
+ * (on_remote_track()) and reach the tile here, once there is a member to
+ * show them under.  Someone who is no member is never given them.
+ */
+static void
+attach_sinks(
+	LatticeCallRtc         *self,
+	const gchar            *identity,
+	LatticeCallParticipant *p
+){
+	GstElement *sink;
+	GstAppSinkCallbacks callbacks = { 0 };
+
+	sink = g_hash_table_lookup(self->camera_sinks, identity);
+	if (sink != NULL && g_object_get_data(G_OBJECT(sink), "lattice-call-tile") != (gpointer)p)
+	{
+		callbacks.new_sample = on_remote_sample;
+		gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
+		g_object_set_data(G_OBJECT(sink), "lattice-call-tile", p);
+	}
+	sink = g_hash_table_lookup(self->screen_sinks, identity);
+	if (sink != NULL && g_object_get_data(G_OBJECT(sink), "lattice-call-tile") != (gpointer)p)
+	{
+		callbacks.new_sample = on_remote_screen_sample;
+		gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
+		g_object_set_data(G_OBJECT(sink), "lattice-call-tile", p);
+	}
+}
+
+/* Forgets the sinks of identities the SFU no longer lists. */
+static void
+prune_sinks(
+	GHashTable *sinks,
+	GHashTable *present
+){
+	GHashTableIter iter;
+	gpointer key;
+
+	g_hash_table_iter_init(&iter, sinks);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+		if (!g_hash_table_contains(present, key))
+			g_hash_table_iter_remove(&iter);
+}
+
 /* Joined: every device in the call, ourselves first. */
 static void
 sync_from_call(
@@ -748,6 +809,7 @@ sync_from_call(
 ){
 	GListModel *model;
 	g_autoptr(GPtrArray) list = NULL;
+	g_autoptr(GHashTable) present = NULL;
 	guint i;
 	guint n;
 	gboolean encrypted;
@@ -755,6 +817,7 @@ sync_from_call(
 	model = matrix_rtc_call_get_participants(self->rtc);
 	encrypted = matrix_rtc_call_is_encrypted(self->rtc);
 	list = g_ptr_array_new();
+	present = g_hash_table_new(g_str_hash, g_str_equal);
 	n = g_list_model_get_n_items(model);
 	for (i = 0; i < n; i++)
 	{
@@ -771,8 +834,14 @@ sync_from_call(
 		member = local || matrix_rtc_participant_is_member(mp);
 		user = member ? matrix_rtc_participant_get_user_id(mp) : NULL;
 		device = member ? matrix_rtc_participant_get_device_id(mp) : NULL;
+		if (matrix_rtc_participant_get_identity(mp) != NULL)
+			g_hash_table_add(present, (gpointer)matrix_rtc_participant_get_identity(mp));
 		if (member)
+		{
 			p = participant_for(self, matrix_rtc_participant_get_identity(mp), user, device, local);
+			if (!local)
+				attach_sinks(self, matrix_rtc_participant_get_identity(mp), p);
+		}
 		else
 		{
 			/*
@@ -823,6 +892,8 @@ sync_from_call(
 		else
 			g_ptr_array_add(list, p);
 	}
+	prune_sinks(self->camera_sinks, present);
+	prune_sinks(self->screen_sinks, present);
 	publish(self, list);
 }
 
@@ -1129,6 +1200,8 @@ drop_call(
 	g_clear_object(&self->rtc);
 	g_clear_object(&self->ring);
 	g_hash_table_remove_all(self->by_identity);
+	g_hash_table_remove_all(self->camera_sinks);
+	g_hash_table_remove_all(self->screen_sinks);
 	g_list_store_remove_all(self->call->participants);
 	sync_participants(self);
 }
@@ -1201,19 +1274,17 @@ on_remote_track(
 	gpointer              user_data
 ){
 	LatticeCallRtc *self;
-	LatticeCallParticipant *p;
-	GstAppSinkCallbacks callbacks = { 0 };
 
 	(void)rtc;
 	self = user_data;
-	if (kind != MATRIX_RTC_MEDIA_KIND_VIDEO || !GST_IS_APP_SINK(sink))
+	if (kind != MATRIX_RTC_MEDIA_KIND_VIDEO || !GST_IS_APP_SINK(sink) ||
+	    matrix_rtc_participant_get_identity(mp) == NULL)
 		return;   /* audio plays through autoaudiosink */
+	/* kept until the device leaves: its membership may not be here yet,
+	 * and the tile it then gets must still find its picture */
+	g_hash_table_replace(self->camera_sinks, g_strdup(matrix_rtc_participant_get_identity(mp)),
+	                     gst_object_ref(sink));
 	sync_from_call(self);
-	p = g_hash_table_lookup(self->by_identity, matrix_rtc_participant_get_identity(mp));
-	if (p == NULL)
-		return;
-	callbacks.new_sample = on_remote_sample;
-	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
 }
 
 static void
@@ -1224,19 +1295,14 @@ on_remote_screen_share(
 	gpointer              user_data
 ){
 	LatticeCallRtc *self;
-	LatticeCallParticipant *p;
-	GstAppSinkCallbacks callbacks = { 0 };
 
 	(void)rtc;
 	self = user_data;
-	if (!GST_IS_APP_SINK(sink))
+	if (!GST_IS_APP_SINK(sink) || matrix_rtc_participant_get_identity(mp) == NULL)
 		return;
+	g_hash_table_replace(self->screen_sinks, g_strdup(matrix_rtc_participant_get_identity(mp)),
+	                     gst_object_ref(sink));
 	sync_from_call(self);
-	p = g_hash_table_lookup(self->by_identity, matrix_rtc_participant_get_identity(mp));
-	if (p == NULL)
-		return;
-	callbacks.new_sample = on_remote_screen_sample;
-	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
 }
 
 /* Who a direct chat rings: every other joined member. */
@@ -1508,6 +1574,8 @@ lattice_call_rtc_new(
 	self->client = g_object_ref(client);
 	self->room = g_object_ref(room);
 	self->by_identity = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->camera_sinks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, gst_object_unref);
+	self->screen_sinks = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, gst_object_unref);
 	self->watched = g_ptr_array_new_with_free_func(g_object_unref);
 	self->tap = record_tap_new();
 	self->watch = matrix_rtc_session_new(client, room, lattice_account_get_crypto_internal(account));
@@ -1554,6 +1622,8 @@ lattice_call_rtc_free(
 	gst_clear_object(&self->audio_device);
 	gst_clear_object(&self->video_device);
 	g_hash_table_unref(self->by_identity);
+	g_hash_table_unref(self->camera_sinks);
+	g_hash_table_unref(self->screen_sinks);
 	g_ptr_array_unref(self->watched);
 	lattice_call_rtc_set_recorder(self, NULL);
 	record_tap_unref(self->tap);
