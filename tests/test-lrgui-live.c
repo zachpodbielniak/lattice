@@ -342,8 +342,10 @@ password_typed(
 	Live *l
 ){
 	LrgWidget *field = lrg_canvas_get_focused_widget(l->c.self->canvas);
+	const gchar *text = field != NULL && LRG_IS_TEXT_INPUT(field) ? lrg_text_input_get_text(LRG_TEXT_INPUT(field)) : NULL;
 
-	return field != NULL && LRG_IS_TEXT_INPUT(field) && *lrg_text_input_get_text(LRG_TEXT_INPUT(field)) != '\0';
+	/* an entry that was emptied has no text at all */
+	return text != NULL && *text != '\0';
 }
 
 /* A wrong password stays on the page; the right one leads to the rooms, and
