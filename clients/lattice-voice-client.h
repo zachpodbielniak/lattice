@@ -79,8 +79,30 @@ lattice_voice_play_file(
 	GError      **error
 );
 
+/* the same; @ended is told when it stops by itself (played to its end, or
+ * it broke off), not after lattice_voice_play_stop() */
+gboolean
+lattice_voice_play_file_full(
+	const gchar  *path,
+	void        (*ended)(gpointer user_data),
+	gpointer      user_data,
+	GError      **error
+);
+
 void
 lattice_voice_play_stop(void);
+
+/* whether a recorder that was freed still stops, sends or closes its
+ * source: its end needs the main context (@main_context) or a worker */
+gboolean
+lattice_voice_client_is_busy(
+	gboolean *main_context
+);
+
+/* waits (five seconds at most) for the workers that close the microphone
+ * and wipe recordings; for the end of the program */
+void
+lattice_voice_client_flush(void);
 
 gboolean
 lattice_voice_is_playing(void);

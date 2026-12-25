@@ -232,10 +232,11 @@ on_end_answer(
 	gboolean           yes,
 	gpointer           user_data
 ){
-	g_autofree gchar *id = user_data;
+	g_autofree gchar *id = g_steal_pointer(&self->ending_poll);
 	g_autoptr(GError) error = NULL;
 
-	if (yes && self->controller != NULL && !lattice_chat_controller_end_poll(self->controller, id, &error))
+	(void)user_data;
+	if (yes && id != NULL && self->controller != NULL && !lattice_chat_controller_end_poll(self->controller, id, &error))
 		lattice_lrg_set_status(self, error->message);
 }
 
@@ -258,8 +259,12 @@ lattice_lrg_card_clicked(
 		return TRUE;
 	case LATTICE_LRG_HIT_END_POLL:
 		if (poll != NULL)
+		{
+			g_free(self->ending_poll);
+			self->ending_poll = g_strdup(lattice_poll_get_event_id(poll));
 			lattice_lrg_ask(self, "End this poll?", "Nobody can vote afterwards, and everybody sees the result.", "End poll",
-			                on_end_answer, g_strdup(lattice_poll_get_event_id(poll)));
+			                on_end_answer, NULL);
+		}
 		return TRUE;
 	case LATTICE_LRG_HIT_MAP:
 		if (place != NULL)
@@ -483,18 +488,35 @@ lattice_lrg_banner_build(
 
 /* ── the list of threads ──────────────────────────────────────────────── */
 
+typedef struct
+{
+	LatticeLrgBackend *self;
+	gchar             *room_id;
+} ThreadList;
+
+static void
+thread_list_free(
+	gpointer data
+){
+	ThreadList *list = data;
+
+	g_object_unref(list->self);
+	g_free(list->room_id);
+	g_free(list);
+}
+
 static void
 on_thread_chosen(
 	const gchar            *value,
 	const LatticeCandidate *candidate,
 	gpointer                user_data
 ){
-	LatticeLrgBackend *self = user_data;
-	g_autofree gchar *room = g_strdup(self->room_id);
+	ThreadList *list = user_data;
 
 	(void)candidate;
-	if (value != NULL && *value != '\0')
-		lattice_lrg_open_thread(self, room, value);
+	/* its own room, whichever opened meanwhile */
+	if (value != NULL && *value != '\0' && list->self->app != NULL)
+		lattice_lrg_open_thread(list->self, list->room_id, value);
 }
 
 /* Every thread of the room, the newest activity first, in the minibuffer. */
@@ -504,6 +526,7 @@ lattice_lrg_show_threads(
 ){
 	GListModel *threads = self->room_id != NULL ? lattice_app_get_threads(self->app, self->room_id) : NULL;
 	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	ThreadList *list;
 	guint i;
 
 	if (self->room_id == NULL)
@@ -527,5 +550,9 @@ lattice_lrg_show_threads(
 		lattice_minibuffer_message(self->minibuffer, "No threads in this room (t on a message starts one)");
 		return;
 	}
-	lattice_minibuffer_read(self->minibuffer, "Thread:", NULL, all, NULL, NULL, NULL, TRUE, on_thread_chosen, self, NULL);
+	list = g_new0(ThreadList, 1);
+	list->self = g_object_ref(self);
+	list->room_id = g_strdup(self->room_id);
+	lattice_minibuffer_read(self->minibuffer, "Thread:", NULL, all, NULL, NULL, NULL, TRUE, on_thread_chosen, list,
+	                        thread_list_free);
 }

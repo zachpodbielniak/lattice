@@ -44,6 +44,28 @@ typedef struct
 	gboolean   sending;
 } Strip;
 
+/* A picture from the clipboard, in a directory of its own. */
+typedef struct
+{
+	gchar                *dir;
+	gchar                *path;
+	LatticeTimelineModel *timeline;  /* where it was sent, else NULL */
+	gchar                *txn_id;
+} Pasted;
+
+static void
+pasted_free(
+	gpointer data
+){
+	Pasted *p = data;
+
+	g_clear_object(&p->timeline);
+	g_free(p->dir);
+	g_free(p->path);
+	g_free(p->txn_id);
+	g_free(p);
+}
+
 static void
 file_free(
 	gpointer data
@@ -180,7 +202,10 @@ on_file_info(
 		g_ptr_array_add(s->files, f);
 		if (a->self->app != NULL && a->self->controller == a->controller)
 		{
-			lrg_canvas_set_focused_widget(a->self->canvas, LRG_WIDGET(a->self->entry));
+			/* never away from a page: what is typed there may be a secret */
+			if (a->self->page == LRG_PAGE_NONE && !lattice_lrg_is_locked(a->self) &&
+			    lrg_canvas_get_focused_widget(a->self->canvas) == NULL)
+				lrg_canvas_set_focused_widget(a->self->canvas, LRG_WIDGET(a->self->entry));
 			lattice_lrg_composer_mode_changed(a->self);
 		}
 	}
@@ -425,6 +450,7 @@ on_paste_written(
 	g_autoptr(GFile) file = NULL;
 
 	(void)source;
+	a->self->cleanups--;
 	if (dir == NULL)
 	{
 		tell(a->self, error->message);
@@ -439,7 +465,13 @@ on_paste_written(
 		adding_free(a);
 		return;
 	}
-	g_ptr_array_add(a->self->pasted_dirs, dir);
+	{
+		Pasted *mine = g_new0(Pasted, 1);
+
+		mine->dir = dir;
+		mine->path = g_strdup(p->path);
+		g_ptr_array_add(a->self->pasted, mine);
+	}
 	file = g_file_new_for_path(p->path);
 	add_file(a, file);
 }
@@ -468,6 +500,7 @@ lattice_lrg_attach_bytes(
 	p->extension = pictures[i].extension;
 	task = g_task_new(NULL, NULL, on_paste_written, adding_new(self));
 	g_task_set_task_data(task, p, paste_free);
+	self->cleanups++;
 	g_task_run_in_thread(task, paste_thread);
 }
 
@@ -554,9 +587,36 @@ typedef struct
 	LatticeChatController *controller;
 	gchar                 *caption;
 	gboolean               single;   /* one file: the text is its caption */
+	gchar                 *text;     /* what was written when it was sent */
+	guint                  left;     /* files of this message; later ones wait */
 } Sending;
 
 static void send_next(Sending *s);
+
+/* The file that just went was a pasted one: its message is watched, so that
+ * it is not wiped while the upload still reads it. */
+static void
+watch_pasted(
+	LatticeLrgBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *path
+){
+	GListModel *list = G_LIST_MODEL(lattice_chat_controller_get_timeline(controller));
+	gint at = list != NULL ? lattice_timeline_cursor_end(list, TRUE) : -1;
+	g_autoptr(LatticeTimelineItem) echo = at >= 0 ? g_list_model_get_item(list, (guint)at) : NULL;
+	guint i;
+
+	for (i = 0; echo != NULL && self->pasted != NULL && i < self->pasted->len; i++)
+	{
+		Pasted *p = g_ptr_array_index(self->pasted, i);
+
+		if (strcmp(p->path, path) != 0)
+			continue;
+		g_set_object(&p->timeline, LATTICE_TIMELINE_MODEL(list));
+		g_free(p->txn_id);
+		p->txn_id = g_strdup(lattice_timeline_item_get_txn_id(echo));
+	}
+}
 
 static void
 on_file_sent(
@@ -574,7 +634,9 @@ on_file_sent(
 	/* what was sent leaves the row; what was not stays, to try again */
 	if (ok)
 	{
+		watch_pasted(self, s->controller, ((File *)g_ptr_array_index(strip->files, 0))->path);
 		g_ptr_array_remove_index(strip->files, 0);
+		s->left--;
 		/* another room is open: the caption went, so its draft goes too */
 		if (!here && s->caption != NULL && self->app != NULL &&
 		    lattice_chat_controller_get_thread_root(s->controller) == NULL)
@@ -582,7 +644,8 @@ on_file_sent(
 			                              NULL, NULL);
 		g_clear_pointer(&s->caption, g_free);
 	}
-	if (ok && strip->files->len > 0)
+	/* only those that were there when it was sent */
+	if (ok && s->left > 0 && strip->files->len > 0)
 	{
 		send_next(s);
 		return;
@@ -598,16 +661,18 @@ on_file_sent(
 	/* the text: gone with a single file, on its own after several */
 	if (ok && here)
 	{
-		if (s->single)
+		if (!s->single)
+			lattice_lrg_composer_send_text(self);
+		/* something else was written meanwhile: that stays */
+		else if (strcmp(lrg_text_area_get_text(self->entry), s->text) == 0)
 			lattice_lrg_composer_sent(self);
-		else
-			lattice_lrg_composer_send(self);
 	}
 	if (here)
 		lattice_lrg_composer_mode_changed(self);
 	g_object_unref(s->self);
 	g_object_unref(s->controller);
 	g_free(s->caption);
+	g_free(s->text);
 	g_free(s);
 }
 
@@ -643,20 +708,48 @@ lattice_lrg_attach_send(
 	s = g_new0(Sending, 1);
 	s->self = g_object_ref(self);
 	s->controller = g_object_ref(self->controller);
-	s->single = strip->files->len == 1;
+	s->left = strip->files->len;
+	s->single = s->left == 1;
+	s->text = g_strdup(text);
 	s->caption = s->single && *text != '\0' ? g_strdup(text) : NULL;
 	send_next(s);
 	return TRUE;
 }
 
-/* The frontend closes: what was pasted is wiped. */
+void
+lattice_lrg_attach_init(
+	LatticeLrgBackend *self
+){
+	self->pasted = g_ptr_array_new_with_free_func(pasted_free);
+}
+
+/* Whether a pasted picture is still being uploaded. */
+gboolean
+lattice_lrg_attach_is_busy(
+	LatticeLrgBackend *self
+){
+	guint i;
+
+	for (i = 0; self->pasted != NULL && i < self->pasted->len; i++)
+	{
+		Pasted *p = g_ptr_array_index(self->pasted, i);
+		LatticeTimelineItem *item = p->timeline != NULL && p->txn_id != NULL
+		                            ? lattice_timeline_model_lookup_txn(p->timeline, p->txn_id) : NULL;
+
+		if (item != NULL && lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* The frontend closed: what was pasted is wiped. */
 void
 lattice_lrg_attach_clear(
 	LatticeLrgBackend *self
 ){
 	guint i;
 
-	for (i = 0; self->pasted_dirs != NULL && i < self->pasted_dirs->len; i++)
-		lattice_file_wipe_dir(g_ptr_array_index(self->pasted_dirs, i));
-	g_clear_pointer(&self->pasted_dirs, g_ptr_array_unref);
+	for (i = 0; self->pasted != NULL && i < self->pasted->len; i++)
+		lattice_file_wipe_dir(((Pasted *)g_ptr_array_index(self->pasted, i))->dir);
+	g_clear_pointer(&self->pasted, g_ptr_array_unref);
 }

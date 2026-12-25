@@ -265,6 +265,7 @@ struct _LatticeLrgBackend
 	gint                       match;
 	gboolean                   loading_draft;
 	LatticeChatController     *unverified_for; /* whose send is being asked about */
+	LatticeSticker            *unverified_sticker; /* what, when it is no text */
 
 	/* keys */
 	LatticeKeymap             *keymap;
@@ -289,7 +290,9 @@ struct _LatticeLrgBackend
 	GCancellable              *media_cancel;
 	guint64                    texture_clock;
 	LatticeLrgVoice           *voice;          /* made on first use */
-	GPtrArray                 *pasted_dirs;    /* wiped at the end */
+	GPtrArray                 *pasted;         /* pictures from the clipboard, wiped at the end */
+	guint                      cleanups;       /* workers writing private files */
+	gchar                     *ending_poll;    /* the poll being asked about */
 	GHashTable                *animations;     /* "mxc size" -> LatticeLrgAnimation */
 	gint64                     frame_due;      /* a moving picture's next frame, 0 none */
 
@@ -615,6 +618,12 @@ lattice_lrg_timeline_rebind(
 	LatticeLrgBackend *self
 );
 
+gboolean
+lattice_lrg_timeline_light(
+	LatticeLrgBackend *self,
+	guint              position
+);
+
 void
 lattice_lrg_timeline_seen(
 	LatticeLrgBackend *self
@@ -726,6 +735,16 @@ lattice_lrg_attach_send(
 );
 
 void
+lattice_lrg_attach_init(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_attach_is_busy(
+	LatticeLrgBackend *self
+);
+
+void
 lattice_lrg_attach_clear(
 	LatticeLrgBackend *self
 );
@@ -768,6 +787,11 @@ lattice_lrg_voice_leave(
 
 void
 lattice_lrg_voice_clear(
+	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_voice_is_busy(
 	LatticeLrgBackend *self
 );
 
@@ -967,6 +991,17 @@ lattice_lrg_composer_mode_changed(
 void
 lattice_lrg_composer_send(
 	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_composer_send_text(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_send_sticker(
+	LatticeLrgBackend *self,
+	LatticeSticker    *sticker
 );
 
 void
@@ -1171,6 +1206,11 @@ lattice_lrg_setup(
 
 void
 lattice_lrg_teardown(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_finish(
 	LatticeLrgBackend *self
 );
 

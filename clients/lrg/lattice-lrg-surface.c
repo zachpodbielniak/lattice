@@ -474,6 +474,7 @@ lattice_lrg_surface_run(
 	g_clear_object(&loop.method);
 	g_clear_object(&self->clipboard);
 	CloseWindow();
+	lattice_lrg_finish(self);
 	SetTraceLogCallback(NULL);
 	lattice_lrg_script_stop(self);
 	return self->script_failed ? 1 : 0;

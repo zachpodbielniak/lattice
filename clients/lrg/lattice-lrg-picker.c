@@ -232,13 +232,7 @@ choose(
 	switch (kind)
 	{
 	case LATTICE_LRG_PICK_STICKER:
-		if (lattice_chat_controller_send_sticker(self->controller, sticker, &error))
-			lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
-		else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-		{
-			lattice_lrg_composer_ask_unverified(self, error->message);
-			g_clear_error(&error);
-		}
+		lattice_lrg_send_sticker(self, sticker);
 		break;
 	case LATTICE_LRG_PICK_REACTION:
 		(void)lattice_chat_controller_toggle_reaction(self->controller, event_id, text, &error);

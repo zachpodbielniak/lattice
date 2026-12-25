@@ -54,6 +54,7 @@ client_down(
 	guint spins = 0;
 
 	lattice_lrg_teardown(c->self);
+	lattice_lrg_finish(c->self);
 	while (spins++ < 200 && g_main_context_iteration(NULL, FALSE))
 		;
 	g_clear_object(&c->self);

@@ -1173,6 +1173,21 @@ create_row(
 	return LRG_WIDGET(view);
 }
 
+/* Lights the row at @position up; FALSE when there is none yet. */
+gboolean
+lattice_lrg_timeline_light(
+	LatticeLrgBackend *self,
+	guint              position
+){
+	LrgWidget *widget = lrg_flow_list_get_row(self->timeline_list, position);
+
+	if (widget == NULL)
+		return FALSE;
+	((Row *)LATTICE_LRG_VIEW(widget)->data)->flash.value = 1.0f;
+	lrg_widget_queue_layout(widget);
+	return TRUE;
+}
+
 static gboolean
 rebind_row(
 	LrgFlowList *list,

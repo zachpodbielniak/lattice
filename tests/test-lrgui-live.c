@@ -337,6 +337,15 @@ live_ready(
 
 /* ── the cases ───────────────────────────────────────────────────────── */
 
+static gboolean
+password_typed(
+	Live *l
+){
+	LrgWidget *field = lrg_canvas_get_focused_widget(l->c.self->canvas);
+
+	return field != NULL && LRG_IS_TEXT_INPUT(field) && *lrg_text_input_get_text(LRG_TEXT_INPUT(field)) != '\0';
+}
+
 /* A wrong password stays on the page; the right one leads to the rooms, and
  * a message goes and comes. */
 static void
@@ -349,7 +358,8 @@ test_sign_in(void)
 	live_init(&l);
 	ask_server(&l);
 	sign_in(&l, "not it");
-	LIVE_UNTIL(&l, lattice_lrg_dialog_n_fields(l.c.self) == 0);
+	/* taken: the page is busy, or back already with an empty entry */
+	LIVE_UNTIL(&l, lattice_lrg_dialog_n_fields(l.c.self) == 0 || !password_typed(&l));
 	until_page(&l.c, LRG_PAGE_LOGIN, 2);
 	frames(&l.c, 1280, 800, 2);
 	fill(&l.c, "alice");
@@ -663,6 +673,10 @@ test_file_waits_for_daemon(void)
 {
 	Live l;
 	g_autofree gchar *path = NULL;
+	g_autofree gchar *txn_id = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+	guint uploads;
 
 	if (no_font() || no_daemon())
 		return;
@@ -676,10 +690,22 @@ test_file_waits_for_daemon(void)
 	lattice_lrg_attach_path(l.c.self, path);
 	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
 	lattice_lrg_composer_send(l.c.self);
-	/* queued as a failed message or still in the row: never gone */
-	th_spin(200);
-	g_assert_true(lattice_lrg_attach_count(l.c.self) == 1 ||
-	              is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
+	/* a message marked "Not sent", with the file kept for later */
+	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
+	daemon_up(&l);
+	lattice_account_manager_load_async(lattice_app_get_accounts(l.app), NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(lattice_app_get_accounts(l.app), result, &error));
+	g_clear_object(&result);
+	LIVE_UNTIL(&l, lattice_daemon_client_get_connected(l.link));
+	LIVE_UNTIL(&l, lattice_app_get_sync_state(l.c.app) == LATTICE_SYNC_STATE_ONLINE);
+	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
+	uploads = l.server->th->uploads;
+	txn_id = g_strdup(lattice_timeline_item_get_txn_id(find(&l, "recipe.txt")));
+	g_assert_true(lattice_chat_controller_retry(l.c.self->controller, txn_id, &error));
+	g_assert_no_error(error);
+	LIVE_UNTIL(&l, is_state(&l, "recipe.txt", LATTICE_SEND_STATE_SENT));
+	g_assert_cmpuint(l.server->th->uploads, ==, uploads + 1);
 	live_clear(&l);
 }
 

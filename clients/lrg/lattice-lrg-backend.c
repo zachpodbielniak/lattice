@@ -300,10 +300,10 @@ show_row(
 	const gchar       *event_id,
 	guint              position
 ){
-	g_free(self->reveal_id);
-	self->reveal_id = g_strdup(event_id);
-	/* a row that exists already is lit by being made again */
-	g_list_model_items_changed(G_LIST_MODEL(self->timeline), position, 0, 0);
+	/* one that is made on the way there lights up when it is */
+	g_clear_pointer(&self->reveal_id, g_free);
+	if (!lattice_lrg_timeline_light(self, position))
+		self->reveal_id = g_strdup(event_id);
 	lrg_flow_list_scroll_to(self->timeline_list, position, 0.4f, TRUE);
 	lattice_lrg_wake(self);
 }
@@ -514,7 +514,7 @@ lattice_lrg_setup(
 	self->config = lattice_app_get_config(app);
 	self->scale = 1.0f;
 	self->seen_reactions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	self->pasted_dirs = g_ptr_array_new_with_free_func(g_free);
+	lattice_lrg_attach_init(self);
 	lattice_lrg_media_clear(self);
 	self->canvas = lrg_canvas_new();
 	lrg_canvas_set_paint_background(self->canvas, FALSE);
@@ -558,7 +558,6 @@ lattice_lrg_teardown(
 	lattice_lrg_banner_room_changed(self);
 	lattice_lrg_dialog_clear(self);
 	lattice_lrg_voice_clear(self);
-	lattice_lrg_attach_clear(self);
 	lattice_lrg_accounts_stop(self);
 	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(self->app), self);
 	if (self->rooms != NULL)
@@ -580,6 +579,8 @@ lattice_lrg_teardown(
 	g_clear_object(&self->sidebar);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->unverified_for);
+	g_clear_object(&self->unverified_sticker);
+	g_clear_pointer(&self->ending_poll, g_free);
 	g_clear_object(&self->completion);
 	g_clear_object(&self->matches);
 	g_clear_object(&self->media_cancel);
@@ -593,6 +594,28 @@ lattice_lrg_teardown(
 	lattice_lrg_look_clear(self);
 	self->app = NULL;
 	self->config = NULL;
+}
+
+/*
+ * lattice_lrg_finish:
+ *
+ * After the window closed: what still writes or reads private files comes
+ * to its end (a recording being stopped, a sound being written, a pasted
+ * picture being uploaded), so that they can be wiped.  Six seconds at most.
+ */
+void
+lattice_lrg_finish(
+	LatticeLrgBackend *self
+){
+	gint64 until = g_get_monotonic_time() + 6 * G_USEC_PER_SEC;
+
+	while ((self->cleanups > 0 || lattice_lrg_attach_is_busy(self) || lattice_lrg_voice_is_busy(self)) &&
+	       g_get_monotonic_time() < until)
+	{
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(2000);
+	}
+	lattice_lrg_attach_clear(self);
 }
 
 /* ── the backend's face to the library ────────────────────────────────── */

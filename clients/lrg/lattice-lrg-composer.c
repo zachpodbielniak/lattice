@@ -384,6 +384,7 @@ on_unverified_answer(
 	gpointer           user_data
 ){
 	g_autoptr(LatticeChatController) asked = g_steal_pointer(&self->unverified_for);
+	g_autoptr(LatticeSticker) sticker = g_steal_pointer(&self->unverified_sticker);
 
 	(void)user_data;
 	if (!yes || asked == NULL)
@@ -395,7 +396,11 @@ on_unverified_answer(
 		return;
 	}
 	lattice_chat_controller_accept_unverified(self->controller);
-	lattice_lrg_composer_send(self);
+	/* what was asked about, not what happens to be written */
+	if (sticker != NULL)
+		lattice_lrg_send_sticker(self, sticker);
+	else
+		lattice_lrg_composer_send(self);
 }
 
 /* Asks whether to send although not everybody is verified. */
@@ -404,8 +409,30 @@ lattice_lrg_composer_ask_unverified(
 	LatticeLrgBackend *self,
 	const gchar       *why
 ){
+	g_clear_object(&self->unverified_sticker);
 	g_set_object(&self->unverified_for, self->controller);
 	lattice_lrg_ask(self, "Send to unverified devices?", why, "Send anyway", on_unverified_answer, NULL);
+}
+
+/* Sends a sticker at once; what is written stays. */
+void
+lattice_lrg_send_sticker(
+	LatticeLrgBackend *self,
+	LatticeSticker    *sticker
+){
+	g_autoptr(GError) error = NULL;
+
+	if (self->controller == NULL || lattice_lrg_is_locked(self))
+		return;
+	if (lattice_chat_controller_send_sticker(self->controller, sticker, &error))
+		lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
+	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		lattice_lrg_composer_ask_unverified(self, error->message);
+		g_set_object(&self->unverified_sticker, sticker);
+	}
+	else
+		lattice_lrg_set_status(self, error->message);
 }
 
 /* The text went: the entry and the room's draft are empty. */
@@ -454,19 +481,32 @@ void
 lattice_lrg_composer_send(
 	LatticeLrgBackend *self
 ){
-	g_autofree gchar *feedback = NULL;
 	g_autofree gchar *text = NULL;
-	g_autofree gchar *room = NULL;
-	g_autoptr(GError) error = NULL;
 
-	if (self->controller == NULL || lattice_lrg_is_locked(self))
+	/* never from under a page: what is typed there is not for the room */
+	if (self->controller == NULL || lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
 		return;
 	if (lattice_lrg_voice_send(self))
 		return;
 	text = g_strdup(lrg_text_area_get_text(self->entry));
 	/* files first; with one the text is its caption */
-	if (lattice_lrg_attach_send(self, text))
+	if (!lattice_lrg_attach_send(self, text))
+		lattice_lrg_composer_send_text(self);
+}
+
+/* The text alone, whatever files wait. */
+void
+lattice_lrg_composer_send_text(
+	LatticeLrgBackend *self
+){
+	g_autofree gchar *feedback = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *room = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (self->controller == NULL || lattice_lrg_is_locked(self) || self->page != LRG_PAGE_NONE)
 		return;
+	text = g_strdup(lrg_text_area_get_text(self->entry));
 	if (*text == '\0')
 		return;
 	close_matches(self);

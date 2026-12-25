@@ -19,9 +19,9 @@ The viewer asks for the original of a picture the room sent, by its =mxc://= add
 
 * Files and sound
 
-A file is sent because its path was chosen, dropped, pasted or typed by the user, and to the conversation that was open then: the files wait with that conversation and do not follow into another. A pasted picture is written to a directory of its own (=0700=, the file =0600=) and wiped when the frontend closes.
+A file is sent because its path was chosen, dropped, pasted or typed by the user, and to the conversation that was open then: the files wait with that conversation and do not follow into another. A pasted picture is written to a directory of its own (=0700=, the file =0600=) and wiped when the frontend closes, after an upload that still reads it (six seconds at most). A file that arrives while a page is open waits; it never moves the keyboard away from an entry that asks for a secret, and nothing is sent from under a page.
 
-A sound is downloaded on a click, written to such a directory, and wiped when it stops. It is played as sound only: a stranger's "audio" with a video track opens no window.
+A sound is downloaded on a click, written to such a directory, and wiped when it stops or ends. It is played as sound only: a stranger's "audio" with a video track opens no window.
 
 The microphone opens on its button and on =/voice=, and closes when the recording is stopped or thrown away, and with the room, the app lock and the window. A recording is in sight for as long as it runs. =/lrgui/recording= checks it with a generated tone; no test opens a microphone.
 
@@ -31,7 +31,7 @@ A menu, a picker, a picture and a recording close with it. While locked the pane
 
 * What is asked, and of whom
 
-"Send anyway" counts for the conversation the question was asked in. If another room opened meanwhile, the answer sends nothing.
+"Send anyway" counts for the conversation, and for the thing, the question was about. If another room opened meanwhile, the answer sends nothing.
 
 A message is marked as read only while its end is on the screen of a focused, unlocked window with no page over it.
 

@@ -121,6 +121,14 @@ stop_playing(
 	lattice_lrg_wake(self);
 }
 
+/* Played to its end: the decrypted file goes at once. */
+static void
+on_play_ended(
+	gpointer user_data
+){
+	stop_playing(user_data);
+}
+
 typedef struct
 {
 	LatticeLrgBackend *self;
@@ -186,6 +194,7 @@ on_play_written(
 
 	(void)source;
 	(void)user_data;
+	self->cleanups--;
 	if (!g_task_propagate_boolean(G_TASK(result), &error))
 	{
 		if (self->app != NULL && self->voice != NULL && self->voice->turn == p->turn)
@@ -204,7 +213,7 @@ on_play_written(
 	path = g_build_filename(p->dir, "sound", NULL);
 	self->voice->dir = g_steal_pointer(&p->dir);
 	self->voice->loading = FALSE;
-	if (!lattice_voice_play_file(path, &error))
+	if (!lattice_voice_play_file_full(path, on_play_ended, self, &error))
 	{
 		stop_playing(self);
 		lattice_lrg_set_status(self, error->message);
@@ -238,6 +247,7 @@ on_play_downloaded(
 	}
 	task = g_task_new(NULL, NULL, on_play_written, NULL);
 	g_task_set_task_data(task, p, play_free);
+	self->cleanups++;
 	g_task_run_in_thread(task, play_thread);
 }
 
@@ -400,8 +410,17 @@ on_sent(
 	v->busy = FALSE;
 	if (error == NULL || v->drop || self->app == NULL)
 	{
+		gboolean here = self->app != NULL && v->controller == self->controller;
+
+		/* sent off and left behind: say so when it did not go */
+		if (error != NULL && self->app != NULL)
+		{
+			g_autofree gchar *text = g_strdup_printf("The voice message was not sent: %s", error->message);
+
+			lattice_lrg_set_status(self, text);
+		}
 		drop_recording(self);
-		if (error == NULL && self->app != NULL)
+		if (error == NULL && here)
 			lrg_flow_list_scroll_to_end(self->timeline_list, TRUE);
 		return;
 	}
@@ -419,9 +438,10 @@ lattice_lrg_voice_send(
 ){
 	LatticeLrgVoice *v = voice_of(self);
 
-	if (v->recorder == NULL)
+	/* one left behind in another room is not this room's to send */
+	if (v->recorder == NULL || v->controller != self->controller)
 		return FALSE;
-	if (v->stopped && !v->busy && v->controller == self->controller)
+	if (v->stopped && !v->busy)
 	{
 		stop_playing(self);
 		v->busy = TRUE;
@@ -434,7 +454,8 @@ gboolean
 lattice_lrg_voice_is_recording(
 	LatticeLrgBackend *self
 ){
-	return self->voice != NULL && self->voice->recorder != NULL;
+	return self->voice != NULL && self->voice->recorder != NULL && !self->voice->drop &&
+	       self->voice->controller == self->controller;
 }
 
 /* Another conversation, the lock or the end: silence, microphone closed. */
@@ -458,6 +479,17 @@ lattice_lrg_voice_clear(
 		g_clear_pointer(&self->voice, g_free);
 }
 
+/* Whether a recording or its file is still being closed. */
+gboolean
+lattice_lrg_voice_is_busy(
+	LatticeLrgBackend *self
+){
+	gboolean main_context;
+
+	(void)self;
+	return lattice_voice_client_is_busy(&main_context);
+}
+
 /* Keys while recording: it takes Return, Escape and Space. */
 gboolean
 lattice_lrg_voice_key(
@@ -465,8 +497,10 @@ lattice_lrg_voice_key(
 	const gchar       *key
 ){
 	LatticeLrgVoice *v = voice_of(self);
+	LrgWidget *focus = lrg_canvas_get_focused_widget(self->canvas);
 
-	if (v->recorder == NULL)
+	/* a field that has the focus keeps its keys (the room filter) */
+	if (!lattice_lrg_voice_is_recording(self) || (focus != NULL && focus != LRG_WIDGET(self->entry)))
 		return FALSE;
 	if (strcmp(key, "ESC") == 0)
 	{
@@ -493,7 +527,7 @@ lattice_lrg_voice_bar_clicked(
 	LatticeLrgVoice *v = voice_of(self);
 	g_autoptr(GError) error = NULL;
 
-	if (v->recorder == NULL)
+	if (!lattice_lrg_voice_is_recording(self))
 		return FALSE;
 	switch (id)
 	{
@@ -677,6 +711,14 @@ lattice_lrg_voice_clear(
 	LatticeLrgBackend *self
 ){
 	(void)self;
+}
+
+gboolean
+lattice_lrg_voice_is_busy(
+	LatticeLrgBackend *self
+){
+	(void)self;
+	return FALSE;
 }
 
 gboolean
