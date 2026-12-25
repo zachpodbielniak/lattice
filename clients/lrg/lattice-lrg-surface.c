@@ -348,7 +348,7 @@ draw_frame(
 	self->scale = (gfloat)lattice_config_get_int(self->config, "ui.zoom") / 100.0f;
 	self->width = (gint)lroundf(GetScreenWidth() / self->scale);
 	self->height = (gint)lroundf(GetScreenHeight() / self->scale);
-	lattice_lrg_frame_edges(self, input);
+	lattice_lrg_frame_input(self, input);
 	input->pointer_x /= self->scale;
 	input->pointer_y /= self->scale;
 	/* the canvas takes its step below, once */
@@ -490,6 +490,7 @@ lattice_lrg_raise(
 		lattice_lrg_hidden_changed(self, FALSE);
 	if (IsWindowMinimized())
 		RestoreWindow();
+	lattice_lrg_frame_refresh(self);
 	SetWindowFocused();
 	if (self->tray != NULL)
 		lattice_tray_set_window_state(self->tray, TRUE, self->focused);

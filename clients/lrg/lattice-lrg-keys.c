@@ -45,26 +45,6 @@ lattice_lrg_keys_typing(
 	return focus != NULL && (LRG_IS_TEXT_AREA(focus) || LRG_IS_TEXT_INPUT(focus));
 }
 
-/* The most that is pasted into a prompt */
-#define PROMPT_PASTE_MAX (64 * 1024)
-
-/* The clipboard's text, for the prompt if it still is open. */
-static void
-on_prompt_pasted(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(LatticeLrgBackend) self = user_data;
-	g_autofree gchar *text = lrg_clipboard_reader_read_text_finish(LRG_CLIPBOARD_READER(source), result, NULL);
-
-	if (text == NULL || self->minibuffer == NULL || self->app == NULL ||
-	    lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT)
-		return;
-	lattice_minibuffer_insert(self->minibuffer, text);
-	lattice_lrg_wake(self);
-}
-
 /*
  * lattice_lrg_keys_feed:
  *
@@ -113,16 +93,8 @@ lattice_lrg_keys_feed(
 	{
 		if (strcmp(key, "C-y") == 0 || strcmp(key, "S-Insert") == 0)
 		{
-			const gchar *text;
+			g_autofree gchar *text = lrg_clipboard_dup_text();
 
-			/* GNOME tells the reader what there is, and not the window library */
-			if (self->clipboard != NULL && lrg_clipboard_reader_has_text(self->clipboard))
-			{
-				lrg_clipboard_reader_read_text_async(self->clipboard, PROMPT_PASTE_MAX, self->media_cancel, on_prompt_pasted,
-				                                     g_object_ref(self));
-				return TRUE;
-			}
-			text = GetClipboardText();
 			if (text != NULL && g_utf8_validate(text, -1, NULL))
 				lattice_minibuffer_insert(self->minibuffer, text);
 			return TRUE;

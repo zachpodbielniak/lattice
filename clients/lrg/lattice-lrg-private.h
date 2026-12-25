@@ -402,6 +402,7 @@ struct _LatticeLrgBackend
 	gfloat                     frame_x;
 	gfloat                     frame_y;
 	guint                      frame_edges;    /* the window's edge under the pointer */
+	guint                      frame_buttons;  /* pressed on the frame, and nobody else's until they are up */
 	gboolean                   close_asked;    /* its close button */
 
 	gboolean                   side_at_top;    /* the room list shows its first row whole */
@@ -2584,7 +2585,7 @@ lattice_lrg_frame_height(
 );
 
 void
-lattice_lrg_frame_edges(
+lattice_lrg_frame_input(
 	LatticeLrgBackend *self,
 	LrgCanvasInput    *input
 );
