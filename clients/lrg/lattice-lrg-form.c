@@ -310,6 +310,15 @@ lattice_lrg_close_form(
 	g_object_unref(self);
 }
 
+/* Closes it as the user asks to: it may have something to say first. */
+static void
+leave(
+	LatticeLrgForm *form
+){
+	if (form->funcs->may_close == NULL || form->funcs->may_close(form))
+		lattice_lrg_close_form(form);
+}
+
 void
 lattice_lrg_close_forms(
 	LatticeLrgBackend *self
@@ -449,7 +458,9 @@ choose_act(
 	choose_done(form, id + 1);
 }
 
-static const LatticeLrgFormFuncs choose_funcs = { "choose", choose_fill, choose_set, choose_act, NULL, FALSE };
+static const LatticeLrgFormFuncs choose_funcs = {
+	.name = "choose", .fill = choose_fill, .set = choose_set, .act = choose_act
+};
 
 /* Lets the user pick one of @choices for the row @id of @form. */
 void
@@ -552,7 +563,7 @@ list_act(
 	list_give(form, g_strjoinv("\n", (gchar **)kept->pdata));
 }
 
-static const LatticeLrgFormFuncs list_funcs = { "list", list_fill, list_set, list_act, NULL, FALSE };
+static const LatticeLrgFormFuncs list_funcs = { .name = "list", .fill = list_fill, .set = list_set, .act = list_act };
 
 static void
 open_list(
@@ -759,7 +770,7 @@ lattice_lrg_form_key(
 		if (*query_of(form) != '\0')
 			lrg_text_input_set_text(self->form_search, "");
 		else
-			lattice_lrg_close_form(form);
+			leave(form);
 		return TRUE;
 	}
 	if (strcmp(key, "Down") == 0 || strcmp(key, "j") == 0 || strcmp(key, "C-n") == 0)
@@ -853,6 +864,8 @@ row_height(
 	}
 	if (row->kind == LATTICE_LRG_FORM_HEADING)
 		return 44.0f + (h > 0.0f ? h + 4.0f : 0.0f);
+	if (row->kind == LATTICE_LRG_FORM_DRAWN)
+		return (gfloat)row->height;
 	if (row->kind == LATTICE_LRG_FORM_TEXT)
 		return h + 16.0f;
 	return MAX(46.0f, 30.0f + h + 12.0f);
@@ -1065,6 +1078,13 @@ paint_rows(
 			lattice_lrg_paint_label(self, list, row->title, x, at + 16.0f, width, 15.0f, LRG_FACE_BOLD, &hot);
 			if (layout != NULL)
 				lrg_text_layout_paint(layout, list, x, at + 38.0f, &dim);
+			at += h;
+			continue;
+		}
+		if (row->kind == LATTICE_LRG_FORM_DRAWN)
+		{
+			if (form->funcs->draw != NULL)
+				form->funcs->draw(view, form, row->id, list, x, at, width);
 			at += h;
 			continue;
 		}
@@ -1313,8 +1333,8 @@ form_event(
 	id = hit != NULL ? hit->id : 0;
 	(void)lattice_lrg_form_ref(form);
 	if (id == HIT_BACK)
-		lattice_lrg_close_form(form);
-	else if (id == HIT_CLOSE)
+		leave(form);
+	else if (id == HIT_CLOSE && (form->funcs->may_close == NULL || form->funcs->may_close(form)))
 		lattice_lrg_close_forms(self);
 	else if (id == HIT_NAV + 10000 || id == HIT_NAV + 10001)
 		turn_section(form, id == HIT_NAV + 10000 ? -1 : 1);

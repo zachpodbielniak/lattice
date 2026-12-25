@@ -41,6 +41,7 @@ frames(
 		while (spins++ < 50 && g_main_context_iteration(NULL, FALSE))
 			;
 		c->self->clock += 1.0 / 60.0;
+		lattice_lrg_security_poll(c->self);
 		(void)lattice_lrg_scene_step(c->self, 1.0f / 60.0f);
 		(void)lrg_canvas_update(c->self->canvas, 1.0f / 60.0f);
 		(void)lrg_canvas_record(c->self->canvas);

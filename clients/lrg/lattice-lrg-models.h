@@ -377,7 +377,8 @@ typedef enum
 	LATTICE_LRG_FORM_LIST,      /* a line for each entry */
 	LATTICE_LRG_FORM_ASK,       /* its choices are looked up when opened */
 	LATTICE_LRG_FORM_BUTTON,
-	LATTICE_LRG_FORM_ITEM       /* a thing that opens: a device, a member */
+	LATTICE_LRG_FORM_ITEM,      /* a thing that opens: a device, a member */
+	LATTICE_LRG_FORM_DRAWN      /* the form draws it itself, height tall */
 } LatticeLrgFormRowKind;
 
 typedef struct
@@ -394,6 +395,7 @@ typedef struct
 	gdouble                min;
 	gdouble                max;
 	gdouble                step;
+	gdouble                height;    /* of a drawn row */
 	gboolean               typed;     /* a choice that may be typed, too */
 	gboolean               enabled;
 	gboolean               protects;  /* loosening it is asked about */

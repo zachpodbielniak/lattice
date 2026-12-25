@@ -182,6 +182,9 @@ typedef struct
 	void       (*set)(LatticeLrgForm *form, const gchar *id, const gchar *value);
 	void       (*act)(LatticeLrgForm *form, const gchar *id);           /* a button or an item */
 	void       (*closed)(LatticeLrgForm *form);
+	gboolean   (*may_close)(LatticeLrgForm *form);                      /* FALSE keeps it open, the lock aside */
+	void       (*draw)(LatticeLrgView *view, LatticeLrgForm *form, const gchar *id, LrgPaintList *list, gfloat x, gfloat y,
+	                   gfloat width);                                   /* a drawn row */
 	gboolean     live;                                                  /* a slider gives every value on its way */
 } LatticeLrgFormFuncs;
 
@@ -322,6 +325,9 @@ struct _LatticeLrgBackend
 
 	/* accounts */
 	LatticeAccount            *account;
+	LatticeSecurityCenter     *security;       /* the active account's */
+	LatticeVerificationSession *asked;         /* a request that waits until nothing is in the way */
+	gchar                     *recovery_key;   /* shown once; wiped when it was saved */
 	GObject                   *prompt;
 	GObject                   *notifier;
 	gpointer                   parked;         /* a sign-in page under the lock or a question */
@@ -987,6 +993,51 @@ lattice_lrg_form_key(
 	const gchar       *key
 );
 
+/* ── encryption (lattice-lrg-security.c) ─────────────────────────────── */
+
+void
+lattice_lrg_open_security(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_verification(
+	LatticeLrgBackend          *self,
+	LatticeVerificationSession *session
+);
+
+void
+lattice_lrg_open_devices_of(
+	LatticeLrgBackend *self,
+	const gchar       *user_id
+);
+
+void
+lattice_lrg_open_qr_login(
+	LatticeLrgBackend *self,
+	LatticeQrLogin    *login
+);
+
+void
+lattice_lrg_security_follow(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_security_poll(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_security_stop(
+	LatticeLrgBackend *self
+);
+
+const gchar *
+lattice_lrg_security_hint(
+	LatticeLrgBackend *self
+);
+
 /* ── settings (lattice-lrg-settings.c) ───────────────────────────────── */
 
 void
@@ -998,6 +1049,13 @@ lattice_lrg_open_preferences(
 void
 lattice_lrg_open_scene_editor(
 	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_change_setting(
+	LatticeLrgForm *form,
+	const gchar    *key,
+	const gchar    *value
 );
 
 void

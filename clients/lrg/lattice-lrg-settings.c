@@ -111,8 +111,8 @@ on_loosen(
 }
 
 /* Applies a change, after whatever has to be asked first. */
-static void
-request(
+void
+lattice_lrg_change_setting(
 	LatticeLrgForm *form,
 	const gchar    *key,
 	const gchar    *value
@@ -245,7 +245,7 @@ prefs_set(
 			                             lattice_lrg_form_ref(form));
 			return;
 		}
-	request(form, id, value);
+	lattice_lrg_change_setting(form, id, value);
 }
 
 typedef struct
@@ -309,7 +309,9 @@ prefs_act(
 	lattice_ai_list_choices_async(lattice_app_get_ai(form->self->app), id, form->cancel, on_choices, c);
 }
 
-static const LatticeLrgFormFuncs prefs_funcs = { "preferences", prefs_fill, prefs_set, prefs_act, NULL, FALSE };
+static const LatticeLrgFormFuncs prefs_funcs = {
+	.name = "preferences", .fill = prefs_fill, .set = prefs_set, .act = prefs_act
+};
 
 /* @key (nullable): the option to show first. */
 void
@@ -640,7 +642,9 @@ editor_closed(
 		lattice_lrg_look_refresh(self);
 }
 
-static const LatticeLrgFormFuncs editor_funcs = { "scene", editor_fill, editor_set, editor_act, editor_closed, TRUE };
+static const LatticeLrgFormFuncs editor_funcs = {
+	.name = "scene", .fill = editor_fill, .set = editor_set, .act = editor_act, .closed = editor_closed, .live = TRUE
+};
 
 void
 lattice_lrg_open_scene_editor(

@@ -270,6 +270,7 @@ draw_frame(
 	lrg_widget_set_size(LRG_WIDGET(self->canvas), (gfloat)self->width, (gfloat)self->height);
 	lrg_widget_set_size(LRG_WIDGET(self->shell), (gfloat)self->width, (gfloat)self->height);
 	take_dropped_files(self);
+	lattice_lrg_security_poll(self);
 	if (self->clipboard != NULL)
 		lrg_clipboard_reader_update(self->clipboard);
 	if (loop->method != NULL)

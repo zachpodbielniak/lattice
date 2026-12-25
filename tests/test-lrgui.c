@@ -1836,6 +1836,137 @@ test_scene_editor(void)
 	client_down(&c);
 }
 
+/* Waits until the form on top has the row @id. */
+static void
+until_row(
+	Client      *c,
+	const gchar *id
+){
+	guint spins;
+
+	for (spins = 0; spins < 4000; spins++)
+	{
+		LatticeLrgForm *form = lattice_lrg_form_top(c->self);
+
+		if (form != NULL && lattice_lrg_form_find(form->rows, id) != NULL)
+			return;
+		frames(c, 1280, 800, 1);
+		g_usleep(1000);
+	}
+	g_error("no row %s came", id);
+}
+
+/* Somebody asks to verify: it opens by itself, but never over a message
+ * being written, and takes no key meant for what was there before. */
+static void
+test_verification(void)
+{
+	Client c;
+	LatticeVerificationSession *session;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lrg_canvas_set_focused_widget(c.self->canvas, LRG_WIDGET(c.self->entry));
+	lrg_text_area_set_text(c.self->entry, "in the middle of");
+	g_assert_nonnull(c.self->security);
+	session = lattice_security_center_demo_request(c.self->security, "@alice:lattice.demo", "ALICEPHONE");
+	g_assert_nonnull(session);
+	frames(&c, 1280, 800, 3);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	lrg_text_area_set_text(c.self->entry, "");
+	until_row(&c, "accept");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "verify");
+
+	/* at once: not yet */
+	(void)form_row(&c, "accept");
+	press(&c, "RET");
+	g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_REQUESTED);
+	g_usleep(550 * 1000);
+	press(&c, "RET");
+	until_row(&c, "sas");
+	(void)form_row(&c, "sas");
+	press(&c, "RET");
+	until_row(&c, "match");
+	frames(&c, 1280, 800, 2);
+	{
+		g_auto(GStrv) names = lattice_verification_session_get_emoji_names(session);
+
+		g_assert_cmpuint(g_strv_length(names), ==, 7);
+		for (i = 0; i < 7; i++)
+			g_assert_true(drew(&c, names[i]));
+	}
+	(void)form_row(&c, "numbers");
+	press(&c, "RET");
+	frames(&c, 1280, 800, 2);
+	(void)form_row(&c, "match");
+	press(&c, "RET");
+	until_row(&c, "close");
+	g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_DONE);
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+
+	/* closing one that runs cancels it: it is never left half done */
+	session = lattice_security_center_demo_request(c.self->security, "@alice:lattice.demo", "ALICEPHONE");
+	until_row(&c, "accept");
+	press(&c, "ESC");
+	g_assert_true(lattice_verification_session_is_finished(session));
+	client_down(&c);
+}
+
+/* The recovery key: shown until it is said to be saved, in no text the
+ * client keeps, away behind the lock and there again after it. */
+static void
+test_recovery_key(void)
+{
+	static const gchar secret[] = "EsTx AbCd 1234 zzzz";
+	Client c;
+	LatticeLrgForm *form;
+	GHashTableIter iter;
+	gpointer key;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_security(c.self);
+	form = lattice_lrg_form_top(c.self);
+	g_assert_nonnull(form);
+	frames(&c, 1280, 800, 2);
+	frames(&c, 640, 300, 2);
+	g_assert_nonnull(lattice_lrg_form_find(form->rows, "link"));
+	press(&c, "ESC");
+
+	c.self->recovery_key = g_strdup(secret);
+	until_row(&c, "saved");
+	form = lattice_lrg_form_top(c.self);
+	frames(&c, 1280, 800, 3);
+	press(&c, "ESC q");
+	g_assert_true(lattice_lrg_form_top(c.self) == form);
+	g_hash_table_iter_init(&iter, c.self->labels);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+		g_assert_null(strstr(key, "EsTx"));
+	for (i = 0; i < form->rows->len; i++)
+	{
+		const LatticeLrgFormRow *row = g_ptr_array_index(form->rows, i);
+
+		g_assert_null(strstr(row->title, "EsTx"));
+		g_assert_true(row->value == NULL || strstr(row->value, "EsTx") == NULL);
+	}
+	lock_it(&c);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_cmpstr(c.self->recovery_key, ==, secret);
+	fill(&c, "1234-secret");
+	until_row(&c, "saved");
+	(void)form_row(&c, "saved");
+	press(&c, "RET");
+	g_assert_null(c.self->recovery_key);
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	client_down(&c);
+}
+
 /* Reduced motion: once laid out, nothing moves and nothing flies. */
 static void
 test_still(void)
@@ -2032,6 +2163,8 @@ main(
 	g_test_add_func("/lrgui/banner-and-threads", test_banner_and_threads);
 	g_test_add_func("/lrgui/preferences", test_preferences);
 	g_test_add_func("/lrgui/scene-editor", test_scene_editor);
+	g_test_add_func("/lrgui/verification", test_verification);
+	g_test_add_func("/lrgui/recovery-key", test_recovery_key);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

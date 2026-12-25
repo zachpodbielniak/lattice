@@ -78,7 +78,8 @@ gboolean
 lattice_lrg_form_accepts(
 	const LatticeLrgFormRow *row
 ){
-	return row->kind != LATTICE_LRG_FORM_HEADING && row->kind != LATTICE_LRG_FORM_TEXT && row->enabled;
+	return row->kind != LATTICE_LRG_FORM_HEADING && row->kind != LATTICE_LRG_FORM_TEXT &&
+	       row->kind != LATTICE_LRG_FORM_DRAWN && row->enabled;
 }
 
 static gboolean
@@ -466,9 +467,9 @@ lattice_lrg_scene_rows(
 		g_strdelimit(title, "-_", ' ');
 		title[0] = g_ascii_toupper(title[0]);
 		/* "color2" reads better with a space */
-		if (g_str_has_prefix(title, "Color") && g_ascii_isdigit(title[5]))
+		if (g_str_has_prefix(title, "Color") && (title[5] == '\0' || g_ascii_isdigit(title[5])))
 		{
-			gchar *spaced = g_strdup_printf("Colour %s", title + 5);
+			gchar *spaced = g_strdup_printf(title[5] != '\0' ? "Colour %s" : "Colour%s", title + 5);
 
 			g_free(title);
 			title = spaced;

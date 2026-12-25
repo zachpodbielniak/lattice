@@ -460,6 +460,7 @@ rebind_rooms(
 	}
 	if (self->room_id != NULL && lattice_room_list_model_lookup(self->rooms, self->room_id) == NULL)
 		lattice_lrg_open_room(self, NULL);
+	lattice_lrg_security_follow(self);
 	apply_start_page(self);
 	lattice_lrg_wake(self);
 }
@@ -558,6 +559,7 @@ lattice_lrg_teardown(
 ){
 	leave_room(self);
 	lattice_lrg_banner_room_changed(self);
+	lattice_lrg_security_stop(self);
 	lattice_lrg_dialog_clear(self);
 	lattice_lrg_voice_clear(self);
 	lattice_lrg_accounts_stop(self);
