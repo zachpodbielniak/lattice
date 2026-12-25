@@ -768,10 +768,11 @@ pb_update_bob(
 }
 
 #ifdef LATTICE_HAVE_CALLS
-/* Bob with his microphone, his camera and his screen. */
+/* Bob with his microphone, his camera (off if @camera_muted) and his screen. */
 static GByteArray *
-pb_update_bob_video(void)
-{
+pb_update_bob_video(
+	gboolean camera_muted
+){
 	GByteArray *bob;
 	GByteArray *camera;
 	GByteArray *screen;
@@ -782,6 +783,7 @@ pb_update_bob_video(void)
 	camera = g_byte_array_new();
 	pb_string(camera, 1, "TR_bob_camera");
 	pb_uint(camera, 2, 1);    /* VIDEO */
+	pb_uint(camera, 4, camera_muted ? 1 : 0);    /* muted */
 	pb_uint(camera, 9, 1);    /* CAMERA */
 	pb_message(bob, 4, camera);
 	screen = g_byte_array_new();
@@ -1455,12 +1457,14 @@ test_preview_pixels(void)
  * The SFU announces Bob's device and its tracks before his membership is
  * in the room: no picture for the unknown participant, and both his
  * camera and his (still) screen on his tile once he is a member.  The
- * sinks go with the device.
+ * sinks go with the device.  With @camera_off he turned his camera off
+ * in between: the picture it left is not shown.
  */
-static void
-test_rtc_late_member_video(void)
-{
 #ifdef LATTICE_HAVE_CALLS
+static void
+late_member_video(
+	gboolean camera_off
+){
 	Fixture f;
 	LatticeCall *call;
 	LatticeCallParticipant *bob;
@@ -1490,13 +1494,15 @@ test_rtc_late_member_video(void)
 	g_assert_true(lattice_call_join_finish(call, result, &error));
 	g_assert_no_error(error);
 	g_clear_object(&result);
-	sfu_send(f.sfu, pb_update_bob_video());
+	sfu_send(f.sfu, pb_update_bob_video(FALSE));
 	TH_WAIT_UNTIL(bob_has_video(call));
 	g_assert_false(bob_is_member(call));
 
 	/* the tracks: a camera that runs, a screen that sent one picture and
 	 * stands still */
-	camera = pattern_pipeline("videotestsrc is-live=true ! video/x-raw,format=RGBA,width=64,height=48,framerate=30/1",
+	camera = pattern_pipeline(camera_off ? "videotestsrc num-buffers=1 ! video/x-raw,format=RGBA,width=64,height=48"
+	                                     : "videotestsrc is-live=true ! "
+	                                       "video/x-raw,format=RGBA,width=64,height=48,framerate=30/1",
 	                          &camera_sink);
 	screen = pattern_pipeline("videotestsrc num-buffers=1 ! video/x-raw,format=RGBA,width=96,height=54", &screen_sink);
 	bus = gst_element_get_bus(screen);
@@ -1513,6 +1519,12 @@ test_rtc_late_member_video(void)
 	g_assert_false(lattice_call_participant_get_has_frame(bob));
 	g_assert_false(lattice_call_participant_get_has_screen_frame(bob));
 
+	if (camera_off)
+	{
+		sfu_send(f.sfu, pb_update_bob_video(TRUE));
+		TH_WAIT_UNTIL(lattice_call_participant_get_video_muted(nth_participant(call, 1)));
+	}
+
 	/* the membership comes down the sync */
 	now = g_get_real_time() / 1000;
 	sync = g_strdup_printf(
@@ -1528,13 +1540,18 @@ test_rtc_late_member_video(void)
 	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
 	TH_WAIT_UNTIL(bob_is_member(call));
 	bob = nth_participant(call, 1);
-	TH_WAIT_UNTIL(lattice_call_participant_get_has_frame(bob));
 	TH_WAIT_UNTIL(lattice_call_participant_get_has_screen_frame(bob));
-	/* and the camera goes on */
-	frames = 0;
-	g_signal_connect(bob, "frame", G_CALLBACK(count_frame), &frames);
-	TH_WAIT_UNTIL(frames >= 3);
-	g_signal_handlers_disconnect_by_func(bob, count_frame, &frames);
+	if (camera_off)
+		g_assert_false(lattice_call_participant_get_has_frame(bob));
+	else
+	{
+		/* the camera shows and goes on */
+		TH_WAIT_UNTIL(lattice_call_participant_get_has_frame(bob));
+		frames = 0;
+		g_signal_connect(bob, "frame", G_CALLBACK(count_frame), &frames);
+		TH_WAIT_UNTIL(frames >= 3);
+		g_signal_handlers_disconnect_by_func(bob, count_frame, &frames);
+	}
 
 	/* the device leaves the SFU: its sinks are let go */
 	g_object_add_weak_pointer(G_OBJECT(camera_sink), (gpointer *)&camera_sink);
@@ -1554,6 +1571,24 @@ test_rtc_late_member_video(void)
 	lattice_call_hang_up(call);
 	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
 	fixture_clear(&f);
+}
+#endif
+
+static void
+test_rtc_late_member_video(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	late_member_video(FALSE);
+#else
+	g_test_skip("built without calls (CALLS=0)");
+#endif
+}
+
+static void
+test_rtc_late_member_camera_off(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	late_member_video(TRUE);
 #else
 	g_test_skip("built without calls (CALLS=0)");
 #endif
@@ -2340,6 +2375,7 @@ main(
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
 	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
 	g_test_add_func("/calls/rtc/late-member-video", test_rtc_late_member_video);
+	g_test_add_func("/calls/rtc/late-member-camera-off", test_rtc_late_member_camera_off);
 	g_test_add_func("/calls/preview-pixels", test_preview_pixels);
 	return g_test_run();
 }

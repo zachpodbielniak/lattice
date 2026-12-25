@@ -60,7 +60,7 @@
 /* Our own shared screen's preview width (the tile shows it large). */
 #define SCREEN_PREVIEW_WIDTH (960)
 
-/* The pictures taken from a kept sink before its tile follows it: more
+/* The pictures taken from a remote sink at once, the newest shown: more
  * than matrix-glib's sinks queue (2). */
 #define SINK_HELD_MAX (4)
 
@@ -399,35 +399,74 @@ frame_from_sample(
 		lattice_call_participant_push_frame_internal(participant, bytes, width, height, stride);
 }
 
-/* A remote participant's appsink. */
+/*
+ * RemoteTile: where a remote video sink's pictures go, the user data of
+ * its callback.  @lock keeps the pictures in order between the streaming
+ * thread and the main thread's first look (attach_sink()).
+ */
+typedef struct
+{
+	GMutex                  lock;
+	LatticeCallParticipant *participant;   /* ref */
+	gboolean                screen;        /* the shared screen, not the camera */
+} RemoteTile;
+
+static void
+remote_tile_free(
+	gpointer data
+){
+	RemoteTile *tile = data;
+
+	g_mutex_clear(&tile->lock);
+	g_object_unref(tile->participant);
+	g_free(tile);
+}
+
+/*
+ * take_newest:
+ *
+ * Shows the newest picture @sink holds and drops the older ones, so a
+ * tile is never behind; with @show FALSE drops them all.  Never waits
+ * for a picture.  The caller holds @tile's lock.  A few at a time: the
+ * stream may go on filling the queue.
+ */
+static void
+take_newest(
+	GstAppSink *sink,
+	RemoteTile *tile,
+	gboolean    show
+){
+	GstSample *newest;
+	GstSample *next;
+	guint i;
+
+	newest = NULL;
+	for (i = 0; i < SINK_HELD_MAX; i++)
+	{
+		next = gst_app_sink_try_pull_sample(sink, 0);
+		if (next == NULL)
+			break;
+		g_clear_pointer(&newest, gst_sample_unref);
+		newest = next;
+	}
+	if (newest == NULL)
+		return;
+	if (show)
+		frame_from_sample(newest, tile->participant, tile->screen);
+	gst_sample_unref(newest);
+}
+
+/* A remote participant's appsink, camera or shared screen (streaming thread). */
 static GstFlowReturn
 on_remote_sample(
 	GstAppSink *sink,
 	gpointer    user_data
 ){
-	GstSample *sample;
+	RemoteTile *tile = user_data;
 
-	sample = gst_app_sink_pull_sample(sink);
-	if (sample == NULL)
-		return GST_FLOW_EOS;
-	frame_from_sample(sample, LATTICE_CALL_PARTICIPANT(user_data), FALSE);
-	gst_sample_unref(sample);
-	return GST_FLOW_OK;
-}
-
-/* A remote participant's shared screen. */
-static GstFlowReturn
-on_remote_screen_sample(
-	GstAppSink *sink,
-	gpointer    user_data
-){
-	GstSample *sample;
-
-	sample = gst_app_sink_pull_sample(sink);
-	if (sample == NULL)
-		return GST_FLOW_EOS;
-	frame_from_sample(sample, LATTICE_CALL_PARTICIPANT(user_data), TRUE);
-	gst_sample_unref(sample);
+	g_mutex_lock(&tile->lock);
+	take_newest(sink, tile, TRUE);
+	g_mutex_unlock(&tile->lock);
 	return GST_FLOW_OK;
 }
 
@@ -768,46 +807,41 @@ on_participant_notify(
  * there is a member to show them under.  Someone who is no member is
  * never given them.
  *
- * What the sink holds by then is taken first: a screen that stands still
- * sends no other picture for a long time, and a sample left in the queue
- * would keep the tile one picture behind (each new one hands out the
- * oldest).  A few at most: the stream goes on filling the queue.
+ * What the sink holds by then is shown at once: a screen that stands
+ * still sends no other picture for a long time.  A camera that is off by
+ * now shows none.
  */
 static void
 attach_sink(
-	GHashTable                  *sinks,
-	const gchar                 *identity,
-	LatticeCallParticipant      *p,
-	GstAppSinkNewSampleCallback  on_sample,
-	gboolean                     screen
+	GHashTable             *sinks,
+	const gchar            *identity,
+	LatticeCallParticipant *p,
+	gboolean                screen
 ){
 	GstElement *sink;
-	GstSample *held;
-	GstSample *next;
 	GstAppSinkCallbacks callbacks = { 0 };
-	guint i;
+	RemoteTile *tile;
 
-	/* the callbacks keep @p alive, so the same address is the same tile */
+	/* the callback keeps @p alive, so the same address is the same tile */
 	sink = g_hash_table_lookup(sinks, identity);
 	if (sink == NULL || g_object_get_data(G_OBJECT(sink), "lattice-call-tile") == (gpointer)p)
 		return;
-	held = NULL;
-	for (i = 0; i < SINK_HELD_MAX; i++)
-	{
-		next = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 0);
-		if (next == NULL)
-			break;
-		g_clear_pointer(&held, gst_sample_unref);
-		held = next;
-	}
-	if (held != NULL)
-	{
-		frame_from_sample(held, p, screen);
-		gst_sample_unref(held);
-	}
-	callbacks.new_sample = on_sample;
-	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
+	tile = g_new0(RemoteTile, 1);
+	g_mutex_init(&tile->lock);
+	tile->participant = g_object_ref(p);
+	tile->screen = screen;
+	callbacks.new_sample = on_remote_sample;
+	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, tile, remote_tile_free);
 	g_object_set_data(G_OBJECT(sink), "lattice-call-tile", p);
+	/* The callback first, so no picture falls between it and this look.
+	 * A lock that is taken is the callback's, which takes what was held
+	 * too: the main loop never waits for it.  @tile lives while the sink
+	 * is kept: only this thread replaces the callback. */
+	if (g_mutex_trylock(&tile->lock))
+	{
+		take_newest(GST_APP_SINK(sink), tile, screen || !lattice_call_participant_get_video_muted(p));
+		g_mutex_unlock(&tile->lock);
+	}
 }
 
 /* Forgets the sinks of identities the SFU no longer lists. */
@@ -901,9 +935,8 @@ sync_from_call(
 		/* after the flags: a camera that was off clears its picture there */
 		if (member && !local)
 		{
-			attach_sink(self->camera_sinks, matrix_rtc_participant_get_identity(mp), p, on_remote_sample, FALSE);
-			attach_sink(self->screen_sinks, matrix_rtc_participant_get_identity(mp), p, on_remote_screen_sample,
-			            TRUE);
+			attach_sink(self->camera_sinks, matrix_rtc_participant_get_identity(mp), p, FALSE);
+			attach_sink(self->screen_sinks, matrix_rtc_participant_get_identity(mp), p, TRUE);
 		}
 		seen = FALSE;
 		for (j = 0; j < self->watched->len; j++)
