@@ -85,17 +85,17 @@ rail_paint(
 	lattice_lrg_paint_button(view, list, LRG_ICON_MENU, NULL, left, y + height - size - 10.0f, size, size, FALSE,
 	                         HIT_MENU);
 	/* in a call: said here too, for a window that shows no pane */
-	if (self->active_call != NULL && height > 330.0f)
+	if (self->active_call != NULL)
 	{
 		GrlColor lit = lattice_lrg_color(self->palette.success, self->effects.animations ? 0.7 + 0.3 * sin(self->clock * 3.0) : 1.0);
-		gfloat top = y + height - size * 3.0f - 34.0f;
+		gfloat top = y + height - (height > 330.0f ? size * 3.0f + 34.0f : size * 2.0f + 22.0f);
 
 		if (lattice_lrg_view_hit(view, left, top, size, size, HIT_CALL, NULL))
 			lattice_lrg_paint_selection(self, list, left - 4.0f, top - 4.0f, size + 8.0f, size + 8.0f, 0.5);
 		lattice_lrg_paint_glyph(list, LATTICE_LRG_GLYPH_PHONE, left + size * 0.5f, top + size * 0.5f, 1.2f, &lit);
 	}
 	/* you, and your other accounts */
-	if (height > 260.0f)
+	if (height > (self->active_call != NULL ? 330.0f : 260.0f))
 	{
 		const gchar *user_id = self->account != NULL ? lattice_account_get_user_id(self->account) : lattice_app_get_own_user_id(self->app);
 		g_autofree gchar *label = self->account != NULL ? lattice_account_get_label(self->account) : NULL;

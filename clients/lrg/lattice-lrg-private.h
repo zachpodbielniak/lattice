@@ -307,6 +307,7 @@ struct _LatticeLrgBackend
 	gboolean                   quit;
 	gboolean                   dirty;
 	gboolean                   focused;
+	gboolean                   hidden;         /* in the tray: nobody sees it */
 	gfloat                     scale;          /* ui.zoom */
 	gint                       width;          /* canvas units */
 	gint                       height;
@@ -399,6 +400,7 @@ struct _LatticeLrgBackend
 	LatticeLrgView            *call_card;      /* somebody rings; or the lock over a call */
 	LatticeCall               *incoming_call;
 	LatticeCall               *active_call;    /* the one the user is in, as the panes know it */
+	gchar                     *call_told;      /* the room a notification of a call is about */
 	gboolean                   share_pending;  /* the desktop asks which screen */
 
 	/* media */
@@ -1306,6 +1308,12 @@ typedef void (*LatticeLrgScanned)(LatticeLrgForm *about, GBytes *payload);
 gboolean
 lattice_lrg_scan_is_available(void);
 
+/* The camera closes, when it is open. */
+void
+lattice_lrg_scan_close(
+	LatticeLrgBackend *self
+);
+
 void
 lattice_lrg_open_scan(
 	LatticeLrgForm    *about,
@@ -1352,6 +1360,12 @@ lattice_lrg_video_load(
 
 void
 lattice_lrg_video_pause(
+	LatticeLrgBackend *self
+);
+
+/* As it pauses, and nothing that is still on its way begins. */
+void
+lattice_lrg_video_hush(
 	LatticeLrgBackend *self
 );
 
@@ -1456,6 +1470,12 @@ lattice_lrg_form_is_first(
 	LatticeLrgForm *form
 );
 
+void
+lattice_lrg_hidden_changed(
+	LatticeLrgBackend *self,
+	gboolean           hidden
+);
+
 /* calls: lattice-lrg-call.c */
 void
 lattice_lrg_call_build(
@@ -1474,6 +1494,11 @@ lattice_lrg_call_raise_card(
 
 void
 lattice_lrg_call_stop(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_call_hidden_changed(
 	LatticeLrgBackend *self
 );
 

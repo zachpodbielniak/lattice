@@ -70,10 +70,10 @@ A new recovery key is not a row's text: it is drawn letter by letter from the on
 
 * Calls, video, the camera
 
-- An open microphone is always in sight: a strip in every pane, a mark on the rail, a card over the lock (that there is a call, not with whom), and closing the window hangs up (=/lrgui/call=). No call is joined from behind the lock.
+- An open microphone is always in sight: a strip in every pane, a mark on the rail, a card over the lock and over what fills the window (that there is a call, not with whom). Closing the window hangs up; one that goes into the tray leaves a notification without a name, and where none can be shown the call ends (=/lrgui/call=, =/lrgui/call/hidden=). No call is joined from behind the lock.
 - The camera opens by the user's own button. A call that is answered starts without it unless =calls.default_camera_on=. The page that reads a code opens it by its button and closes it with the first code, with the page and with the lock (=/lrgui/scan=); the picture of the code is wiped.
 - A screen is shared only from the button or =/screenshare=, and the desktop asks which one each time.
-- Frames of a call, of a video and of the camera are checked against the size they claim, and none larger than 4096 on a side is uploaded (=/lrgui/call/frames=).
+- Frames of a call, of a video and of the camera are checked against the size they claim, and none larger than 4096 on a side is uploaded (=/lrg/call/frames=).
 - A video is fetched when Play is pressed, not before, and is played from memory. Its bytes and its picture go when it stops, a minute after it left the screen, and with the lock (=/lrgui/video=). The external player gets a private copy that is wiped when it exits (=lattice_external_player_play_bytes_async()=).
 - A game's names are the room's members; a fleet that is not placed yet is wiped with its page.
 

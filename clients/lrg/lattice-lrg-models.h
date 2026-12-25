@@ -625,6 +625,15 @@ lattice_lrg_call_place(
 	gdouble  gap
 );
 
+gboolean
+lattice_lrg_frame_is_sound(
+	gsize size,
+	guint width,
+	guint height,
+	guint stride,
+	guint most
+);
+
 guint
 lattice_lrg_chess_square(
 	gboolean flip,

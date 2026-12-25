@@ -247,6 +247,7 @@ lattice_lrg_pane_leave(
 	g_clear_pointer(&pane->cursor_id, g_free);
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_viewer(self);
+	lattice_lrg_close_theatre(self);
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_forms(self);
 }

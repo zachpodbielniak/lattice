@@ -24,6 +24,8 @@
 
 #ifdef LATTICE_HAVE_GST
 
+#include <string.h>
+
 #include <gst/gst.h>
 #include <gst/app/gstappsink.h>
 #include <gst/video/video.h>
@@ -136,6 +138,26 @@ on_bus(
 	return G_SOURCE_CONTINUE;
 }
 
+/* A picture of the code is as secret as the code. */
+typedef struct
+{
+	guint8 *data;
+	gsize   size;
+} Gray;
+
+static void
+gray_free(
+	gpointer data
+){
+	Gray *gray = data;
+
+	memset(gray->data, 0, gray->size);
+	/* the wipe is not for the compiler to leave out */
+	__asm__ __volatile__("" : : "r"(gray->data) : "memory");
+	g_free(gray->data);
+	g_free(gray);
+}
+
 /* The newest frame: preview it and, without the zbar element, decode it. */
 static gboolean
 on_poll(
@@ -166,7 +188,13 @@ on_poll(
 	width = (guint)GST_VIDEO_INFO_WIDTH(&info);
 	height = (guint)GST_VIDEO_INFO_HEIGHT(&info);
 	stride = (gsize)GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
-	copy = g_bytes_new(GST_VIDEO_FRAME_PLANE_DATA(&frame, 0), stride * (gsize)height);
+	{
+		Gray *gray = g_new(Gray, 1);
+
+		gray->size = stride * (gsize)height;
+		gray->data = g_memdup2(GST_VIDEO_FRAME_PLANE_DATA(&frame, 0), gray->size);
+		copy = g_bytes_new_with_free_func(gray->data, gray->size, gray_free, gray);
+	}
 	gst_video_frame_unmap(&frame);
 	now = g_get_monotonic_time();
 	if (!self->zbar_element && now - self->last_decode >= SCAN_DECODE_US)

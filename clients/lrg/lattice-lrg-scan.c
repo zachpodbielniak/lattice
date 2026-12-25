@@ -45,6 +45,8 @@ static void
 drop_picture(
 	Scan *s
 ){
+	/* the texture's hold on it first: what is wiped must be the picture, not a copy */
+	lattice_lrg_media_frames_clear(s->form->self, "scan");
 	/* the code is in it */
 	if (s->pixels != NULL)
 	{
@@ -54,7 +56,6 @@ drop_picture(
 		memset(data, 0, size);
 		g_free(data);
 	}
-	lattice_lrg_media_frames_clear(s->form->self, "scan");
 }
 
 static void
@@ -194,6 +195,21 @@ scan_draw(
 static const LatticeLrgFormFuncs scan_funcs = { .name = "scan", .fill = scan_fill, .draw = scan_draw, .closed = scan_closed };
 
 #endif
+
+void
+lattice_lrg_scan_close(
+	LatticeLrgBackend *self
+){
+	guint i;
+
+	for (i = self->forms != NULL ? self->forms->len : 0; i > 0; i--)
+	{
+		LatticeLrgForm *form = g_ptr_array_index(self->forms, i - 1);
+
+		if (strcmp(form->funcs->name, "scan") == 0)
+			lattice_lrg_close_form(form);
+	}
+}
 
 /*
  * lattice_lrg_open_scan:

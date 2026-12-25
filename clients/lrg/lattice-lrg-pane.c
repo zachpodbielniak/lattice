@@ -144,6 +144,7 @@ lattice_lrg_pane_focus(
 	lattice_lrg_close_menu(self);
 	lattice_lrg_close_picker(self);
 	lattice_lrg_close_viewer(self);
+	lattice_lrg_close_theatre(self);
 	self->pane = pane;
 	if (self->commands != NULL)
 		lattice_commands_set_room_id(self->commands, pane->room_id);

@@ -17,7 +17,8 @@
  *
  * A microphone is never open with nothing on screen that says so: a pane
  * without the call has the strip, a window without a pane has the rail's
- * mark, the lock has the card, and closing the window hangs up.
+ * mark, the lock and what is as large as the window have the card, a window
+ * in the tray has a notification, and one that closes hangs up.
  */
 
 #include "lattice-lrg-private.h"
@@ -30,7 +31,7 @@
 #define CONTROLS (76.0f)
 #define PAD      (16.0f)
 #define ROW      (120.0f)
-#define ROUND    (52.0f)
+#define ROUND    (52.0f)      /* a round button, at most */
 
 enum
 {
@@ -219,6 +220,8 @@ lattice_lrg_call_join(
 
 	if (call == NULL || lattice_lrg_is_locked(self))
 		return;
+	/* in sight, whatever was over the room */
+	lattice_lrg_close_theatre(self);
 	lattice_lrg_open_room(self, lattice_call_get_room_id(call));
 	j = g_new0(Join, 1);
 	j->self = g_object_ref(self);
@@ -542,11 +545,12 @@ paint_control(
 	gfloat           y,
 	gboolean         on,
 	gboolean         bad,
+	gfloat           size,
 	gint             id
 ){
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgPalette *p = &self->palette;
-	gboolean over = lattice_lrg_view_hit(view, x, y, ROUND, ROUND, id, NULL);
+	gboolean over = lattice_lrg_view_hit(view, x, y, size, size, id, NULL);
 	LatticeLrgRgb base = bad ? p->error : on ? p->accent : p->text;
 	GrlColor bg = lattice_lrg_color(base, bad || on ? (over ? 1.0 : 0.88) : over ? 0.22 : 0.12);
 	GrlColor fg = lattice_lrg_color(bad ? (LatticeLrgRgb){ 255, 255, 255 } : on ? p->on_accent : p->text, 1.0);
@@ -555,13 +559,13 @@ paint_control(
 	{
 		GrlColor glow = lattice_lrg_color(base, over ? 0.7 : 0.4);
 
-		lrg_paint_list_shadow(list, x, y, ROUND, ROUND, ROUND * 0.5f, over ? 20.0f : 12.0f, 0.0f, 0.0f, 0.0f, &glow);
+		lrg_paint_list_shadow(list, x, y, size, size, size * 0.5f, over ? 20.0f : 12.0f, 0.0f, 0.0f, 0.0f, &glow);
 	}
-	lrg_paint_list_rect(list, x, y, ROUND, ROUND, ROUND * 0.5f, &bg);
+	lrg_paint_list_rect(list, x, y, size, size, size * 0.5f, &bg);
 	if (icon != LRG_ICON_NONE)
-		lrg_paint_list_icon(list, icon, x + ROUND * 0.5f - 10.0f, y + ROUND * 0.5f - 10.0f, 20.0f, 2.0f, &fg);
+		lrg_paint_list_icon(list, icon, x + size * 0.5f - 10.0f, y + size * 0.5f - 10.0f, 20.0f, 2.0f, &fg);
 	else
-		lattice_lrg_paint_glyph(list, glyph, x + ROUND * 0.5f, y + ROUND * 0.5f, 1.2f, &fg);
+		lattice_lrg_paint_glyph(list, glyph, x + size * 0.5f, y + size * 0.5f, size / 43.0f, &fg);
 }
 
 static void
@@ -588,6 +592,8 @@ view_paint(
 	gfloat inner = width - PAD * 2.0f;
 	gfloat w;
 	gfloat at;
+	gfloat round;
+	gfloat step;
 	guint n;
 	guint i;
 
@@ -640,24 +646,27 @@ view_paint(
 
 	/* what one can do */
 	i = video ? 6 : 5;
-	at = x + (width - (gfloat)i * ROUND - (gfloat)(i - 1) * 12.0f) * 0.5f;
+	/* all of them, however narrow the pane is */
+	round = MIN(ROUND, (width - 16.0f) / ((gfloat)i * 1.23f));
+	step = round * 1.23f;
+	at = x + (width - (gfloat)i * step + step - round) * 0.5f;
 	y += height - CONTROLS + 12.0f;
 	paint_control(view, list, lattice_call_get_microphone_muted(call) ? LATTICE_LRG_GLYPH_MICROPHONE_OFF : LATTICE_LRG_GLYPH_MICROPHONE,
-	              LRG_ICON_NONE, at, y, !lattice_call_get_microphone_muted(call), FALSE, HIT_MIC);
-	at += ROUND + 12.0f;
+	              LRG_ICON_NONE, at, y, !lattice_call_get_microphone_muted(call), FALSE, round, HIT_MIC);
+	at += step;
 	if (video)
 	{
 		paint_control(view, list, lattice_call_get_camera_enabled(call) ? LATTICE_LRG_GLYPH_CAMERA : LATTICE_LRG_GLYPH_CAMERA_OFF,
-		              LRG_ICON_NONE, at, y, lattice_call_get_camera_enabled(call), FALSE, HIT_CAMERA);
-		at += ROUND + 12.0f;
+		              LRG_ICON_NONE, at, y, lattice_call_get_camera_enabled(call), FALSE, round, HIT_CAMERA);
+		at += step;
 	}
-	paint_control(view, list, LATTICE_LRG_GLYPH_SCREEN, LRG_ICON_NONE, at, y, lattice_call_get_screen_sharing(call), FALSE, HIT_SHARE);
-	at += ROUND + 12.0f;
-	paint_control(view, list, LATTICE_LRG_GLYPH_SMILE, LRG_ICON_GEAR, at, y, FALSE, FALSE, HIT_DEVICES);
-	at += ROUND + 12.0f;
-	paint_control(view, list, LATTICE_LRG_GLYPH_SMILE, LRG_ICON_MENU, at, y, FALSE, FALSE, HIT_CHAT);
-	at += ROUND + 12.0f;
-	paint_control(view, list, LATTICE_LRG_GLYPH_HANG_UP, LRG_ICON_NONE, at, y, FALSE, TRUE, HIT_HANG_UP);
+	paint_control(view, list, LATTICE_LRG_GLYPH_SCREEN, LRG_ICON_NONE, at, y, lattice_call_get_screen_sharing(call), FALSE, round, HIT_SHARE);
+	at += step;
+	paint_control(view, list, LATTICE_LRG_GLYPH_SMILE, LRG_ICON_GEAR, at, y, FALSE, FALSE, round, HIT_DEVICES);
+	at += step;
+	paint_control(view, list, LATTICE_LRG_GLYPH_SMILE, LRG_ICON_MENU, at, y, FALSE, FALSE, round, HIT_CHAT);
+	at += step;
+	paint_control(view, list, LATTICE_LRG_GLYPH_HANG_UP, LRG_ICON_NONE, at, y, FALSE, TRUE, round, HIT_HANG_UP);
 }
 
 /* What the status line says; also for tests. */
@@ -875,6 +884,7 @@ lattice_lrg_call_return(
 		lattice_lrg_set_status(self, "You are in no call");
 		return;
 	}
+	lattice_lrg_close_theatre(self);
 	lattice_lrg_open_room(self, lattice_call_get_room_id(active));
 	self->pane->call_aside = FALSE;
 	lattice_lrg_shell_relayout(self);
@@ -882,19 +892,21 @@ lattice_lrg_call_return(
 
 /* ── the card over the window ─────────────────────────────────────────── */
 
-/* Under the lock: only that there is a call, not with whom. */
+/* Under the lock, a large video or a picture nothing else says that there is
+ * a call: only that there is one, not with whom. */
 static gboolean
-card_is_about_lock(
+card_is_about_active(
 	LatticeLrgBackend *self
 ){
-	return lattice_lrg_is_locked(self) && lattice_app_get_active_call(self->app) != NULL;
+	return (lattice_lrg_is_locked(self) || lattice_lrg_theatre_is_open(self) || lattice_lrg_viewer_is_open(self)) &&
+	       lattice_app_get_active_call(self->app) != NULL;
 }
 
 gboolean
 lattice_lrg_call_card_is_shown(
 	LatticeLrgBackend *self
 ){
-	return self->app != NULL && (card_is_about_lock(self) || (self->incoming_call != NULL && !lattice_lrg_is_locked(self)));
+	return self->app != NULL && (card_is_about_active(self) || (self->incoming_call != NULL && !lattice_lrg_is_locked(self)));
 }
 
 static void
@@ -918,15 +930,15 @@ card_paint(
 	if (self->effects.bloom)
 		lrg_paint_list_shadow(list, x, y, width, height, 20.0f, 26.0f, 0.0f, 0.0f, 0.0f, &glow);
 	lattice_lrg_paint_sheet(self, list, x, y, width, height);
-	if (card_is_about_lock(self))
+	if (card_is_about_active(self))
 	{
 		LatticeCall *call = lattice_app_get_active_call(self->app);
 		gboolean muted = lattice_call_get_microphone_muted(call);
 
-		paint_control(view, list, LATTICE_LRG_GLYPH_HANG_UP, LRG_ICON_NONE, right, y + (height - ROUND) * 0.5f, FALSE, TRUE, HIT_HANG_UP);
+		paint_control(view, list, LATTICE_LRG_GLYPH_HANG_UP, LRG_ICON_NONE, right, y + (height - ROUND) * 0.5f, FALSE, TRUE, ROUND, HIT_HANG_UP);
 		right -= ROUND + 10.0f;
 		paint_control(view, list, muted ? LATTICE_LRG_GLYPH_MICROPHONE_OFF : LATTICE_LRG_GLYPH_MICROPHONE, LRG_ICON_NONE, right,
-		              y + (height - ROUND) * 0.5f, !muted, FALSE, HIT_MIC);
+		              y + (height - ROUND) * 0.5f, !muted, FALSE, ROUND, HIT_MIC);
 		lattice_lrg_paint_label(self, list, "You are in a call", x + 20.0f, y + 18.0f, right - x - 28.0f, 15.0f, LRG_FACE_BOLD, &fg);
 		lattice_lrg_paint_label(self, list, muted ? "Your microphone is muted" : "Your microphone is open", x + 20.0f, y + 40.0f,
 		                        right - x - 28.0f, 12.5f, LRG_FACE_REGULAR, &dim);
@@ -959,9 +971,9 @@ card_paint(
 		lattice_lrg_paint_avatar(self, list, caller != NULL ? caller : room_id, lattice_call_get_caller_name(call), mxc, x + 18.0f,
 		                         y + (height - 48.0f) * 0.5f, 48.0f);
 		paint_control(view, list, video ? LATTICE_LRG_GLYPH_CAMERA : LATTICE_LRG_GLYPH_PHONE, LRG_ICON_NONE, right,
-		              y + (height - ROUND) * 0.5f, TRUE, FALSE, HIT_ACCEPT);
+		              y + (height - ROUND) * 0.5f, TRUE, FALSE, ROUND, HIT_ACCEPT);
 		right -= ROUND + 10.0f;
-		paint_control(view, list, LATTICE_LRG_GLYPH_HANG_UP, LRG_ICON_NONE, right, y + (height - ROUND) * 0.5f, FALSE, TRUE, HIT_DECLINE);
+		paint_control(view, list, LATTICE_LRG_GLYPH_HANG_UP, LRG_ICON_NONE, right, y + (height - ROUND) * 0.5f, FALSE, TRUE, ROUND, HIT_DECLINE);
 		lattice_lrg_paint_label(self, list, lattice_call_get_caller_name(call), x + 80.0f, y + 20.0f, right - x - 88.0f, 16.0f,
 		                        LRG_FACE_BOLD, &fg);
 		lattice_lrg_paint_label(self, list, under, x + 80.0f, y + 42.0f, right - x - 88.0f, 12.5f, LRG_FACE_REGULAR, &dim);
@@ -979,7 +991,10 @@ stop_ringing(
 	g_signal_handlers_disconnect_by_func(self->incoming_call, on_incoming_ringing, self);
 	g_clear_object(&self->incoming_call);
 	if (self->app != NULL)
+	{
+		lattice_lrg_call_hidden_changed(self);
 		lattice_lrg_shell_relayout(self);
+	}
 }
 
 static gboolean
@@ -1141,7 +1156,67 @@ on_incoming(
 	stop_ringing(self);
 	self->incoming_call = g_object_ref(call);
 	g_signal_connect(call, "notify::ringing", G_CALLBACK(on_incoming_ringing), self);
+	lattice_lrg_call_hidden_changed(self);
 	lattice_lrg_shell_relayout(self);
+}
+
+/* Who comes and goes while no pane shows the call's room: the strip has their picture. */
+static void
+on_active_people(
+	GListModel *people,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	(void)people;
+	(void)position;
+	if (added > 0 && self->active_call != NULL)
+		watch(self, self->active_call);
+	if (removed > 0)
+		lattice_lrg_media_frames_clear(self, "call:");
+	lattice_lrg_wake(self);
+}
+
+/*
+ * lattice_lrg_call_hidden_changed:
+ *
+ * With the window in the tray a notification stands for what the window
+ * would show: that a call goes on, or that somebody rings; no name.  A call
+ * that cannot be told of that way ends: no microphone stays open in secret.
+ */
+void
+lattice_lrg_call_hidden_changed(
+	LatticeLrgBackend *self
+){
+	LatticeCall *active = self->app != NULL ? lattice_app_get_active_call(self->app) : NULL;
+	LatticeCall *about = self->hidden ? (self->incoming_call != NULL ? self->incoming_call : active) : NULL;
+	const gchar *room = about != NULL ? lattice_call_get_room_id(about) : NULL;
+	LatticeNotifier *notifier = self->notifier != NULL ? LATTICE_NOTIFIER(self->notifier) : NULL;
+
+	if (self->call_told != NULL && g_strcmp0(self->call_told, room) != 0)
+	{
+		if (notifier != NULL)
+			lattice_notifier_withdraw(notifier, NULL, self->call_told);
+		g_clear_pointer(&self->call_told, g_free);
+	}
+	if (about == NULL || self->call_told != NULL)
+		return;
+	{
+		gboolean rings = about == self->incoming_call;
+		g_autoptr(LatticeNotification) note = lattice_notification_new(NULL, room, NULL, rings ? "Somebody is calling" : "Your call goes on",
+		                                                               rings ? "Open lattice to answer."
+		                                                               : "lattice is in the tray, with your microphone. Open it to leave the call.",
+		                                                               LATTICE_NOTIFICATION_REASON_MESSAGE);
+
+		if (notifier != NULL && lattice_config_get_boolean(self->config, "notifications.enabled") &&
+		    lattice_notifier_show(notifier, note, NULL))
+			self->call_told = g_strdup(room);
+		else if (!rings)
+			lattice_call_hang_up(about);
+	}
 }
 
 /* Each turn of the loop: whether the user is in a call, for every pane to say so. */
@@ -1153,11 +1228,18 @@ lattice_lrg_call_follow(
 
 	if (active == self->active_call)
 		return;
+	if (self->active_call != NULL)
+		g_signal_handlers_disconnect_by_func(lattice_call_get_participants(self->active_call), on_active_people, self);
 	g_set_object(&self->active_call, active);
 	if (active != NULL)
+	{
+		g_signal_connect(lattice_call_get_participants(active), "items-changed", G_CALLBACK(on_active_people), self);
 		watch(self, active);
+	}
 	else
 		lattice_lrg_media_frames_clear(self, "call:");
+	/* it ended while the window is in the tray */
+	lattice_lrg_call_hidden_changed(self);
 	lattice_lrg_shell_relayout(self);
 }
 
@@ -1214,9 +1296,13 @@ lattice_lrg_call_stop(
 
 	g_signal_handlers_disconnect_by_func(self->app, on_incoming, self);
 	stop_ringing(self);
+	if (self->active_call != NULL)
+		g_signal_handlers_disconnect_by_func(lattice_call_get_participants(self->active_call), on_active_people, self);
 	if (active != NULL)
 		lattice_call_hang_up(active);
 	g_clear_object(&self->active_call);
+	self->hidden = FALSE;
+	lattice_lrg_call_hidden_changed(self);
 }
 
 /* ── the header's buttons, and what is typed ──────────────────────────── */

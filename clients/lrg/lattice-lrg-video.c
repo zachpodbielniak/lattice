@@ -146,7 +146,9 @@ fail(
 	g_free(f->error);
 	f->error = g_strdup(why);
 	f->state = FILM_FAILED;
-	f->wanted = FALSE;
+	f->wanted = f->outside = FALSE;
+	/* nothing plays it: it is not kept */
+	g_clear_pointer(&f->bytes, g_bytes_unref);
 	lattice_lrg_wake(f->self);
 }
 
@@ -291,6 +293,12 @@ open_outside(
 	if (f->file)
 	{
 		lattice_external_player_play_bytes_async(player, f->bytes, f->title, NULL, on_outside_done, g_object_ref(self));
+		/* it has a copy of its own */
+		if (f->playback == NULL)
+		{
+			g_clear_pointer(&f->bytes, g_bytes_unref);
+			f->state = FILM_IDLE;
+		}
 		return;
 	}
 	if (!lattice_external_player_get_takes_pages(player))
@@ -345,8 +353,7 @@ on_playback_frame(
 	f->width = width;
 	f->height = height;
 	f->stride = stride;
-	if (width > 0 && height > 0)
-		f->aspect = CLAMP((gdouble)width / (gdouble)height, 0.4, 3.0);
+	/* the box keeps the shape the row was measured with; the picture fits into it */
 	lattice_lrg_wake(f->self);
 }
 
@@ -406,7 +413,8 @@ ready(
 		f->format = g_object_ref(lattice_video_info_pick_format(f->info, quality));
 	}
 	begin(f, f->info != NULL ? (gint64)lattice_video_info_get_start(f->info) * NS : 0, TRUE);
-	if (strcmp(where, "popout") == 0)
+	/* large only for who still looks at it */
+	if (strcmp(where, "popout") == 0 && g_get_monotonic_time() - f->seen_at < 2 * G_USEC_PER_SEC)
 		lattice_lrg_open_theatre(self, f);
 #else
 	fail(f, "this lattice plays videos in an external player only (GST=0)");
@@ -445,6 +453,7 @@ on_resolved(
 		g_clear_object(&info);
 	else if (info == NULL)
 	{
+		f->wanted = f->outside = FALSE;
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA))
 			f->state = FILM_NONE;
 		else if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
@@ -455,6 +464,9 @@ on_resolved(
 	}
 	else
 	{
+		/* looked up again: the addresses of the last time have expired */
+		g_clear_object(&f->info);
+		g_clear_object(&f->format);
 		f->info = info;
 		f->length = lattice_video_info_get_duration(info);
 		g_free(f->title);
@@ -484,6 +496,7 @@ on_file(
 		g_clear_pointer(&bytes, g_bytes_unref);
 	else if (bytes == NULL)
 	{
+		f->wanted = f->outside = FALSE;
 		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			f->state = FILM_IDLE;
 		else
@@ -547,6 +560,7 @@ toggle(
 		return;
 	}
 	f->wanted = TRUE;
+	f->outside = FALSE;
 	lattice_lrg_video_load(f);
 }
 
@@ -570,6 +584,21 @@ lattice_lrg_video_pause(
 			lattice_video_playback_set_playing(f->playback, FALSE);
 #endif
 	}
+}
+
+void
+lattice_lrg_video_hush(
+	LatticeLrgBackend *self
+){
+	GHashTableIter iter;
+	gpointer value;
+
+	lattice_lrg_video_pause(self);
+	if (self->films == NULL)
+		return;
+	g_hash_table_iter_init(&iter, self->films);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		((Film *)value)->wanted = ((Film *)value)->outside = FALSE;
 }
 
 /* The lock, or the end: nothing plays, nothing of it is kept. */
@@ -601,13 +630,13 @@ lattice_lrg_video_settle(
 	{
 		Film *f = value;
 
-		if (f->seen)
+		if (f->seen && !self->hidden)
 			f->seen_at = now;
 #ifdef LATTICE_HAVE_GST
 		else if (f->playback != NULL && f->playback->playing)
 			lattice_video_playback_set_playing(f->playback, FALSE);
 #endif
-		else if (f->playback != NULL && now - f->seen_at > FORGET)
+		else if ((f->playback != NULL || f->bytes != NULL) && now - f->seen_at > FORGET)
 			stop(f);
 		f->seen = FALSE;
 	}
@@ -903,6 +932,64 @@ on_downloaded(
 		lattice_lrg_set_status(self, error->message);
 }
 
+typedef struct
+{
+	Film  *film;
+	gchar *path;
+} Keep;
+
+static void
+keep_free(
+	gpointer data
+){
+	Keep *k = data;
+
+	film_unref(k->film);
+	g_free(k->path);
+	g_free(k);
+}
+
+static void
+download(
+	Keep *k
+){
+	LatticeLrgBackend *self = k->film->self;
+
+	if (!k->film->gone)
+	{
+		lattice_lrg_set_status(self, "Downloading the video\xe2\x80\xa6");
+		lattice_video_download_async(self->app, k->film->url, k->path, NULL, on_downloaded, g_object_ref(self));
+	}
+	keep_free(k);
+}
+
+static void
+on_replace(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	(void)self;
+	(void)yes;
+	download(user_data);
+}
+
+/* A file of that name is only replaced after a question. */
+static void
+on_keep_looked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Keep *k = user_data;
+	g_autoptr(GFileInfo) info = g_file_query_info_finish(G_FILE(source), result, NULL);
+
+	if (k->film->gone || info == NULL)
+		download(k);
+	else
+		lattice_lrg_ask_text(k->film->self, "Replace the file?", k->path, "Replace", on_replace, k, keep_free);
+}
+
 static void
 quality_set(
 	LatticeLrgForm *form,
@@ -910,14 +997,17 @@ quality_set(
 	const gchar    *value
 ){
 	Film *f = form->data;
-	g_autofree gchar *path = NULL;
+	g_autoptr(GFile) file = NULL;
+	Keep *k;
 
 	if (strcmp(id, "save") != 0 || *value == '\0' || f->gone)
 		return;
-	path = lattice_path_expand(value);
-	lattice_lrg_set_status(form->self, "Downloading the video\xe2\x80\xa6");
-	lattice_video_download_async(form->self->app, f->url, path, NULL, on_downloaded, g_object_ref(form->self));
+	k = g_new0(Keep, 1);
+	k->film = film_ref(f);
+	k->path = lattice_path_expand(value);
+	file = g_file_new_for_path(k->path);
 	lattice_lrg_close_form(form);
+	g_file_query_info_async(file, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, NULL, on_keep_looked, k);
 }
 
 static void
@@ -957,13 +1047,14 @@ quality_act(
 	                                       ? g_list_model_get_item(lattice_video_info_get_formats(f->info), (guint)atoi(id)) : NULL;
 
 #ifdef LATTICE_HAVE_GST
-	if (!f->gone && format != NULL && format != f->format && f->playback != NULL)
+	if (!f->gone && format != NULL && format != f->format)
 	{
-		gint64 at = f->playback->position;
-		gboolean playing = f->playback->playing;
+		gint64 at = f->playback != NULL ? f->playback->position : 0;
+		gboolean playing = f->playback != NULL && f->playback->playing;
 
 		g_set_object(&f->format, format);
-		begin(f, at, playing);
+		if (f->playback != NULL)
+			begin(f, at, playing);
 	}
 #else
 	(void)format;

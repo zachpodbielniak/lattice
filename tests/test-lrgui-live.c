@@ -1223,6 +1223,11 @@ test_call_server(void)
 	/* the lock takes the question with it */
 	g_assert_true(lattice_commands_run(l.c.self->commands, "voice-call"));
 	LIVE_UNTIL(&l, lattice_lrg_form_is_open(l.c.self));
+	pin(&l);
+	g_assert_true(lattice_app_lock_lock(lattice_app_get_app_lock(l.c.app), NULL));
+	until_page(&l.c, LRG_PAGE_LOCK, 1);
+	g_assert_false(lattice_lrg_form_is_open(l.c.self));
+	g_assert_false(lattice_call_get_joined(call));
 	live_clear(&l);
 }
 

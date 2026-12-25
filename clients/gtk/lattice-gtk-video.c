@@ -820,6 +820,9 @@ on_resolved(
 		session_unref(s);
 		return;
 	}
+	/* looked up again after it failed: the addresses of the last time have expired */
+	g_clear_object(&s->info);
+	g_clear_object(&s->format);
 	s->info = info;
 	s->state = SESSION_READY;
 	if (!s->thumbnail_asked && lattice_video_info_get_thumbnail_url(info) != NULL)

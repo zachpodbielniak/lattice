@@ -659,8 +659,8 @@ lattice_lrg_media_frame(
 	Frame *f;
 	g_autoptr(GBytes) packed = NULL;
 
-	if (width == 0 || height == 0 || width > LATTICE_CALL_MAX_FRAME_SIDE || height > LATTICE_CALL_MAX_FRAME_SIDE ||
-	    stride < width * 4 || g_bytes_get_size(pixels) < (gsize)stride * (height - 1) + (gsize)width * 4 || lattice_lrg_is_locked(self))
+	if (!lattice_lrg_frame_is_sound(g_bytes_get_size(pixels), width, height, stride, LATTICE_CALL_MAX_FRAME_SIDE) ||
+	    lattice_lrg_is_locked(self))
 		return NULL;
 	if (self->frames == NULL)
 		self->frames = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, frame_free);

@@ -104,6 +104,24 @@ lattice_lrg_picture_cover(
 	return t;
 }
 
+/*
+ * lattice_lrg_frame_is_sound:
+ *
+ * Whether @size bytes hold what a picture says of itself: RGBA, @stride
+ * bytes a row, no side longer than @most.
+ */
+gboolean
+lattice_lrg_frame_is_sound(
+	gsize size,
+	guint width,
+	guint height,
+	guint stride,
+	guint most
+){
+	return width > 0 && height > 0 && width <= most && height <= most && stride >= width * 4 &&
+	       size >= (gsize)stride * (height - 1) + (gsize)width * 4;
+}
+
 /* ── the squares of a chess board ─────────────────────────────────────── */
 
 /* The square drawn at a row from the top and a column; @flip for black, who sits below. */

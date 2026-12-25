@@ -3490,6 +3490,61 @@ test_call_video(void)
 	g_assert_false(lattice_call_get_joined(call));
 }
 
+/* The tray, a large video, a small rail: a call is told of, or it ends. */
+static void
+test_call_hidden(void)
+{
+	Client c;
+	LatticeCall *call;
+	GListModel *list;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, LATTICE_DEMO_CALL_ROOM_ID);
+	call = c.self->pane->call;
+	g_assert_true(lattice_commands_run(c.self->commands, "voice-call"));
+	until_call(&c, call, LATTICE_CALL_STATE_CONNECTED);
+	/* every button is in the pane, however narrow */
+	frames(&c, 300, 500, 3);
+	for (i = 0; i < c.self->pane->call_view->hits->len; i++)
+	{
+		const LatticeLrgHit *hit = &g_array_index(c.self->pane->call_view->hits, LatticeLrgHit, i);
+		gfloat x = lrg_widget_get_world_x(LRG_WIDGET(c.self->pane->call_view));
+
+		g_assert_cmpfloat(hit->x, >=, x);
+		g_assert_cmpfloat(hit->x + hit->width, <=, x + lrg_widget_get_width(LRG_WIDGET(c.self->pane->call_view)));
+	}
+	frames(&c, 1280, 800, 3);
+	g_assert_false(lattice_lrg_call_card_is_shown(c.self));
+
+	/* a video as large as the window: the card is over it, and going back takes the video away */
+	lattice_lrg_open_room(c.self, "!dm-alice:lattice.demo");
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	for (i = 0; i < g_list_model_get_n_items(list) && !lattice_lrg_theatre_is_open(c.self); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, i);
+		LatticeLrgHit hit = { 0 };
+
+		hit.id = LATTICE_LRG_HIT_FILM_LARGE;
+		(void)lattice_lrg_video_clicked(c.self, item, &hit);
+	}
+	g_assert_true(lattice_lrg_theatre_is_open(c.self));
+	frames(&c, 1280, 800, 3);
+	g_assert_true(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
+	g_assert_true(lattice_commands_run(c.self->commands, "return-to-call"));
+	g_assert_false(lattice_lrg_theatre_is_open(c.self));
+	g_assert_true(lattice_lrg_call_is_shown(c.self->pane));
+
+	/* into the tray with nobody to tell of it (no notification service here): it ends */
+	lattice_lrg_hidden_changed(c.self, TRUE);
+	until_call(&c, call, LATTICE_CALL_STATE_ENDED);
+	g_assert_null(c.self->call_told);
+	lattice_lrg_hidden_changed(c.self, FALSE);
+	client_down(&c);
+}
+
 /* Somebody rings: the card, whatever is open; answered, declined, or given up on. */
 static void
 test_call_rings(void)
@@ -3547,26 +3602,6 @@ test_call_rings(void)
 	lock_it(&c);
 	frames(&c, 1280, 800, 2);
 	g_assert_false(lrg_widget_get_visible(LRG_WIDGET(c.self->call_card)));
-	client_down(&c);
-}
-
-/* A frame that is not what it says is never drawn. */
-static void
-test_call_frames(void)
-{
-	Client c;
-	g_autoptr(GBytes) small = g_bytes_new_static("0123456789abcdef", 16);
-
-	if (no_font())
-		return;
-	client_up(&c, "none", "off");
-	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, 0, 0, 0));
-	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, 4, 4, 16));
-	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, 4, 1, 4));
-	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, LATTICE_CALL_MAX_FRAME_SIDE + 1, 1,
-	                                      (LATTICE_CALL_MAX_FRAME_SIDE + 1) * 4));
-	g_assert_null(lattice_lrg_media_frame(c.self, "call:x", small, G_MAXUINT / 2, G_MAXUINT / 2, G_MAXUINT));
-	lattice_lrg_media_frames_clear(c.self, "call:");
 	client_down(&c);
 }
 
@@ -3979,7 +4014,7 @@ test_scan(void)
 		frames(&c, 1280, 800, 1);
 		g_usleep(1000);
 	}
-	if (lattice_qr_login_get_state(login) == LATTICE_QR_LOGIN_STATE_SHOWING)
+	g_assert_cmpint(lattice_qr_login_get_state(login), ==, LATTICE_QR_LOGIN_STATE_SHOWING);
 	{
 		path = picture_of_code(login);
 		source = g_strdup_printf("filesrc location=%s ! pngdec ! imagefreeze is-live=true", path);
@@ -4071,7 +4106,7 @@ main(
 	g_test_add_func("/lrgui/new-game", test_new_game);
 	g_test_add_func("/lrgui/call/video", test_call_video);
 	g_test_add_func("/lrgui/call/rings", test_call_rings);
-	g_test_add_func("/lrgui/call/frames", test_call_frames);
+	g_test_add_func("/lrgui/call/hidden", test_call_hidden);
 	g_test_add_func("/lrgui/still", test_still);
 	g_test_add_func("/lrgui/hostile-text", test_hostile_text);
 	g_test_add_func("/lrgui/looks", test_looks);

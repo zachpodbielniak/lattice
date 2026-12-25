@@ -1077,6 +1077,24 @@ test_chess_squares(void)
 	g_assert_cmpuint(lattice_lrg_chess_square(TRUE, 0, 7), ==, 0);
 }
 
+/* A frame that is not what it says is never drawn; one that is, is. */
+static void
+test_frame_is_sound(void)
+{
+	g_assert_true(lattice_lrg_frame_is_sound(4 * 4 * 4, 4, 4, 16, 4096));
+	/* rows with something after them, the last one without */
+	g_assert_true(lattice_lrg_frame_is_sound(3 * 20 + 16, 4, 4, 20, 4096));
+	g_assert_false(lattice_lrg_frame_is_sound(3 * 20 + 15, 4, 4, 20, 4096));
+	g_assert_false(lattice_lrg_frame_is_sound(16, 0, 0, 0, 4096));
+	g_assert_false(lattice_lrg_frame_is_sound(16, 4, 4, 16, 4096));
+	g_assert_false(lattice_lrg_frame_is_sound(16, 4, 1, 4, 4096));
+	g_assert_true(lattice_lrg_frame_is_sound(4096 * 4, 4096, 1, 4096 * 4, 4096));
+	g_assert_false(lattice_lrg_frame_is_sound(4097 * 4, 4097, 1, 4097 * 4, 4096));
+	/* what would run over */
+	g_assert_false(lattice_lrg_frame_is_sound(16, G_MAXUINT / 2, G_MAXUINT / 2, G_MAXUINT, 4096));
+	g_assert_false(lattice_lrg_frame_is_sound(16, G_MAXUINT / 4 + 2, 1, 4, 4096));
+}
+
 int
 main(
 	int   argc,
@@ -1111,5 +1129,6 @@ main(
 	g_test_add_func("/lrg/call/tiles", test_call_tiles);
 	g_test_add_func("/lrg/game/squares", test_chess_squares);
 	g_test_add_func("/lrg/call/cover", test_picture_cover);
+	g_test_add_func("/lrg/call/frames", test_frame_is_sound);
 	return g_test_run();
 }
