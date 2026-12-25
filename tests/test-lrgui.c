@@ -790,6 +790,59 @@ test_message_keys(void)
 	client_down(&c);
 }
 
+/* Removing asks for a reason, then whether to; no keeps the message. */
+static void
+test_remove(void)
+{
+	Client c;
+	guint i;
+	gint at;
+	g_autoptr(LatticeTimelineItem) item = NULL;
+	g_autofree gchar *id = NULL;
+
+	if (no_font())
+		return;
+	client_up(&c, "vim", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	frames(&c, 1280, 800, 2);
+	lrg_text_area_set_text(c.self->entry, "said too much");
+	lattice_lrg_composer_send(c.self);
+	for (i = 0; i < 2000; i++)
+	{
+		g_clear_object(&item);
+		at = lattice_timeline_cursor_end(G_LIST_MODEL(c.self->timeline), TRUE);
+		item = g_list_model_get_item(G_LIST_MODEL(c.self->timeline), (guint)at);
+		if (g_strcmp0(lattice_timeline_item_get_body(item), "said too much") == 0 &&
+		    lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	id = g_strdup(lattice_timeline_item_get_event_id(item));
+	g_assert_nonnull(id);
+	press(&c, "ESC ESC G");
+	g_assert_cmpstr(c.self->cursor_id, ==, id);
+	press(&c, "d d RET n");
+	if (lattice_minibuffer_get_state(c.self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		press(&c, "RET");
+	g_assert_cmpint(lattice_timeline_item_get_kind(lattice_timeline_model_lookup(c.self->timeline, id, NULL)), ==,
+	                LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	press(&c, "d d RET y");
+	if (lattice_minibuffer_get_state(c.self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		press(&c, "RET");
+	for (i = 0; i < 1000; i++)
+	{
+		LatticeTimelineItem *now = lattice_timeline_model_lookup(c.self->timeline, id, NULL);
+
+		if (now == NULL || lattice_timeline_item_get_kind(now) == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+			break;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpuint(i, <, 1000);
+	client_down(&c);
+}
+
 /* A right click: the actions the library lists; keys and clicks choose. */
 static void
 test_message_menu(void)
@@ -1490,6 +1543,7 @@ main(
 	g_test_add_func("/lrgui/cursor", test_cursor);
 	g_test_add_func("/lrgui/message-keys", test_message_keys);
 	g_test_add_func("/lrgui/message-menu", test_message_menu);
+	g_test_add_func("/lrgui/remove", test_remove);
 	g_test_add_func("/lrgui/viewer", test_viewer);
 	g_test_add_func("/lrgui/gif-on-screen", test_gif_on_screen);
 	g_test_add_func("/lrgui/picker", test_picker);

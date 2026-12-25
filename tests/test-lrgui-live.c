@@ -583,6 +583,106 @@ test_lock(void)
 	live_clear(&l);
 }
 
+static guint
+n_reactions(
+	Live        *l,
+	const gchar *text
+){
+	LatticeTimelineItem *item = find(l, text);
+
+	return item != NULL ? g_list_model_get_n_items(lattice_timeline_item_get_reactions(item)) : 0;
+}
+
+/* What the messages' menu, the picker and the file row do reaches the
+ * server: a reaction, a reply, an edit, a file with its caption, a poll and
+ * a vote in it.  (Its homeserver knows no removals: /lrgui/remove.) */
+static void
+test_conversation(void)
+{
+	Live l;
+	g_autofree gchar *path = NULL;
+	g_autoptr(LatticePollAnswer) answer = NULL;
+	LatticeLrgHit vote;
+	LatticeTimelineItem *item;
+	guint uploads;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+
+	/* the server's own reaction event comes back and is counted once */
+	lattice_lrg_message_action(l.c.self, find(&l, "soup is on"), "react");
+	g_assert_true(lattice_lrg_picker_is_open(l.c.self));
+	press(&l.c, "RET");
+	LIVE_UNTIL(&l, n_reactions(&l, "soup is on") == 1);
+
+	lattice_lrg_message_action(l.c.self, find(&l, "soup is on"), "reply");
+	lrg_text_area_set_text(l.c.self->entry, "smells good");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, is_state(&l, "smells good", LATTICE_SEND_STATE_SENT));
+	g_assert_nonnull(lattice_timeline_item_get_reply_to(find(&l, "smells good")));
+
+	lattice_lrg_message_action(l.c.self, find(&l, "smells good"), "edit");
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->entry), ==, "smells good");
+	lrg_text_area_set_text(l.c.self->entry, "smells great");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, find(&l, "smells great") != NULL && lattice_timeline_item_get_edited(find(&l, "smells great")));
+
+	/* a file by its path, as the chooser, a drop and a paste end up */
+	path = g_build_filename(l.dir, "recipe.txt", NULL);
+	g_assert_true(g_file_set_contents(path, "onions, stock, patience", -1, NULL));
+	uploads = l.server->th->uploads;
+	lattice_lrg_attach_path(l.c.self, path);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
+	lrg_text_area_set_text(l.c.self->entry, "how it is made");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 0);
+	LIVE_UNTIL(&l, is_state(&l, "how it is made", LATTICE_SEND_STATE_SENT));
+	g_assert_cmpuint(l.server->th->uploads, ==, uploads + 1);
+	g_assert_cmpstr(lattice_timeline_item_get_media_filename(find(&l, "how it is made")), ==, "recipe.txt");
+
+	/* a poll, and a click on its second answer */
+	lrg_text_area_set_text(l.c.self->entry, "/poll Seconds? | Yes | No");
+	lattice_lrg_composer_send(l.c.self);
+	LIVE_UNTIL(&l, find(&l, "Seconds?") != NULL && lattice_timeline_item_get_poll(find(&l, "Seconds?")) != NULL &&
+	               lattice_poll_can_vote(lattice_timeline_item_get_poll(find(&l, "Seconds?"))));
+	item = find(&l, "Seconds?");
+	answer = g_list_model_get_item(lattice_poll_get_answers(lattice_timeline_item_get_poll(item)), 1);
+	memset(&vote, 0, sizeof(vote));
+	vote.id = LATTICE_LRG_HIT_VOTE;
+	vote.data = g_strdup(lattice_poll_answer_get_id(answer));
+	g_assert_true(lattice_lrg_card_clicked(l.c.self, item, &vote));
+	LIVE_UNTIL(&l, lattice_poll_get_n_voters(lattice_timeline_item_get_poll(find(&l, "Seconds?"))) == 1);
+	g_free(vote.data);
+	live_clear(&l);
+}
+
+/* The daemon gone while a file waits: it stays, says so, and goes later. */
+static void
+test_file_waits_for_daemon(void)
+{
+	Live l;
+	g_autofree gchar *path = NULL;
+
+	if (no_font() || no_daemon())
+		return;
+	live_ready(&l);
+	path = g_build_filename(l.dir, "recipe.txt", NULL);
+	g_assert_true(g_file_set_contents(path, "onions", -1, NULL));
+	lattice_lrg_open_picker(l.c.self, LATTICE_LRG_PICK_STICKER, NULL);
+	lattice_lrg_close_picker(l.c.self);
+	daemon_down(&l);
+	LIVE_UNTIL(&l, !lattice_daemon_client_get_connected(l.link));
+	lattice_lrg_attach_path(l.c.self, path);
+	LIVE_UNTIL(&l, lattice_lrg_attach_count(l.c.self) == 1);
+	lattice_lrg_composer_send(l.c.self);
+	/* queued as a failed message or still in the row: never gone */
+	th_spin(200);
+	g_assert_true(lattice_lrg_attach_count(l.c.self) == 1 ||
+	              is_state(&l, "recipe.txt", LATTICE_SEND_STATE_FAILED));
+	live_clear(&l);
+}
+
 /* The daemon goes and comes back: the room stays on screen, what is being
  * written stays, what could not be sent stays and goes out afterwards. */
 static void
@@ -733,6 +833,8 @@ main(
 	g_test_add_func("/lrgui-live/looking", test_looking);
 	g_test_add_func("/lrgui-live/lock", test_lock);
 	g_test_add_func("/lrgui-live/question-withdrawn", test_question_withdrawn);
+	g_test_add_func("/lrgui-live/conversation", test_conversation);
+	g_test_add_func("/lrgui-live/file-waits-for-daemon", test_file_waits_for_daemon);
 	g_test_add_func("/lrgui-live/daemon-restarts", test_daemon_restarts);
 	g_test_add_func("/lrgui-live/signed-in-elsewhere", test_signed_in_elsewhere);
 	status = g_test_run();
