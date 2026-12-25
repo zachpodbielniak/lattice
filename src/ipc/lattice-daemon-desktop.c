@@ -29,6 +29,7 @@ struct _LatticeDaemonNotifier
 	LatticeDaemonShowsRoom  shows;
 	LatticeDaemonOpenRoom   open;
 	gpointer                user_data;
+	gboolean                watched; /* the watches are a client's to tell of */
 };
 
 static void lattice_daemon_notifier_iface_init(LatticeNotifierInterface *iface);
@@ -61,6 +62,14 @@ lattice_daemon_notifier_init(
 	LatticeDaemonNotifier *self
 ){
 	self->ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+}
+
+void
+lattice_daemon_notifier_set_watched(
+	LatticeDaemonNotifier *self,
+	gboolean               watched
+){
+	self->watched = watched;
 }
 
 void
@@ -195,6 +204,8 @@ notifier_show(
 	Shown *shown;
 	gchar *key;
 
+	if (self->watched && reason == LATTICE_NOTIFICATION_REASON_WATCH)
+		return TRUE;
 	/* the user is looking at it */
 	if (self->shows != NULL && self->shows(account, room, self->user_data))
 		return TRUE;
