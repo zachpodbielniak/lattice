@@ -164,6 +164,8 @@ notifier_show(
 	g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string("org.lattice.Client"));
 	g_variant_builder_add(&hints, "{sv}", "suppress-sound",
 	                      g_variant_new_boolean(!lattice_notification_get_sound(notification)));
+	/* never "critical": shown through Do Not Disturb */
+	g_variant_builder_add(&hints, "{sv}", "urgency", g_variant_new_byte(1));
 	s = g_new0(Shown, 1);
 	s->self = g_object_ref(self);
 	s->room = g_strdup(room);

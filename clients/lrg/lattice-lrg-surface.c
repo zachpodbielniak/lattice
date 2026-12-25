@@ -51,12 +51,14 @@ typedef struct
 	guint              fd_source;
 	guint              signals[2];
 	gboolean           event;          /* the window system has something */
+	gboolean           polled;         /* EndDrawing() took events that are not looked at yet */
 	gboolean           looked;         /* the focus was asked for once */
 	gdouble            frame_time;     /* seconds between frames at full rate */
 	gdouble            last_frame;
 	gdouble            settle_until;   /* stay at full rate a moment after input */
 	gfloat             last_x;
 	gfloat             last_y;
+	guint              held;           /* the buttons the canvas knows to be down */
 	gint               last_w;
 	gint               last_h;
 	LrgInputMethod    *method;
@@ -191,6 +193,23 @@ feed_keys(
 	input->n_chars = kept;
 }
 
+/*
+ * key_held:
+ *
+ * Whether a key that types is down.  Its repeats come from a timer inside
+ * the window library, which wakes nobody: the loop has to keep looking.
+ */
+static gboolean
+key_held(void)
+{
+	gint key;
+
+	for (key = KEY_SPACE; key <= KEY_KP_EQUAL; key++)
+		if (IsKeyDown(key))
+			return TRUE;
+	return FALSE;
+}
+
 /* Whether anything was touched since the last look. */
 static gboolean
 is_active(
@@ -204,7 +223,7 @@ is_active(
 	loop->last_y = input->pointer_y;
 	loop->last_w = GetScreenWidth();
 	loop->last_h = GetScreenHeight();
-	return moved || resized || input->n_keys > 0 || input->n_chars > 0 || input->buttons_down != 0 ||
+	return moved || resized || key_held() || input->n_keys > 0 || input->n_chars > 0 || input->buttons_down != 0 ||
 	       input->buttons_released != 0 || input->wheel_x != 0.0f || input->wheel_y != 0.0f || input->n_touches > 0;
 }
 
@@ -515,18 +534,28 @@ lattice_lrg_surface_run(
 		}
 		while (dispatched < DISPATCH_LIMIT && g_main_context_iteration(loop.context, FALSE))
 			dispatched++;
-		wait = self->dirty ? 0 : wait_for_next(&loop, busy);
+		wait = self->dirty || loop.polled ? 0 : wait_for_next(&loop, busy);
 		if (wait > 0 && !loop.event)
 			sleep_in_context(&loop, wait);
 
 		/* A swap makes the compositor answer, which wakes the loop too:
 		 * look first whether there is anything to draw for */
 		loop.event = FALSE;
-		PollInputEvents();
+
+		/* EndDrawing() has polled already, and a second poll throws away
+		 * what the first one found: keys typed and buttons let go while
+		 * the frame was drawn would never have happened */
+		if (!loop.polled)
+			PollInputEvents();
+		loop.polled = FALSE;
 		lrg_canvas_input_init(&input);
 		lrg_canvas_input_poll(&input, 0.0f);
 		/* ui.scroll_speed: how far a notch of the wheel goes, everywhere */
 		input.wheel_y *= (gfloat)lattice_config_get_int(self->config, "ui.scroll_speed") / 100.0f;
+
+		/* whatever happens to an event: a button that is up is let go,
+		 * or what it held (a scrollbar, a room) sticks to the pointer */
+		input.buttons_released |= loop.held & ~input.buttons_down;
 		look_for_user(&loop);
 		active = is_active(&loop, &input);
 		now = GetTime();
@@ -542,11 +571,13 @@ lattice_lrg_surface_run(
 		if (now - loop.last_frame < loop.frame_time * 0.9)
 			g_usleep((gulong)((loop.frame_time - (now - loop.last_frame)) * 1e6));
 		now = GetTime();
+		loop.held = input.buttons_down;
 		lattice_lrg_script_input(self, &input);
 		busy = draw_frame(&loop, &input, now - loop.last_frame);
 		loop.last_frame = now;
 		lattice_lrg_script_step(self);
 		EndDrawing();
+		loop.polled = TRUE;
 		lattice_lrg_script_frame(self, GetTime() - now);
 	}
 

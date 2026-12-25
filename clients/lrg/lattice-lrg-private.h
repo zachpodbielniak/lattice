@@ -375,6 +375,8 @@ struct _LatticeLrgBackend
 	gint64                     tip_since;
 	gboolean                   tip_shown;      /* it is on the screen */
 
+	gboolean                   side_at_top;    /* the room list shows its first row whole */
+
 	/* what is dragged: the room list's edge, a divider, a room */
 	LatticeLrgDrag             dragging;
 	gfloat                     drag_from;      /* where on the edge it was taken */

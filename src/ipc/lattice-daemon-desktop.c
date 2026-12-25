@@ -225,8 +225,9 @@ notifier_show(
 	g_variant_builder_add(&hints, "{sv}", "category", g_variant_new_string("im.received"));
 	g_variant_builder_add(&hints, "{sv}", "suppress-sound",
 	                      g_variant_new_boolean(!lattice_notification_get_sound(notification)));
-	if (reason == LATTICE_NOTIFICATION_REASON_MENTION || reason == LATTICE_NOTIFICATION_REASON_HIGHLIGHT)
-		g_variant_builder_add(&hints, "{sv}", "urgency", g_variant_new_byte(2));
+	/* never "critical" (2), not even for a mention: desktops show those
+	 * through Do Not Disturb, and that is the user's to decide */
+	g_variant_builder_add(&hints, "{sv}", "urgency", g_variant_new_byte(1));
 	shown = g_new0(Shown, 1);
 	shown->self = g_object_ref(self);
 	shown->key = key;

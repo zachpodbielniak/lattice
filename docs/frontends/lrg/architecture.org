@@ -96,6 +96,8 @@ A feature that does not work through the daemon is mended in the library, never 
 
 =lattice_lrg_media_animate()= gives a moving picture's frame. Its frames stay in memory (256 MiB for all, the oldest go first) and one texture gets the pixels of the frame that is due. Painting a row is what asks, and =LrgFlowList= paints only rows in sight, so nothing has to be told that a GIF is off screen. Each call leaves in =frame_due= when it wants to be painted again, and =wait_for_next()= wakes for the earliest. Playing sound and recording use the same.
 
+raylib's =EndDrawing()= polls the input, and a poll throws away what the one before it found. The loop therefore looks at that poll's input before it polls again; two polls in a row lose keys and the release of a button.
+
 The scene is drawn before =ui.zoom= is pushed on raylib's matrix stack, and scales itself. Its bloom draws into a texture, and changing the render target under a pushed matrix makes raylib leave the scale behind for the next frame, so nothing that binds a target may run between =rlPushMatrix()= and =rlPopMatrix()=.
 
 A texture updated in place needs a real window to go wrong: =test-lrgui= has none, so =lrg-drive= opens a room with a GIF.

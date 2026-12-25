@@ -536,8 +536,16 @@ side_paint(
 	gfloat          height
 ){
 	LatticeLrgBackend *self = view->lattice;
+	LrgWidget *top;
+	guint first;
+	guint last;
 
 	lattice_lrg_paint_panel(self, list, x, y, width, height);
+	if (self->room_list != NULL && lrg_flow_list_get_visible_range(self->room_list, &first, &last))
+	{
+		top = first == 0 ? lrg_flow_list_get_row(self->room_list, 0) : NULL;
+		self->side_at_top = top != NULL && lrg_widget_get_y(top) > -1.0f;
+	}
 	if (self->sidebar != NULL && g_list_model_get_n_items(G_LIST_MODEL(self->sidebar)) == 0)
 	{
 		GrlColor dim = lattice_lrg_color(self->palette.dim, 1.0);
@@ -597,6 +605,23 @@ lattice_lrg_sidebar_build(
 	g_object_unref(self->room_list);
 }
 
+/*
+ * on_rooms_moved:
+ *
+ * After the list has followed the change.  It keeps the rows in place that
+ * are on screen, so rooms that arrive above them (a sync, a room with a new
+ * message) would push the top out of sight, and at the start the whole list
+ * to its end.  Somebody at the top stays there.
+ */
+static void
+on_rooms_moved(
+	LatticeLrgBackend *self
+){
+	if (self->side_at_top && g_list_model_get_n_items(G_LIST_MODEL(self->sidebar)) > 0)
+		lrg_flow_list_scroll_to(self->room_list, 0, 0.0f, FALSE);
+	lattice_lrg_wake(self);
+}
+
 /* Follows another account's rooms. */
 void
 lattice_lrg_sidebar_rebind(
@@ -604,8 +629,10 @@ lattice_lrg_sidebar_rebind(
 ){
 	g_clear_object(&self->sidebar);
 	self->sidebar = lattice_lrg_sidebar_model_new(self->rooms);
-	g_signal_connect_object(self->sidebar, "items-changed", G_CALLBACK(lattice_lrg_wake), self, G_CONNECT_SWAPPED);
+	self->side_at_top = TRUE;
 	lrg_flow_list_set_model(self->room_list, G_LIST_MODEL(self->sidebar));
+	g_signal_connect_object(self->sidebar, "items-changed", G_CALLBACK(on_rooms_moved), self,
+	                        G_CONNECT_SWAPPED | G_CONNECT_AFTER);
 	lattice_lrg_wake(self);
 }
 
@@ -620,5 +647,8 @@ lattice_lrg_sidebar_reveal(
 
 	if (row >= 0 && lrg_flow_list_get_visible_range(self->room_list, &first, &last) &&
 	    ((guint)row <= first || (guint)row >= last))
+	{
+		self->side_at_top = FALSE;
 		lrg_flow_list_scroll_to(self->room_list, (guint)row, 0.5f, TRUE);
+	}
 }
