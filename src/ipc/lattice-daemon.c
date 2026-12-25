@@ -261,6 +261,22 @@ lattice_daemon_broadcast_internal(
 	json_object_unref(params);
 }
 
+void
+lattice_daemon_send_rooms_internal(
+	LatticeDaemon *self,
+	LatticeWatch  *watch
+){
+	guint i;
+
+	for (i = 0; i < self->peers->len; i++)
+	{
+		LatticePeer *peer = self->peers->pdata[i];
+
+		if (peer->greeted)
+			lattice_watch_send_rooms(watch, peer);
+	}
+}
+
 /*
  * update_lock:
  *
@@ -662,22 +678,17 @@ on_accounts_changed(
 			g_ptr_array_add(kept, watch);
 		}
 	}
-	/* the old array frees the watches nobody took */
+	/* the last of those that went (it was signed out) is told before it is
+	 * gone; then the old array frees them */
+	for (i = 0; i < self->watches->len; i++)
+		lattice_watch_flush(self->watches->pdata[i]);
 	g_ptr_array_unref(self->watches);
 	self->watches = g_steal_pointer(&kept);
 	params = json_object_new();
 	json_object_set_array_member(params, "accounts", describe_accounts(self));
 	lattice_daemon_broadcast_internal(self, "accounts.changed", params);
 	for (i = 0; i < self->watches->len; i++)
-	{
-		for (j = 0; j < self->peers->len; j++)
-		{
-			LatticePeer *peer = self->peers->pdata[j];
-
-			if (peer->greeted)
-				lattice_watch_send_rooms(self->watches->pdata[i], peer);
-		}
-	}
+		lattice_daemon_send_rooms_internal(self, self->watches->pdata[i]);
 	update_active(self);
 }
 

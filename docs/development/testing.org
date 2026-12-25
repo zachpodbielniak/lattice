@@ -61,8 +61,19 @@ Rules for tests:
 | =/config/new-key-gets-doc= | a new key (and section) gets its schema documentation as a comment |
 | =/config/setter-validation= | setters refuse unknown keys, wrong types, out-of-range ints and invalid enum values |
 | =/config/changed-signal= | =changed= fires once per successful set, detailed by key, and not on refusal |
-| =/config/save-conflict= | saving refuses to clobber a file edited on disk since it was loaded |
+| =/config/save-conflict= | the blocking save refuses to clobber a file edited on disk since it was loaded (the asynchronous one merges: =test-io=, =/io/config-save=) |
 | =/config/save-permissions= | saves are =0600=, create a =0700= directory, and consecutive saves work |
+
+** test-io — files off the main loop, and files that several programs write
+
+| Case | Covers |
+|------+--------|
+| =/io/writes-in-order=, =/io/write-failure=, =/io/wipe= | the I/O thread |
+| =/io/config-save= | saves one behind the other; a file edited by hand (values, comments, an unknown key, the same option) keeps all of it but the option set here, also with two saves on their way; one that cannot be parsed is left alone, the value stays and is saved when the file is mended |
+| =/io/config-first-save= | two programs that started without a file: the second save keeps what the first one chose |
+| =/io/config-followed= | another program's change arrives as =changed= for just that option, an unsaved one stays, the own save is no news, a failed save is made up for when the file is mended |
+| =/io/drafts=, =/io/drafts-shared= | drafts read while one types; two clients on one file: each one's rooms, the later change of a room, one that was sent, a save that fails |
+| =/io/sticker-packs= | packs read on a worker |
 
 ** test-config-schema — the schema and its generated files
 

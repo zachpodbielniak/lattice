@@ -150,7 +150,7 @@ Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= 
 | =LATTICE_ERROR_FAILED= | unspecified failure |
 | =LATTICE_ERROR_CONFIG= | invalid configuration file or value (syntax, top level not a mapping, NUL bytes, a setter given a bad value, unknown key or wrong type) |
 | =LATTICE_ERROR_IO= | a file could not be read or written (including a missing =--config= / =$LATTICE_CONFIG=) |
-| =LATTICE_ERROR_CONFLICT= | the config file changed on disk since it was loaded; saving would overwrite that edit. Also: the user has a theme with the name of the one to import |
+| =LATTICE_ERROR_CONFLICT= | the config file changed on disk since it was loaded; saving would overwrite that edit (the asynchronous save merges, and says this only of a file it cannot parse). Also: the user has a theme with the name of the one to import |
 | =LATTICE_ERROR_BACKEND= | no usable frontend, unknown name, or a duplicate registration |
 | =LATTICE_ERROR_THEME= | invalid theme file or unknown theme nick |
 | =LATTICE_ERROR_PLUGIN= | a plugin failed to load (manifest, compile, registration) or a call failed (runtime error, budget, memory); the plugin is disabled |
@@ -277,7 +277,7 @@ The icon registers with =org.kde.StatusNotifierWatcher= as =org.kde.StatusNotifi
 
 * lattice-config.h — LatticeConfig
 
-Final =GObject=. Properties: =path= (read-only, the file read or =NULL=), =save-path= (read-write). Signal: =changed= (detailed by key, e.g. =changed::ui.theme=; emitted after a successful setter, not on load).
+Final =GObject=. Properties: =path= (read-only, the file read or =NULL=), =save-path= (read-write). Signals: =changed= (detailed by key, e.g. =changed::ui.theme=; emitted after a successful setter and for what another program changed in the file, not on load); =save-failed(message)= (=lattice_config_save_in_background()= could not write; the value stays in force and is tried again).
 
 | Function | Notes |
 |----------+-------|
@@ -293,7 +293,9 @@ Final =GObject=. Properties: =path= (read-only, the file read or =NULL=), =save-
 | =lattice_config_get_string= / =_get_int= / =_get_boolean= / =_get_string_list= | never fail: the valid value or the schema default; =get_string= also reads enums; reading an unknown key or with the wrong type is a programmer error (=g_critical=) |
 | =lattice_config_set_string= / =_set_int= / =_set_boolean= / =_set_string_list= | validate, store with comments kept, emit =changed=; not saved until =lattice_config_save()= |
 | =lattice_config_to_string(self, error)= | transfer full: the YAML document with comments |
-| =lattice_config_save(self, error)= | atomic, =0600=; =LATTICE_ERROR_CONFLICT= if the file changed on disk |
+| =lattice_config_save(self, error)= | atomic, =0600=; =LATTICE_ERROR_CONFLICT= if the file changed on disk. Blocking |
+| =lattice_config_save_async(self, ...)= / =_save_finish(self, result, error)= | what a frontend calls: on the I/O thread; a file that changed on disk is read again and only the options set here go on top; =LATTICE_ERROR_CONFLICT= only when that file cannot be parsed |
+| =lattice_config_save_in_background(self)= | the same with nobody waiting: a failure is =save-failed= |
 
 Behaviour in depth: [[file:../configuration/index.org][configuration]].
 
@@ -719,7 +721,7 @@ Final =GObject=. Property: =path= (construct-only).
 |----------+-------|
 | =lattice_draft_store_get_default_path()= | transfer full: =$XDG_STATE_HOME/lattice/drafts.yaml= |
 | =lattice_draft_store_new(path)= | transfer full; =path= nullable |
-| =_load(error)= / =_save(error)= | =LATTICE_ERROR_IO=, =LATTICE_ERROR_INVALID=; saves are atomic, =0600= |
+| =_load(error)= / =_save(error)= | =LATTICE_ERROR_IO=, =LATTICE_ERROR_INVALID=; saves are atomic, =0600=, and change only the rooms changed here in the file as it is then |
 | =_get(room_id)= | transfer none, nullable |
 | =_set(room_id, text, error)= | =text= nullable (removes); =LATTICE_ERROR_INVALID= over the caps |
 | =_list_rooms()= | transfer full, zero-terminated, sorted |
@@ -832,7 +834,7 @@ Calls ([[file:../calls/index.org][calls]]). =LatticeCall= (final =GObject=, one 
 
 =LatticeScreenCast= (final; =lattice-screen-cast.h=): =lattice_screen_cast_new()=, =_start_async(parent_window)= / =_start_finish()= (the portal's picker; =G_IO_ERROR_CANCELLED=, =NOT_SUPPORTED= without a portal, =CONFLICT= while asking or active), =_get_active()=, =_get_fd()= (the PipeWire remote, owned by the cast), =_get_node_id()=, =_stop()=; properties =active=, =node-id=; signal =::closed= (the desktop ended the session). Used by =LatticeCall=; frontends need not touch it.
 
-On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =demo_ring(room_id)= (the offline demo only) and the signal =::incoming-call(LatticeCall *call)=; =LatticeAccount::incoming-call= is the per-account signal. =LATTICE_ROOM_FLAGS_CALL= marks a room with a call in progress; =LATTICE_DEMO_CALL_ROOM_ID= is the demo's call room.
+On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =leave_calls()= (the frontend closes for good: hangs up, unless a daemon has the call), =demo_ring(room_id)= (the offline demo only) and the signal =::incoming-call(LatticeCall *call)=; =LatticeAccount::incoming-call= is the per-account signal. =LATTICE_ROOM_FLAGS_CALL= marks a room with a call in progress; =LATTICE_DEMO_CALL_ROOM_ID= is the demo's call room.
 
 * lattice-spell.h — LatticeSpellChecker
 

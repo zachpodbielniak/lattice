@@ -34,6 +34,8 @@ The daemon is a =LatticeApp= without a frontend (=LatticeDaemon=, =src/ipc/latti
 
 A client whose daemon went shows its accounts offline with "The lattice daemon is not running", keeps what was on screen, and connects again by itself when there is one. It does not start one: somebody may just have stopped it. A message written meanwhile fails and stays, to be sent again: only that client has it, and it puts it back below the rows the daemon sends after a reconnect, with its file and mentions. (If a daemon dies in the moment between sending a message and saying so, the message is shown twice, once as not sent: look before sending it again.)
 
+A daemon that starts again may not have its rooms yet: its store waits for the passphrase or the keyring, or a large account is still being read. Until the list is whole it sends no =all=, so a client goes on showing what it had; then it sends the whole list, followed by =account.reset=, and the client opens its rooms again. An account that has no rooms, or is signed out, is a whole list too, and empties the client's.
+
 A daemon whose socket was removed (the runtime directory is cleared at the end of a session) cannot be reached any more, and ends by itself.
 
 A restart (the icon, =lattice daemon restart=) lets the store go completely and then replaces the process with the installed program, so an update takes effect and systemd sees one that never ended.
@@ -61,7 +63,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 
 ** Start
 
-=hello {protocol: 1, name, window, library}= comes first; =window= says the client can show itself, =library= that it has liblattice (and so does itself what [[*For a client without the library]] lists). The answer has =version=, =accounts=, =active= and =loaded=; while =loaded= is false the stored accounts are still being opened, and =accounts.loaded= follows. Then =rooms.changed= brings every account's rooms. Only =daemon.*= works before =hello=.
+=hello {protocol: 1, name, window, library}= comes first; =window= says the client can show itself, =library= that it has liblattice (and so does itself what [[*For a client without the library]] lists). The answer has =version=, =accounts=, =active= and =loaded=; while =loaded= is false the stored accounts are still being opened, and =accounts.loaded= follows. Then =rooms.changed= brings every account's rooms: at once when they are known, else when the store was read. Only =daemon.*= works before =hello=.
 
 ** Methods
 
@@ -73,7 +75,8 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =account.login= | =how= (password, sso, oidc), =homeserver, user, password, idp= | signs in; =login.open_uri= has the page to open |
 | =account.logout=, =.sync=, =.set_status=, =.set_display_name=, =.set_avatar=, =.directory= | =account=, ... | |
 | =timeline.open= | =room, thread= | the timeline (or a thread's), now and from now on: =timeline.changes=; the answer says =encrypted= and =unverified= |
-| =timeline.load_older=, =.fetch_event=, =.retry_decryption= | =room=, ... | |
+| =timeline.load_older= | =room, thread, limit= | one page of older history, answered when it is there; its rows come before the answer |
+| =timeline.fetch_event=, =.retry_decryption= | =room=, ... | |
 | =members.open=, =room.open=, =threads.open=, =threads.refresh= | =room= | =members.splice=, =room.details=, =threads.list= |
 | =chat.text= | =room, thread, text, reply_to, edits= | sends text as typed: Markdown or org, mentions, slash commands |
 | =chat.attach=, =chat.react=, =chat.redact= | =room=, ... | |
@@ -137,9 +140,13 @@ A player's duties in a game (answering a shot, shuffling, handing out a card's k
 
 The daemon asks two things. =passphrase.ask {title, detail, create}= is answered with ={passphrase}=: the store's passphrase is asked of every client at once, the first answer counts and the others get a =cancel=; a password that one client's request needs is asked of that client only. =call.frame {path, width, height, ...}= says a new picture is in the file; the answer says the client has read it, and only then is the next one written.
 
+=rooms.changed= with =all= names every room there is: any other goes. Without it the message says nothing about the rooms it does not name.
+
+=account.room_joined= (=room=) is for the client that gave the command (=/join=, =/createroom=, =/createspace=, =/dm=), which opens the room; the others only see it in their lists.
+
 Every change made before an answer is sent before it: when a request is answered, the client's models already show what it did.
 
-=timeline.changes= has =changes=, in order: =append=, =prepend=, =echo=, =replace= (=event=), =remove= (=event_id=), =send_state=, =send_failed=, =remove_echo= (=txn_id=), =receipt=, =fully_read=, =clear=, =thread=, =poll=, =preview=. Edits, reactions and redactions are events with a =relation= that change another row.
+=timeline.changes= has =older=, whether there is older history to load (true also while a page of it is on its way; a page that brought no rows is followed by an empty =changes= when it was the last), and =changes=, in order: =append=, =prepend=, =echo=, =replace= (=event=), =remove= (=event_id=), =send_state=, =send_failed=, =remove_echo= (=txn_id=), =receipt=, =fully_read=, =clear=, =thread=, =poll=, =preview=. Edits, reactions and redactions are events with a =relation= that change another row.
 
 =tools/lattice-daemon-ask.py= is a client in a hundred lines, for scripts and as an example.
 
@@ -150,12 +157,27 @@ Every change made before an answer is sent before it: when a request is answered
 - *The remote account* (=lattice-remote.c=) is the other end: to a =LatticeAccount= what the sync bridge is without a daemon. It feeds the same =LatticeRoomListModel= and =LatticeTimelineModel= and takes what the controllers emit. So the frontends' code is the same either way.
 - Nothing blocks but =lattice_daemon_client_attach()=, which runs before a program's main loop.
 
+* What the clients share on disk
+
+Each client has the user's files itself, so none may write its own idea of a whole file over what another one saved.
+
+- *The configuration* is read again by every lattice when it changes (another client's Preferences, an editor), and the options that differ take effect: a theme or a zoom chosen in GTK is that of the terminal a moment later. A save that finds a changed file puts only the options changed in this program on top of it. See [[file:../configuration/index.org::*When the file changes][When the file changes]].
+- *Drafts*: a save reads =drafts.yaml= again and changes the rooms that were changed here; of two changes of one room the later one stays ([[file:../models/index.org][models]]). A client does not take another one's drafts up while it runs.
+- *Plugin storage*: see below, =storage-shared=.
+
+Reading, merging and writing happen on the I/O thread with the file's directory locked (=flock(2)=), so two that save at once do so one after the other.
+
+* Notifications
+
+The daemon shows them (=lattice-daemon-desktop.c=), one per room, over =org.freedesktop.Notifications=. Their =urgency= is always 1 (normal), a mention's too, never 2 (critical): GNOME and gowl's =notifyd= show critical notifications through Do Not Disturb, and whether to be disturbed is the user's to decide. GTK's and the libregnum frontend's own (=--standalone=) follow the same rule.
+
 * A frontend
 
 A frontend that uses liblattice needs almost nothing: =clients/main.c= attaches the app before =lattice_backend_run()=, and =lattice_account_manager_load_async()= then lists the daemon's accounts. When =lattice_app_get_daemon_client()= is not NULL it
 
 - does not take the store's lock (=lattice_instance_lock()=), and shows no tray icon or notifications of its own;
 - says who looks: =lattice_app_set_user_active()= when its window gains or loses the focus, and =lattice_app_open_room()= with the room it shows, or =NULL= for none (a client counts as looking until it says otherwise, and the daemon does not notify of a room somebody sees);
+- does not hang up as it closes: =lattice_app_leave_calls()= knows the difference, and the daemon hangs up when nobody shows the call any more;
 - connects to =LatticeDaemonClient::show-window= and shows itself and the room. A frontend with a window has to be given =LATTICE_DAEMON_CLIENT_WINDOW= in =attach()= in =clients/main.c=, which does so for =gtk4= and =libregnum=.
 
 A program that does not link liblattice speaks the protocol; =chat.text= and the =*.open= methods are made for it.
@@ -172,9 +194,10 @@ Everything =lattice --standalone= does works through the daemon. These run somew
 
 - =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why.
 - =tests/test-daemon.c=, =/daemon/host/*=: a bare client plays, edits the dashboard, sets options and plugins.
-- =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up.
+- =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up, and a window that closes while another client shows the call (=/daemon-calls/leave-calls=).
+- =tests/test-daemon-notify.c=: a notification service on a private bus gets one of every kind, a mention among them: none is critical.
 - =tests/test-plugin-lua.c=, =storage-shared=: two processes' worth of plugins on one storage file.
-- =tests/test-daemon.c=: daemon and clients in one process against the mock homeserver: snapshots against live, two clients, signing in, reconnecting, the gate, the passphrase, settings, the socket, hostile input.
+- =tests/test-daemon.c=: daemon and clients in one process against the mock homeserver: snapshots against live, two clients, signing in, reconnecting, the gate, the passphrase, settings, the socket, hostile input. =rooms-kept= starts the daemon again with its store closed, =rooms-gone= with nothing in it, =room-joined= makes a room in one of three clients, =older= and =older-replies= end the history with an empty page while another client watches, =settings-shared= has two clients and the daemon on one file.
 - =tests/test-tray.c=, =/tray/daemon-icon=.
 - =make daemon-smoke=: the built program, headless: a terminal starts the daemon, a script signs in, two terminals and a window at once, restart, stop.
 

@@ -48,6 +48,7 @@ typedef struct
 	GPtrArray    *peers;     /* LatticePeer (borrowed) */
 	JsonArray    *pending;   /* changes not sent yet, or NULL */
 	gboolean      dirty;     /* the room's details, the thread list */
+	gboolean      older;     /* what the peers were told about older history */
 	GPtrArray    *shares;    /* LatticeLiveLocation followed, or NULL */
 } Open;
 
@@ -140,14 +141,13 @@ open_send(
 
 /* ── timelines ───────────────────────────────────────────────────────── */
 
+/* Not "a page may be asked for now": while one is on its way there is
+ * still more, and each client knows about its own request. */
 static gboolean
 timeline_has_more(
 	Open *open
 ){
-	LatticeAccount *account = open->watch->account;
-
-	return open->root_id != NULL ? lattice_account_can_load_older_thread(account, open->room_id, open->root_id)
-	                             : lattice_account_can_load_older(account, open->room_id);
+	return lattice_account_has_older_internal(open->watch->account, open->room_id, open->root_id);
 }
 
 /* The changes (taken) as timeline.changes messages of a bounded size. */
@@ -159,7 +159,11 @@ send_changes(
 ){
 	guint n = json_array_get_length(changes);
 	guint at = 0;
+	gboolean older = timeline_has_more(open);
 
+	/* what one of several was told says nothing about the others */
+	if (only == NULL || open->peers->len < 2)
+		open->older = older;
 	do
 	{
 		JsonObject *params = open_params(open);
@@ -169,7 +173,7 @@ send_changes(
 		for (i = 0; i < CHANGES_PER_MESSAGE && at < n; i++, at++)
 			json_array_add_object_element(part, json_object_ref(json_array_get_object_element(changes, at)));
 		json_object_set_array_member(params, "changes", part);
-		json_object_set_boolean_member(params, "older", timeline_has_more(open));
+		json_object_set_boolean_member(params, "older", older);
 		open_send(open, only, "timeline.changes", params);
 	}
 	while (at < n);
@@ -585,6 +589,9 @@ open_flush(
 
 	if (pending != NULL && open->kind == OPEN_TIMELINE)
 		send_changes(open, NULL, pending);
+	/* a page that brought no rows, and was the last (or was not) */
+	else if (open->kind == OPEN_TIMELINE && open->peers->len > 0 && timeline_has_more(open) != open->older)
+		send_changes(open, NULL, json_array_new());
 	else if (pending != NULL)
 		send_splices(open, NULL, pending);
 	if (open->dirty)
@@ -829,6 +836,14 @@ lattice_watch_send_rooms(
 	g_autoptr(GListModel) rooms = lattice_room_list_model_list_rooms(self->rooms);
 	guint n = g_list_model_get_n_items(rooms);
 	guint at = 0;
+	gboolean whole = lattice_account_get_rooms_known_internal(self->account);
+
+	/* the store waits for its passphrase or is still being read: what is
+	 * there already, and nothing about the rooms that are not.  A client
+	 * that was connected before keeps showing them; all of it goes out
+	 * when the list is whole (on_rooms_known()) */
+	if (!whole && n == 0)
+		return;
 
 	do
 	{
@@ -837,7 +852,7 @@ lattice_watch_send_rooms(
 		guint i;
 
 		/* the first message names every room: any other goes */
-		if (at == 0)
+		if (at == 0 && whole)
 		{
 			JsonArray *ids = json_array_new();
 
@@ -1069,10 +1084,15 @@ on_room_joined(
 ){
 	LatticeWatch *self = user_data;
 	JsonObject *params = params_new(self);
+	GObject *asker = lattice_account_get_asker_internal(account);
 
-	(void)account;
+	/* a client opens it: only the one whose user made or joined it.  The
+	 * others see it in their room list */
 	lattice_ipc_set_string(params, "room", room_id);
-	lattice_daemon_broadcast_internal(self->daemon, "account.room_joined", params);
+	if (asker != NULL && LATTICE_IS_IPC_LINK(asker) && lattice_ipc_link_get_open(LATTICE_IPC_LINK(asker)))
+		lattice_ipc_link_notify(LATTICE_IPC_LINK(asker), "account.room_joined", params);
+	else
+		json_object_unref(params);
 }
 
 static void
@@ -1296,6 +1316,25 @@ on_rooms_replaced(
 	self->rules = TRUE;
 	self->state = TRUE;
 	flush_state(self);
+	/* signed out: no rooms.  Signed in: they come from the store, and
+	 * on_rooms_known() follows */
+	if (lattice_account_get_rooms_known_internal(self->account))
+		lattice_daemon_send_rooms_internal(self->daemon, self);
+	lattice_daemon_broadcast_internal(self->daemon, "account.reset", params_new(self));
+}
+
+/* The store was read (or there is no session in it): the clients get the
+ * whole list, and open again what they could not while it was not there. */
+static void
+on_rooms_known(
+	LatticeAccount *account,
+	gpointer        user_data
+){
+	LatticeWatch *self = user_data;
+
+	(void)account;
+	lattice_watch_flush(self);
+	lattice_daemon_send_rooms_internal(self->daemon, self);
 	lattice_daemon_broadcast_internal(self->daemon, "account.reset", params_new(self));
 }
 
@@ -1388,6 +1427,7 @@ lattice_watch_new(
 	g_signal_connect(account, "typing-changed", G_CALLBACK(on_typing), self);
 	g_signal_connect(account, "action-failed", G_CALLBACK(on_action_failed), self);
 	g_signal_connect(account, "room-joined", G_CALLBACK(on_room_joined), self);
+	lattice_account_set_rooms_known_func_internal(account, on_rooms_known, self);
 	return self;
 }
 
@@ -1400,6 +1440,7 @@ lattice_watch_free(
 
 	g_clear_handle_id(&self->flush_id, g_source_remove);
 	g_signal_handlers_disconnect_by_data(self->account, self);
+	lattice_account_set_rooms_known_func_internal(self->account, NULL, NULL);
 	lattice_security_watch_free(self->security, self);
 	lattice_calls_watch_free(self->calls);
 	if (self->rooms != NULL)

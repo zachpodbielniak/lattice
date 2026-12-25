@@ -186,7 +186,39 @@ lattice_account_load_older_thread(
 	}
 	threads = threads_of(self, room_id);
 	if (threads != NULL)
-		lattice_bridge_threads_paginate(threads, root_id);
+		lattice_bridge_threads_paginate(threads, root_id, NULL);
+}
+
+void
+lattice_account_load_older_thread_async_internal(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *root_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task = g_task_new(self, cancellable, callback, user_data);
+	LatticeBridgeThreads *threads = threads_of(self, room_id);
+
+	g_task_set_source_tag(task, lattice_account_load_older_thread_async_internal);
+	if (threads != NULL)
+	{
+		lattice_bridge_threads_paginate(threads, root_id, task);
+		return;
+	}
+	g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the account is not in this room");
+	g_object_unref(task);
+}
+
+gboolean
+lattice_account_load_older_thread_finish_internal(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	(void)self;
+	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 /**

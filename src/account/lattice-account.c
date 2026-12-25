@@ -123,6 +123,10 @@ struct _LatticeAccount
 	GListStore            *remote_scheduled;   /* LatticeScheduledMessage */
 	gboolean               remote_email_pending;
 	guint                  search_walks;  /* history walks running: stored messages still being indexed */
+	gboolean               rooms_known;   /* the list of rooms is what there is: restored, or signed out */
+	LatticeAccountRoomsKnown rooms_known_func; /* told when that turns TRUE (the daemon), or NULL */
+	gpointer               rooms_known_data;
+	GObject               *asker;         /* borrowed: whose request is being carried out, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccount, lattice_account, G_TYPE_OBJECT)
@@ -261,6 +265,8 @@ static void
 release_client(
 	LatticeAccount *self
 ){
+	/* signed out: having no rooms is the truth, not a list on its way */
+	self->rooms_known = TRUE;
 	/* the loop stops below on purpose: nothing may restart it later */
 	self->sync_stopped = TRUE;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
@@ -648,6 +654,47 @@ lattice_account_emit_room_joined_internal(
 	const gchar    *room_id
 ){
 	g_signal_emit(self, signals[SIGNAL_ROOM_JOINED], 0, room_id);
+}
+
+void
+lattice_account_set_asker_internal(
+	LatticeAccount *self,
+	GObject        *asker
+){
+	self->asker = asker;
+}
+
+GObject *
+lattice_account_get_asker_internal(
+	LatticeAccount *self
+){
+	return self->asker;
+}
+
+gboolean
+lattice_account_get_rooms_known_internal(
+	LatticeAccount *self
+){
+	return self->rooms_known;
+}
+
+void
+lattice_account_set_rooms_known_func_internal(
+	LatticeAccount           *self,
+	LatticeAccountRoomsKnown  func,
+	gpointer                  user_data
+){
+	self->rooms_known_func = func;
+	self->rooms_known_data = user_data;
+}
+
+/* From here on a room that is not listed is one the account is not in. */
+static void
+rooms_are_known(
+	LatticeAccount *self
+){
+	if (self->rooms_known_func != NULL)
+		self->rooms_known_func(self, self->rooms_known_data);
 }
 
 void
@@ -1601,6 +1648,8 @@ adopt_client(
 	self->bridge = lattice_matrix_bridge_new(self, self->client);
 	lattice_account_emotes_adopt_internal(self);
 	self->signed_in = TRUE;
+	/* the rooms come from the store once the sync loop starts */
+	self->rooms_known = FALSE;
 	set_error(self, NULL);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
 	g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
@@ -2728,18 +2777,24 @@ lattice_account_open_offline_finish_internal(
 
 /* ── restoring ───────────────────────────────────────────────────────── */
 
+/* @signed_out: there is no session, so there are no rooms either.  A key
+ * or a store that could not be read says nothing about the rooms. */
 static void
 restore_fail(
-	GTask  *task,
-	GError *error
+	GTask    *task,
+	gboolean  signed_out,
+	GError   *error
 ){
 	LatticeAccount *self;
 
 	self = g_task_get_source_object(task);
 	self->busy = FALSE;
 	release_client(self);
+	self->rooms_known = signed_out;
 	set_sync_state(self, LATTICE_SYNC_STATE_SIGNED_OUT);
 	set_error(self, "Signed out: sign in again");
+	if (signed_out)
+		rooms_are_known(self);
 	g_task_return_error(task, error);
 	g_object_unref(task);
 }
@@ -2759,7 +2814,7 @@ on_session_restored(
 	error = NULL;
 	if (!matrix_client_restore_session_finish(MATRIX_CLIENT(source), result, &error))
 	{
-		restore_fail(task, error);
+		restore_fail(task, TRUE, error);
 		return;
 	}
 	self->busy = FALSE;
@@ -2785,7 +2840,7 @@ on_restore_key(
 	key = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
 	if (key == NULL)
 	{
-		restore_fail(task, error != NULL ? error
+		restore_fail(task, error == NULL, error != NULL ? error
 		             : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no stored session"));
 		return;
 	}
@@ -2806,7 +2861,7 @@ on_restore_store_opened(
 
 	if (!open_store_finish(self, result, &error))
 	{
-		restore_fail(task, error);
+		restore_fail(task, FALSE, error);
 		return;
 	}
 	self->client = matrix_client_new(self->http, g_object_get_data(G_OBJECT(task), "lattice-secrets"), self->store);
@@ -3132,6 +3187,29 @@ lattice_account_logout_finish(
 	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
+static void
+on_rooms_restored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeAccount) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	/* a store that could not be read: the next start of the loop tries it
+	 * again, and until then the list is not known to be whole */
+	if (!matrix_client_load_from_store_finish(MATRIX_CLIENT(source), result, &error))
+	{
+		g_debug("the rooms were not restored: %s", error->message);
+		return;
+	}
+	/* signed out (or in again) meanwhile */
+	if ((gpointer)source != (gpointer)self->client || self->rooms_known)
+		return;
+	self->rooms_known = TRUE;
+	rooms_are_known(self);
+}
+
 /**
  * lattice_account_start_sync:
  * @self: a signed-in #LatticeAccount
@@ -3153,6 +3231,9 @@ lattice_account_start_sync(
 		self->network_id = g_signal_connect(g_network_monitor_get_default(), "network-changed",
 		                                    G_CALLBACK(on_network_changed), self);
 	matrix_client_start_sync(self->client);
+	/* that restores the rooms, on the store's thread: this joins it */
+	if (!self->rooms_known)
+		matrix_client_load_from_store_async(self->client, NULL, on_rooms_restored, g_object_ref(self));
 }
 
 /**
@@ -4044,6 +4125,20 @@ lattice_account_can_load_older(
 	if (self->remote != NULL)
 		return lattice_remote_account_can_load_older(self->remote, room_id, NULL);
 	return self->bridge != NULL && lattice_matrix_bridge_can_paginate(self->bridge, room_id);
+}
+
+gboolean
+lattice_account_has_older_internal(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	const gchar    *root_id
+){
+	if (self->remote != NULL)
+		return root_id == NULL && lattice_remote_account_has_older(self->remote, room_id);
+	/* a thread says so whether or not a page of it is on its way */
+	if (root_id != NULL)
+		return lattice_account_can_load_older_thread(self, room_id, root_id);
+	return self->bridge != NULL && lattice_matrix_bridge_has_older(self->bridge, room_id);
 }
 
 static void

@@ -232,6 +232,68 @@ lattice_account_emit_room_joined_internal(
 	const gchar    *room_id
 );
 
+/* On whose behalf the account works right now (a client's connection), so
+ * that what it did can be told to that one alone; NULL when nobody asked. */
+G_GNUC_INTERNAL void
+lattice_account_set_asker_internal(
+	LatticeAccount *self,
+	GObject        *asker
+);
+
+G_GNUC_INTERNAL GObject *
+lattice_account_get_asker_internal(
+	LatticeAccount *self
+);
+
+/*
+ * Whether the list of rooms is all there is: the store was read, or the
+ * account is signed out.  While a passphrase is waited for, the keyring is
+ * locked or a large store is being read it is not, and an empty list means
+ * nothing.  @func hears when it turns TRUE without ::rooms-changed.
+ */
+typedef void (*LatticeAccountRoomsKnown)(LatticeAccount *account, gpointer user_data);
+
+G_GNUC_INTERNAL gboolean
+lattice_account_get_rooms_known_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL void
+lattice_account_set_rooms_known_func_internal(
+	LatticeAccount           *self,
+	LatticeAccountRoomsKnown  func,
+	gpointer                  user_data
+);
+
+/* Whether there is older history of the room, or of thread @root_id
+ * (nullable), also while a page of it is on its way: unlike
+ * lattice_account_can_load_older(). */
+G_GNUC_INTERNAL gboolean
+lattice_account_has_older_internal(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	const gchar    *root_id
+);
+
+/* lattice_account_load_older_thread(), and when the page is there (or it
+ * turned out that there is none).  Not for a client of the daemon. */
+G_GNUC_INTERNAL void
+lattice_account_load_older_thread_async_internal(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *root_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_account_load_older_thread_finish_internal(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+);
+
 G_GNUC_INTERNAL void
 lattice_account_login_session_internal(
 	LatticeAccount      *self,

@@ -409,8 +409,9 @@ m_load_older(
 	}
 	if (thread != NULL)
 	{
-		lattice_account_load_older_thread(account, room, thread);
-		lattice_ipc_call_return(call, NULL);
+		/* answered when the page is there: the client asks for one at a time */
+		lattice_account_load_older_thread_async_internal(account, room, thread, lattice_ipc_call_get_cancellable(call),
+			on_bool_done, pending_new(call, (BoolFinish)lattice_account_load_older_thread_finish_internal));
 		return;
 	}
 	lattice_account_load_older_async(account, room, (guint)CLAMP(lattice_ipc_get_int(params, "limit", 0), 0, 1000),
@@ -1804,6 +1805,17 @@ lattice_daemon_methods_run(
 			return TRUE;
 		}
 	}
-	methods[i].run(peer, watch, call, params);
+	if (watch != NULL)
+	{
+		/* what the account does for this client is told to it (a room it
+		 * joined); the watch may be gone when the method returns */
+		g_autoptr(LatticeAccount) account = g_object_ref(lattice_watch_get_account(watch));
+
+		lattice_account_set_asker_internal(account, G_OBJECT(peer->link));
+		methods[i].run(peer, watch, call, params);
+		lattice_account_set_asker_internal(account, NULL);
+	}
+	else
+		methods[i].run(peer, watch, call, params);
 	return TRUE;
 }

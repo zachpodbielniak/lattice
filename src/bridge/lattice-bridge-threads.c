@@ -674,25 +674,42 @@ on_thread_paginated(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	g_autoptr(GTask) task = user_data;
 	g_autoptr(GError) error = NULL;
+	gboolean ok = matrix_thread_paginate_finish(MATRIX_THREAD(source), result, &error);
 
-	(void)user_data;
-	if (!matrix_thread_paginate_finish(MATRIX_THREAD(source), result, &error))
+	if (!ok)
 		g_debug("thread history not loaded: %s", error->message);
+	if (task == NULL)
+		return;
+	/* a page that is loading already is as good as this one */
+	if (ok || g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_INVALID_ARGUMENT))
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, g_steal_pointer(&error));
 }
 
 /* Older replies (/relations/{root}/m.thread); the view follows. */
 void
 lattice_bridge_threads_paginate(
 	LatticeBridgeThreads *self,
-	const gchar          *root_id
+	const gchar          *root_id,
+	GTask                *task
 ){
 	ThreadEntry *e;
 
 	e = (root_id != NULL) ? g_hash_table_lookup(self->entries, root_id) : NULL;
 	if (e == NULL || !matrix_thread_can_paginate(e->mthread))
+	{
+		if (task != NULL)
+		{
+			g_task_return_boolean(task, TRUE);
+			g_object_unref(task);
+		}
 		return;
-	matrix_thread_paginate_async(e->mthread, LATTICE_BRIDGE_THREAD_PAGE_SIZE, NULL, on_thread_paginated, NULL);
+	}
+	matrix_thread_paginate_async(e->mthread, LATTICE_BRIDGE_THREAD_PAGE_SIZE,
+	                             task != NULL ? g_task_get_cancellable(task) : NULL, on_thread_paginated, task);
 }
 
 static void

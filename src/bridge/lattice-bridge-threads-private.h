@@ -99,10 +99,13 @@ lattice_bridge_threads_can_paginate(
 	const gchar          *root_id
 );
 
+/* @task (nullable, taken) returns TRUE when the page is there, or there is
+ * none to load; an error when the server refused it. */
 G_GNUC_INTERNAL void
 lattice_bridge_threads_paginate(
 	LatticeBridgeThreads *self,
-	const gchar          *root_id
+	const gchar          *root_id,
+	GTask                *task
 );
 
 G_GNUC_INTERNAL void

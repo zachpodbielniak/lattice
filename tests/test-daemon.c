@@ -15,6 +15,8 @@
  *     claims;
  *   - signing in through a client, a daemon that comes back, the
  *     passphrase, the settings file;
+ *   - an empty room list is said only when it is one, a room opens where
+ *     it was made, and "there is older history" ends when it does;
  *   - who may connect, what is refused, and that no token crosses.
  */
 
@@ -2010,6 +2012,356 @@ test_gone_while_asked(void)
 	th_server_free(th);
 }
 
+/* ── what the clients are told, and when ─────────────────────────────── */
+
+static guint
+rooms_of(
+	Client *c
+){
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(c->app);
+
+	return rooms != NULL ? lattice_room_list_model_get_n_rooms(rooms) : 0;
+}
+
+/* The passphrase store with alice in it, signed in through @c, whose user
+ * answers @prompt. */
+static void
+passphrase_side_alice(
+	Side       *side,
+	Client     *c,
+	TestPrompt *prompt
+){
+	g_autofree gchar *sync = fixture_text("bridge-sync-initial.json");
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	side->secrets = G_OBJECT(matrix_secret_store_memory_new());
+	side->dir = th_fresh_dir();
+	passphrase_side_start(side);
+	client_start(c, side, "stays");
+	lattice_account_manager_set_secret_prompt(manager_of(c->app), LATTICE_SECRET_PROMPT(prompt));
+	client_load(c);
+	account = lattice_account_manager_new_account(manager_of(c->app), th_url(side->th), &error);
+	lattice_account_login_password_async(account, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	th_push_sync(side->th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(rooms_of(c) > 1 && lattice_room_list_model_lookup(lattice_app_get_rooms(c->app), ROOM) != NULL);
+}
+
+/* The daemon starts again and its store stays closed: what was on screen
+ * is still there, and goes on when it opens. */
+static void
+test_rooms_kept(void)
+{
+	Side side;
+	Client c;
+	Client second;
+	Raw raw;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(TestPrompt) prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
+	g_autoptr(TestPrompt) other = g_object_new(TEST_TYPE_PROMPT, NULL);
+	LatticeTimelineModel *timeline;
+	guint rooms;
+
+	memset(&side, 0, sizeof side);
+	side.th = th;
+	prompt->answer = "open sesame";
+	passphrase_side_alice(&side, &c, prompt);
+	timeline = lattice_app_get_timeline(c.app, ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(G_LIST_MODEL(timeline)) > 0);
+	rooms = rooms_of(&c);
+	th_spin(50);
+
+	side_stop(&side);
+	TH_WAIT_UNTIL(!lattice_daemon_client_get_connected(c.client));
+	g_assert_cmpuint(rooms_of(&c), ==, rooms);
+	prompt->answer = NULL;
+	prompt->wait = TRUE;
+	prompt->asked = 0;
+	passphrase_side_start(&side);
+	TH_WAIT_UNTIL(lattice_daemon_client_get_connected(c.client) && prompt->asked > 0);
+	/* it was greeted and asked: the rooms would have come by now */
+	raw_open(&raw, &side);
+	g_free(raw_ask(&raw, 1, "hello", "{\"protocol\":1,\"name\":\"raw\"}"));
+	g_free(raw_ask(&raw, 2, "daemon.status", "{}"));
+	th_spin(100);
+	g_assert_null(strstr(raw.seen->str, "\"all\":[]"));
+	g_assert_cmpuint(rooms_of(&c), ==, rooms);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(timeline)), >, 0);
+
+	/* opened elsewhere: all of it, and the open room is open again */
+	other->answer = "open sesame";
+	client_start(&second, &side, "opens");
+	lattice_account_manager_set_secret_prompt(manager_of(second.app), LATTICE_SECRET_PROMPT(other));
+	client_load(&second);
+	TH_WAIT_UNTIL(rooms_of(&second) == rooms);
+	raw_hears(&raw, "rooms.changed", "\"all\":[\"!");
+	raw_close(&raw);
+	g_assert_cmpuint(rooms_of(&c), ==, rooms);
+	TH_WAIT_UNTIL(lattice_account_get_signed_in(lattice_app_get_active_account(c.app)));
+	{
+		LatticeAccount *real = lattice_account_manager_get_active(manager_of(side.app));
+		g_autoptr(LatticeEventData) data = lattice_event_data_new("$after", TH_BOB, G_GINT64_CONSTANT(1900000000000),
+		                                                          LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+		TH_WAIT_UNTIL(lattice_account_get_timeline(real, ROOM) != NULL &&
+		              same_rows(timeline, lattice_account_get_timeline(real, ROOM)));
+		lattice_event_data_set_body(data, "after the restart", NULL);
+		lattice_timeline_model_append_event(lattice_account_get_timeline(real, ROOM), data);
+	}
+	TH_WAIT_UNTIL(find_body(timeline, "after the restart", NULL) != NULL);
+	client_clear(&second);
+	client_clear(&c);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+/* Having no rooms is said when it is so: the store has none, or there is
+ * no session in it any more. */
+static void
+test_rooms_gone(void)
+{
+	Side side;
+	Client c;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	guint round;
+
+	side_init(&side, th);
+	real = side_alice(&side);
+	g_clear_object(&real);
+	client_init(&c, &side, "test");
+	TH_WAIT_UNTIL(rooms_of(&c) > 1);
+	for (round = 0; round < 2; round++)
+	{
+		/* a room the daemon knows nothing of */
+		g_autoptr(LatticeRoomData) ghost = lattice_room_data_new("!ghost:mock.test", "Ghost");
+
+		lattice_room_list_model_update_room(lattice_app_get_rooms(c.app), ghost);
+		th_spin(50);
+		side_stop(&side);
+		TH_WAIT_UNTIL(!lattice_daemon_client_get_connected(c.client));
+		g_assert_nonnull(lattice_room_list_model_lookup(lattice_app_get_rooms(c.app), "!ghost:mock.test"));
+		if (round == 1)
+		{
+			GAsyncResult *result = NULL;
+
+			matrix_secret_store_clear_async(MATRIX_SECRET_STORE(side.secrets), TH_ALICE, MATRIX_CLIENT_SESSION_SECRET,
+			                                NULL, mock_store_result, &result);
+			mock_await(&result);
+			g_assert_true(matrix_secret_store_clear_finish(MATRIX_SECRET_STORE(side.secrets), result, NULL));
+			g_clear_object(&result);
+		}
+		side_start(&side);
+		TH_WAIT_UNTIL(lattice_daemon_client_get_connected(c.client));
+		TH_WAIT_UNTIL(lattice_room_list_model_lookup(lattice_app_get_rooms(c.app), "!ghost:mock.test") == NULL);
+		if (round == 0)
+			TH_WAIT_UNTIL(lattice_room_list_model_lookup(lattice_app_get_rooms(c.app), ROOM) != NULL);
+	}
+	TH_WAIT_UNTIL(rooms_of(&c) == 0);
+	g_assert_false(lattice_account_get_signed_in(lattice_app_get_active_account(c.app)));
+	client_clear(&c);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+static void
+on_joined(
+	LatticeAccount *account,
+	const gchar    *room_id,
+	gpointer        user_data
+){
+	(void)account;
+	g_assert_cmpstr(room_id, ==, "!created:mock.test");
+	(*(guint *)user_data)++;
+}
+
+/* A room somebody makes opens where they made it, and nowhere else. */
+static void
+test_room_joined(void)
+{
+	Side side;
+	Client a;
+	Client b;
+	Raw raw;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	g_autoptr(GError) error = NULL;
+	guint one = 0;
+	guint two = 0;
+	guint id = 0;
+
+	side_init(&side, th);
+	real = side_alice(&side);
+	client_init(&a, &side, "one");
+	client_init(&b, &side, "two");
+	TH_WAIT_UNTIL(lattice_app_get_timeline(a.app, ROOM) != NULL && lattice_app_get_timeline(b.app, ROOM) != NULL);
+	g_signal_connect(lattice_app_get_active_account(a.app), "room-joined", G_CALLBACK(on_joined), &one);
+	g_signal_connect(lattice_app_get_active_account(b.app), "room-joined", G_CALLBACK(on_joined), &two);
+	raw_open(&raw, &side);
+	raw_says(&raw, &id, "hello", "{\"protocol\":1,\"name\":\"raw\"}", NULL);
+
+	g_assert_true(lattice_chat_controller_send_text(lattice_app_get_chat_controller(a.app, ROOM), "/createroom Shed", NULL,
+	                                                &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(one == 1);
+	th_spin(100);
+	g_assert_cmpuint(two, ==, 0);
+	g_assert_null(strstr(raw.seen->str, "account.room_joined"));
+
+	/* the same for a client that sends what was typed */
+	raw_says(&raw, &id, "chat.text", "{\"room\":\"" ROOM "\",\"text\":\"/createroom Shed\"}", NULL);
+	raw_hears(&raw, "account.room_joined", "!created:mock.test");
+	th_spin(100);
+	g_assert_cmpuint(one, ==, 1);
+	g_assert_cmpuint(two, ==, 0);
+	raw_close(&raw);
+	client_clear(&a);
+	client_clear(&b);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+/* "There is older history" holds while a page of it is on its way, and
+ * ends for everybody with a page that brought nothing. */
+static void
+test_older(void)
+{
+	Side side;
+	Client a;
+	Client b;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	LatticeTimelineModel *model;
+	guint tries;
+
+	side_init(&side, th);
+	real = side_alice(&side);
+	client_init(&a, &side, "one");
+	client_init(&b, &side, "two");
+	TH_WAIT_UNTIL(lattice_app_get_timeline(a.app, ROOM) != NULL && lattice_app_get_timeline(b.app, ROOM) != NULL);
+	TH_WAIT_UNTIL(lattice_app_can_load_older(a.app, ROOM) && lattice_app_can_load_older(b.app, ROOM));
+	model = lattice_account_get_timeline(real, ROOM);
+
+	/* the room's beginning, which has nothing in it; what the store has
+	 * comes first */
+	th->history = g_ptr_array_new_with_free_func(g_free);
+	th->hold_messages = TRUE;
+	for (tries = 0; tries < 10 && th->held_messages == NULL; tries++)
+	{
+		lattice_app_load_older(a.app, ROOM);
+		TH_WAIT_UNTIL(th->held_messages != NULL || lattice_app_can_load_older(a.app, ROOM));
+	}
+	g_assert_nonnull(th->held_messages);
+	g_assert_false(lattice_app_can_load_older(a.app, ROOM));
+	/* told of something else meanwhile */
+	lattice_timeline_model_set_receipt(model, TH_BOB, "$e1");
+	{
+		g_autoptr(LatticeEventData) data = lattice_event_data_new("$now", TH_BOB, G_GINT64_CONSTANT(1900000000000),
+		                                                          LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+		lattice_event_data_set_body(data, "meanwhile", NULL);
+		lattice_timeline_model_append_event(model, data);
+	}
+	TH_WAIT_UNTIL(find_body(lattice_app_get_timeline(b.app, ROOM), "meanwhile", NULL) != NULL);
+	g_assert_true(lattice_app_can_load_older(b.app, ROOM));
+
+	th_release_messages(th);
+	TH_WAIT_UNTIL(!lattice_app_can_load_older(b.app, ROOM));
+	th_spin(50);
+	g_assert_false(lattice_app_can_load_older(a.app, ROOM));
+	client_clear(&a);
+	client_clear(&b);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+/* The same of a thread: one page, asked for once, and it was the last. */
+static void
+test_older_replies(void)
+{
+	Side side;
+	Client a;
+	Client b;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeAccount) real = NULL;
+	guint asked;
+
+	side_init(&side, th);
+	real = side_alice(&side);
+	th_push_sync(th, TH_ALICE_TOKEN,
+		"{\"next_batch\":\"s2\",\"rooms\":{\"join\":{\"" ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"m.room.message\",\"sender\":\"@bob:mock.test\",\"event_id\":\"$root\",\"origin_server_ts\":4000,"
+		"\"content\":{\"msgtype\":\"m.text\",\"body\":\"root\"}},"
+		"{\"type\":\"m.room.message\",\"sender\":\"@bob:mock.test\",\"event_id\":\"$reply\",\"origin_server_ts\":5000,"
+		"\"content\":{\"msgtype\":\"m.text\",\"body\":\"a reply\",\"m.relates_to\":{\"rel_type\":\"m.thread\","
+		"\"event_id\":\"$root\"}}}],\"limited\":false}}}}}");
+	TH_WAIT_UNTIL(lattice_account_get_thread(real, ROOM, "$root") != NULL);
+	client_init(&a, &side, "one");
+	client_init(&b, &side, "two");
+	TH_WAIT_UNTIL(lattice_app_get_thread_timeline(a.app, ROOM, "$root") != NULL &&
+	              lattice_app_get_thread_timeline(b.app, ROOM, "$root") != NULL);
+	TH_WAIT_UNTIL(lattice_app_can_load_older_thread(a.app, ROOM, "$root") &&
+	              lattice_app_can_load_older_thread(b.app, ROOM, "$root"));
+	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v1/rooms/" ROOM "/relations/$root/m.thread", 200,
+	                             "{\"chunk\":[]}", NULL, NULL);
+	asked = th_count_prefix(th, "GET", "/_matrix/client/v1/rooms/" ROOM "/relations/");
+	lattice_app_load_older_thread(a.app, ROOM, "$root");
+	g_assert_false(lattice_app_can_load_older_thread(a.app, ROOM, "$root"));
+	TH_WAIT_UNTIL(!lattice_app_can_load_older_thread(b.app, ROOM, "$root"));
+	th_spin(50);
+	g_assert_false(lattice_app_can_load_older_thread(a.app, ROOM, "$root"));
+	g_assert_cmpuint(th_count_prefix(th, "GET", "/_matrix/client/v1/rooms/" ROOM "/relations/"), ==, asked + 1);
+	client_clear(&a);
+	client_clear(&b);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+/* Two clients and the daemon on one settings file: what one saves is in
+ * force in the others, and nothing one of them wants is lost. */
+static void
+test_settings_shared(void)
+{
+	Side side;
+	Client a;
+	Client b;
+	ThServer *th = th_server_new(FALSE);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *theme = NULL;
+	g_autoptr(GError) error = NULL;
+
+	side_init(&side, th);
+	/* one file for all of them, as for the programs: the user's own */
+	client_init(&a, &side, "one");
+	client_init(&b, &side, "two");
+	g_assert_true(lattice_config_set_int(a.config, "ui.zoom", 150, &error));
+	lattice_config_save_in_background(a.config);
+	/* before anybody can have read it */
+	g_assert_true(lattice_app_set_theme(b.app, "nord", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_config_get_int(b.config, "ui.zoom") == 150);
+	TH_WAIT_UNTIL(g_strcmp0(lattice_theme_get_nick(lattice_app_get_theme(a.app)), "nord") == 0);
+	TH_WAIT_UNTIL(lattice_config_get_int(side.config, "ui.zoom") == 150);
+	theme = lattice_config_get_string(a.config, "ui.theme");
+	g_assert_cmpstr(theme, ==, "nord");
+	g_assert_true(g_file_get_contents(lattice_config_get_save_path(a.config), &text, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(text, "zoom: 150"));
+	g_assert_nonnull(strstr(text, "theme: nord"));
+	client_clear(&a);
+	client_clear(&b);
+	side_clear(&side);
+	th_server_free(th);
+}
+
 int
 main(
 	int   argc,
@@ -2019,6 +2371,12 @@ main(
 	g_test_add_func("/daemon/snapshot-equals-live", test_snapshot_equals_live);
 	g_test_add_func("/daemon/settings-followed", test_settings_followed);
 	g_test_add_func("/daemon/passphrase", test_passphrase);
+	g_test_add_func("/daemon/rooms-kept", test_rooms_kept);
+	g_test_add_func("/daemon/rooms-gone", test_rooms_gone);
+	g_test_add_func("/daemon/room-joined", test_room_joined);
+	g_test_add_func("/daemon/older", test_older);
+	g_test_add_func("/daemon/older-replies", test_older_replies);
+	g_test_add_func("/daemon/settings-shared", test_settings_shared);
 	g_test_add_func("/daemon/mirror", test_mirror);
 	g_test_add_func("/daemon/send", test_send);
 	g_test_add_func("/daemon/login", test_login);
