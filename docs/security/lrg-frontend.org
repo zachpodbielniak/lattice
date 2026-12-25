@@ -68,6 +68,15 @@ A new recovery key is not a row's text: it is drawn letter by letter from the on
 - Whether a model may be asked is the library's to decide, and every step of an agreement is a question of its own here, with no as the answer when the page goes away. An answer is drawn as plain text; "Replace" only into the draft of the room it came from; a query it wrote is shown, not run (=/lrgui/ai-answer=).
 - The draft in your editor is a private file the library makes and wipes. The text comes back to the conversation it was taken from, never to the one that is open by then (=/lrgui/editor=).
 
+* Calls, video, the camera
+
+- An open microphone is always in sight: a strip in every pane, a mark on the rail, a card over the lock (that there is a call, not with whom), and closing the window hangs up (=/lrgui/call=). No call is joined from behind the lock.
+- The camera opens by the user's own button. A call that is answered starts without it unless =calls.default_camera_on=. The page that reads a code opens it by its button and closes it with the first code, with the page and with the lock (=/lrgui/scan=); the picture of the code is wiped.
+- A screen is shared only from the button or =/screenshare=, and the desktop asks which one each time.
+- Frames of a call, of a video and of the camera are checked against the size they claim, and none larger than 4096 on a side is uploaded (=/lrgui/call/frames=).
+- A video is fetched when Play is pressed, not before, and is played from memory. Its bytes and its picture go when it stops, a minute after it left the screen, and with the lock (=/lrgui/video=). The external player gets a private copy that is wiped when it exits (=lattice_external_player_play_bytes_async()=).
+- A game's names are the room's members; a fleet that is not placed yet is wiped with its page.
+
 * Shaders and scenes
 
 A shader is a program for the graphics card. lattice reads one only from =~/.config/lattice/scenes/=, only when a scene there names it, and never through a link that leaves the folder; at most 64 KiB. Scenes and shaders are never taken from a room, a plugin or the network. A shader computes colours from its place, the time and three colours: it has no way to files, messages or the network. It can be slow enough to make the machine unpleasant to use, which is why a stranger's deserves a look first.

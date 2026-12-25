@@ -43,7 +43,7 @@ What you see is a draft. Leaving the page puts the old look back. "Save as this 
 
 =M-x security= ([[file:../../e2ee-ux/index.org][what the words mean]]):
 
-- whether this session is verified, and verifying it against another one of yours, by comparing emoji or numbers, or by showing a QR code to a phone. A code is only shown here, not scanned: that needs a camera, which comes with calls.
+- whether this session is verified, and verifying it against another one of yours, by comparing emoji or numbers, or by showing a QR code to a phone. A code can be shown, or read [[file:live.org::*A code by the camera][with the camera]] or from a picture.
 - recovery: setting it up, using the key or passphrase, resetting it. A new recovery key is shown once. The page cannot be left until you say that you saved it; the app lock may close over it, and then it is there again.
 - the key backup, and keeping keys while offline;
 - your sessions: their names, verifying one, signing one out;

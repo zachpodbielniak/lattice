@@ -25,7 +25,7 @@
  * choices=N (ways to sign in, at least), room=ID (empty for none), rooms=N and rows=N (at least N), message=WORD, sent=WORD (it is on
  * the server), draft=TEXT, scene=NAME, background=EFFECT, scale=N,
  * prompt=TEXT and matches=N (at least),
- * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, playing=yes|no (a moving picture is on
+ * open=menu|viewer|picker|none, form=NAME (none without one), row=ID (a row of it), panes=N, call=joined|none, film=playing|paused (some video), playing=yes|no (a moving picture is on
  * screen), files=N, locked=yes|no, and thread=yes|no.  A failure is printed and makes the exit status 1.
  *
  * What is typed and clicked goes in as the frame's input, so it takes the
@@ -159,6 +159,11 @@ holds(
 		return strcmp(lattice_lrg_form_is_open(self) ? lattice_lrg_form_top(self)->funcs->name : "none", value) == 0;
 	if (strcmp(name, "row") == 0)
 		return lattice_lrg_form_is_open(self) && lattice_lrg_form_find(lattice_lrg_form_top(self)->rows, value) != NULL;
+	if (strcmp(name, "call") == 0)
+		return (lattice_app_get_active_call(self->app) != NULL &&
+		        lattice_call_get_state(lattice_app_get_active_call(self->app)) == LATTICE_CALL_STATE_CONNECTED) == (strcmp(value, "joined") == 0);
+	if (strcmp(name, "film") == 0)
+		return lattice_lrg_video_any(self, value);
 	if (strcmp(name, "panes") == 0)
 		return self->panes->len == (guint)g_ascii_strtoull(value, NULL, 10);
 	if (strcmp(name, "playing") == 0)

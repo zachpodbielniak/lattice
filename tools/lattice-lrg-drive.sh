@@ -19,6 +19,9 @@
 #            with a mistake in it, and mended
 #   panes    two rooms and the dashboard beside each other, every layout
 #   work     the query pane with a chart, a room's files, a widget, the GIF wall
+#   call     a video call on the demo: shared screen, muted, from another room, hung up
+#   video    a video file played, and paused when it is not on screen
+#   games    a chess piece picked up, a new game looked at
 #   ai       a draft put another way by a stand-in model
 #   keys     doom keys: M-x, choosing a scene, the next one, the room prompt
 #
@@ -178,6 +181,15 @@ main () {
 	# the stand-in model of the demo: it echoes, and asks nobody
 	LATTICE_AI_SMOKE_ECHO=1 LATTICE_SCREENSHOT_ROOM='!releases:lattice.demo' drive "${build}" ai emacs \
 		"wait:600 ${ENTRY} type:lets_ship_it wait:200 M-x a i - r e p h r a s e RET wait:300 RET await:form=ai await:row=replace expect:row=copy press:Escape await:form=none expect:page=none" &
+	pids+=($!)
+	LATTICE_SCREENSHOT_ROOM='!design:lattice.demo' drive "${build}" call emacs \
+		"wait:900 M-x v i d e o - c a l l RET await:call=joined wait:1500 M-x s h a r e - s c r e e n RET wait:1500 M-x m u t e RET C-x b a l i c e await:matches=1 RET wait:900 expect:call=joined M-x r e t u r n - t o - c a l l RET wait:300 expect:room=!design:lattice.demo M-x h a n g - u p RET await:call=none" &
+	pids+=($!)
+	LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' drive "${build}" video emacs \
+		"wait:900 ${ALICE} click:680,140 await:film=playing wait:900 expect:film=playing M-x d a s h b o a r d RET await:film=paused" &
+	pids+=($!)
+	LATTICE_SCREENSHOT_ROOM='!games:lattice.demo' drive "${build}" games emacs \
+		"wait:900 M-x n e w - g a m e RET await:form=new-game wait:200 press:Escape await:form=none wheel:700,400,30 wait:600 click:520,440 await:form=game wait:300 RET RET wait:400 press:Escape press:Escape await:form=none" &
 	pids+=($!)
 	write_scene "${home}/scenes" 1 'fx.uv.x'
 	rm -f -- "${build}/lrg-drive-scenes.log"

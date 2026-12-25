@@ -39,6 +39,10 @@ Rules first: =clients/lrg/= is presentation only, like every frontend ([[file:..
 | =lattice-lrg-dashboard.c=, =lattice-lrg-widget.c= | the home view; a widget as a card, as a page, its settings, adding one |
 | =lattice-lrg-gif.c= | a plugin's wall of pictures |
 | =lattice-lrg-ai.c= | the agreement before a model is asked, and its answer |
+| =lattice-lrg-call.c= | calls: the view, the strip, the card; what is asked before joining |
+| =lattice-lrg-video.c= | what each video is doing, its card, the large view, over =clients/lattice-video-client.c= |
+| =lattice-lrg-game.c= | games: the row, the page, a new one |
+| =lattice-lrg-scan.c= | the camera's page, over =clients/lattice-scan-client.c= |
 | =lattice-lrg-groups.c= | the menus of a room and of a group |
 | =lattice-lrg-notify.c= | push rules, keywords, gateways, ignored people |
 | =lattice-lrg-plugins.c=, =lattice-lrg-export.c= | plugins and their consent; a room into a file |

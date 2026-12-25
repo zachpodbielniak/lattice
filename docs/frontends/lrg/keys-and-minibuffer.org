@@ -68,6 +68,8 @@ It rises over the bottom of the window: the matches, then the line you type in. 
 | =export-room=, =copy-room-link= | the room as a file; its link |
 | =split-right=, =split-below=, =other-pane=, =next-layout=, =close-other-panes= | [[file:workspace.org::*Several rooms at once][several rooms at once]] |
 | =room-files=, =room-polls=, =room-extensions= | what is in the open room |
+| =voice-call=, =video-call=, =answer-call=, =decline-call=, =hang-up=, =mute=, =camera=, =share-screen=, =return-to-call= | [[file:live.org::*Calls][calls]] |
+| =new-game= | [[file:live.org::*Games][a game]] in the open room |
 | =dashboard-menu=, =ai-caption= | dashboards, their columns and sizes; a caption for a picture that waits |
 
 Bind them like any other:

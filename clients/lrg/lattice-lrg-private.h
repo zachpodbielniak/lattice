@@ -1371,6 +1371,12 @@ lattice_lrg_video_key(
 	const gchar       *key
 );
 
+gboolean
+lattice_lrg_video_any(
+	LatticeLrgBackend *self,
+	const gchar       *what
+);
+
 gchar *
 lattice_lrg_video_describe(
 	LatticeLrgBackend   *self,

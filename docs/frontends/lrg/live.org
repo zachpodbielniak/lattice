@@ -1,0 +1,62 @@
+#+title: Calls, video and games
+#+description: The live parts of the libregnum frontend: joining and leaving calls, tiles, sharing the screen, what is on screen while a microphone is open, video files and links, the camera for a QR code, chess, Battleship and cards
+#+authors: Zach Podbielniak
+#+created: 2026-12-25
+
+* Calls
+
+The telephone and the camera in a room's header start a voice or a video call; =M-x voice-call= and =video-call=, =/call= and =/videocall= do too. When one goes on already, a strip under the header says who is in it and offers to join. What has to be asked first (another server's call service, a call that cannot be encrypted) is asked in [[file:../../calls/index.org][the library's]] words, each on its own.
+
+[[file:../../screenshots/lrg-call.png]]
+
+While you are in a room's call, it takes the place of the messages: a tile for everybody, or somebody's screen with the tiles under it. Who speaks glows. The lock in a tile's corner is green only for a session you verified. The line at the top says whether the call is encrypted, and for as long as it lasts, that it is recorded for AI notes.
+
+| Button | Command | Does |
+|--------+---------+------|
+| the microphone | =mute= | mutes you, or not |
+| the camera | =camera= | in a video call; a call you *answer* starts without it unless =calls.default_camera_on= |
+| the screen | =share-screen= | your desktop asks which one, every time; again to stop |
+| the gear | | which microphone and camera, from the next call on |
+| the three lines | | the messages instead; the strip stays |
+| the red one | =hang-up= | leaves |
+
+Somebody who rings has a card over everything: take it or decline it there, or with =answer-call= and =decline-call=.
+
+*A microphone is never open with nothing that says so.* The strip is in every pane, also on the dashboard, with the call's picture, "Return" (=return-to-call=), mute and hang up. The rail has a green telephone, for a window that shows the room list only. Under the app lock there is a card with mute and hang up, and no name on it. Closing the window hangs up.
+
+The microphone, the camera and the media are the daemon's ([[file:../../architecture/daemon.org][why]]); this window draws the pictures it is given.
+
+* Video
+
+[[file:../../screenshots/lrg-video.png]]
+
+A video file, and a link to one of =media.video.sites=, has a card that plays it: the picture is a button for play and pause; under it are the place in it, the sound, the external player (the arrow), the large view (the screen) and stop. For a link the gear has the qualities, and "Keep it as a file". [[file:../../media/video.org][What each site needs, and every option]].
+
+Nothing is fetched before you press Play, but what =media.video.load= and =media.video.thumbnails= allow for links. =media.video.open= says where Play goes: into the card, large, or to the external player.
+
+A video that is scrolled away, or in a room that is not open, pauses, and stops after a minute. A file is played from memory, and let go of when it stops.
+
+Large, it has the keys:
+
+| Key | Does |
+|-----+------|
+| =Space=, =k=, =Enter= | play, pause |
+| =Left=, =Right= (=h=, =l=) | ten seconds back, on |
+| =Up=, =Down=, =m= | louder, softer, no sound |
+| =Escape=, =f=, =q= | back into the room |
+
+* A code by the camera
+
+Verifying a session and linking a device can scan the other side's code: "Scan its code with the camera" opens the camera on a page of its own, which closes with the first code, with =Escape= and with the lock. Without a camera, a picture of the code does.
+
+* Games
+
+=M-x new-game= starts one in the open room: [[file:../../games/index.org][chess, Battleship, blackjack, hold'em]]. The row in the room shows how it stands and has "Join" for who is invited; a click opens it.
+
+[[file:../../screenshots/lrg-chess.png]]
+
+- *Chess*: click a piece, then where it goes; its ways are marked. Or the arrows and =Enter=. You sit at the bottom. The last move glows, a king in check is red, the moves are written under the board.
+- *Battleship*: shuffle your fleet until you like it, place it; then click into the other sea, or use the arrows and =Enter=.
+- *Cards*: the buttons are what you may do now.
+
+=Down= past the last row of a board leads to the buttons. Enter on a page that just opened presses none of them. Resigning, or leaving a table, is asked about.

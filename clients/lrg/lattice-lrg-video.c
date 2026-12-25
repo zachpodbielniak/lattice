@@ -636,7 +636,6 @@ paint_bar(
 	LatticeLrgBackend *self = view->lattice;
 	const LatticeLrgPalette *p = &self->palette;
 	LatticeVideoPlayback *pb = f->playback;
-	gboolean large = self->theatre == f && view == self->video_view;
 	gfloat left = x;
 	gfloat right = x + width;
 	g_autofree gchar *time = NULL;
@@ -654,7 +653,7 @@ paint_bar(
 		lattice_lrg_paint_button(view, list, LRG_ICON_ARROW_RIGHT, NULL, right, y + 4.0f, 32.0f, 32.0f, FALSE,
 		                         LATTICE_LRG_HIT_FILM_OUTSIDE);
 	}
-	if (f->info != NULL && width > 330.0f && g_list_model_get_n_items(lattice_video_info_get_formats(f->info)) > 1)
+	if (!f->file && width > 330.0f)
 	{
 		right -= 34.0f;
 		lattice_lrg_paint_button(view, list, LRG_ICON_GEAR, NULL, right, y + 4.0f, 32.0f, 32.0f, FALSE, LATTICE_LRG_HIT_FILM_QUALITY);
@@ -664,7 +663,7 @@ paint_bar(
 	{
 		GrlColor back = *ink;
 		GrlColor lit = lattice_lrg_color(p->highlight, pb->muted ? 0.25 : 0.9);
-		gfloat w = large ? 90.0f : 48.0f;
+		gfloat w = view == self->video_view ? 90.0f : 48.0f;
 
 		back.a = 60;
 		right -= w + 10.0f;
@@ -866,6 +865,12 @@ lattice_lrg_video_paint(
 
 		lattice_lrg_paint_button(view, list, LRG_ICON_ARROW_RIGHT, NULL, x + width - 32.0f, y + 4.0f, 32.0f, 32.0f, FALSE,
 		                         LATTICE_LRG_HIT_FILM_OUTSIDE);
+		if (!f->file)
+		{
+			lattice_lrg_paint_button(view, list, LRG_ICON_GEAR, NULL, x + width - 66.0f, y + 4.0f, 32.0f, 32.0f, FALSE,
+			                         LATTICE_LRG_HIT_FILM_QUALITY);
+			width -= 34.0f;
+		}
 		if (f->title != NULL)
 			lattice_lrg_paint_label(self, list, f->title, x, y + 2.0f, width - 40.0f, 13.5f, LRG_FACE_BOLD, ink);
 		lattice_lrg_paint_label(self, list, under, x, y + (f->title != NULL ? 21.0f : 11.0f), width - 40.0f, 12.0f, LRG_FACE_REGULAR,
@@ -873,9 +878,47 @@ lattice_lrg_video_paint(
 	}
 }
 
-/* ── the qualities ────────────────────────────────────────────────────── */
+/* ── the qualities, and keeping it ────────────────────────────────────── */
 
-#ifdef LATTICE_HAVE_GST
+static void
+on_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeLrgBackend) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = lattice_video_download_finish(result, &error);
+
+	(void)source;
+	if (self->app == NULL)
+		return;
+	if (path != NULL)
+	{
+		g_autofree gchar *text = g_strdup_printf("Saved to %s", path);
+
+		lattice_lrg_set_status(self, text);
+	}
+	else
+		lattice_lrg_set_status(self, error->message);
+}
+
+static void
+quality_set(
+	LatticeLrgForm *form,
+	const gchar    *id,
+	const gchar    *value
+){
+	Film *f = form->data;
+	g_autofree gchar *path = NULL;
+
+	if (strcmp(id, "save") != 0 || *value == '\0' || f->gone)
+		return;
+	path = lattice_path_expand(value);
+	lattice_lrg_set_status(form->self, "Downloading the video\xe2\x80\xa6");
+	lattice_video_download_async(form->self->app, f->url, path, NULL, on_downloaded, g_object_ref(form->self));
+	lattice_lrg_close_form(form);
+}
 
 static void
 quality_fill(
@@ -893,6 +936,14 @@ quality_fill(
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, id, lattice_video_format_get_label(format), NULL,
 		                           format == f->format ? "now" : NULL);
 	}
+	if (!f->file)
+	{
+		g_autofree gchar *name = lattice_video_suggest_filename(f->url);
+		g_autofree gchar *path = g_strconcat("~/Downloads/", name, NULL);
+
+		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "save", "Keep it as a file",
+		                           "yt-dlp downloads it, in the quality of the preferences.", path);
+	}
 }
 
 static void
@@ -901,9 +952,11 @@ quality_act(
 	const gchar    *id
 ){
 	Film *f = form->data;
+	/* without GStreamer there is none to choose, only a file to keep */
 	g_autoptr(LatticeVideoFormat) format = f->info != NULL
 	                                       ? g_list_model_get_item(lattice_video_info_get_formats(f->info), (guint)atoi(id)) : NULL;
 
+#ifdef LATTICE_HAVE_GST
 	if (!f->gone && format != NULL && format != f->format && f->playback != NULL)
 	{
 		gint64 at = f->playback->position;
@@ -912,12 +965,13 @@ quality_act(
 		g_set_object(&f->format, format);
 		begin(f, at, playing);
 	}
+#else
+	(void)format;
+#endif
 	lattice_lrg_close_form(form);
 }
 
-static const LatticeLrgFormFuncs quality_funcs = { .name = "video-quality", .fill = quality_fill, .act = quality_act };
-
-#endif
+static const LatticeLrgFormFuncs quality_funcs = { .name = "video-quality", .fill = quality_fill, .set = quality_set, .act = quality_act };
 
 /* ── what a click does ────────────────────────────────────────────────── */
 
@@ -946,6 +1000,14 @@ act(
 		else
 			lattice_lrg_open_theatre(self, f);
 		return TRUE;
+	case LATTICE_LRG_HIT_FILM_QUALITY:
+	{
+		LatticeLrgForm *form = lattice_lrg_open_form(self, &quality_funcs, "This video", film_ref(f), film_unref);
+
+		if (form != NULL)
+			form->small = TRUE;
+		return TRUE;
+	}
 #ifdef LATTICE_HAVE_GST
 	case LATTICE_LRG_HIT_FILM_SEEK:
 		if (f->playback != NULL && f->playback->duration > 0)
@@ -959,14 +1021,6 @@ act(
 			lattice_config_save_in_background(self->config);
 		}
 		return TRUE;
-	case LATTICE_LRG_HIT_FILM_QUALITY:
-	{
-		LatticeLrgForm *form = lattice_lrg_open_form(self, &quality_funcs, "Quality", film_ref(f), film_unref);
-
-		if (form != NULL)
-			form->small = TRUE;
-		return TRUE;
-	}
 #endif
 	default:
 		(void)share;
@@ -1120,4 +1174,26 @@ lattice_lrg_video_describe(
 		return NULL;
 	return g_strdup_printf("%s%s%s%s", states[f->state], f->playback == NULL ? "" : f->playback->playing ? " playing" : " paused",
 	                       f->pixels != NULL ? " picture" : "", f->bytes != NULL ? " bytes" : "");
+}
+
+/* For scripted runs: whether some video is "playing", or "paused". */
+gboolean
+lattice_lrg_video_any(
+	LatticeLrgBackend *self,
+	const gchar       *what
+){
+	GHashTableIter iter;
+	gpointer value;
+
+	if (self->films == NULL)
+		return FALSE;
+	g_hash_table_iter_init(&iter, self->films);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		const Film *f = value;
+
+		if (f->playback != NULL && f->playback->playing == (strcmp(what, "playing") == 0))
+			return TRUE;
+	}
+	return FALSE;
 }

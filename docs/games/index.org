@@ -133,7 +133,8 @@ Frontends start a game with =lattice_chat_controller_start_game()= or =/game KIN
 * Frontends
 
 - *GTK* (=clients/gtk/lattice-gtk-game.c=): a GAME row is a card with the game drawn small: the chess board (pick up a piece, its legal targets highlighted, put it down; the last move and a king in check marked; a dialog for promotions), both Battleship seas (a random fleet to shuffle and place, then the opponent's sea to fire at), or the card table (the dealer's hand or the board, every seat's chips, bet, cards and last result, and the player's choices). "Pop out" opens the same game large in a window of its own, one per game, following every change; both views act on the one =LatticeGame=. "New game" sits next to "New poll" in the composer. The board is flipped for black; the own hole cards are visible to their owner only.
-- *Terminal and web*: the row shows the game's title and its status line; games are played in GTK.
+- *libregnum* (=clients/lrg/lattice-lrg-game.c=, [[file:../frontends/lrg/live.org::*Games][live.org]]): the row shows how the game stands; it is played on a page, with the mouse or the keys.
+- *Terminal and web*: the row shows the game's title and its status line; games are played in GTK or libregnum.
 - *Demo* (=lattice --demo=): the "Game night" room has a game of each kind under way against the demo's people. Every seat, the bots' too, is a real =LatticeGame=, and the demo plays the server (=lattice-demo-games.c=), so the real protocol runs, deck and commitments included, without leaving the process. =/game= in a demo room starts a new game against them.
 
 * Security and limits

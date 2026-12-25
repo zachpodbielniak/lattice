@@ -158,6 +158,8 @@ This session can encrypt a call only when its end-to-end encryption is fully up 
 
 GTK (=docs/frontends/gtk.org=, "Calls"): voice and video buttons in the room header, a banner over the transcript for a call in progress (Join, Join with video) or a call in another room (Return to call, with a small live picture of =lattice_call_get_focus()=: picture-in-picture), the in-call view (a grid of rounded tiles with video or the avatar, a name pill with a muted mark, a ring while speaking, a shield; the encryption and state line; microphone, camera, screen share, devices and hang-up controls; while someone presents, their screen large on a "stage" with the participants in a strip under it), an incoming-call card over the window (accept, decline), a phone icon in the room list.
 
+libregnum ([[file:../frontends/lrg/live.org::*Calls][live.org]]): the same in the room, tiles or the stage, a strip in every pane and a mark on the rail while in a call, a card for a ring, and one over the app lock with mute and hang up.
+
 Terminal (=docs/frontends/tui.org=, "Calls"): the commands, a call line at the top of the conversation (every participant with =[speaking]=, =[muted]=, =[camera on]=, =[sharing screen]=, then who presents), an incoming-call box (=a= answer, =d= decline, =Esc= later).  A terminal plays audio only; a video call still sends the camera, and the others' video and shared screens show as their names.  =/screenshare= shares this machine's screen through the desktop's portal like the GTK button.
 
 * The demo
