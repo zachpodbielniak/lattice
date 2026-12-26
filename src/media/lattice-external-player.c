@@ -581,6 +581,30 @@ plain_name(
 	return g_steal_pointer(&base);
 }
 
+/*
+ * plain_name_for_player:
+ *
+ * plain_name(), but never the ending of a playlist: a player that goes by
+ * the name would read the file's bytes as a list of addresses.
+ */
+static gchar *
+plain_name_for_player(
+	const gchar *filename
+){
+	static const gchar *const lists[] = {
+		".m3u", ".m3u8", ".pls", ".xspf", ".asx", ".wax", ".wvx", ".mpd", ".ism", ".sdp", ".url", ".cue", ".edl",
+		".ram", ".rm", ".smil", ".smi", ".wpl", ".strm", ".txt", ".conf", ".lua"
+	};
+	g_autofree gchar *name = plain_name(filename);
+	g_autofree gchar *lower = g_ascii_strdown(name, -1);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(lists); i++)
+		if (g_str_has_suffix(lower, lists[i]))
+			return g_strconcat(name, ".media", NULL);
+	return g_steal_pointer(&name);
+}
+
 /**
  * lattice_external_player_play_bytes_async:
  * @self: a #LatticeExternalPlayer
@@ -593,7 +617,8 @@ plain_name(
  * Plays a file of a room in the external player: it gets a copy with mode
  * `0600` in a private directory (in memory, under `$XDG_RUNTIME_DIR`),
  * written on lattice's I/O thread and wiped when the player exits or
- * cannot be started.
+ * cannot be started.  A file that is no sound or film itself (a playlist, say:
+ * lattice_media_check_playable()) is refused.
  */
 void
 lattice_external_player_play_bytes_async(
@@ -615,13 +640,18 @@ lattice_external_player_play_bytes_async(
 
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_external_player_play_bytes_async);
+	if (!lattice_media_check_playable(bytes, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
 	dir = lattice_file_make_private_dir("lattice-play", &error);
 	if (dir == NULL)
 	{
 		g_task_return_error(task, error);
 		return;
 	}
-	name = plain_name(filename);
+	name = plain_name_for_player(filename);
 	c = g_new0(Copy, 1);
 	c->dir = dir;
 	c->path = g_build_filename(dir, name, NULL);

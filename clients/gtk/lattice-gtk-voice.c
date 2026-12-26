@@ -202,6 +202,10 @@ on_voice_bytes(
 	}
 	card->loading = FALSE;
 	gtk_widget_set_sensitive(button, TRUE);
+	/* a "voice message" that is a list of addresses would make the player
+	 * fetch them */
+	if (bytes != NULL && !lattice_media_check_playable(bytes, &error))
+		g_clear_pointer(&bytes, g_bytes_unref);
 	if (bytes == NULL)
 	{
 		lattice_gtk_toast(card->backend, error->message);

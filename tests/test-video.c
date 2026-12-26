@@ -834,6 +834,8 @@ test_stream_ranges(void)
 	forbidden = g_strconcat(rs.base, "forbidden", NULL);
 
 	g_assert_null(lattice_video_stream_new("file:///etc/passwd", NULL, NULL));
+	/* a proxy no request can go through is not left out */
+	g_assert_null(lattice_video_stream_new(uri, NULL, "ftp://127.0.0.1:1"));
 	stream = lattice_video_stream_new(uri, headers, NULL);
 	g_assert_cmpint(lattice_video_stream_get_size(stream), ==, -1);
 	/* the whole stream, read on: two requests, each bounded */

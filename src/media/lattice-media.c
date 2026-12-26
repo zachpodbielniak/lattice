@@ -1439,6 +1439,181 @@ lattice_media_prepare_finish(
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
+/* ── sounds and films from a room ────────────────────────────────────── */
+
+/* A tag of this many ID3v2 blocks in a row is nobody's music. */
+#define MAX_ID3_TAGS (8)
+
+/* @text (without its NUL) is at @offset of @p. */
+static gboolean
+magic_at(
+	const guint8 *p,
+	gsize         len,
+	gsize         offset,
+	const gchar  *text
+){
+	gsize n = strlen(text);
+
+	return len >= n && offset <= len - n && memcmp(p + offset, text, n) == 0;
+}
+
+/*
+ * mov_names_others:
+ *
+ * Whether an ISO/QuickTime file is a "reference movie": its movie box holds
+ * the addresses of other files (rmra) instead of tracks, and players follow
+ * them.  A compressed movie box (cmov) could hide one, so it counts as well.
+ */
+static gboolean
+mov_names_others(
+	const guint8 *p,
+	gsize         len
+){
+	gsize at = 0;
+
+	while (len - at >= 8)
+	{
+		guint64 size = rd_be32(p + at);
+		gsize head = 8;
+		gsize end;
+		gsize in;
+
+		if (size == 1 && len - at >= 16)
+		{
+			size = ((guint64)rd_be32(p + at + 8) << 32) | rd_be32(p + at + 12);
+			head = 16;
+		}
+		else if (size == 0)
+			size = len - at;   /* to the end of the file */
+		if (size < head)
+			return FALSE;
+		end = size > (guint64)(len - at) ? len : at + (gsize)size;
+		if (memcmp(p + at + 4, "moov", 4) == 0)
+			for (in = at + head; in <= end && end - in >= 8;)
+			{
+				guint32 child = rd_be32(p + in);
+
+				if (memcmp(p + in + 4, "rmra", 4) == 0 || memcmp(p + in + 4, "cmov", 4) == 0)
+					return TRUE;
+				if (child < 8 || child > end - in)
+					break;
+				in += child;
+			}
+		at = end;
+	}
+	return FALSE;
+}
+
+/* An MPEG audio frame (or an AAC one in ADTS) starts at @p. */
+static gboolean
+audio_frame(
+	const guint8 *p,
+	gsize         len
+){
+	if (len < 4 || p[0] != 0xff || (p[1] & 0xe0) != 0xe0)
+		return FALSE;
+	if ((p[1] & 0xf6) == 0xf0)
+		return (p[2] & 0x3c) <= 0x30;    /* ADTS, a known sample rate */
+	return (p[1] & 0x18) != 0x08 && (p[1] & 0x06) != 0 && (p[2] & 0xf0) != 0xf0 && (p[2] & 0x0c) != 0x0c;
+}
+
+/* A sound or a film starts at @p, in a container that names no other file. */
+static gboolean
+media_starts(
+	const guint8 *p,
+	gsize         len
+){
+	static const gchar *const starts[] = {
+		"\x1a\x45\xdf\xa3",      /* Matroska, WebM */
+		"OggS", "fLaC", "ADIF", "FLV\x01", "#!AMR", "MAC ", "wvpk", ".snd", "caff",
+		"\x30\x26\xb2\x75\x8e\x66\xcf\x11"    /* ASF: WMA, WMV */
+	};
+	static const gchar *const boxes[] = { "ftyp", "moov", "mdat", "free", "skip", "wide", "pnot" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(starts); i++)
+		if (magic_at(p, len, 0, starts[i]))
+			return TRUE;
+	for (i = 0; i < G_N_ELEMENTS(boxes); i++)
+		if (magic_at(p, len, 4, boxes[i]))
+			return !mov_names_others(p, len);
+	if (magic_at(p, len, 0, "RIFF") || magic_at(p, len, 0, "RF64"))
+		return magic_at(p, len, 8, "WAVE") || magic_at(p, len, 8, "AVI ");
+	if (magic_at(p, len, 0, "FORM"))
+		return magic_at(p, len, 8, "AIFF") || magic_at(p, len, 8, "AIFC");
+	/* MPEG: a program stream or bare video, transport packets (188 bytes;
+	 * 192 with a time stamp before each), AC-3, bare audio frames */
+	if (len >= 4 && p[0] == 0 && p[1] == 0 && p[2] == 1 && (p[3] == 0xba || p[3] == 0xb3))
+		return TRUE;
+	if ((len > 188 && p[0] == 0x47 && p[188] == 0x47) || (len > 196 && p[4] == 0x47 && p[196] == 0x47))
+		return TRUE;
+	if (len >= 2 && p[0] == 0x0b && p[1] == 0x77)
+		return TRUE;
+	return audio_frame(p, len);
+}
+
+/**
+ * lattice_media_check_playable:
+ * @bytes: a downloaded (and decrypted) file somebody sent
+ * @error: return location for a #GError
+ *
+ * Whether @bytes may be given to a media player.  Players go by a file's
+ * content, not its name or the type its sender claims, and some contents are
+ * lists of addresses the player then fetches: HLS, DASH and Smooth Streaming
+ * manifests, playlists, SDP, QuickTime reference movies.  Playing such an
+ * "attachment" would tell a server of the sender's choice who listens, when,
+ * and from where, around `matrix.proxy`.  So only what is known to be a sound
+ * or a film itself passes: MP4/QuickTime, Matroska/WebM, Ogg, FLAC, WAV, AVI,
+ * MP3 (behind an ID3 tag as well), AAC, AC-3, AMR, AIFF, AU, CAF, APE,
+ * WavPack, ASF, FLV and MPEG streams.
+ *
+ * Does not block, and reads a bounded number of headers, never the media.
+ *
+ * |[<!-- language="C" -->
+ * g_autoptr(GError) error = NULL;
+ *
+ * if (!lattice_media_check_playable (bytes, &error))
+ *   show_message (error->message);
+ * ]|
+ *
+ * Returns: %TRUE if it may be played; otherwise %LATTICE_ERROR_NOT_SUPPORTED
+ */
+gboolean
+lattice_media_check_playable(
+	GBytes  *bytes,
+	GError **error
+){
+	const guint8 *p;
+	gsize len = 0;
+	guint tags;
+
+	g_return_val_if_fail(bytes != NULL, FALSE);
+	p = g_bytes_get_data(bytes, &len);
+	/* tags before the music are skipped as a player does (what comes after
+	 * one is typed again), and the zeros some leave behind them */
+	for (tags = 0; tags < MAX_ID3_TAGS && magic_at(p, len, 0, "ID3") && len >= 10; tags++)
+	{
+		gsize size = ((gsize)(p[6] & 0x7f) << 21) | ((gsize)(p[7] & 0x7f) << 14) | ((gsize)(p[8] & 0x7f) << 7) |
+		             (gsize)(p[9] & 0x7f);
+
+		size += (p[5] & 0x10) != 0 ? 20 : 10;    /* the header, and a footer */
+		if (size > len)
+			break;
+		p += size;
+		len -= size;
+		while (len > 0 && *p == 0)
+		{
+			p++;
+			len--;
+		}
+	}
+	if (len > 0 && media_starts(p, len))
+		return TRUE;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+	                    "This file is no sound or film lattice knows, and it may point to other addresses: it is not played");
+	return FALSE;
+}
+
 /* ── the server's upload limit ───────────────────────────────────────── */
 
 /**

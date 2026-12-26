@@ -741,6 +741,429 @@ test_film_seek_refused(void)
 	film_end(pb);
 }
 
+/* ── what a film may fetch ────────────────────────────────────────────── */
+
+static gchar *logged;    /* the client's warnings while they are caught */
+
+static void
+on_logged(
+	const gchar    *domain,
+	GLogLevelFlags  level,
+	const gchar    *message,
+	gpointer        user_data
+){
+	gchar *all = g_strconcat(logged != NULL ? logged : "", message, "\n", NULL);
+
+	(void)domain;
+	(void)level;
+	(void)user_data;
+	g_free(logged);
+	logged = all;
+}
+
+/* The client warns of a film that fails: caught, for the test to look at. */
+static guint
+catch_warnings(
+	GLogLevelFlags *fatal
+){
+	g_clear_pointer(&logged, g_free);
+	*fatal = g_log_set_always_fatal(G_LOG_LEVEL_ERROR | G_LOG_LEVEL_CRITICAL);
+	return g_log_set_handler(G_LOG_DOMAIN, G_LOG_LEVEL_WARNING, on_logged, NULL);
+}
+
+static void
+release_warnings(
+	guint          handler,
+	GLogLevelFlags fatal
+){
+	g_log_remove_handler(G_LOG_DOMAIN, handler);
+	(void)g_log_set_always_fatal(fatal);
+	g_clear_pointer(&logged, g_free);
+}
+
+/* A web server on 127.0.0.1 with a film and a playlist, which is a plain
+ * HTTP proxy as well: it answers for any host. */
+typedef struct
+{
+	SoupServer *server;
+	guint       port;
+	GBytes     *film;
+	guint       films;      /* requests */
+	guint       lists;
+	guint       pieces;     /* of the playlist, or anything else */
+	guint       tunnels;    /* socks5 connections */
+} Web;
+
+static void
+on_web(
+	SoupServer        *server,
+	SoupServerMessage *message,
+	const gchar       *path,
+	GHashTable        *query,
+	gpointer           user_data
+){
+	Web *web = user_data;
+
+	(void)server;
+	(void)query;
+	if (g_str_has_suffix(path, ".mov"))
+	{
+		web->films++;
+		soup_message_body_append_bytes(soup_server_message_get_response_body(message), web->film);
+		soup_message_headers_append(soup_server_message_get_response_headers(message), "Content-Type", "video/quicktime");
+		soup_server_message_set_status(message, 200, NULL);
+	}
+	else if (g_str_has_suffix(path, ".m3u8"))
+	{
+		g_autofree gchar *list = g_strdup_printf("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n"
+		                                         "http://127.0.0.1:%u/piece.ts\n#EXT-X-ENDLIST\n", web->port);
+
+		web->lists++;
+		soup_server_message_set_response(message, "application/vnd.apple.mpegurl", SOUP_MEMORY_COPY, list, strlen(list));
+		soup_server_message_set_status(message, 200, NULL);
+	}
+	else
+	{
+		web->pieces++;
+		soup_server_message_set_status(message, 404, NULL);
+	}
+}
+
+static void
+web_start(
+	Web    *web,
+	GBytes *film
+){
+	g_autoptr(GError) error = NULL;
+	GSList *uris;
+
+	memset(web, 0, sizeof *web);
+	web->film = film;
+	web->server = soup_server_new(NULL, NULL);
+	soup_server_add_handler(web->server, NULL, on_web, web, NULL);
+	g_assert_true(soup_server_listen_local(web->server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error));
+	uris = soup_server_get_uris(web->server);
+	web->port = (guint)g_uri_get_port(uris->data);
+	g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+}
+
+/* A film at @uri, as yt-dlp would describe it. */
+static LatticeVideoFormat *
+web_format(
+	const gchar *uri,
+	const gchar *protocol
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeVideoInfo) info = NULL;
+	g_autofree gchar *json = g_strdup_printf("{\"title\":\"film\",\"formats\":[{\"format_id\":\"1\",\"url\":\"%s\",\"height\":180,"
+	                                         "\"width\":320,\"vcodec\":\"avc1\",\"acodec\":\"mp4a\",\"protocol\":\"%s\","
+	                                         "\"ext\":\"mp4\"}]}", uri, protocol);
+
+	info = lattice_video_info_new_from_json("http://video.invalid/page", json, -1, &error);
+	g_assert_no_error(error);
+	return g_list_model_get_item(lattice_video_info_get_formats(info), 0);
+}
+
+static LatticeVideoPlayback *
+web_play(
+	Film        *film,
+	const gchar *uri,
+	const gchar *protocol,
+	const gchar *proxy
+){
+	g_autoptr(LatticeVideoFormat) format = web_format(uri, protocol);
+
+	memset(film, 0, sizeof *film);
+	return lattice_video_playback_new(format, NULL, 0.0, TRUE, proxy, 0, FALSE, on_film_changed, on_film_frame, film);
+}
+
+/* An element that fetches a playlist's pieces is installed. */
+static gboolean
+have_hls(void)
+{
+	g_autoptr(GstElementFactory) factory = gst_element_factory_find("hlsdemux");
+
+	return factory != NULL;
+}
+
+/* An uploaded "film" (or sound) that is a playlist: nothing of it is fetched,
+ * also when the first look at the file were fooled. */
+static void
+test_film_playlist(void)
+{
+	Web web;
+	Film film;
+	Played played = { 0 };
+	LatticeVideoPlayback *pb;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "lattice-list.ogg", NULL);
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GInputStream) input = NULL;
+	g_autoptr(GstBus) bus = NULL;
+	g_autoptr(GError) error = NULL;
+	GstElement *pipeline;
+	GstElement *source;
+	GstElement *decoder;
+	GstMessage *message;
+
+	web_start(&web, NULL);
+	list = g_strdup_printf("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\nhttp://127.0.0.1:%u/piece.ts\n"
+	                       "#EXT-X-ENDLIST\n", web.port);
+	bytes = g_bytes_new(list, strlen(list));
+	pb = film_play(&film, NULL, bytes);
+	UNTIL(pb->error != NULL);
+	g_assert_nonnull(strstr(pb->error, "not played"));
+	film_end(pb);
+
+	g_assert_true(g_file_set_contents(path, list, -1, NULL));
+	lattice_voice_play_file(path, on_play_ended, &played);
+	UNTIL(played.ended > 0);
+	g_assert_true(g_str_has_prefix(played.error, "The sound cannot be played: "));
+	g_free(played.error);
+	(void)g_unlink(path);
+
+	/* the second lock on its own: the same bytes in a guarded pipeline */
+	pipeline = gst_pipeline_new(NULL);
+	lattice_video_guard_pipeline(pipeline, LATTICE_VIDEO_GUARD_FILE);
+	source = gst_element_factory_make("giostreamsrc", NULL);
+	decoder = gst_element_factory_make("decodebin", NULL);
+	g_assert_true(source != NULL && decoder != NULL);
+	input = g_memory_input_stream_new_from_bytes(bytes);
+	g_object_set(source, "stream", input, NULL);
+	gst_bin_add_many(GST_BIN(pipeline), source, decoder, NULL);
+	g_assert_true(gst_element_link(source, decoder));
+	bus = gst_element_get_bus(pipeline);
+	(void)gst_element_set_state(pipeline, GST_STATE_PAUSED);
+	while ((message = gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR)) == NULL)
+		spin(5);
+	gst_message_parse_error(message, &error, NULL);
+	/* without the HLS plugin nothing would take it anyway */
+	if (have_hls())
+	{
+		g_assert_error(error, GST_RESOURCE_ERROR, GST_RESOURCE_ERROR_NOT_AUTHORIZED);
+		g_assert_nonnull(strstr(error->message, "other addresses"));
+	}
+	gst_message_unref(message);
+	spin(200);
+	(void)gst_element_set_state(pipeline, GST_STATE_NULL);
+	gst_object_unref(pipeline);
+	g_assert_cmpuint(web.pieces, ==, 0);
+	soup_server_disconnect(web.server);
+	g_object_unref(web.server);
+}
+
+/* With an HTTP proxy a film comes through it, and one in pieces (HLS), which
+ * GStreamer would fetch around it, is refused. */
+static void
+test_film_proxy(void)
+{
+	g_autoptr(GBytes) flat = film_make(320, 180, "");
+	g_autoptr(GstElement) source = gst_element_factory_make("souphttpsrc", NULL);
+	g_autofree gchar *proxy = NULL;
+	LatticeVideoPlayback *pb;
+	GLogLevelFlags fatal;
+	guint handler;
+	Film film;
+	Web web;
+
+	if (flat == NULL)
+		return;
+	if (source == NULL)
+	{
+		g_test_skip("no souphttpsrc in GStreamer here");
+		return;
+	}
+	gst_object_ref_sink(source);
+	web_start(&web, flat);
+	proxy = g_strdup_printf("http://127.0.0.1:%u", web.port);
+	/* a name nobody can resolve: only the proxy can answer for it */
+	pb = web_play(&film, "http://video.invalid/film.mov", "http", proxy);
+	UNTIL(film.frames > 0 || pb->error != NULL);
+	g_assert_cmpstr(pb->error, ==, NULL);
+	g_assert_cmpuint(web.films, >, 0);
+	film_end(pb);
+
+	handler = catch_warnings(&fatal);
+	pb = web_play(&film, "http://video.invalid/list.m3u8", "m3u8", proxy);
+	UNTIL(pb->error != NULL);
+	spin(200);
+	g_assert_cmpuint(web.lists, >, 0);
+	g_assert_cmpuint(web.pieces, ==, 0);
+	if (have_hls())
+		g_assert_nonnull(strstr(pb->error, "matrix.proxy"));
+	film_end(pb);
+
+	/* a proxy no video can go through: nothing is asked at all */
+	web.films = 0;
+	pb = web_play(&film, "http://127.0.0.1/film.mov", "http", "ftp://127.0.0.1:1");
+	UNTIL(pb->error != NULL);
+	g_assert_nonnull(strstr(pb->error, "matrix.proxy"));
+	film_end(pb);
+	g_assert_cmpuint(web.films, ==, 0);
+	release_warnings(handler, fatal);
+	soup_server_disconnect(web.server);
+	g_object_unref(web.server);
+}
+
+/* Reads exactly @n bytes; FALSE when the other side has gone. */
+static gboolean
+read_all(
+	GInputStream *in,
+	guint8       *buffer,
+	gsize         n
+){
+	gsize got = 0;
+
+	return g_input_stream_read_all(in, buffer, n, &got, NULL, NULL) && got == n;
+}
+
+/* A socks5 proxy that leads every name to @web's server (worker threads). */
+static gboolean
+on_socks(
+	GThreadedSocketService *service,
+	GSocketConnection      *connection,
+	GObject                *source,
+	gpointer                user_data
+){
+	static const guint8 no_auth[] = { 5, 0 };
+	static const guint8 granted[] = { 5, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
+	Web *web = user_data;
+	GInputStream *in = g_io_stream_get_input_stream(G_IO_STREAM(connection));
+	GOutputStream *out = g_io_stream_get_output_stream(G_IO_STREAM(connection));
+	g_autoptr(GSocketClient) client = g_socket_client_new();
+	g_autoptr(GSocketConnection) onward = NULL;
+	guint8 b[256];
+	gsize length;
+
+	(void)service;
+	(void)source;
+	if (!read_all(in, b, 2) || b[0] != 5 || !read_all(in, b + 2, b[1]) ||
+	    !g_output_stream_write_all(out, no_auth, sizeof no_auth, NULL, NULL, NULL) || !read_all(in, b, 5))
+		return TRUE;
+	/* asked by name: it was not resolved on this side */
+	if (b[3] != 3)
+		return TRUE;
+	length = b[4];
+	if (!read_all(in, b, length + 2) || length != strlen("video.invalid") || memcmp(b, "video.invalid", length) != 0)
+		return TRUE;
+	g_atomic_int_inc((gint *)&web->tunnels);
+	g_socket_client_set_enable_proxy(client, FALSE);
+	onward = g_socket_client_connect_to_host(client, "127.0.0.1", (guint16)web->port, NULL, NULL);
+	if (onward == NULL || !g_output_stream_write_all(out, granted, sizeof granted, NULL, NULL, NULL))
+		return TRUE;
+	/* both ways until one side closes, on this thread */
+	{
+		GPollFD fds[2];
+		GIOStream *ends[2];
+		gboolean going = TRUE;
+		guint i;
+
+		ends[0] = G_IO_STREAM(connection);
+		ends[1] = G_IO_STREAM(onward);
+		fds[0].fd = g_socket_get_fd(g_socket_connection_get_socket(connection));
+		fds[1].fd = g_socket_get_fd(g_socket_connection_get_socket(onward));
+		while (going)
+		{
+			fds[0].events = fds[1].events = G_IO_IN;
+			fds[0].revents = fds[1].revents = 0;
+			if (g_poll(fds, 2, 30000) <= 0)
+				break;
+			for (i = 0; i < 2 && going; i++)
+			{
+				guint8 data[16384];
+				gssize n;
+
+				if (fds[i].revents == 0)
+					continue;
+				n = g_input_stream_read(g_io_stream_get_input_stream(ends[i]), data, sizeof data, NULL, NULL);
+				going = n > 0 && g_output_stream_write_all(g_io_stream_get_output_stream(ends[1 - i]), data, (gsize)n,
+				                                          NULL, NULL, NULL);
+			}
+		}
+	}
+	return TRUE;
+}
+
+/* With a socks5 proxy a film comes through it, by name; one in pieces does
+ * not play. */
+static void
+test_film_socks(void)
+{
+	g_autoptr(GBytes) flat = film_make(320, 180, "");
+	g_autoptr(GSocketService) service = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *proxy = NULL;
+	LatticeVideoPlayback *pb;
+	GLogLevelFlags fatal;
+	guint handler;
+	guint16 port;
+	Film film;
+	Web web;
+
+	if (flat == NULL)
+		return;
+	web_start(&web, flat);
+	service = g_threaded_socket_service_new(8);
+	port = g_socket_listener_add_any_inet_port(G_SOCKET_LISTENER(service), NULL, &error);
+	g_assert_no_error(error);
+	g_signal_connect(service, "run", G_CALLBACK(on_socks), &web);
+	g_socket_service_start(service);
+	proxy = g_strdup_printf("socks5://127.0.0.1:%u", port);
+	pb = web_play(&film, "http://video.invalid/film.mov", "http", proxy);
+	UNTIL(film.frames > 0 || pb->error != NULL);
+	g_assert_cmpstr(pb->error, ==, NULL);
+	g_assert_cmpint(g_atomic_int_get((gint *)&web.tunnels), >, 0);
+	film_end(pb);
+
+	handler = catch_warnings(&fatal);
+	pb = web_play(&film, "http://video.invalid/list.m3u8", "m3u8", proxy);
+	UNTIL(pb->error != NULL);
+	spin(200);
+	g_assert_cmpuint(web.pieces, ==, 0);
+	film_end(pb);
+	release_warnings(handler, fatal);
+	g_socket_service_stop(service);
+	g_socket_listener_close(G_SOCKET_LISTENER(service));
+	soup_server_disconnect(web.server);
+	g_object_unref(web.server);
+	spin(100);
+}
+
+/* A film that cannot be fetched: the log says why, not what was watched. */
+static void
+test_film_log(void)
+{
+	g_autoptr(GstElement) source = gst_element_factory_make("souphttpsrc", NULL);
+	g_autofree gchar *uri = NULL;
+	LatticeVideoPlayback *pb;
+	GLogLevelFlags fatal;
+	guint handler;
+	Film film;
+	Web web;
+
+	if (source == NULL)
+	{
+		g_test_skip("no souphttpsrc in GStreamer here");
+		return;
+	}
+	gst_object_ref_sink(source);
+	web_start(&web, NULL);
+	uri = g_strdup_printf("http://127.0.0.1:%u/gone?signature=SECRET&ip=192.0.2.7", web.port);
+	handler = catch_warnings(&fatal);
+	pb = web_play(&film, uri, "http", NULL);
+	UNTIL(pb->error != NULL);
+	spin(100);
+	g_assert_nonnull(logged);
+	g_assert_nonnull(strstr(logged, "video: "));
+	g_assert_null(strstr(logged, "SECRET"));
+	g_assert_null(strstr(logged, "127.0.0.1"));
+	g_assert_null(strstr(pb->error, "SECRET"));
+	film_end(pb);
+	release_warnings(handler, fatal);
+	soup_server_disconnect(web.server);
+	g_object_unref(web.server);
+}
+
 int
 main(
 	int   argc,
@@ -760,6 +1183,10 @@ main(
 	g_test_add_func("/media-clients/film/upright", test_film_upright);
 	g_test_add_func("/media-clients/film/link", test_film_link);
 	g_test_add_func("/media-clients/film/seek-refused", test_film_seek_refused);
+	g_test_add_func("/media-clients/film/playlist", test_film_playlist);
+	g_test_add_func("/media-clients/film/proxy", test_film_proxy);
+	g_test_add_func("/media-clients/film/socks", test_film_socks);
+	g_test_add_func("/media-clients/film/log", test_film_log);
 	return g_test_run();
 }
 

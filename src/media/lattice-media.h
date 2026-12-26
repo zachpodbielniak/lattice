@@ -112,6 +112,12 @@ lattice_media_decode_image_finish(
 );
 
 gboolean
+lattice_media_check_playable(
+	GBytes  *bytes,
+	GError **error
+);
+
+gboolean
 lattice_media_check_upload_size(
 	guint64  size,
 	guint64  limit,

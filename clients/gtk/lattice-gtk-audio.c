@@ -341,6 +341,9 @@ on_bytes(
 	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
 	s->loading = FALSE;
 	s->want = WANT_NOTHING;
+	/* a "sound" that is a list of addresses would make the player fetch them */
+	if (bytes != NULL && !lattice_media_check_playable(bytes, &error))
+		g_clear_pointer(&bytes, g_bytes_unref);
 	if (bytes == NULL)
 	{
 		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))

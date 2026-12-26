@@ -2165,7 +2165,8 @@ length_from_uri(
  * @proxy: (nullable): an http(s) or socks5 proxy (matrix.proxy)
  *
  * Returns: (transfer full) (nullable): the stream, or %NULL when @uri is
- *   not http(s)
+ *   not http(s), or @proxy is one no request can go through (never a direct
+ *   connection instead)
  */
 LatticeVideoStream *
 lattice_video_stream_new(
@@ -2178,11 +2179,13 @@ lattice_video_stream_new(
 	g_return_val_if_fail(uri != NULL, NULL);
 	if (!g_str_has_prefix(uri, "https://") && !g_str_has_prefix(uri, "http://"))
 		return NULL;
+	if (proxy != NULL && *proxy != '\0' && !g_str_has_prefix(proxy, "http://") && !g_str_has_prefix(proxy, "https://") &&
+	    !g_str_has_prefix(proxy, "socks5://"))
+		return NULL;
 	self = g_object_new(LATTICE_TYPE_VIDEO_STREAM, NULL);
 	self->uri = g_strdup(uri);
 	self->headers = g_strdupv((gchar **)headers);
-	if (proxy != NULL && (g_str_has_prefix(proxy, "http://") || g_str_has_prefix(proxy, "https://") ||
-	                      g_str_has_prefix(proxy, "socks5://")))
+	if (proxy != NULL && *proxy != '\0')
 		self->proxy = g_strdup(proxy);
 	self->size = length_from_uri(uri);
 	return self;
