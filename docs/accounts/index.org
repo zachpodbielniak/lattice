@@ -99,7 +99,7 @@ A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) m
 | Value | Store | Notes |
 |-------+-------+-------|
 | =libsecret= (default) | the desktop keyring (Secret Service), schema =org.lattice.Matrix= | nothing is asked; a locked keyring prompts on first use |
-| =passphrase= | matrix-glib's passphrase files in =$XDG_DATA_HOME/lattice/secrets/= (0700, one 0600 file per secret, scrypt + AES-256-GCM, file names hashed) | the frontend's =LatticeSecretPrompt= asks at start-up (twice when the store is new); a wrong passphrase fails with =LATTICE_ERROR_DENIED= and may be retried |
+| =passphrase= | matrix-glib's passphrase files in =$XDG_DATA_HOME/lattice/secrets/= (0700, one 0600 file per secret, scrypt + AES-256-GCM, file names hashed) | the frontend's =LatticeSecretPrompt= asks at start-up (twice when the store is new); a wrong passphrase fails with =LATTICE_ERROR_DENIED= and may be retried. It is tried on a secret kept for that (=lattice= / =lattice.passphrase-check=), so it is noticed without a listed account too; a store from before that has none until the passphrase opened a listed account, and without one the prompt asks twice |
 
 On macOS there is no Secret Service, so both values mean =passphrase= there ([[file:../development/macos.org][macos.org]]).
 
