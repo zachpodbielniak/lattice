@@ -54,7 +54,7 @@ struct _ThreadEntry
 	LatticeThread        *thread;        /* ref */
 	gulong                notify_id;
 	LatticeTimelineModel *view;          /* NULL until asked for */
-	GHashTable           *fed_reactions; /* target id -> (reaction id -> "key\nsender") */
+	GHashTable           *fed_reactions; /* target id -> (reaction id -> "sender\nkey") */
 	gulong                items_id;
 	gchar                *last_read;     /* the reply our last receipt went to */
 };
@@ -215,7 +215,8 @@ view_sync_reactions(
 
 				rid = matrix_reaction_summary_get_reaction_event_id(summary, keys[i], senders[j]);
 				id = (rid != NULL) ? g_strdup(rid) : g_strdup_printf("~pending\n%s\n%s", keys[i], senders[j]);
-				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", keys[i], senders[j]));
+				/* the sender first: a user id has no newline, a key may */
+				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", senders[j], keys[i]));
 			}
 		}
 	}
@@ -253,9 +254,9 @@ view_sync_reactions(
 		parts = g_strsplit(value, "\n", 2);
 		if (parts[0] == NULL || parts[1] == NULL)
 			continue;
-		data = lattice_event_data_new(key, parts[1], matrix_event_get_origin_server_ts(event),
+		data = lattice_event_data_new(key, parts[0], matrix_event_get_origin_server_ts(event),
 		                              LATTICE_TIMELINE_ITEM_KIND_TEXT);
-		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[0]);
+		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[1]);
 		lattice_timeline_model_append_event(e->view, data);
 		g_hash_table_insert(fed, g_strdup(key), g_strdup(value));
 	}

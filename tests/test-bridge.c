@@ -431,6 +431,16 @@ test_updates_propagate(void)
 	g_assert_nonnull(event_item(timeline, "$u4"));
 	g_assert_null(event_item(timeline, "$u1"));
 
+	/* a key with a line and a user id in it is a reaction of its own: it
+	 * neither counts for the first line nor names another sender */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"forged\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.reaction\",\"sender\":\"@evil:mock.test\",\"event_id\":\"$forged\","
+	             "\"origin_server_ts\":1900,\"content\":{\"m.relates_to\":{\"rel_type\":\"m.annotation\","
+	             "\"event_id\":\"$t3\",\"key\":\"\xf0\x9f\x8e\x89\\n@victim:mock.test\"}}}]}}}}}");
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_timeline_item_get_reactions(event_item(timeline, "$t3"))) == 2);
+	g_assert_cmpuint(reaction_count(event_item(timeline, "$t3"), "\xf0\x9f\x8e\x89"), ==, 1);
+
 	/* the room list follows: counts, preview */
 	item = NULL;
 	g_assert_cmpuint(lattice_room_list_item_get_unread_count(room_item(&f, MAIN_ROOM)), ==, 4);

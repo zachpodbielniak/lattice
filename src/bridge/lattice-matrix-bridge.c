@@ -80,7 +80,7 @@ typedef struct
 	GHashTable           *cleartext;       /* event ids: in clear text after encrypted messages */
 	gboolean              secret_seen;     /* the mirror has an encrypted event, or the encryption's start */
 	gboolean              feed_late;       /* the event being fed comes after such a one */
-	GHashTable           *fed_reactions;   /* target id -> (reaction id -> "key\nsender") */
+	GHashTable           *fed_reactions;   /* target id -> (reaction id -> "sender\nkey") */
 	GListStore           *members;         /* LatticeMember, NULL until asked for */
 	GListModel           *mmembers;        /* matrix members model (ref) */
 	LatticeRoom          *wrapper;         /* NULL until asked for */
@@ -473,7 +473,8 @@ sync_reactions(
 
 				rid = matrix_reaction_summary_get_reaction_event_id(summary, keys[i], senders[j]);
 				id = (rid != NULL) ? g_strdup(rid) : g_strdup_printf("~pending\n%s\n%s", keys[i], senders[j]);
-				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", keys[i], senders[j]));
+				/* the sender first: a user id has no newline, a key may */
+				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", senders[j], keys[i]));
 			}
 		}
 	}
@@ -512,9 +513,9 @@ sync_reactions(
 		parts = g_strsplit(value, "\n", 2);
 		if (parts[0] == NULL || parts[1] == NULL)
 			continue;
-		data = lattice_event_data_new(key, parts[1], matrix_event_get_origin_server_ts(event),
+		data = lattice_event_data_new(key, parts[0], matrix_event_get_origin_server_ts(event),
 		                              LATTICE_TIMELINE_ITEM_KIND_TEXT);
-		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[0]);
+		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[1]);
 		lattice_timeline_model_append_event(rb->timeline, data);
 		g_hash_table_insert(fed, g_strdup(key), g_strdup(value));
 	}
