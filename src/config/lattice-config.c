@@ -53,6 +53,8 @@ struct _LatticeConfig
 	gboolean    save_failed; /* a background save could not be done: again when the file changes */
 
 	GFileMonitor *monitor;   /* of save_path, once lattice_config_watch() was called */
+	GFileMonitor *target_monitor; /* where save_path is a link: of the file it leads to */
+	gchar        *target;    /* that file, or NULL */
 	guint         reload_id; /* debounce source */
 	gboolean      watching;
 };
@@ -128,6 +130,8 @@ scalar_text(
 }
 
 static void follow_file(LatticeConfig *self);
+static void follow_target(LatticeConfig *self);
+static void drop_monitor(LatticeConfig *self, GFileMonitor **monitor);
 
 static void
 add_warning(
@@ -273,16 +277,13 @@ lattice_config_finalize(
 
 	self = LATTICE_CONFIG(object);
 	g_clear_handle_id(&self->reload_id, g_source_remove);
-	if (self->monitor != NULL)
-	{
-		g_signal_handlers_disconnect_by_data(self->monitor, self);
-		g_file_monitor_cancel(self->monitor);
-	}
-	g_clear_object(&self->monitor);
+	drop_monitor(self, &self->monitor);
+	drop_monitor(self, &self->target_monitor);
 	g_clear_pointer(&self->unsaved, g_hash_table_unref);
 	g_clear_pointer(&self->root, yaml_node_unref);
 	g_clear_pointer(&self->path, g_free);
 	g_clear_pointer(&self->save_path, g_free);
+	g_clear_pointer(&self->target, g_free);
 	g_clear_pointer(&self->loaded_hash, g_free);
 	g_clear_pointer(&self->warnings, g_ptr_array_unref);
 	G_OBJECT_CLASS(lattice_config_parent_class)->finalize(object);
@@ -1338,6 +1339,8 @@ on_reload_due(
 	self->reload_id = 0;
 	g_task_set_task_data(task, g_strdup(self->save_path), g_free);
 	lattice_io_run_in_thread(task, reload_thread);
+	/* it may be a link now, or lead somewhere else */
+	follow_target(self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -1369,18 +1372,87 @@ follow_file(
 	g_autoptr(GFile) file = NULL;
 
 	g_clear_handle_id(&self->reload_id, g_source_remove);
-	if (self->monitor != NULL)
-	{
-		g_signal_handlers_disconnect_by_data(self->monitor, self);
-		g_file_monitor_cancel(self->monitor);
-	}
-	g_clear_object(&self->monitor);
+	drop_monitor(self, &self->monitor);
+	drop_monitor(self, &self->target_monitor);
+	g_clear_pointer(&self->target, g_free);
 	if (self->save_path == NULL)
 		return;
 	file = g_file_new_for_path(self->save_path);
 	self->monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
 	if (self->monitor != NULL)
 		g_signal_connect(self->monitor, "changed", G_CALLBACK(on_file), self);
+	follow_target(self);
+}
+
+static void
+drop_monitor(
+	LatticeConfig  *self,
+	GFileMonitor  **monitor
+){
+	if (*monitor != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(*monitor, self);
+		g_file_monitor_cancel(*monitor);
+	}
+	g_clear_object(monitor);
+}
+
+/* the I/O thread: where the link leads */
+static void
+target_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	g_task_return_pointer(task, lattice_file_resolve_link_internal(data, NULL), g_free);
+}
+
+static void
+on_target(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeConfig *self = LATTICE_CONFIG(source);
+	g_autofree gchar *target = g_task_propagate_pointer(G_TASK(result), NULL);
+	g_autoptr(GFile) file = NULL;
+
+	(void)user_data;
+	/* another file meanwhile */
+	if (g_strcmp0(g_task_get_task_data(G_TASK(result)), self->save_path) != 0)
+		return;
+	/* no link: the one monitor sees it all */
+	if (g_strcmp0(target, self->save_path) == 0)
+		g_clear_pointer(&target, g_free);
+	if (g_strcmp0(target, self->target) == 0)
+		return;
+	drop_monitor(self, &self->target_monitor);
+	g_free(self->target);
+	self->target = g_steal_pointer(&target);
+	if (self->target == NULL)
+		return;
+	file = g_file_new_for_path(self->target);
+	self->target_monitor = g_file_monitor_file(file, G_FILE_MONITOR_WATCH_MOVES, NULL, NULL);
+	if (self->target_monitor != NULL)
+		g_signal_connect(self->target_monitor, "changed", G_CALLBACK(on_file), self);
+}
+
+/* A link says nothing when the file it leads to changes: that one is
+ * watched too, in the place it is now. */
+static void
+follow_target(
+	LatticeConfig *self
+){
+	g_autoptr(GTask) task = NULL;
+
+	if (!self->watching || self->save_path == NULL)
+		return;
+	task = g_task_new(self, NULL, on_target, NULL);
+	g_task_set_task_data(task, g_strdup(self->save_path), g_free);
+	lattice_io_run_in_thread(task, target_thread);
 }
 
 void
@@ -1470,12 +1542,20 @@ save_thread(
 ){
 	SaveJob *job = data;
 	g_autoptr(LatticeConfig) merged = NULL;
+	g_autofree gchar *target = NULL;
 	GError *error = NULL;
 	gint lock;
 
 	(void)source;
 	(void)cancellable;
-	lock = lattice_file_lock_dir_internal(job->path);
+	/* the user's link (Stow) stays one: what it leads to is written */
+	target = lattice_file_resolve_link_internal(job->path, &error);
+	if (target == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	lock = lattice_file_lock_dir_internal(target);
 	if (job->expect != NULL || job->absent)
 	{
 		g_autofree gchar *text = NULL;
@@ -1493,7 +1573,7 @@ save_thread(
 		}
 	}
 	if (error == NULL)
-		lattice_file_write_atomic(job->path, job->text, -1, 0600, &error);
+		lattice_file_write_atomic(target, job->text, -1, 0600, &error);
 	lattice_file_unlock_dir_internal(lock);
 	if (error != NULL)
 	{
@@ -1527,7 +1607,8 @@ save_thread(
  * with #LatticeConfig::changed.  An option changed on both sides gets the
  * value set here.  Only a file that cannot be parsed is refused, with
  * %LATTICE_ERROR_CONFLICT: it is left alone, and the values set here stay
- * in force and are written by the next save that can.
+ * in force and are written by the next save that can.  A symbolic link is
+ * written through, as lattice_config_save() does.
  */
 void
 lattice_config_save_async(
@@ -1677,7 +1758,9 @@ lattice_config_save_in_background(
  * Writes the configuration to the save path atomically with mode 0600.
  * Refuses with %LATTICE_ERROR_CONFLICT if the file was edited on disk
  * since it was loaded, rather than silently discarding that edit.
- * (lattice_config_save_async() takes the edit in instead.)
+ * (lattice_config_save_async() takes the edit in instead.)  A save path
+ * that is a symbolic link stays one: the file it leads to is written, or
+ * the save is refused when that is no place of the user's own.
  *
  * This blocks on the disk: it is for command-line tools and tests.  A
  * frontend uses lattice_config_save_async().
@@ -1691,6 +1774,7 @@ lattice_config_save(
 ){
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *current = NULL;
+	g_autofree gchar *target = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_CONFIG(self), FALSE);
 	g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
@@ -1708,7 +1792,8 @@ lattice_config_save(
 	text = lattice_config_to_string(self, error);
 	if (text == NULL)
 		return FALSE;
-	if (!lattice_file_write_atomic(self->save_path, text, -1, 0600, error))
+	target = lattice_file_resolve_link_internal(self->save_path, error);
+	if (target == NULL || !lattice_file_write_atomic(target, text, -1, 0600, error))
 		return FALSE;
 
 	/* The written file is now the baseline for the next conflict check. */

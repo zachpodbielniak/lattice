@@ -14,6 +14,7 @@
 #include <lattice.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 typedef struct
@@ -412,6 +413,46 @@ test_config_followed(void)
 	g_assert_cmpstr(keys->str, ==, " ");
 }
 
+/* The same where the file is a link: another program that writes what it
+ * leads to is heard, and saving here keeps the link. */
+static void
+test_config_followed_link(void)
+{
+	g_autofree gchar *dir = g_build_filename(g_get_tmp_dir(), "followed-link", NULL);
+	g_autofree gchar *file = g_build_filename(dir, "dotfiles", "config.yaml", NULL);
+	g_autofree gchar *link = g_build_filename(dir, "config.yaml", NULL);
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	Wait w = { 0 };
+	gint64 until;
+
+	g_assert_true(lattice_file_write_atomic(file, "ui:\n  zoom: 100\n", -1, 0600, &error));
+	g_assert_cmpint(symlink("dotfiles/config.yaml", link), ==, 0);
+	config = lattice_config_new_from_file(link, &error);
+	g_assert_no_error(error);
+	app = lattice_app_new(config);
+	/* where the link leads is found out off the main loop */
+	lattice_io_flush();
+	run_for(50);
+	g_assert_true(lattice_file_write_atomic(file, "ui:\n  zoom: 120  # by hand\n", -1, 0600, &error));
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (lattice_config_get_int(config, "ui.zoom") != 120)
+	{
+		g_assert_cmpint(g_get_monotonic_time(), <, until);
+		g_main_context_iteration(NULL, TRUE);
+	}
+	g_assert_true(lattice_config_set_int(config, "ui.tab_width", 2, &error));
+	lattice_config_save_async(config, NULL, on_config_saved, &w);
+	spin(&w);
+	g_assert_true(w.ok);
+	g_assert_true(g_file_test(link, G_FILE_TEST_IS_SYMLINK));
+	text = read_all(file);
+	g_assert_nonnull(strstr(text, "tab_width: 2"));
+	g_assert_nonnull(strstr(text, "# by hand"));
+}
+
 /* ── drafts ──────────────────────────────────────────────────────────── */
 
 static void
@@ -611,6 +652,7 @@ main(
 	g_test_add_func("/io/config-save", test_config_save);
 	g_test_add_func("/io/config-first-save", test_config_first_save);
 	g_test_add_func("/io/config-followed", test_config_followed);
+	g_test_add_func("/io/config-followed-link", test_config_followed_link);
 	g_test_add_func("/io/drafts", test_drafts);
 	g_test_add_func("/io/drafts-shared", test_drafts_shared);
 	g_test_add_func("/io/sticker-packs", test_sticker_packs);
