@@ -167,6 +167,81 @@ test_drafts(void)
 	client_down(&c);
 }
 
+/* A text too long for the drafts: said, and back with its room. */
+static void
+test_long_text_kept(void)
+{
+	Client c;
+	g_autofree gchar *lengthy = g_strnfill(LATTICE_DRAFT_MAX_BYTES + 10, 'x');
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lrg_text_area_set_text(c.self->pane->entry, lengthy);
+	lattice_lrg_open_room(c.self, ALICE);
+	g_assert_nonnull(c.self->status);
+	g_assert_nonnull(strstr(c.self->status, "stays in its room"));
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), !=, lengthy);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, lengthy);
+	/* short again: an ordinary draft, and the long one is forgotten */
+	lrg_text_area_set_text(c.self->pane->entry, "short");
+	lattice_lrg_open_room(c.self, ALICE);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, "short");
+	client_down(&c);
+}
+
+/* A window in the tray shows no room, whatever had the keyboard: else the
+ * notification of a call that goes on is not sent. */
+static void
+test_hidden_shows_nothing(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lattice_lrg_set_focused(c.self, TRUE);
+	g_assert_true(lattice_lrg_shows_room(c.self->pane, PLAIN));
+	c.self->hidden = TRUE;
+	g_assert_false(lattice_lrg_shows_room(c.self->pane, PLAIN));
+	c.self->hidden = FALSE;
+	client_down(&c);
+}
+
+/* More custom emoji than the pictures' limit: each is asked for once, and
+ * reading them again in the same order asks for nothing. */
+static void
+test_many_emotes(void)
+{
+	Client c;
+	guint before;
+	guint pass;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	before = g_hash_table_size(c.self->textures);
+	for (pass = 0; pass < 2; pass++)
+	{
+		for (i = 0; i < 600; i++)
+		{
+			g_autofree gchar *mxc = g_strdup_printf("mxc://many.test/%u", i);
+
+			(void)lattice_lrg_media_get(c.self, mxc, LATTICE_LRG_EMOTE_PIXELS);
+		}
+		g_assert_cmpuint(g_hash_table_size(c.self->textures), ==, before + 600);
+		lattice_lrg_media_trim(c.self);
+		frames(&c, 1280, 800, 5);
+	}
+	g_assert_cmpuint(g_hash_table_size(c.self->textures), >=, before + 600);
+	client_down(&c);
+}
+
 static void
 test_completion(void)
 {
@@ -5648,6 +5723,9 @@ main(
 	g_test_add_func("/lrgui/send", test_send);
 	g_test_add_func("/lrgui/unverified", test_unverified);
 	g_test_add_func("/lrgui/drafts", test_drafts);
+	g_test_add_func("/lrgui/long-text-kept", test_long_text_kept);
+	g_test_add_func("/lrgui/hidden-shows-nothing", test_hidden_shows_nothing);
+	g_test_add_func("/lrgui/many-emotes", test_many_emotes);
 	g_test_add_func("/lrgui/completion", test_completion);
 	g_test_add_func("/lrgui/minibuffer", test_minibuffer);
 	g_test_add_func("/lrgui/modes", test_modes);

@@ -188,6 +188,7 @@ text_from(
 	LrgTextLayout *layout = lrg_text_layout_new(whole);
 	guint shift = (guint)strlen(before);
 	GListModel *spans = rich != NULL ? lattice_rich_text_get_spans(rich) : NULL;
+	g_autoptr(GHashTable) emotes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	guint i;
 
 	lrg_text_layout_set_fonts(layout, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL,
@@ -212,7 +213,8 @@ text_from(
 		 * until it came; the sanitizer let only mxc:// through */
 		if (style & LATTICE_TEXT_STYLE_EMOTE)
 		{
-			GrlTexture *texture = lattice_lrg_media_get(self, lattice_text_span_get_link(span), LATTICE_LRG_EMOTE_PIXELS);
+			GrlTexture *texture = lattice_lrg_emote_allowed(emotes, lattice_text_span_get_link(span))
+			                      ? lattice_lrg_media_get(self, lattice_text_span_get_link(span), LATTICE_LRG_EMOTE_PIXELS) : NULL;
 			gfloat w = LATTICE_LRG_EMOTE_SIZE;
 
 			if (texture == NULL)

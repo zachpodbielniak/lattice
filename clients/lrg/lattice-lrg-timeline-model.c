@@ -278,6 +278,50 @@ lattice_lrg_row_doubt(
 	}
 }
 
+/* Why a message of the user's is not sent: an earlier run's waits for them,
+ * and may be there already; else the library's reason. */
+const gchar *
+lattice_lrg_row_unsent(
+	LatticeTimelineItem *item
+){
+	const gchar *why = lattice_timeline_item_get_send_error(item);
+
+	switch (lattice_timeline_item_get_held(item))
+	{
+	case LATTICE_HELD_STATE_MAYBE_SENT:
+		return "May have been sent already, before lattice closed";
+	case LATTICE_HELD_STATE_UNSENT:
+		return "Not sent before lattice closed";
+	case LATTICE_HELD_STATE_NONE:
+	default:
+		return why != NULL && *why != '\0' ? why : "Not sent";
+	}
+}
+
+/*
+ * lattice_lrg_emote_allowed:
+ * @seen: the addresses of the custom emoji of one message so far
+ *
+ * Whether @mxc is shown as a picture in that message: the first
+ * LATTICE_LRG_MESSAGE_EMOTES different ones are, and the rest keep their
+ * :shortcode:.  A message may name hundreds, each a request to the homeserver
+ * and a place among the textures.
+ */
+gboolean
+lattice_lrg_emote_allowed(
+	GHashTable  *seen,
+	const gchar *mxc
+){
+	if (mxc == NULL)
+		return FALSE;
+	if (g_hash_table_contains(seen, mxc))
+		return TRUE;
+	if (g_hash_table_size(seen) >= LATTICE_LRG_MESSAGE_EMOTES)
+		return FALSE;
+	g_hash_table_add(seen, g_strdup(mxc));
+	return TRUE;
+}
+
 /*
  * lattice_lrg_seen_by:
  *
