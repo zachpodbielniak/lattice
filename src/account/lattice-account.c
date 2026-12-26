@@ -3579,6 +3579,8 @@ lattice_account_stop_sync(
 	LatticeAccount *self
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->data != NULL)
+		lattice_account_data_flush(self->data);
 	if (self->remote != NULL)
 		return;
 	/* on purpose: no automatic restart */

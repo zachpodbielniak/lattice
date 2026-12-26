@@ -1753,6 +1753,34 @@ test_host_games(void)
 	th_server_free(th);
 }
 
+/* A daemon that keeps no search index tells of a sync all the same: an edit
+ * an earlier run could not send waits for one. */
+static void
+test_synced_without_index(void)
+{
+	Side side;
+	Raw raw;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) real = NULL;
+	guint id = 0;
+
+	side_init(&side, th);
+	g_assert_true(lattice_config_set_boolean(lattice_app_get_config(side.app), "search.enabled", FALSE, &error));
+	g_assert_no_error(error);
+	real = side_alice(&side);
+	raw_open(&raw, &side);
+	raw_says(&raw, &id, "hello", "{\"protocol\":1,\"name\":\"raw\"}", NULL);
+	th_push_sync(th, TH_ALICE_TOKEN, "{\"next_batch\":\"quiet\"}");
+	raw_hears(&raw, "account.synced", TH_ALICE);
+	g_assert_null(strstr(raw.seen->str, "\"account.indexed\""));
+	raw_close(&raw);
+	th_spin(20);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
 static void
 test_host_board(void)
 {
@@ -2503,6 +2531,7 @@ main(
 	g_test_add_func("/daemon/reconnect", test_reconnect);
 	g_test_add_func("/daemon/gone-while-asked", test_gone_while_asked);
 	g_test_add_func("/daemon/trust-gate", test_trust_gate);
+	g_test_add_func("/daemon/synced-without-index", test_synced_without_index);
 	g_test_add_func("/daemon/security", test_security);
 	g_test_add_func("/daemon/socket", test_socket);
 	g_test_add_func("/daemon/attach-refused", test_attach_refused);

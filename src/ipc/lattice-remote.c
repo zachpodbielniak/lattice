@@ -1789,6 +1789,8 @@ lattice_remote_account_event(
 		take_reach(self, event + strlen("reach."), params);
 	else if (strcmp(event, "account.indexed") == 0 && lattice_account_get_data_internal(self->account) != NULL)
 		lattice_account_data_emit_indexed(lattice_account_get_data_internal(self->account));
+	else if (strcmp(event, "account.synced") == 0 && lattice_account_get_data_internal(self->account) != NULL)
+		lattice_account_data_emit_synced(lattice_account_get_data_internal(self->account));
 	else if (strcmp(event, "account.store_changed") == 0 && lattice_account_get_data_internal(self->account) != NULL)
 		lattice_account_data_emit_store_changed(lattice_account_get_data_internal(self->account),
 		                                        lattice_ipc_get_string(params, "key"));

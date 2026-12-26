@@ -34,6 +34,7 @@ struct _LatticeAccountSaver
 	LatticeAccountData             *data;
 	gulong                          changed_id;
 	gulong                          synced_id;
+	gulong                          flush_id;
 	gchar                          *type;
 	gchar                          *what;
 	gchar                          *key;
@@ -78,6 +79,7 @@ lattice_account_saver_dispose(
 	{
 		g_clear_signal_handler(&self->changed_id, self->data);
 		g_clear_signal_handler(&self->synced_id, self->data);
+		g_clear_signal_handler(&self->flush_id, self->data);
 	}
 	g_clear_object(&self->data);
 	G_OBJECT_CLASS(lattice_account_saver_parent_class)->dispose(object);
@@ -252,6 +254,21 @@ on_keep(
 	return G_SOURCE_REMOVE;
 }
 
+/* lattice quits before the copy's time: an edit of the last moment stays */
+static void
+on_flush(
+	LatticeAccountData *data,
+	gpointer            user_data
+){
+	LatticeAccountSaver *self = user_data;
+
+	(void)data;
+	if (self->keep_id == 0)
+		return;
+	g_clear_handle_id(&self->keep_id, g_source_remove);
+	(void)on_keep(self);
+}
+
 /* ── writing ─────────────────────────────────────────────────────────── */
 
 static void
@@ -410,6 +427,7 @@ lattice_account_saver_close(
 	g_clear_handle_id(&self->held_id, g_source_remove);
 	g_clear_signal_handler(&self->changed_id, self->data);
 	g_clear_signal_handler(&self->synced_id, self->data);
+	g_clear_signal_handler(&self->flush_id, self->data);
 	if (json == NULL || strlen(json) > self->max)
 		return;
 	keep(self, json);
@@ -434,7 +452,7 @@ release_held(
 	on_save(self);
 }
 
-/* No sync came: offline, or a daemon that keeps no index says nothing. */
+/* No sync came: offline, or a daemon older than 0.62.0 without an index. */
 static gboolean
 on_held_wait(
 	gpointer data
@@ -588,6 +606,7 @@ lattice_account_saver_new(
 	self->owner = owner;
 	self->changed_id = g_signal_connect(data, "changed", G_CALLBACK(on_changed), self);
 	self->synced_id = g_signal_connect(data, "synced", G_CALLBACK(on_synced), self);
+	self->flush_id = g_signal_connect(data, "flush", G_CALLBACK(on_flush), self);
 	lattice_account_data_read_async(data, self->key, NULL, on_found, g_object_ref(self));
 	return self;
 }

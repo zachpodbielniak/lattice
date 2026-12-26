@@ -31,6 +31,7 @@ enum
 	SIGNAL_STORE_CHANGED,
 	SIGNAL_INDEXED,
 	SIGNAL_SYNCED,
+	SIGNAL_FLUSH,
 	N_SIGNALS
 };
 
@@ -79,6 +80,8 @@ lattice_account_data_class_init(
 	                                             NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 	signals[SIGNAL_INDEXED] = g_signal_new("indexed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
 	                                       NULL, G_TYPE_NONE, 0);
+	signals[SIGNAL_FLUSH] = g_signal_new("flush", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	                                     G_TYPE_NONE, 0);
 	signals[SIGNAL_SYNCED] = g_signal_new("synced", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
 	                                      NULL, G_TYPE_NONE, 0);
 }
@@ -352,7 +355,7 @@ lattice_account_data_emit_indexed(
 	LatticeAccountData *self
 ){
 	g_signal_emit(self, signals[SIGNAL_INDEXED], 0);
-	/* all a daemon tells its clients of a batch */
+	/* all that a daemon older than 0.62.0 tells its clients of a batch */
 	if (self->client == NULL)
 		lattice_account_data_emit_synced(self);
 }
@@ -362,6 +365,13 @@ lattice_account_data_emit_synced(
 	LatticeAccountData *self
 ){
 	g_signal_emit(self, signals[SIGNAL_SYNCED], 0);
+}
+
+void
+lattice_account_data_flush(
+	LatticeAccountData *self
+){
+	g_signal_emit(self, signals[SIGNAL_FLUSH], 0);
 }
 
 void

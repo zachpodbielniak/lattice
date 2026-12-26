@@ -1151,6 +1151,20 @@ on_indexed(
 	lattice_daemon_broadcast_internal(self->daemon, "account.indexed", params_new(self));
 }
 
+/* With a search index or without: what an earlier run could not send waits
+ * for a sync that brings no newer version of it (LatticeAccountSaver). */
+static void
+on_synced(
+	LatticeAccountData *data,
+	gpointer            user_data
+){
+	LatticeWatch *self = user_data;
+
+	(void)data;
+	lattice_watch_flush(self);
+	lattice_daemon_broadcast_internal(self->daemon, "account.synced", params_new(self));
+}
+
 static void
 on_store_changed(
 	LatticeAccountData *data,
@@ -1214,6 +1228,7 @@ follow_client(
 		{
 			g_signal_connect(self->data, "changed", G_CALLBACK(on_data_changed), self);
 			g_signal_connect(self->data, "indexed", G_CALLBACK(on_indexed), self);
+			g_signal_connect(self->data, "synced", G_CALLBACK(on_synced), self);
 			g_signal_connect(self->data, "store-changed", G_CALLBACK(on_store_changed), self);
 		}
 	}
