@@ -244,6 +244,8 @@ struct _LatticePlugin
 	gchar                *call_room;  /* the room of the /command running now (media pickers) */
 	gboolean              registering;
 	guint                 sends;
+	guint                 effects;      /* queued by this call (not messages) ... */
+	gsize                 effect_bytes; /* ... and their text */
 	gboolean              vetoed;
 	gchar                *veto_reason;
 
@@ -3044,6 +3046,13 @@ lattice_plugin_add_command(
 	g_ptr_array_add(self->commands, g_strdup(name));
 }
 
+guint
+lattice_plugin_get_n_commands(
+	LatticePlugin *self
+){
+	return self->commands->len;
+}
+
 void
 lattice_plugin_clear_commands(
 	LatticePlugin *self
@@ -3060,6 +3069,8 @@ lattice_plugin_begin_call(
 	self->call_hook = hook;
 	self->registering = registering;
 	self->sends = 0;
+	self->effects = 0;
+	self->effect_bytes = 0;
 	self->vetoed = FALSE;
 	g_clear_pointer(&self->veto_reason, g_free);
 }
@@ -3128,6 +3139,20 @@ lattice_plugin_count_send(
 	if (self->sends >= LATTICE_PLUGIN_MAX_SENDS_PER_CALL)
 		return FALSE;
 	self->sends++;
+	return TRUE;
+}
+
+/* one more effect of @bytes waiting for the end of the call; FALSE past the caps */
+gboolean
+lattice_plugin_count_effect(
+	LatticePlugin *self,
+	gsize          bytes
+){
+	if (self->effects >= LATTICE_PLUGIN_MAX_EFFECTS_PER_CALL ||
+	    bytes > LATTICE_PLUGIN_MAX_EFFECT_BYTES_PER_CALL - self->effect_bytes)
+		return FALSE;
+	self->effects++;
+	self->effect_bytes += bytes;
 	return TRUE;
 }
 
