@@ -73,6 +73,7 @@ declare -A skip=(
 	[/account/sync-stop-stays]="looks at the sync loop within one turn of the main loop"
 	[/bridge/notifications]="the daemon notifies, not its clients"
 	[/bridge/receipts-and-typing]="the daemon withdraws notifications, not its clients"
+	[/qr-login/cancel-importing]="cancels at a step that lasts one turn of the daemon; a client gets the latest"
 	[/bridge/plugin-hooks]="message and room hooks run in the daemon's plugins"
 	[/notifications/decisions]="the daemon notifies, not its clients"
 	[/calls/rtc/disabled]="looks at a call before the daemon has described it"

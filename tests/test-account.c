@@ -956,6 +956,9 @@ login_here(
 	g_assert_true(lattice_account_login_finish(account, result, &error));
 	g_assert_no_error(error);
 	g_object_unref(result);
+	/* signed out while it starts, matrix-glib warns about its keys */
+	TH_WAIT_UNTIL(lattice_security_center_get_crypto_state(lattice_account_get_security(account)) ==
+	              LATTICE_CRYPTO_STATE_READY);
 	return account;
 }
 
