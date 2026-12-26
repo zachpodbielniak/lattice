@@ -18,12 +18,17 @@
  * - The JIT compiler is off (compiled traces skip count hooks); a count
  *   hook enforces plugins.lua_max_instructions per call.  Once over, the
  *   hook fires on every instruction, so a pcall in the plugin that
- *   swallows the error gets another one at once.
+ *   swallows the error gets another one at once.  LuaJIT runs an xpcall
+ *   message handler with its hooks off when the error came from the hook,
+ *   so xpcall is replaced by one whose handler never runs plugin code once
+ *   the call is over (guarded_handler()).
  * - A custom allocator enforces plugins.lua_max_memory_mb for the whole
  *   state: an allocation past the limit fails (LUA_ERRMEM), and a call
  *   that hit the limit fails even if the plugin caught the error.
  * - Every call goes through lua_pcall with a traceback handler; nothing a
- *   plugin does unwinds into lattice.
+ *   plugin does unwinds into lattice.  Whatever allocates around it runs
+ *   protected as well: at the memory limit an unprotected error would end
+ *   the process.
  * - `lattice` is a read-only proxy table; print() goes to lattice.log().
  *
  * C functions called from Lua never hold g_auto* resources across a Lua
@@ -73,6 +78,7 @@ struct _LatticeLuaRuntime
 	gboolean       over_memory;
 	GError        *host_error; /* the last host-function error of a call */
 	gboolean       prepared;   /* the compiled chunk is on the stack, not run */
+	gint           traceback;  /* registry reference of traceback_handler() */
 #endif
 };
 
@@ -172,6 +178,15 @@ traceback_handler(
 	return 1;
 }
 
+/* in protected mode: a full collection */
+static int
+collect_protected(
+	lua_State *L
+){
+	lua_gc(L, LUA_GCCOLLECT, 0);
+	return 0;
+}
+
 /*
  * protected_call:
  *
@@ -180,6 +195,11 @@ traceback_handler(
  * plugin's own errors, its instruction budget and its memory limit; the
  * host's own code (LATTICE_ERROR_DENIED, ...) when an uncaught host-API
  * error ended it.  On success @nresults values are left on the stack.
+ *
+ * Nothing here may allocate outside lua_pcall() / lua_cpcall(): a plugin
+ * can sit exactly at its memory limit, and Lua ends the process when an
+ * allocation fails with no protected call around it.  So the message
+ * handler was made with the state and is only fetched.
  */
 static gboolean
 protected_call(
@@ -195,7 +215,7 @@ protected_call(
 
 	L = self->L;
 	base = lua_gettop(L) - nargs;
-	lua_pushcfunction(L, traceback_handler);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, self->traceback);
 	lua_insert(L, base);
 
 	self->executed = 0;
@@ -232,7 +252,9 @@ protected_call(
 	}
 	lua_pop(L, status != 0 ? 1 : nresults);
 	g_clear_error(&self->host_error);
-	lua_gc(L, LUA_GCCOLLECT, 0);
+	/* the collector may allocate too (it resizes its string table) */
+	if (lua_cpcall(L, collect_protected, NULL) != 0)
+		lua_pop(L, 1);
 	return FALSE;
 }
 
@@ -644,6 +666,68 @@ sandbox_collectgarbage(
 	return luaL_error(L, "collectgarbage: option \"%s\" is not available to plugins", opt);
 }
 
+/*
+ * guarded_handler:
+ *
+ * The message handler xpcall really gets: the plugin's (upvalue 1), but
+ * not once the call is over its instruction budget or memory limit.  The
+ * count hook raises "instruction limit exceeded" from inside itself, and
+ * LuaJIT calls the message handler before it leaves the hook: no count
+ * hook fires in it, so a handler that loops would never be stopped.  Any
+ * other error reaches the handler with the hooks on.
+ */
+static int
+guarded_handler(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+
+	if (self->over_budget || self->over_memory)
+	{
+		lua_settop(L, 1);   /* the error as it is */
+		return 1;
+	}
+	lua_pushvalue(L, lua_upvalueindex(1));
+	lua_insert(L, 1);
+	lua_call(L, lua_gettop(L) - 1, 1);
+	return 1;
+}
+
+/* guard(handler): @handler as guarded_handler() runs it */
+static int
+sandbox_guard(
+	lua_State *L
+){
+	luaL_argcheck(L, lua_isfunction(L, 1), 2, "function expected (xpcall's message handler)");
+	lua_settop(L, 1);
+	lua_pushcclosure(L, guarded_handler, 1);
+	return 1;
+}
+
+/*
+ * replace_xpcall:
+ *
+ * xpcall(f, handler, ...) with the handler guarded.  A Lua function that
+ * ends in a tail call of the real xpcall, so a coroutine can still yield
+ * across it (a C function in between would forbid that); the real one is
+ * reachable through its upvalue only, which nothing in the sandbox reads.
+ */
+static void
+replace_xpcall(
+	lua_State *L
+){
+	static const char source[] =
+		"local xpcall, guard = ...\n"
+		"return function(f, handler, ...) return xpcall(f, guard(handler), ...) end";
+
+	if (luaL_loadbufferx(L, source, sizeof(source) - 1, "=xpcall", "t") != 0)
+		g_error("the xpcall wrapper does not compile: %s", lua_tostring(L, -1));
+	lua_getglobal(L, "xpcall");
+	lua_pushcfunction(L, sandbox_guard);
+	lua_call(L, 2, 1);
+	lua_setglobal(L, "xpcall");
+}
+
 static void
 open_library(
 	lua_State     *L,
@@ -695,6 +779,7 @@ open_sandbox(
 	lua_setglobal(L, "loadstring");
 	lua_pushcfunction(L, sandbox_collectgarbage);
 	lua_setglobal(L, "collectgarbage");
+	replace_xpcall(L);
 
 	/* string.dump produces bytecode: gone */
 	lua_getglobal(L, LUA_STRLIBNAME);
@@ -1654,6 +1739,8 @@ lua_runtime_prepare(
 	luaJIT_setmode(self->L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
 	open_sandbox(self->L);
 	open_api(self->L);
+	lua_pushcfunction(self->L, traceback_handler);
+	self->traceback = luaL_ref(self->L, LUA_REGISTRYINDEX);
 
 	/* compile as text only; the chunk runs in load (the registration) */
 	chunkname = g_strdup_printf("=%s", lattice_plugin_get_id(plugin));

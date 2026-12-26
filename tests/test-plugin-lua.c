@@ -201,6 +201,186 @@ test_instruction_limit(void)
 	expect_state(manager, "sneaky", LATTICE_PLUGIN_STATE_FAILED);
 }
 
+/*
+ * Every place a plugin can put a loop where the budget's count hook might
+ * not reach.  Each body runs in on_command(); none may outlive the budget.
+ */
+static const struct
+{
+	const gchar *id;
+	const gchar *body;
+} endless[] = {
+	/* the message handler of an over-budget call: LuaJIT runs it with the hooks off */
+	{ "handler", "xpcall(spin, spin)" },
+	{ "handler-nested", "xpcall(spin, function() xpcall(spin, spin) end)" },
+	{ "handler-coroutine", "xpcall(spin, function() coroutine.wrap(spin)() end)" },
+	{ "handler-in-coroutine", "coroutine.wrap(function() xpcall(spin, spin) end)()" },
+	{ "handler-in-pcall", "while true do pcall(xpcall, spin, spin) end" },
+	/* the handler of an ordinary error */
+	{ "handler-of-error", "xpcall(error, spin, 'x')" },
+	{ "coroutine", "while true do coroutine.resume(coroutine.create(spin)) end" },
+	{ "wrap", "while true do pcall(coroutine.wrap(spin)) end" },
+	/* metamethods, and callbacks from C */
+	{ "meta-index", "return setmetatable({}, { __index = spin }).x" },
+	{ "meta-newindex", "setmetatable({}, { __newindex = spin }).x = 1" },
+	{ "meta-lt", "local m = { __lt = spin } return setmetatable({}, m) < setmetatable({}, m)" },
+	{ "meta-tostring", "return tostring(setmetatable({}, { __tostring = spin }))" },
+	{ "gsub", "return (string.gsub('aaa', 'a', spin))" },
+	{ "sort", "table.sort({ 3, 2, 1 }, spin)" },
+	{ "load", "load('while true do end')()" }
+};
+
+/* in a process of its own, which the parent ends when a loop is not stopped */
+static void
+test_budget_everywhere_child(void)
+{
+	g_autofree gchar *root = test_plugin_root("everywhere");
+	g_autoptr(GPtrArray) grants = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autofree gchar *top = NULL;
+	guint i;
+
+	alarm(100);
+	for (i = 0; i < G_N_ELEMENTS(endless); i++)
+	{
+		g_autofree gchar *source = g_strdup_printf("lattice.register_command('%s', 'x')\n"
+		                                           "local function spin() while true do end end\n"
+		                                           "function on_command(ev) %s end\n", endless[i].id, endless[i].body);
+
+		g_free(write_plugin(root, endless[i].id, "lua", "[\"commands\"]", "[\"command\"]", source));
+		g_ptr_array_add(grants, g_strdup_printf("%s:commands", endless[i].id));
+	}
+	g_ptr_array_add(grants, NULL);
+	/* at the top level: it would hang lattice again at every start */
+	top = write_plugin(root, "toplevel", "lua", "[]", "[]",
+	                   "xpcall(function() while true do end end, function() while true do end end)\n");
+	manager = test_manager(root, (const gchar * const *)grants->pdata, 100000, 0);
+	g_assert_nonnull(strstr(lattice_plugin_get_state_reason(expect_state(manager, "toplevel",
+	                                                                    LATTICE_PLUGIN_STATE_FAILED)),
+	                        "instruction limit"));
+	for (i = 0; i < G_N_ELEMENTS(endless); i++)
+	{
+		g_autofree gchar *line = g_strdup_printf("/%s", endless[i].id);
+		g_autofree gchar *out = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_printerr("budget: %s\n", endless[i].id);
+		expect_state(manager, endless[i].id, LATTICE_PLUGIN_STATE_LOADED);
+		out = run_command(manager, line, &error);
+		g_assert_null(out);
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN);
+		g_assert_nonnull(strstr(error->message, "instruction limit"));
+		expect_state(manager, endless[i].id, LATTICE_PLUGIN_STATE_FAILED);
+	}
+}
+
+static void
+test_budget_everywhere(void)
+{
+	g_test_trap_subprocess("/plugin/lua/budget-everywhere/child/subprocess", 60 * G_USEC_PER_SEC,
+	                       G_TEST_SUBPROCESS_INHERIT_STDERR);
+	g_assert_false(g_test_trap_reached_timeout());
+	g_test_trap_assert_passed();
+}
+
+/* what xpcall is for still works, across a coroutine's yield too; and no
+ * finalizer of a plugin's runs outside its budget (LuaJIT has none for tables) */
+static void
+test_xpcall(void)
+{
+	g_autofree gchar *root = test_plugin_root("xpcall");
+	g_autofree gchar *dir = write_plugin(root, "xp", "lua", "[\"commands\"]", "[\"command\"]",
+		"lattice.register_command('xp', 'x')\n"
+		"lattice.register_command('gc', 'x')\n"
+		"function on_command(ev)\n"
+		"  if ev.command == 'gc' then\n"
+		"    setmetatable({}, { __gc = function() while true do end end })\n"
+		"    collectgarbage() collectgarbage()\n"
+		"    return 'collected'\n"
+		"  end\n"
+		"  local ok, a, b = xpcall(function(x, y) return x + y, 'two' end, error, 1, 2)\n"
+		"  local bad, why = xpcall(function() error('why', 0) end, function(e) return 'handled ' .. e end)\n"
+		"  local co = coroutine.wrap(function() return xpcall(function() return coroutine.yield('y') end, error) end)\n"
+		"  local first = co()\n"
+		"  local yok, second = co('z')\n"
+		"  local nofn = pcall(xpcall, print, 'not a function')\n"
+		"  return table.concat({ tostring(ok), a, b, tostring(bad), why, first, tostring(yok), second,\n"
+		"                        tostring(nofn) }, ',')\n"
+		"end\n");
+	const gchar *grants[] = { "xp:commands", NULL };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *gc = NULL;
+
+	out = run_command(manager, "/xp", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "true,3,two,false,handled why,y,true,z,false");
+	alarm(30);
+	gc = run_command(manager, "/gc", &error);
+	alarm(0);
+	g_assert_no_error(error);
+	g_assert_cmpstr(gc, ==, "collected");
+}
+
+/*
+ * A plugin that fills its state to a few bytes below the limit and keeps
+ * it: the next call has no room to set itself up.  Every slack from none
+ * to 4 KiB, since how much the event takes of it is LuaJIT's business;
+ * whatever the outcome for the plugin, the process lives.
+ */
+static void
+test_full_heap_child(void)
+{
+	guint slack;
+	guint refused = 0;
+
+	alarm(100);
+	for (slack = 0; slack <= 4096; slack += 16)
+	{
+		g_autofree gchar *root = test_plugin_root("full");
+		g_autofree gchar *source = g_strdup_printf(
+			"lattice.register_command('fill', 'x')\n"
+			"local pad = {}\n"
+			"for i = 1, 16384 do pad[i] = false end\n"
+			"local n = 0\n"
+			"function on_command(ev)\n"
+			"  collectgarbage()\n"
+			/* an empty table is 64 bytes, and nothing else here allocates */
+			"  while n < 16384 and 1048576 - collectgarbage('count') * 1024 >= 64 + %u do\n"
+			"    n = n + 1\n"
+			"    pad[n] = {}\n"
+			"  end\n"
+			"end\n", slack);
+		g_autofree gchar *dir = write_plugin(root, "full", "lua", "[\"commands\"]", "[\"command\"]", source);
+		const gchar *grants[] = { "full:commands", NULL };
+		g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 1);
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *first = run_command(manager, "/fill", &error);
+		g_autofree gchar *second = NULL;
+
+		g_assert_no_error(error);
+		(void)dir;
+		second = run_command(manager, "/fill", &error);
+		if (error != NULL)
+		{
+			g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN);
+			refused++;
+		}
+	}
+	/* the sweep reached the edge: some calls did not fit, some did */
+	g_assert_cmpuint(refused, >, 0);
+	g_assert_cmpuint(refused, <, 257);
+}
+
+static void
+test_full_heap(void)
+{
+	g_test_trap_subprocess("/plugin/lua/full-heap/child/subprocess", 60 * G_USEC_PER_SEC, G_TEST_SUBPROCESS_INHERIT_STDERR);
+	g_assert_false(g_test_trap_reached_timeout());
+	g_test_trap_assert_passed();
+}
+
 /* a memory bomb is stopped by the allocator */
 static void
 test_memory_limit(void)
@@ -1324,6 +1504,306 @@ test_helpers(void)
 	(void)dir;
 }
 
+/* counts the effects that reach the frontends */
+static void
+on_effect(
+	LatticePluginManager *manager,
+	const gchar          *plugin_id,
+	const gchar          *a,
+	const gchar          *b,
+	gpointer              user_data
+){
+	(void)manager;
+	(void)plugin_id;
+	(void)a;
+	(void)b;
+	(*(guint *)user_data)++;
+}
+
+static void
+on_effect_picker(
+	LatticePluginManager *manager,
+	LatticeMediaPicker   *picker,
+	gpointer              user_data
+){
+	(void)manager;
+	g_assert_true(LATTICE_IS_MEDIA_PICKER(picker));
+	(*(guint *)user_data)++;
+}
+
+/*
+ * What waits for the end of a call is lattice's memory: a loop over any
+ * call that queues something is refused past 128 of them or 4 MiB, keeps
+ * the plugin, and starts afresh with the next call.  Commands are capped
+ * as well.
+ */
+static void
+test_effect_caps(void)
+{
+	g_autofree gchar *root = test_plugin_root("effects");
+	g_autofree gchar *a = write_plugin_extra(root, "flood", "lua",
+		"[\"commands\", \"notify\", \"widgets\", \"network\", \"media\"]",
+		"[\"command\", \"widget\", \"http_response\"]",
+		"network:\n  - \"https://pictures.invalid\"\n"
+		"widgets:\n  - id: \"w\"\n    name: \"W\"\n    contexts: [\"dashboard\"]\n",
+		"lattice.register_command('fx', 'x')\n"
+		"local big = string.rep('x', 65536)\n"
+		"local fx = {\n"
+		"  show = function() lattice.show('t', 'x') end,\n"
+		"  bytes = function() lattice.show('t', big) end,\n"
+		"  notify = function() lattice.notify('t', 'x') end,\n"
+		"  widget = function() lattice.widget_update('w1', { kind = 'text', text = 'x' }) end,\n"
+		"  picker = function() lattice.media_picker_open('t') end,\n"
+		"}\n"
+		"function on_widget(ev) return nil end\n"
+		"function on_http_response(ev) end\n"
+		"function on_command(ev)\n"
+		"  local n, ok, err = 0, true, nil\n"
+		"  while ok and n < 5000 do\n"
+		"    ok, err = pcall(fx[ev.args])\n"
+		"    if ok then n = n + 1 end\n"
+		"  end\n"
+		"  return n .. ' ' .. tostring(err)\n"
+		"end\n");
+	g_autofree gchar *b = write_plugin(root, "many", "lua", "[\"commands\"]", "[\"command\"]",
+		"for i = 1, 100000 do lattice.register_command('c' .. i, 'x') end\n"
+		"function on_command(ev) end\n");
+	static const struct { const gchar *what; guint n; } cases[] = {
+		{ "show", 128 }, { "bytes", 63 }, { "notify", 128 }, { "widget", 128 }, { "picker", 128 }, { "show", 128 }
+	};
+	g_autoptr(LatticePluginManager) manager = test_manager(root, NULL, 0, 0);
+	g_autoptr(GError) error = NULL;
+	guint seen = 0;
+	guint i;
+
+	g_assert_true(lattice_plugin_manager_approve(manager, lattice_plugin_manager_lookup(manager, "flood"), &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_plugin_manager_approve(manager, lattice_plugin_manager_lookup(manager, "many"), &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_load_all(manager);
+	expect_state(manager, "flood", LATTICE_PLUGIN_STATE_LOADED);
+	g_assert_nonnull(strstr(lattice_plugin_get_state_reason(expect_state(manager, "many",
+	                                                                    LATTICE_PLUGIN_STATE_FAILED)),
+	                        "at most 64 commands"));
+	g_signal_connect(manager, "show", G_CALLBACK(on_effect), &seen);
+	g_signal_connect(manager, "notification", G_CALLBACK(on_effect), &seen);
+	g_signal_connect(manager, "widget-update", G_CALLBACK(on_effect), &seen);
+	g_signal_connect(manager, "media-picker", G_CALLBACK(on_effect_picker), &seen);
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *line = g_strdup_printf("/fx %s", cases[i].what);
+		g_autofree gchar *want = g_strdup_printf("%u ", cases[i].n);
+		g_autofree gchar *out = NULL;
+
+		seen = 0;
+		out = run_command(manager, line, &error);
+		g_assert_no_error(error);
+		if (!g_str_has_prefix(out, want) || strstr(out, "one call shows") == NULL)
+			g_error("%s: %s", cases[i].what, out);
+		/* of the pickers only the last is open */
+		g_assert_cmpuint(seen, ==, strcmp(cases[i].what, "picker") == 0 ? 1 : cases[i].n);
+		expect_state(manager, "flood", LATTICE_PLUGIN_STATE_LOADED);
+	}
+}
+
+/* every warning ends a test, but the ones about the write that has to fail */
+static gboolean
+warning_is_fatal(
+	const gchar    *domain,
+	GLogLevelFlags  level,
+	const gchar    *message,
+	gpointer        user_data
+){
+	(void)domain;
+	(void)level;
+	(void)user_data;
+	return strstr(message, "was not written") == NULL;
+}
+
+/* GTest's own handler would report a failure for it all the same */
+static void
+on_expected_warning(
+	const gchar    *domain,
+	GLogLevelFlags  level,
+	const gchar    *message,
+	gpointer        user_data
+){
+	(void)domain;
+	(void)level;
+	(void)user_data;
+	g_printerr("expected: %s\n", message);
+}
+
+/*
+ * A write that failed is not lost: the plugin still has the key, and the
+ * next write or flush puts it into the file with the rest.
+ */
+static void
+test_storage_retry(void)
+{
+	g_autofree gchar *root = test_plugin_root("storage-retry");
+	g_autofree gchar *a = write_plugin(root, "retry", "lua", "[\"commands\", \"storage\"]", "[\"command\"]",
+		"lattice.register_command('rset', 'x')\n"
+		"lattice.register_command('rget', 'x')\n"
+		"function on_command(ev)\n"
+		"  local k, v = string.match(ev.args, '^(%S+)%s*(.*)$')\n"
+		"  if ev.command == 'rset' then lattice.storage_set(k, v) return 'ok' end\n"
+		"  return lattice.storage_get(k) or '<nil>'\n"
+		"end\n");
+	const gchar *grants[] = { "retry:commands", "retry:storage", NULL };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
+	g_autofree gchar *path = g_build_filename(g_get_user_data_dir(), "lattice", "plugin-data", "retry.json", NULL);
+	g_autofree gchar *moved = g_strconcat(path, ".away", NULL);
+	g_autofree gchar *blocker = g_build_filename(path, "x", NULL);
+	g_autoptr(GError) error = NULL;
+	gint64 until;
+	guint handler;
+	guint round;
+
+	g_test_log_set_fatal_handler(warning_is_fatal, NULL);
+	handler = g_log_set_handler("Lattice", G_LOG_LEVEL_WARNING, on_expected_warning, NULL);
+	/* round 0: the next write brings the lost key back; round 1: a flush does */
+	for (round = 0; round < 2; round++)
+	{
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *here = NULL;
+		g_autofree gchar *set = g_strdup_printf("/rset a%u kept", round);
+		g_autofree gchar *get = g_strdup_printf("/rget a%u", round);
+		g_autofree gchar *member = g_strdup_printf("\"a%u\":\"kept\"", round);
+
+		/* a directory where the file goes: it cannot be renamed over */
+		if (g_file_test(path, G_FILE_TEST_EXISTS))
+			g_assert_cmpint(g_rename(path, moved), ==, 0);
+		g_assert_cmpint(g_mkdir_with_parents(blocker, 0700), ==, 0);
+		g_free(run_command(manager, set, &error));
+		g_assert_no_error(error);
+		lattice_plugin_manager_flush_storage(manager);
+		g_assert_true(g_file_test(path, G_FILE_TEST_IS_DIR));
+		g_assert_cmpint(g_rmdir(blocker), ==, 0);
+		g_assert_cmpint(g_rmdir(path), ==, 0);
+		if (g_file_test(moved, G_FILE_TEST_EXISTS))
+			g_assert_cmpint(g_rename(moved, path), ==, 0);
+
+		if (round == 0)
+			g_free(run_command(manager, "/rset b too", &error));
+		g_assert_no_error(error);
+		lattice_plugin_manager_flush_storage(manager);
+		g_assert_true(g_file_get_contents(path, &text, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_nonnull(strstr(text, member));
+		g_assert_nonnull(strstr(text, "\"b\":\"too\""));
+		g_assert_nonnull(strstr(text, "\"a0\":\"kept\""));
+		/* and memory, once the news of the file came in */
+		until = g_get_monotonic_time() + G_USEC_PER_SEC / 4;
+		while (g_get_monotonic_time() < until)
+		{
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+		}
+		here = run_command(manager, get, &error);
+		g_assert_cmpstr(here, ==, "kept");
+	}
+	g_log_remove_handler("Lattice", handler);
+}
+
+/* a proxy that only counts who comes, and hangs up */
+static gboolean
+on_proxy_connection(
+	GSocketService    *service,
+	GSocketConnection *connection,
+	GObject           *source,
+	gpointer           user_data
+){
+	(void)service;
+	(void)source;
+	(*(guint *)user_data)++;
+	g_io_stream_close(G_IO_STREAM(connection), NULL, NULL);
+	return TRUE;
+}
+
+/*
+ * matrix.proxy set while lattice runs holds for a plugin's next request,
+ * although the plugins' session exists already; another one replaces it,
+ * and one that cannot be used means no network.
+ */
+static void
+test_proxy_change(void)
+{
+	g_autofree gchar *root = test_plugin_root("proxy-change");
+	g_autofree gchar *a = write_plugin_extra(root, "px", "lua", "[\"commands\", \"network\"]",
+		"[\"command\", \"http_response\"]",
+		"network:\n  - \"https://site.invalid\"\n  - \"http://127.0.0.1:1\"\n",
+		"lattice.register_command('px', 'x')\n"
+		"local n = 0\n"
+		"function on_http_response(ev) n = n + 1 end\n"
+		"function on_command(ev)\n"
+		"  if ev.args == '' then return tostring(n) end\n"
+		"  return lattice.http_get(ev.args)\n"
+		"end\n");
+	const gchar *requests[] = { "/px http://127.0.0.1:1/", "/px https://site.invalid/", "/px https://site.invalid/" };
+	const guint expected[][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 } };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, NULL, 0, 0);
+	LatticeConfig *config = lattice_plugin_manager_get_config(manager);
+	guint hits[2] = { 0, 0 };
+	GSocketService *proxies[2];
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *refused = NULL;
+	guint i;
+
+	g_assert_true(lattice_plugin_manager_approve(manager, lattice_plugin_manager_lookup(manager, "px"), &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_load_all(manager);
+	for (i = 0; i < 3; i++)
+	{
+		g_autofree gchar *id = NULL;
+		g_autofree gchar *want = g_strdup_printf("%u", i + 1);
+		gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+		gboolean answered = FALSE;
+
+		if (i > 0)
+		{
+			g_autoptr(GInetAddress) loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+			g_autoptr(GSocketAddress) any = g_inet_socket_address_new(loopback, 0);
+			g_autoptr(GSocketAddress) bound = NULL;
+			g_autofree gchar *uri = NULL;
+
+			proxies[i - 1] = g_socket_service_new();
+			g_assert_true(g_socket_listener_add_address(G_SOCKET_LISTENER(proxies[i - 1]), any, G_SOCKET_TYPE_STREAM,
+			                                            G_SOCKET_PROTOCOL_TCP, NULL, &bound, &error));
+			g_signal_connect(proxies[i - 1], "incoming", G_CALLBACK(on_proxy_connection), &hits[i - 1]);
+			uri = g_strdup_printf("http://127.0.0.1:%u",
+			                      g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound)));
+			g_assert_true(lattice_config_set_string(config, "matrix.proxy", uri, &error));
+		}
+		id = run_command(manager, requests[i], &error);
+		g_assert_no_error(error);
+		while (!answered && g_get_monotonic_time() < until)
+		{
+			g_autofree gchar *n = NULL;
+
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+			n = run_command(manager, "/px", &error);
+			answered = g_strcmp0(n, want) == 0;
+		}
+		g_assert_true(answered);
+		/* libsoup may knock twice at a proxy that hangs up: whether, not how often */
+		g_assert_cmpuint(MIN(hits[0], 1), ==, expected[i][0]);
+		g_assert_cmpuint(MIN(hits[1], 1), ==, expected[i][1]);
+	}
+
+	/* fail closed, the session of the last proxy notwithstanding */
+	g_assert_true(lattice_config_set_string(config, "matrix.proxy", "ftp://127.0.0.1:1", &error));
+	refused = run_command(manager, "/px https://site.invalid/", &error);
+	g_assert_null(refused);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	for (i = 0; i < 2; i++)
+	{
+		g_socket_service_stop(proxies[i]);
+		g_object_unref(proxies[i]);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -1339,7 +1819,12 @@ main(
 	g_test_add_func("/plugin/lua/bytecode-entry", test_bytecode_entry);
 	g_test_add_func("/plugin/lua/global-index-hook", test_global_index_hook);
 	g_test_add_func("/plugin/lua/instruction-limit", test_instruction_limit);
+	g_test_add_func("/plugin/lua/budget-everywhere", test_budget_everywhere);
+	g_test_add_func("/plugin/lua/budget-everywhere/child/subprocess", test_budget_everywhere_child);
+	g_test_add_func("/plugin/lua/xpcall", test_xpcall);
 	g_test_add_func("/plugin/lua/memory-limit", test_memory_limit);
+	g_test_add_func("/plugin/lua/full-heap", test_full_heap);
+	g_test_add_func("/plugin/lua/full-heap/child/subprocess", test_full_heap_child);
 	g_test_add_func("/plugin/lua/error-isolation", test_error_isolation);
 	g_test_add_func("/plugin/lua/capabilities", test_capabilities);
 	g_test_add_func("/plugin/lua/before-send-chain", test_before_send_chain);
@@ -1355,5 +1840,8 @@ main(
 	g_test_add_func("/plugin/lua/timers-and-network", test_timers_and_network);
 	g_test_add_func("/plugin/lua/timer-rearmed-in-hook", test_timer_rearmed_in_hook);
 	g_test_add_func("/plugin/lua/helpers", test_helpers);
+	g_test_add_func("/plugin/lua/effect-caps", test_effect_caps);
+	g_test_add_func("/plugin/lua/storage-retry", test_storage_retry);
+	g_test_add_func("/plugin/lua/proxy-change", test_proxy_change);
 	return g_test_run();
 }
