@@ -591,3 +591,117 @@ lattice_tui_wrap(
 		emit(out, cells, wrapped ? hang_from : 0, wrapped ? hang_to : 0, start, cells->len,
 		     first ? first_indent : indent);
 }
+
+/* @text wrapped at @w columns (TuiLine; free with g_ptr_array_unref()). */
+static GPtrArray *
+wrap_plain(
+	const gchar *text,
+	gint         w,
+	attr_t       attr,
+	gshort       pair
+){
+	GPtrArray *lines = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+	g_autoptr(GPtrArray) segs = g_ptr_array_new();
+	TuiSeg seg;
+
+	seg.text = (gchar *)text;
+	seg.attr = attr;
+	seg.pair = pair;
+	g_ptr_array_add(segs, &seg);
+	lattice_tui_wrap(lines, segs, MAX(w, 8), 0, 0);
+	return lines;
+}
+
+/*
+ * lattice_tui_count_rows:
+ *
+ * How many rows @text takes wrapped at @w columns.
+ */
+gint
+lattice_tui_count_rows(
+	const gchar *text,
+	gint         w
+){
+	g_autoptr(GPtrArray) lines = wrap_plain(text, w, A_NORMAL, 0);
+
+	return (gint)lines->len;
+}
+
+/*
+ * lattice_tui_draw_rows:
+ *
+ * Draws @text wrapped at @w columns from row @y, @max rows at most.
+ * Returns the row after the last one drawn.
+ */
+gint
+lattice_tui_draw_rows(
+	gint         y,
+	gint         x,
+	gint         w,
+	gint         max,
+	const gchar *text,
+	attr_t       attr,
+	gshort       pair
+){
+	g_autoptr(GPtrArray) lines = wrap_plain(text, w, attr, pair);
+	guint i;
+
+	for (i = 0; i < lines->len && (gint)i < max; i++)
+		lattice_tui_draw_line(g_ptr_array_index(lines, i), y + (gint)i, x, w);
+	return y + (gint)i;
+}
+
+/* ── pasted text ─────────────────────────────────────────────────────── */
+
+/*
+ * lattice_tui_paste_add:
+ *
+ * One character of a bracketed paste, appended to @text as text: a line's
+ * end (CR, LF or both, as terminals send them) is "\n", a tab stays, and
+ * every other control character (C0, DEL, C1) is dropped, so nothing in a
+ * paste is ever a key.  Returns FALSE when @text is full: the paste is
+ * cut there.
+ */
+gboolean
+lattice_tui_paste_add(
+	GString  *text,
+	gboolean *after_cr,
+	gunichar  c
+){
+	gboolean second = *after_cr && c == '\n';
+
+	*after_cr = (c == '\r');
+	/* the LF of a CR LF: the line has ended already */
+	if (second)
+		return TRUE;
+	if (c == '\r')
+		c = '\n';
+	if ((c != '\n' && c != '\t' && g_unichar_iscntrl(c)) || !g_unichar_validate(c) || c == 0)
+		return TRUE;
+	if (text->len + 6 > TUI_PASTE_MAX)
+		return FALSE;
+	g_string_append_unichar(text, c);
+	return TRUE;
+}
+
+/*
+ * lattice_tui_paste_line:
+ *
+ * @text for a field of one line: without the line breaks at its end, and
+ * with a space for each one (and each tab) inside.  Free it.
+ */
+gchar *
+lattice_tui_paste_line(
+	const gchar *text
+){
+	gchar *line = g_strdup(text);
+	gsize len = strlen(line);
+	gchar *p;
+
+	while (len > 0 && line[len - 1] == '\n')
+		line[--len] = '\0';
+	for (p = line; *p != '\0'; p++)
+		if (*p == '\n' || *p == '\t')
+			*p = ' ';
+	return line;
+}

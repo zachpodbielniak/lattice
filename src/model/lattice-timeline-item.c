@@ -214,6 +214,8 @@ struct _LatticeTimelineItem
 	gchar                   *media_blurhash;
 	gchar                   *media_filename;
 	gboolean                 encrypted;
+	gboolean                 cleartext_warning;
+	LatticeHeldState         held;
 	LatticeVerification      verification;
 	gchar                   *verification_detail;
 	LatticeLocation         *location;         /* LOCATION rows with a valid geo: URI */
@@ -265,6 +267,8 @@ enum
 	PROP_THREAD,
 	PROP_POLL,
 	PROP_GAME,
+	PROP_CLEARTEXT_WARNING,
+	PROP_HELD,
 	N_PROPS
 };
 
@@ -419,6 +423,12 @@ lattice_timeline_item_get_property(
 		break;
 	case PROP_VERIFICATION_DETAIL:
 		g_value_set_string(value, self->verification_detail);
+		break;
+	case PROP_CLEARTEXT_WARNING:
+		g_value_set_boolean(value, self->cleartext_warning);
+		break;
+	case PROP_HELD:
+		g_value_set_enum(value, self->held);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -578,7 +588,11 @@ lattice_timeline_item_class_init(
 	/**
 	 * LatticeTimelineItem:media-mxc:
 	 *
-	 * The media URI, or %NULL.
+	 * The media address, or %NULL: an `mxc://` URI for
+	 * lattice_app_download_media_async().  An encrypted attachment's has
+	 * `#k=` and a digest of its key behind the URI, which is how the
+	 * download knows this message's key: pass it on as it is, and cut it
+	 * at the `#` where a plain `mxc://` URI is wanted.
 	 */
 	props[PROP_MEDIA_MXC] = g_param_spec_string("media-mxc", NULL, NULL, NULL, RO);
 	/**
@@ -654,6 +668,24 @@ lattice_timeline_item_class_init(
 	 * card), so a row bound to the item redraws.
 	 */
 	props[PROP_GAME] = g_param_spec_object("game", NULL, NULL, LATTICE_TYPE_GAME, RO);
+	/**
+	 * LatticeTimelineItem:cleartext-warning:
+	 *
+	 * The message came in clear text although its room is encrypted: the
+	 * homeserver could read it and could have written it.  Show it with a
+	 * warning; #LatticeTimelineItem:verification-detail says it in words.
+	 */
+	props[PROP_CLEARTEXT_WARNING] = g_param_spec_boolean("cleartext-warning", NULL, NULL, FALSE, RO);
+	/**
+	 * LatticeTimelineItem:held:
+	 *
+	 * A message of an earlier run that was not sent before lattice ended.
+	 * It is in state %LATTICE_SEND_STATE_FAILED and goes out only when the
+	 * user says so (lattice_chat_controller_retry(),
+	 * lattice_chat_controller_discard(), or for a whole room
+	 * lattice_account_send_held(), lattice_account_discard_held()).
+	 */
+	props[PROP_HELD] = g_param_spec_enum("held", NULL, NULL, LATTICE_TYPE_HELD_STATE, LATTICE_HELD_STATE_NONE, RO);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -736,6 +768,31 @@ render_content(
 	                   lattice_text_is_big_emoji(lattice_rich_text_get_text(self->rich)));
 }
 
+/* Whether @preview is of what the row says now: a text of some kind whose
+ * first link is the previewed one. */
+static gboolean
+preview_fits(
+	LatticeTimelineItem *self,
+	LatticeUrlPreview   *preview
+){
+	g_autofree gchar *link = NULL;
+
+	if (self->body == NULL || (self->kind != LATTICE_TIMELINE_ITEM_KIND_TEXT &&
+	    self->kind != LATTICE_TIMELINE_ITEM_KIND_NOTICE && self->kind != LATTICE_TIMELINE_ITEM_KIND_EMOTE))
+		return FALSE;
+	link = lattice_url_preview_find_link(self->body);
+	return g_strcmp0(link, lattice_url_preview_get_url(preview)) == 0;
+}
+
+/* The row's text changed: a preview of what it no longer says goes. */
+static void
+drop_stale_preview(
+	LatticeTimelineItem *self
+){
+	if (self->url_preview != NULL && !preview_fits(self, self->url_preview))
+		g_clear_object(&self->url_preview);
+}
+
 /*
  * lattice_timeline_item_load:
  *
@@ -774,6 +831,7 @@ lattice_timeline_item_load(
 	if (data->media_filename != NULL)
 		self->media_filename = g_utf8_make_valid(data->media_filename, -1);  /* as the body: compared to it */
 	self->encrypted = data->encrypted;
+	self->cleartext_warning = data->cleartext_warning;
 	self->verification = data->verification;
 	/* voice messages: the waveform was clamped when the data was made */
 	self->voice = data->voice && self->kind == LATTICE_TIMELINE_ITEM_KIND_AUDIO;
@@ -800,6 +858,7 @@ lattice_timeline_item_load(
 		render_content(self, NULL, NULL, monospace_family);
 	else
 		render_content(self, data->body, data->formatted_body, monospace_family);
+	drop_stale_preview(self);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
 }
 
@@ -879,6 +938,7 @@ lattice_timeline_item_apply_edit(
 	if (self->edited && edit->timestamp_ms < self->edit_ts)
 		return FALSE;
 	render_content(self, edit->body, edit->formatted_body, monospace_family);
+	drop_stale_preview(self);
 	self->edited = TRUE;
 	self->edit_ts = edit->timestamp_ms;
 	/* the badge shows the weaker trust: what is on screen now came from
@@ -1090,7 +1150,22 @@ lattice_timeline_item_set_send_state(
 		g_clear_pointer(&self->send_error, g_free);
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SEND_ERROR]);
 	}
+	/* sent after all, or on its way: nobody holds it any more */
+	if (state != LATTICE_SEND_STATE_FAILED)
+		lattice_timeline_item_set_held(self, LATTICE_HELD_STATE_NONE);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SEND_STATE]);
+	return TRUE;
+}
+
+gboolean
+lattice_timeline_item_set_held(
+	LatticeTimelineItem *self,
+	LatticeHeldState     held
+){
+	if (self->held == held)
+		return FALSE;
+	self->held = held;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_HELD]);
 	return TRUE;
 }
 
@@ -1489,6 +1564,9 @@ lattice_timeline_item_get_send_state(
  * lattice_timeline_item_get_media_mxc:
  * @self: a #LatticeTimelineItem
  *
+ * The address lattice_app_download_media_async() takes: see
+ * #LatticeTimelineItem:media-mxc about encrypted attachments.
+ *
  * Returns: (transfer none) (nullable): the media URI
  */
 const gchar *
@@ -1634,6 +1712,36 @@ lattice_timeline_item_get_encrypted(
 }
 
 /**
+ * lattice_timeline_item_get_cleartext_warning:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether the message came in clear text although its room is
+ *   encrypted (#LatticeTimelineItem:cleartext-warning)
+ */
+gboolean
+lattice_timeline_item_get_cleartext_warning(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
+	return self->cleartext_warning;
+}
+
+/**
+ * lattice_timeline_item_get_held:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether the message is one an earlier run did not send, and
+ *   whether it may have arrived all the same (#LatticeTimelineItem:held)
+ */
+LatticeHeldState
+lattice_timeline_item_get_held(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), LATTICE_HELD_STATE_NONE);
+	return self->held;
+}
+
+/**
  * lattice_timeline_item_get_verification:
  * @self: a #LatticeTimelineItem
  *
@@ -1680,13 +1788,14 @@ lattice_timeline_item_get_url_preview(
 	return self->url_preview;
 }
 
-/* The model sets it; TRUE when it changed. */
+/* The model sets it; TRUE when it changed.  One that comes late, for a text
+ * that was deleted or edited meanwhile, is not taken. */
 gboolean
 lattice_timeline_item_set_url_preview(
 	LatticeTimelineItem *self,
 	LatticeUrlPreview   *preview
 ){
-	if (self->url_preview == preview)
+	if (self->url_preview == preview || (preview != NULL && !preview_fits(self, preview)))
 		return FALSE;
 	g_set_object(&self->url_preview, preview);
 	return TRUE;
@@ -1918,7 +2027,8 @@ lattice_timeline_item_describe_source(
 	g_string_append_printf(text, "sender:    %s\n", lattice_timeline_item_get_sender_id(self) != NULL
 	                       ? lattice_timeline_item_get_sender_id(self) : "");
 	g_string_append_printf(text, "kind:      %s\n", kind != NULL ? kind->value_nick : "?");
-	g_string_append_printf(text, "encrypted: %s\n", lattice_timeline_item_get_encrypted(self) ? "yes" : "no");
+	g_string_append_printf(text, "encrypted: %s\n", lattice_timeline_item_get_encrypted(self) ? "yes"
+	                       : lattice_timeline_item_get_cleartext_warning(self) ? "no, although the room is" : "no");
 	if (lattice_timeline_item_get_media_mxc(self) != NULL)
 		g_string_append_printf(text, "media:     %s\n", lattice_timeline_item_get_media_mxc(self));
 	g_string_append_printf(text, "\nbody:\n%s\n", lattice_timeline_item_get_body(self) != NULL

@@ -228,6 +228,21 @@ test_pushdown_equivalence(void)
 		"kind == \"image\" and msgtype == \"m.file\"",
 		"encrypted",
 		"mine",
+		/* what the index cannot hold together, or refuses, is LQL's */
+		"mimetype in [\"image/png\", \"application/pdf\", \"video/mp4\"]",
+		"mimetype in [\"image/png\", \"image/png\"]",
+		"kind in [\"sticker\", \"image\"]",
+		"kind in [\"image\", \"sticker\", \"file\"]",
+		"kind in [\"sticker\", \"sticker\"]",
+		"sender == \"\"",
+		"type == \"\"",
+		"msgtype == \"\"",
+		"mimetype == \"\"",
+		"kind == \"\"",
+		"room == \"\"",
+		"room_id == \"\"",
+		"starts_with(mimetype, \"\")",
+		"sender in [\"\", \"@alice:lattice.demo\"]",
 	};
 	Fixture f;
 	guint i;
@@ -249,6 +264,22 @@ test_pushdown_equivalence(void)
 	g_assert_cmpuint(count(&f, "messages | filter sender == user(\"bob\")"), >, 0);
 	g_assert_cmpuint(count(&f, "messages | filter contains(text, \"build\", TRUE)"), ==, 3);
 	g_assert_cmpuint(count(&f, "messages | filter room == \"No such room\""), ==, 0);
+	g_assert_cmpuint(count(&f, "messages | filter sender == \"\""), ==, 0);
+	g_assert_cmpuint(count(&f, "messages | filter kind in [\"sticker\", \"image\"]"), >, 0);
+	g_assert_cmpuint(count(&f, "messages | filter mimetype in [\"image/png\", \"video/x-msvideo\", \"audio/wav\", "
+	                           "\"application/pdf\"]"), >,
+	                 count(&f, "messages | filter mimetype == \"image/png\""));
+	{
+		/* longer than any value the index takes */
+		g_autofree gchar *fill = g_strnfill(3000, 'x');
+		g_autofree gchar *sender = g_strdup_printf("messages | filter sender == \"%s\"", fill);
+		g_autofree gchar *mime = g_strdup_printf("messages | filter mimetype == \"%s\"", fill);
+		g_autofree gchar *prefix = g_strdup_printf("messages | filter starts_with(mimetype, \"%s\")", fill);
+
+		g_assert_cmpuint(count(&f, sender), ==, 0);
+		g_assert_cmpuint(count(&f, mime), ==, 0);
+		g_assert_cmpuint(count(&f, prefix), ==, 0);
+	}
 
 	/* the limit: pushed when every conjunct is exact, same rows either way */
 	{
@@ -549,6 +580,8 @@ test_quick(void)
 	g_assert_cmpstr(query, ==, "messages | limit 1");
 	g_assert_true(lattice_query_is_lql("attachments"));
 	g_assert_true(lattice_query_is_lql("rooms|limit 1"));
+	g_assert_true(lattice_query_is_lql("server_messages | filter contains(body, \"x\")"));
+	g_assert_false(lattice_query_is_lql("server_messages_of_doom"));
 	g_assert_false(lattice_query_is_lql("messages about bacon"));
 	g_assert_false(lattice_query_is_lql("messagesbacon"));
 	g_clear_pointer(&query, g_free);

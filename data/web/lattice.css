@@ -337,6 +337,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 	margin: 0 auto;
 }
 
+/* always there, so the banner can be swapped without the text under it */
+.composer .mode-holder, .composer .confirm-holder { grid-column: 1 / -1; }
+
 .composer .mode, .composer .composer-notice, .composer .completion-holder {
 	grid-column: 1 / -1;
 	display: flex;
@@ -563,3 +566,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .picker-item { padding: 0; border: none; background: none; cursor: pointer; }
 .picker-image { width: 100%; height: 8rem; object-fit: cover; border-radius: 8px; display: block; }
 .picker-more, .picker-close { margin: 0.6rem 0.4rem 0 0; }
+
+/* "send anyway?": what the unverified-session gate refused (lattice-web-confirm.c) */
+.send-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding: 0.5rem 0.75rem; border: 1px solid var(--warning-color); border-radius: 6px; margin: 0.3rem 0; }
+.send-confirm .warning { flex: 1 1 20rem; }
+.upload-notice:empty { display: none; }
+.upload-notice { padding: 0.3rem 0; color: var(--lattice-dim-fg); }
+
+/* messages an earlier run did not send, and a row that failed */
+.held-rooms { list-style: none; padding: 0; }
+.held-rooms li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding: 0.4rem 0; }
+.held-link { color: var(--warning-color); }
+.failed-actions { display: flex; gap: 0.4rem; }
+.newest-link { display: block; text-align: center; padding: 0.6rem; }

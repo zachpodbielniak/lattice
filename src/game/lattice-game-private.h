@@ -159,6 +159,65 @@ lattice_game_claim_duty_internal(
 	const gchar *name
 );
 
+/* ── one player, several sessions ────────────────────────────────────── */
+
+/* The most a session's name in an action may be. */
+#define LATTICE_GAME_MAX_SESSION (64)
+
+/*
+ * lattice_game_dup_session_internal:
+ *
+ * The name actions carry ("session") for the session @device_id of
+ * @user_id: a digest, the same for every game and every run.  NULL without
+ * a device.
+ */
+gchar *
+lattice_game_dup_session_internal(
+	const gchar *user_id,
+	const gchar *device_id
+);
+
+/*
+ * lattice_game_set_session_internal:
+ *
+ * The session this game runs in (lattice_game_dup_session_internal()).
+ * What it sends says so, and it does the deck's duties only where the
+ * player plays: another session of the user has the game too, but not the
+ * keys.  Never set: this is the player's only one.
+ */
+void
+lattice_game_set_session_internal(
+	LatticeGame *self,
+	const gchar *session
+);
+
+/* How long another session is waited for before this one shuffles in its
+ * place (LATTICE_GAME_TAKEOVER_MS unless set). */
+void
+lattice_game_set_takeover_internal(
+	LatticeGame *self,
+	guint        ms
+);
+
+/* Whether what @session did, was done here (or nobody can tell). */
+G_GNUC_INTERNAL gboolean
+lattice_game_is_session_internal(
+	LatticeGame *self,
+	const gchar *session
+);
+
+/*
+ * lattice_game_plays_here_internal:
+ *
+ * Whether this session does what its player owes next: the player's last
+ * own act (a join, a bet, a fold) came from here, or that session has done
+ * nothing for a while; the duties are looked at again then.
+ */
+G_GNUC_INTERNAL gboolean
+lattice_game_plays_here_internal(
+	LatticeGame *self
+);
+
 /* ── the daemon and its clients ──────────────────────────────────────── */
 
 /* The game was fed, or changed: @from is the place in the order of

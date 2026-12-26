@@ -613,8 +613,9 @@ on_ai_result(
 typedef struct
 {
 	LatticeGtkBackend *self;
-	GWeakRef           view;     /* the composer's text view: the pane may go */
-	LatticeGtkChat    *chat;
+	LatticeGtkTarget  *target;   /* the conversation the image waits in */
+	gchar             *path;     /* the image */
+	gchar             *before;   /* the composer's text at the click */
 	gchar             *room_id;
 	GBytes            *bytes;
 	gchar             *mimetype;
@@ -624,7 +625,9 @@ static void
 describe_free(
 	Describe *d
 ){
-	g_weak_ref_clear(&d->view);
+	lattice_gtk_target_free(d->target);
+	g_free(d->path);
+	g_free(d->before);
 	g_free(d->room_id);
 	g_clear_pointer(&d->bytes, g_bytes_unref);
 	g_free(d->mimetype);
@@ -660,6 +663,47 @@ on_describe_agreed(
 	describe_run(d);
 }
 
+/* "Use it" in the toast: the suggestion, if its conversation is still open. */
+static void
+on_caption_taken(
+	AdwToast *toast,
+	gpointer  user_data
+){
+	LatticeGtkTarget *target = user_data;
+	LatticeGtkChat *chat = lattice_gtk_target_get_pane(target);
+
+	if (chat == NULL || lattice_gtk_is_locked(target->backend))
+		return;
+	lattice_gtk_composer_set_text(chat, g_object_get_data(G_OBJECT(toast), "lattice-caption"));
+	lattice_gtk_composer_focus(chat);
+}
+
+static void
+target_free_closure(
+	gpointer  data,
+	GClosure *closure
+){
+	(void)closure;
+	lattice_gtk_target_free(data);
+}
+
+/* Something was written while the model worked: that stays, and the caption
+ * is offered. */
+static void
+offer_caption(
+	Describe    *d,
+	const gchar *caption
+){
+	AdwToast *toast = adw_toast_new("A caption is ready; what you wrote is kept");
+
+	adw_toast_set_button_label(toast, "Use the caption");
+	adw_toast_set_timeout(toast, 15);
+	g_object_set_data_full(G_OBJECT(toast), "lattice-caption", g_strdup(caption), g_free);
+	g_signal_connect_data(toast, "button-clicked", G_CALLBACK(on_caption_taken), lattice_gtk_target_copy(d->target),
+	                      target_free_closure, 0);
+	adw_toast_overlay_add_toast(d->self->toasts, toast);
+}
+
 static void
 on_described(
 	GObject      *source,
@@ -669,8 +713,13 @@ on_described(
 	Describe *d = data;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(LatticeAiResult) answer = lattice_ai_run_finish(LATTICE_AI(source), result, &error);
-	g_autoptr(GObject) view = g_weak_ref_get(&d->view);
+	LatticeGtkChat *chat = lattice_gtk_target_get_pane(d->target);
 
+	if (d->self->window == NULL || d->self->closing)
+	{
+		describe_free(d);
+		return;
+	}
 	if (answer == NULL && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 	{
 		g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_DESCRIBE_IMAGE);
@@ -686,11 +735,19 @@ on_described(
 	}
 	if (answer == NULL)
 		lattice_gtk_toast(d->self, error->message);
-	else if (view != NULL && g_strcmp0(d->chat->room_id, d->room_id) == 0)
+	else if (chat != NULL && g_ptr_array_find_with_equal_func(chat->attachments, d->path, g_str_equal, NULL))
 	{
-		lattice_gtk_composer_set_text(d->chat, lattice_ai_result_get_text(answer));
-		lattice_gtk_composer_focus(d->chat);
-		lattice_gtk_toast(d->self, "Caption suggested: edit it before sending");
+		/* what was written while the model worked is the user's */
+		g_autofree gchar *now = lattice_gtk_composer_get_text(chat);
+
+		if (strcmp(now, d->before) == 0)
+		{
+			lattice_gtk_composer_set_text(chat, lattice_ai_result_get_text(answer));
+			lattice_gtk_composer_focus(chat);
+			lattice_gtk_toast(d->self, "Caption suggested: edit it before sending");
+		}
+		else
+			offer_caption(d, lattice_ai_result_get_text(answer));
 	}
 	describe_free(d);
 }
@@ -744,12 +801,13 @@ lattice_gtk_ai_describe_attachment(
 	g_autoptr(GFile) file = g_file_new_for_path(path);
 	g_autofree gchar *type = g_content_type_guess(path, NULL, 0, NULL);
 
-	if (chat->room_id == NULL || chat->backend->app == NULL)
+	if (chat->controller == NULL || chat->backend->app == NULL)
 		return;
 	d = g_new0(Describe, 1);
 	d->self = chat->backend;
-	d->chat = chat;
-	g_weak_ref_init(&d->view, chat->view);
+	d->target = lattice_gtk_target_new(chat);
+	d->path = g_strdup(path);
+	d->before = lattice_gtk_composer_get_text(chat);
 	d->room_id = g_strdup(chat->room_id);
 	d->mimetype = type != NULL ? g_content_type_get_mime_type(type) : g_strdup("image/png");
 	g_file_load_contents_async(file, NULL, on_image_read, d);

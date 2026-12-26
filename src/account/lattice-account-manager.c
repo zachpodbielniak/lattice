@@ -25,10 +25,13 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "model/lattice-draft-store-private.h"
 #include "ipc/lattice-remote-private.h"
 #include "plugin/lattice-plugin-private.h"
 
+#include <errno.h>
 #include <string.h>
+#include <glib/gstdio.h>
 #include <yaml-glib.h>
 
 #define ACCOUNTS_MAX_FILE (64 * 1024)
@@ -60,6 +63,9 @@ struct _LatticeAccountManager
 	gchar                *passphrase_verifier;  /* PBKDF2 verifier, memory only */
 	LatticeDaemonClient  *daemon;               /* the daemon has the accounts; NULL without one */
 	gchar                *pending_passphrase;   /* wiped once verified or refused */
+	LatticeDraftStore    *drafts;               /* the app's, or NULL while it has none */
+	gint                  list_damaged;         /* atomic: accounts.yaml holds what is not in the list; kept
+	                                             * aside before it is written (see write_list()) */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccountManager, lattice_account_manager, G_TYPE_OBJECT)
@@ -117,6 +123,7 @@ lattice_account_manager_dispose(
 	g_clear_object(&self->secrets);
 	g_clear_object(&self->prompt);
 	g_clear_object(&self->notifier);
+	g_clear_object(&self->drafts);
 	if (self->plugins != NULL)
 		lattice_plugin_manager_set_secret_store_func_internal(self->plugins, NULL, NULL);
 	g_clear_object(&self->plugins);
@@ -710,19 +717,103 @@ remember_passphrase(
 	g_object_unref(task);
 }
 
+/* ── is it the right passphrase? ─────────────────────────────────────── */
+
+/*
+ * The passphrase store knows a wrong passphrase only when it reads a
+ * secret.  So it has one for that: CHECK_ACCOUNT / CHECK_NAME, a word
+ * encrypted like the others, made once the passphrase is known to be right
+ * (a new store, or it opened a listed account's key).  Every passphrase
+ * is tried on it, also when no account is listed.
+ *
+ * A store from before that has none until then.  Without a listed account
+ * there is nothing to try a passphrase on, so it is asked for twice.
+ */
+#define CHECK_ACCOUNT "lattice"
+#define CHECK_NAME    "lattice.passphrase-check"
+
+/* what is in the store's folder (store_exists_thread()) */
+typedef enum
+{
+	STORE_NEW,        /* nothing */
+	STORE_UNCHECKED,  /* secrets, but not the one to check with */
+	STORE_CHECKED
+} StoreState;
+
+static void
+on_check_stored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!matrix_secret_store_store_finish(MATRIX_SECRET_STORE(source), result, &error))
+		g_warning("the passphrase's check could not be stored: %s", error->message);
+}
+
+/* The passphrase is right, or as good as: the store is open. */
+static void
+passphrase_accepted(
+	GTask    *task,
+	gboolean  make_check
+){
+	LatticeAccountManager *self = g_task_get_source_object(task);
+
+	if (make_check)
+	{
+		g_autoptr(GBytes) word = g_bytes_new_static("lattice", strlen("lattice"));
+
+		matrix_secret_store_store_async(self->secrets, CHECK_ACCOUNT, CHECK_NAME, word, NULL, on_check_stored,
+		                                NULL);
+	}
+	remember_passphrase(self, TRUE);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+static void on_passphrase_checked(GObject *source, GAsyncResult *result, gpointer user_data);
+
+/* Tries the passphrase on the next listed account's key; with none left it
+ * is taken as it is, and no check is made from it. */
+static void
+check_next_account(
+	GTask *task
+){
+	LatticeAccountManager *self = g_task_get_source_object(task);
+	guint i = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(task), "lattice-account"));
+
+	for (; i < g_list_model_get_n_items(G_LIST_MODEL(self->accounts)); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		if (lattice_account_get_user_id(account) == NULL)
+			continue;
+		g_object_set_data(G_OBJECT(task), "lattice-account", GUINT_TO_POINTER(i + 1));
+		matrix_secret_store_lookup_async(self->secrets, lattice_account_get_user_id(account),
+		                                 LATTICE_SECRET_STORE_KEY, g_task_get_cancellable(task),
+		                                 on_passphrase_checked, task);
+		return;
+	}
+	passphrase_accepted(task, FALSE);
+}
+
 static void
 on_passphrase_checked(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	g_autoptr(GTask) task = NULL;
+	GTask *task;
 	LatticeAccountManager *self;
 	g_autoptr(GBytes) value = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean on_check;
 
 	task = G_TASK(user_data);
 	self = g_task_get_source_object(task);
+	on_check = g_object_get_data(G_OBJECT(task), "lattice-account") == NULL;
 	value = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
 	if (error != NULL)
 	{
@@ -730,10 +821,13 @@ on_passphrase_checked(
 		g_clear_object(&self->secrets);
 		remember_passphrase(self, FALSE);
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "wrong passphrase");
+		g_object_unref(task);
 		return;
 	}
-	remember_passphrase(self, TRUE);
-	g_task_return_boolean(task, TRUE);
+	if (value == NULL)
+		check_next_account(task);
+	else
+		passphrase_accepted(task, !on_check);
 }
 
 static void
@@ -774,26 +868,18 @@ on_passphrase(
 	g_clear_object(&self->secrets);
 	self->secrets = MATRIX_SECRET_STORE(store);
 
-	/* a wrong passphrase shows on the first read of an existing secret */
+	/* nothing is encrypted with another one yet */
+	if (GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(task), "lattice-store")) == STORE_NEW)
 	{
-		g_autoptr(LatticeAccount) first = NULL;
-
-		if (g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) > 0)
-			first = g_list_model_get_item(G_LIST_MODEL(self->accounts), 0);
-		if (first != NULL && lattice_account_get_user_id(first) != NULL)
-		{
-			matrix_secret_store_lookup_async(self->secrets, lattice_account_get_user_id(first),
-			                                 LATTICE_SECRET_STORE_KEY, g_task_get_cancellable(task),
-			                                 on_passphrase_checked, task);
-			return;
-		}
+		passphrase_accepted(task, TRUE);
+		return;
 	}
-	remember_passphrase(self, TRUE);
-	g_task_return_boolean(task, TRUE);
-	g_object_unref(task);
+	/* a wrong passphrase shows on the first read of an existing secret */
+	matrix_secret_store_lookup_async(self->secrets, CHECK_ACCOUNT, CHECK_NAME, g_task_get_cancellable(task),
+	                                 on_passphrase_checked, task);
 }
 
-static void ask_passphrase(LatticeAccountManager *self, GTask *task, gboolean create);
+static void ask_passphrase(LatticeAccountManager *self, GTask *task, StoreState state);
 
 static void
 store_exists_thread(
@@ -802,9 +888,20 @@ store_exists_thread(
 	gpointer      data,
 	GCancellable *cancellable
 ){
+	StoreState state = STORE_NEW;
+
 	(void)source;
 	(void)cancellable;
-	g_task_return_boolean(task, passphrase_store_exists(data));
+	if (passphrase_store_exists(data))
+	{
+		/* only for the name of its file: no passphrase is needed */
+		g_autoptr(MatrixSecretStorePassphrase) names = matrix_secret_store_passphrase_new(data, "-", NULL);
+		g_autofree gchar *check = names != NULL
+			? matrix_secret_store_passphrase_get_path(names, CHECK_ACCOUNT, CHECK_NAME) : NULL;
+
+		state = check != NULL && g_file_test(check, G_FILE_TEST_EXISTS) ? STORE_CHECKED : STORE_UNCHECKED;
+	}
+	g_task_return_int(task, state);
 }
 
 static void
@@ -813,9 +910,18 @@ on_store_looked_at(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	gboolean exists = g_task_propagate_boolean(G_TASK(result), NULL);
+	GError *error = NULL;
+	gssize state = g_task_propagate_int(G_TASK(result), &error);
 
-	ask_passphrase(LATTICE_ACCOUNT_MANAGER(source), G_TASK(user_data), !exists);
+	/* cancelled */
+	if (error != NULL)
+	{
+		g_task_return_error(G_TASK(user_data), error);
+		g_object_unref(user_data);
+		return;
+	}
+	g_object_set_data(G_OBJECT(user_data), "lattice-store", GUINT_TO_POINTER((guint)state));
+	ask_passphrase(LATTICE_ACCOUNT_MANAGER(source), G_TASK(user_data), (StoreState)state);
 }
 
 /**
@@ -883,15 +989,19 @@ static void
 ask_passphrase(
 	LatticeAccountManager *self,
 	GTask                 *task,
-	gboolean               create
+	StoreState             state
 ){
 	GCancellable *cancellable = g_task_get_cancellable(task);
+	gboolean create = state == STORE_NEW;
+	/* nothing here can tell a mistyped one: ask twice */
+	gboolean twice = create ||
+		(state == STORE_UNCHECKED && g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) == 0);
 
 	lattice_secret_prompt_ask_passphrase_async(self->prompt, create ? "Choose a passphrase" : "Unlock lattice",
 	                                           create ? "lattice encrypts your sign-in tokens and keys with it. "
 	                                                    "It cannot be recovered."
 	                                                  : "Your sign-in tokens and keys are encrypted with it.",
-	                                           create, cancellable, on_passphrase, task);
+	                                           twice, cancellable, on_passphrase, task);
 }
 
 /**
@@ -1227,6 +1337,41 @@ serialize_list(
 	return out;
 }
 
+/*
+ * write_list:
+ *
+ * Any thread.  Writes @text as the account list.  A file that could not be
+ * read, or had entries that were not taken, is renamed first: it may be the
+ * only record of accounts whose data is still here.  When that fails
+ * nothing is written, and the next save tries again.
+ */
+static gboolean
+write_list(
+	LatticeAccountManager  *self,
+	const gchar            *path,
+	const gchar            *text,
+	gsize                   len,
+	GError                **error
+){
+	if (g_atomic_int_get(&self->list_damaged))
+	{
+		g_autofree gchar *aside = g_strdup_printf("%s.damaged-%" G_GINT64_FORMAT, path,
+		                                          g_get_real_time() / G_USEC_PER_SEC);
+
+		if (g_rename(path, aside) == 0)
+			g_message("accounts: what was in %s is kept in %s", path, aside);
+		else if (errno != ENOENT)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO,
+			            "%s could not be read and not be put aside (%s); the list is not saved", path,
+			            g_strerror(errno));
+			return FALSE;
+		}
+		g_atomic_int_set(&self->list_damaged, FALSE);
+	}
+	return lattice_file_write_atomic(path, text, (gssize)len, 0600, error);
+}
+
 gboolean
 lattice_account_manager_save(
 	LatticeAccountManager  *self,
@@ -1245,7 +1390,28 @@ lattice_account_manager_save(
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "could not create %s", self->data_dir);
 		return FALSE;
 	}
-	return lattice_file_write_atomic(path, out->str, (gssize)out->len, 0600, error);
+	return write_list(self, path, out->str, out->len, error);
+}
+
+/* the I/O thread */
+static void
+save_list_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	g_autofree gchar *path = accounts_path(source);
+	const gchar *text;
+	gsize len;
+	GError *error = NULL;
+
+	(void)cancellable;
+	text = g_bytes_get_data(data, &len);
+	if (write_list(source, path, text, len, &error))
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, error);
 }
 
 /* Saves, logging (not failing) on error: the list is a convenience. */
@@ -1259,7 +1425,7 @@ on_list_saved(
 
 	(void)source;
 	(void)user_data;
-	if (!lattice_file_write_finish(result, &error))
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
 		g_warning("accounts: %s", error->message);
 }
 
@@ -1270,8 +1436,7 @@ save_quietly(
 	LatticeAccountManager *self
 ){
 	g_autoptr(GString) out = NULL;
-	g_autoptr(GBytes) bytes = NULL;
-	g_autofree gchar *path = NULL;
+	g_autoptr(GTask) task = NULL;
 
 	/* the list is the daemon's */
 	if (self->daemon != NULL)
@@ -1279,9 +1444,9 @@ save_quietly(
 	if (self->loading)
 		return;
 	out = serialize_list(self);
-	bytes = g_bytes_new(out->str, out->len);
-	path = accounts_path(self);
-	lattice_file_write_async(path, bytes, 0600, NULL, on_list_saved, NULL);
+	task = g_task_new(self, NULL, on_list_saved, NULL);
+	g_task_set_task_data(task, g_bytes_new(out->str, out->len), (GDestroyNotify)g_bytes_unref);
+	lattice_io_run_in_thread(task, save_list_thread);
 }
 
 static const gchar *
@@ -1303,6 +1468,7 @@ mapping_scalar(
  * Parses accounts.yaml into new (signed-out) accounts.  Entries with an
  * invalid user id or a homeserver URL the transport policy refuses are
  * skipped with a warning; a damaged file is an error and is left alone.
+ * Either is remembered: the next save puts the file aside first.
  */
 static gboolean
 parse_list(
@@ -1336,7 +1502,10 @@ parse_list(
 	}
 	root = yaml_parser_get_root(parser);
 	if (root == NULL || yaml_node_get_node_type(root) != YAML_NODE_MAPPING)
+	{
+		g_atomic_int_set(&self->list_damaged, TRUE);
 		return TRUE;
+	}
 	if (active != NULL)
 		*active = g_strdup(mapping_scalar(yaml_node_get_mapping(root), "active"));
 	node = yaml_mapping_get_member(yaml_node_get_mapping(root), "accounts");
@@ -1344,6 +1513,8 @@ parse_list(
 		return TRUE;
 	list = yaml_node_get_sequence(node);
 	n = MIN(yaml_sequence_get_length(list), LATTICE_ACCOUNTS_MAX);
+	if (n < yaml_sequence_get_length(list))
+		g_atomic_int_set(&self->list_damaged, TRUE);
 	for (i = 0; i < n; i++)
 	{
 		YamlNode *entry;
@@ -1353,13 +1524,17 @@ parse_list(
 
 		entry = yaml_sequence_get_element(list, i);
 		if (entry == NULL || yaml_node_get_node_type(entry) != YAML_NODE_MAPPING)
+		{
+			g_atomic_int_set(&self->list_damaged, TRUE);
 			continue;
+		}
 		user_id = mapping_scalar(yaml_node_get_mapping(entry), "user_id");
 		homeserver = mapping_scalar(yaml_node_get_mapping(entry), "homeserver");
 		if (user_id == NULL || !matrix_id_is_valid_user_id(user_id) || homeserver == NULL ||
 		    !matrix_http_check_url(homeserver, TRUE, NULL))
 		{
 			g_warning("accounts: skipping an invalid entry in %s", path);
+			g_atomic_int_set(&self->list_damaged, TRUE);
 			continue;
 		}
 		if (lattice_account_manager_lookup(self, user_id) != NULL)
@@ -1556,6 +1731,8 @@ on_list_read(
 	}
 	if (error != NULL)
 	{
+		/* whatever it was, the file's accounts are not in the list */
+		g_atomic_int_set(&self->list_damaged, TRUE);
 		self->loading = FALSE;
 		g_task_return_error(task, error);
 		g_object_unref(task);
@@ -1917,7 +2094,59 @@ lattice_account_manager_new_account(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "too many accounts");
 		return NULL;
 	}
+	if (self->drafts != NULL)
+		lattice_draft_store_remember_internal(self->drafts);
 	return lattice_account_new_internal(self, homeserver, NULL);
+}
+
+void
+lattice_account_manager_set_drafts_internal(
+	LatticeAccountManager *self,
+	LatticeDraftStore     *drafts
+){
+	g_set_object(&self->drafts, drafts);
+}
+
+/*
+ * lattice_account_manager_forget_drafts_internal:
+ *
+ * The drafts file is one for all accounts and names only rooms.  A room
+ * another listed account is in keeps its draft, which may be that one's.
+ * A draft of a room nobody here is in any more cannot be told apart from
+ * another account's either, unless there is no other account.
+ */
+void
+lattice_account_manager_forget_drafts_internal(
+	LatticeAccountManager *self,
+	LatticeAccount        *account,
+	const gchar * const   *rooms
+){
+	g_autoptr(LatticeDraftStore) drafts = NULL;
+	g_autoptr(GPtrArray) gone = g_ptr_array_new();
+	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	guint others = 0;
+	guint i;
+	guint k;
+
+	for (k = 0; rooms != NULL && rooms[k] != NULL; k++)
+		g_ptr_array_add(gone, (gpointer)rooms[k]);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) other = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+		LatticeRoomListModel *list;
+
+		if (other == account || g_strcmp0(lattice_account_get_user_id(other), lattice_account_get_user_id(account)) == 0)
+			continue;
+		others++;
+		list = lattice_account_get_rooms(other);
+		for (k = gone->len; list != NULL && k > 0; k--)
+			if (lattice_room_list_model_lookup(list, gone->pdata[k - 1]) != NULL)
+				g_ptr_array_remove_index_fast(gone, k - 1);
+	}
+	g_ptr_array_add(gone, NULL);
+	/* a program that has not read the drafts still has the file */
+	drafts = self->drafts != NULL ? g_object_ref(self->drafts) : lattice_draft_store_new(NULL);
+	lattice_draft_store_forget_internal(drafts, (const gchar * const *)gone->pdata, others == 0);
 }
 
 /* A sign-in finished: list the account, make it active, save. */
@@ -2158,6 +2387,8 @@ lattice_account_manager_apply_accounts_internal(
 		if (user_id == NULL)
 			continue;
 		account = lattice_account_manager_lookup(self, user_id);
+		if (account == NULL && self->drafts != NULL)
+			lattice_draft_store_remember_internal(self->drafts);
 		account = account != NULL ? g_object_ref(account)
 			: lattice_account_new_internal(self, lattice_ipc_get_string(state, "homeserver"), user_id);
 		lattice_account_set_remote_internal(account, self->daemon);

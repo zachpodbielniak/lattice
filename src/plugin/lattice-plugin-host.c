@@ -187,7 +187,7 @@ lattice_plugin_host_register_command(
 	return lattice_plugin_manager_add_command(manager, plugin, name, clean, error);
 }
 
-/* a room id: `!opaque:server`, printable, no whitespace, at most 255 bytes */
+/* a room id: `!opaque:server` or `!opaque` (room version 12), printable, no whitespace, at most 255 bytes */
 static gboolean
 valid_room_id(
 	const gchar *room_id
@@ -195,7 +195,7 @@ valid_room_id(
 	const gchar *p;
 
 	if (room_id == NULL || room_id[0] != '!' || strlen(room_id) > LATTICE_PLUGIN_ROOM_ID_MAX ||
-	    strchr(room_id, ':') == NULL || room_id[1] == ':')
+	    room_id[1] == '\0' || room_id[1] == ':')
 		return FALSE;
 	for (p = room_id; *p != '\0'; p++)
 	{
@@ -264,9 +264,7 @@ lattice_plugin_host_notify(
 	clean_title = lattice_plugin_sanitize_text(title, LATTICE_PLUGIN_DESCRIPTION_MAX);
 	clean_body = lattice_plugin_sanitize_text(body, 4096);
 	manager = lattice_plugin_get_manager(plugin);
-	if (manager != NULL)
-		lattice_plugin_manager_emit_notify(manager, plugin, clean_title, clean_body);
-	return TRUE;
+	return manager == NULL || lattice_plugin_manager_emit_notify(manager, plugin, clean_title, clean_body, error);
 }
 
 /* ── show: text to read ──────────────────────────────────────────────── */
@@ -323,9 +321,7 @@ lattice_plugin_host_show(
 	clean_title = lattice_plugin_sanitize_text(title, LATTICE_PLUGIN_DESCRIPTION_MAX);
 	clean_text = sanitize_lines(text, LATTICE_PLUGIN_HTTP_MAX_BYTES);
 	manager = lattice_plugin_get_manager(plugin);
-	if (manager != NULL)
-		lattice_plugin_manager_emit_show(manager, plugin, clean_title, clean_text);
-	return TRUE;
+	return manager == NULL || lattice_plugin_manager_emit_show(manager, plugin, clean_title, clean_text, error);
 }
 
 /*
@@ -661,8 +657,7 @@ lattice_plugin_host_widget_update(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
 		return FALSE;
 	}
-	lattice_plugin_manager_emit_widget_update_internal(manager, plugin, instance_id, json);
-	return TRUE;
+	return lattice_plugin_manager_emit_widget_update_internal(manager, plugin, instance_id, json, error);
 }
 
 /*

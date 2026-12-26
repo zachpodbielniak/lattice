@@ -811,6 +811,32 @@ test_triage_notifications(
 		lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), DEMO_DEV)));
 	g_assert_true(g_str_has_prefix(lattice_notification_get_title(d), "\xe2\x9a\xa0 spam? "));
 
+	/* the room is read while the model is asked: that one is not shown any
+	 * more, nor is the room marked; the other account's is */
+	{
+		g_autoptr(LatticeNotification) read = notification_in(DEMO_RELEASES, "Can you send the slides?");
+		g_autoptr(LatticeNotification) other = lattice_notification_new("@other:example.org", DEMO_RELEASES, "$other", "Alice",
+		                                                                NULL, LATTICE_NOTIFICATION_REASON_MESSAGE);
+		gint64 until = g_get_monotonic_time() + G_TIME_SPAN_SECOND / 5;
+
+		lattice_notification_set_triage_text(other, "Can you send the slides?");
+		f->fake->p_reply = 0.9;
+		f->fake->p_spam = 0.02;
+		g_assert_true(lattice_notifier_show(notifier, read, &error));
+		g_assert_true(lattice_notifier_show(notifier, other, &error));
+		g_assert_cmpuint(frontend->shown->len, ==, 4);
+		lattice_notifier_withdraw(notifier, lattice_notification_get_account_id(read), DEMO_RELEASES);
+		wait_shown(frontend, 5);
+		while (g_get_monotonic_time() < until)
+		{
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+		}
+		g_assert_cmpuint(frontend->shown->len, ==, 5);
+		g_assert_true(frontend->shown->pdata[4] == (gpointer)other);
+		g_assert_null(lattice_notification_get_mark(read));
+	}
+
 	lattice_app_set_notifier(f->app, NULL);
 }
 
@@ -922,6 +948,50 @@ spin_until_answered(
 
 	while (o->result == NULL && o->failed == NULL && g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, TRUE);
+}
+
+/*
+ * test_commands_replaced:
+ *
+ * A second command before the first is answered: the first ends without a
+ * word (the frontend shows the second already), and Stop still reaches
+ * the second.
+ */
+static void
+test_commands_replaced(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(LatticeCommands) cmds = NULL;
+	Order o = { NULL, NULL, NULL, NULL, NULL };
+	gint64 until;
+
+	cmds = order_commands(f, mb, map, &o);
+	f->fake->hang = TRUE;
+	lattice_commands_set_room_id(cmds, DEMO_HQ);
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $h-2"));
+	while (f->fake->calls->len == 0)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $h-2"));
+	while (f->fake->calls->len == 1)
+		g_main_context_iteration(NULL, TRUE);
+	/* the first one's end is long delivered */
+	until = g_get_monotonic_time() + G_TIME_SPAN_SECOND / 5;
+	while (g_get_monotonic_time() < until)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpstr(o.events->str, ==, "started;started;");
+	g_assert_null(o.failed);
+
+	g_assert_true(lattice_commands_ai_stop(cmds));
+	spin_until_answered(&o);
+	g_assert_cmpstr(o.failed, ==, "");
+	g_assert_false(lattice_commands_ai_stop(cmds));
+	order_clear(&o);
 }
 
 /*
@@ -1246,6 +1316,7 @@ main(
 	ADD("/ai/triage/notifications", test_triage_notifications);
 	ADD("/ai/triage/app-locked", test_triage_app_locked);
 	ADD("/ai/commands/stream-order", test_commands_stream_order);
+	ADD("/ai/commands/commands-replaced", test_commands_replaced);
 	ADD("/ai/commands/failed", test_commands_failed);
 	ADD("/ai/catch-up/no-read-marker", test_catch_up_no_marker);
 #undef ADD

@@ -24,6 +24,8 @@
 
 /* What is written in a thread, with its controller */
 #define THREAD_DRAFT "lattice-lrg-draft"
+/* a room's text the drafts did not take (too long), while lattice runs */
+#define KEPT_TEXT "lattice-lrg-kept-text"
 
 enum
 {
@@ -530,6 +532,7 @@ empty_entry(
 	/* a thread keeps no draft: the one stored is the room's */
 	if (pane->thread_root == NULL)
 		(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), pane->room_id, NULL, NULL);
+	g_object_set_data(G_OBJECT(pane->controller), KEPT_TEXT, NULL);
 	lattice_app_set_typing(self->app, pane->room_id, FALSE);
 }
 
@@ -773,12 +776,23 @@ lattice_lrg_composer_keep_draft(
 	LatticeChatController *controller,
 	const gchar           *text
 ){
+	g_autoptr(GError) error = NULL;
+
 	if (lattice_chat_controller_get_thread_root(controller) != NULL)
 	{
 		g_object_set_data_full(G_OBJECT(controller), THREAD_DRAFT, *text != '\0' ? g_strdup(text) : NULL, g_free);
 		return;
 	}
-	(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), lattice_chat_controller_get_room_id(controller), text, NULL);
+	/* one the store refuses stays with its room for this run, and is said */
+	if (!lattice_draft_store_set(lattice_app_get_drafts(self->app), lattice_chat_controller_get_room_id(controller), text, &error))
+	{
+		g_autofree gchar *said = g_strdup_printf("%s: the text stays in its room until lattice quits", error->message);
+
+		g_object_set_data_full(G_OBJECT(controller), KEPT_TEXT, g_strdup(text), g_free);
+		lattice_lrg_set_status(self, said);
+		return;
+	}
+	g_object_set_data(G_OBJECT(controller), KEPT_TEXT, NULL);
 	lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
 }
 
@@ -827,7 +841,9 @@ lattice_lrg_composer_room_changed(
 
 		lrg_text_area_set_placeholder(pane->entry, hint);
 		lrg_text_area_set_submit_on_enter(pane->entry, lattice_config_get_boolean(self->config, "composer.send_on_enter"));
-		if (pane->thread_root == NULL)
+		if (g_object_get_data(G_OBJECT(pane->controller), KEPT_TEXT) != NULL)
+			draft = g_object_get_data(G_OBJECT(pane->controller), KEPT_TEXT);
+		else if (pane->thread_root == NULL)
 			draft = lattice_draft_store_get(lattice_app_get_drafts(self->app), pane->room_id);
 		else
 			draft = g_object_get_data(G_OBJECT(pane->controller), THREAD_DRAFT);

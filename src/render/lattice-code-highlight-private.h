@@ -18,6 +18,10 @@ G_BEGIN_DECLS
 /* The most code one block is highlighted for (the rest stays plain). */
 #define LATTICE_CODE_HIGHLIGHT_MAX_BYTES (64 * 1024)
 
+/* The most tokens one block gets (the rest stays plain): each becomes a
+ * run of its own in the text, the markup and the frontend's layout. */
+#define LATTICE_CODE_HIGHLIGHT_MAX_SPANS (16384)
+
 /* One token of a code block: [start, end) in bytes. */
 typedef struct
 {

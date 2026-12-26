@@ -60,6 +60,7 @@
 #include "account/lattice-account-data-private.h"
 #include "ipc/lattice-remote-private.h"
 #include "model/lattice-scheduled-private.h"
+#include "model/lattice-held-private.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -93,6 +94,7 @@ struct _LatticeAccount
 	guint                  sync_rooms_total;
 	gchar                 *sync_status;       /* one line for the status bar, or NULL */
 	gboolean               signed_in;
+	gchar                 *soft_device;   /* the session expired (a soft logout): the device to go on with */
 	gboolean               busy;          /* a sign-in or restore runs */
 	gboolean               proxy_broken;  /* matrix.proxy unusable: not connecting */
 	gboolean               sync_stopped;  /* the sync loop was stopped on purpose */
@@ -121,6 +123,7 @@ struct _LatticeAccount
 	guint64                remote_upload_limit;
 	gchar                **remote_ignored;
 	GListStore            *remote_scheduled;   /* LatticeScheduledMessage */
+	GListStore            *held;               /* LatticeHeldRoom */
 	gboolean               remote_email_pending;
 	guint                  search_walks;  /* history walks running: stored messages still being indexed */
 	gboolean               rooms_known;   /* the list of rooms is what there is: restored, or signed out */
@@ -278,6 +281,8 @@ release_client(
 	{
 		lattice_matrix_bridge_shutdown(self->bridge);
 		g_clear_object(&self->bridge);
+		if (self->held != NULL)
+			g_list_store_remove_all(self->held);
 		g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
 	}
 	if (self->security != NULL)
@@ -343,6 +348,7 @@ lattice_account_finalize(
 
 	self = LATTICE_ACCOUNT(object);
 	g_free(self->homeserver);
+	g_free(self->soft_device);
 	g_free(self->user_id);
 	g_free(self->display_name);
 	g_free(self->avatar_mxc);
@@ -353,6 +359,7 @@ lattice_account_finalize(
 	g_free(self->remote_status);
 	g_strfreev(self->remote_ignored);
 	g_clear_object(&self->remote_scheduled);
+	g_clear_object(&self->held);
 	g_clear_object(&self->data);
 	g_clear_object(&self->empty_rooms);
 	G_OBJECT_CLASS(lattice_account_parent_class)->finalize(object);
@@ -605,6 +612,7 @@ lattice_account_new_internal(
 	self->user_id = g_strdup(user_id);
 	self->security = lattice_security_center_new_internal(self);
 	self->remote_scheduled = g_list_store_new(LATTICE_TYPE_SCHEDULED_MESSAGE);
+	self->held = g_list_store_new(LATTICE_TYPE_HELD_ROOM);
 	return self;
 }
 
@@ -1520,9 +1528,11 @@ on_session_invalidated(
 ){
 	LatticeAccount *self;
 
-	(void)client;
 	self = LATTICE_ACCOUNT(user_data);
 	self->signed_in = FALSE;
+	/* the server keeps the device: signing in again goes on with it */
+	g_free(self->soft_device);
+	self->soft_device = soft_logout ? g_strdup(matrix_client_get_device_id(client)) : NULL;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
 	set_sync_state(self, LATTICE_SYNC_STATE_SIGNED_OUT);
@@ -1648,6 +1658,7 @@ adopt_client(
 	self->bridge = lattice_matrix_bridge_new(self, self->client);
 	lattice_account_emotes_adopt_internal(self);
 	self->signed_in = TRUE;
+	g_clear_pointer(&self->soft_device, g_free);
 	/* the rooms come from the store once the sync loop starts */
 	self->rooms_known = FALSE;
 	set_error(self, NULL);
@@ -1660,6 +1671,7 @@ adopt_client(
 
 static void login_fail(GTask *task, GError *error);
 static void login_with_store(GTask *task);
+static gboolean same_homeserver(const gchar *a, const gchar *b);
 static void on_offline_store_opened(GObject *source, GAsyncResult *result, gpointer user_data);
 static void on_restore_store_opened(GObject *source, GAsyncResult *result, gpointer user_data);
 
@@ -1787,6 +1799,8 @@ typedef struct
 	MatrixLoginOidc *oidc;
 	gchar           *state;
 	gchar           *idp_id;
+	gchar           *device_id;   /* of an expired session, to go on with; or NULL */
+	gchar           *device_user; /* whose it is */
 } LoginData;
 
 static void
@@ -1803,7 +1817,62 @@ login_data_free(
 	if (login->state != NULL)
 		matrix_secure_free_string(login->state);
 	g_free(login->idp_id);
+	g_free(login->device_id);
+	g_free(login->device_user);
 	g_free(login);
+}
+
+/* Whether the sign-in goes on with the device of a session that expired. */
+static gboolean
+same_device(
+	LoginData *login
+){
+	return login->device_id != NULL && login->session != NULL &&
+	       g_strcmp0(login->device_id, matrix_session_get_device_id(login->session)) == 0 &&
+	       g_strcmp0(login->device_user, matrix_session_get_user_id(login->session)) == 0;
+}
+
+/*
+ * find_expired_device:
+ *
+ * The device of the listed account that signs in again here after a soft
+ * logout, so that its keys, its verification and the room keys sent to it
+ * meanwhile stay good.  @user is what was typed (a user id or its first
+ * part); NULL when only the server will say who it is (SSO), which is then
+ * the one expired account of this homeserver, if there is one.
+ */
+static void
+find_expired_device(
+	LatticeAccount *self,
+	LoginData      *login,
+	const gchar    *user
+){
+	GListModel *accounts = self->manager != NULL ? lattice_account_manager_get_accounts(self->manager) : NULL;
+	LatticeAccount *found = NULL;
+	guint i;
+
+	for (i = 0; accounts != NULL && i < g_list_model_get_n_items(accounts); i++)
+	{
+		g_autoptr(LatticeAccount) other = g_list_model_get_item(accounts, i);
+		const gchar *colon;
+
+		if (other->signed_in || other->soft_device == NULL || other->user_id == NULL ||
+		    !same_homeserver(other->homeserver, self->homeserver))
+			continue;
+		colon = strchr(other->user_id, ':');
+		if (user != NULL && g_strcmp0(user, other->user_id) != 0 &&
+		    (colon == NULL || strlen(user) != (gsize)(colon - other->user_id - 1) ||
+		     strncmp(user, other->user_id + 1, strlen(user)) != 0))
+			continue;
+		/* two of them: which one is not known yet */
+		if (found != NULL)
+			return;
+		found = other;   /* the list keeps a reference */
+	}
+	if (found == NULL)
+		return;
+	login->device_id = g_strdup(found->soft_device);
+	login->device_user = g_strdup(found->user_id);
 }
 
 static void
@@ -1836,7 +1905,8 @@ login_fail(
 
 	self = g_task_get_source_object(task);
 	login = g_task_get_task_data(task);
-	if (login != NULL && login->session != NULL)
+	/* not a device that was there before: signing it out would lose it */
+	if (login != NULL && login->session != NULL && !same_device(login))
 	{
 		http = matrix_http_new(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"), NULL);
 		if (http != NULL && !lattice_transport_configure_internal(http, account_config(self), NULL))
@@ -1851,6 +1921,69 @@ login_fail(
 	set_pending_uri(self, NULL);
 	g_task_return_error(task, error);
 	g_object_unref(task);
+}
+
+static void
+on_homeserver_stored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!matrix_secret_store_store_finish(MATRIX_SECRET_STORE(source), result, &error))
+		g_warning("the homeserver of an account's data was not recorded: %s", error->message);
+}
+
+/*
+ * remember_homeserver:
+ *
+ * Records with the store's key which homeserver the store is from.  Data
+ * kept after a sign-out is opened again only for that one (kept_checked()).
+ */
+static void
+remember_homeserver(
+	LatticeAccount    *self,
+	MatrixSecretStore *secrets
+){
+	g_autoptr(GBytes) url = g_bytes_new(self->homeserver, strlen(self->homeserver));
+
+	matrix_secret_store_store_async(secrets, self->user_id, LATTICE_SECRET_HOMESERVER, url, NULL,
+	                                on_homeserver_stored, NULL);
+}
+
+/* A restored account: recorded if it is not yet (an older lattice made it)
+ * or if the list says another one now. */
+static void
+on_homeserver_known(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeAccount) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) url = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+
+	if (error != NULL || !self->signed_in || self->homeserver == NULL)
+		return;
+	if (url != NULL && g_bytes_get_size(url) == strlen(self->homeserver) &&
+	    memcmp(g_bytes_get_data(url, NULL), self->homeserver, g_bytes_get_size(url)) == 0)
+		return;
+	remember_homeserver(self, MATRIX_SECRET_STORE(source));
+}
+
+static void
+on_session_dropped(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!matrix_secret_store_clear_finish(MATRIX_SECRET_STORE(source), result, &error))
+		g_warning("could not clear a stored secret: %s", error->message);
 }
 
 static void
@@ -1872,12 +2005,23 @@ on_session_stored(
 		login_fail(task, error);
 		return;
 	}
+	/* cancelled at the last moment: past this the account is in */
+	if (g_cancellable_set_error_if_cancelled(g_task_get_cancellable(task), &error))
+	{
+		matrix_secret_store_clear_async(MATRIX_SECRET_STORE(source), self->user_id, MATRIX_CLIENT_SESSION_SECRET,
+		                                NULL, on_session_dropped, NULL);
+		release_client(self);
+		login_fail(task, error);
+		return;
+	}
+	remember_homeserver(self, MATRIX_SECRET_STORE(source));
 	self->busy = FALSE;
 	set_pending_uri(self, NULL);
 	if (self->manager != NULL)
 		lattice_account_manager_account_signed_in_internal(self->manager, self);
 	/* a fresh sign-in: import what a dehydrated device received meanwhile */
-	lattice_security_center_set_new_login_internal(self->security);
+	if (!same_device(g_task_get_task_data(task)))
+		lattice_security_center_set_new_login_internal(self->security);
 	adopt_client(self);
 	g_task_return_boolean(task, TRUE);
 	g_object_unref(task);
@@ -1933,6 +2077,124 @@ on_store_key_stored(
 	open_store_async(self, key, g_task_get_cancellable(task), on_login_store_opened, task);
 }
 
+/* The user's store, for this sign-in alone: the listed account it takes
+ * over from lets go of it, and of the same device's keys, first. */
+static void
+open_login_store(
+	GTask  *task,
+	GBytes *key
+){
+	LatticeAccount *self = g_task_get_source_object(task);
+	LatticeAccount *previous = self->manager != NULL
+		? lattice_account_manager_lookup(self->manager, self->user_id) : NULL;
+
+	if (previous != NULL && !previous->signed_in && previous->client != NULL)
+		release_client(previous);
+	open_store_async(self, key, g_task_get_cancellable(task), on_login_store_opened, task);
+}
+
+/* Data of this user is here already: is it from this homeserver?  @theirs
+ * is the homeserver it is from, or NULL when that is not known. */
+static void
+kept_checked(
+	GTask       *task,
+	const gchar *theirs
+){
+	LatticeAccount *self = g_task_get_source_object(task);
+	g_autoptr(GBytes) key = g_object_steal_data(G_OBJECT(task), "lattice-store-key");
+	g_autofree gchar *dir = NULL;
+
+	if (theirs != NULL && same_homeserver(theirs, self->homeserver))
+	{
+		open_login_store(task, key);
+		return;
+	}
+	/* the user id is what this server says; the messages and keys that are
+	 * kept under it are another server's user's */
+	dir = self->manager != NULL ? lattice_account_manager_account_dir_internal(self->manager, self->user_id) : NULL;
+	login_fail(task, g_error_new(LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
+	                             "%s has messages kept on this computer from another homeserver (%s), not %s; sign in "
+	                             "there, or delete %s first", self->user_id, theirs != NULL ? theirs : "unknown",
+	                             self->homeserver, dir != NULL ? dir : "them"));
+}
+
+static void
+on_user_server_found(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(MatrixServerInfo) info = matrix_discovery_resolve_finish(result, &error);
+
+	(void)source;
+	if (info == NULL)
+		g_message("the homeserver of kept messages could not be found: %s", error->message);
+	kept_checked(G_TASK(user_data), info != NULL ? matrix_server_info_get_base_url(info) : NULL);
+}
+
+/*
+ * on_kept_homeserver:
+ *
+ * What was recorded with the kept data.  Data of an older lattice has no
+ * record: then the server the user id names decides, which is this one if
+ * its host is that name or below it, or if that name's discovery leads
+ * here.
+ */
+static void
+on_kept_homeserver(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeAccount *self = g_task_get_source_object(task);
+	g_autoptr(GBytes) url = NULL;
+	g_autofree gchar *theirs = NULL;
+	g_autofree gchar *server = NULL;
+	g_autofree gchar *below = NULL;
+	g_autoptr(GUri) uri = NULL;
+	const gchar *host;
+	GError *error = NULL;
+
+	url = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	if (error != NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	if (url != NULL)
+	{
+		theirs = g_strndup(g_bytes_get_data(url, NULL), g_bytes_get_size(url));
+		kept_checked(task, theirs);
+		return;
+	}
+	/* listed (signed out) with this homeserver: logged_in() compared them */
+	if (self->manager != NULL && lattice_account_manager_lookup(self->manager, self->user_id) != NULL)
+	{
+		kept_checked(task, self->homeserver);
+		return;
+	}
+	server = matrix_id_get_server_name(self->user_id);
+	uri = g_uri_parse(self->homeserver, G_URI_FLAGS_NONE, NULL);
+	host = uri != NULL ? g_uri_get_host(uri) : NULL;
+	below = g_strconcat(".", server, NULL);
+	if (server != NULL && host != NULL && g_strcmp0(g_uri_get_scheme(uri), "https") == 0 &&
+	    (g_ascii_strcasecmp(host, server) == 0 ||
+	     (strlen(host) > strlen(below) && g_ascii_strcasecmp(host + strlen(host) - strlen(below), below) == 0)))
+	{
+		kept_checked(task, self->homeserver);
+		return;
+	}
+	if (server == NULL)
+	{
+		kept_checked(task, NULL);
+		return;
+	}
+	matrix_discovery_resolve_with_http_async(self->user_id, cfg_bool(self, "matrix.allow_insecure_loopback"),
+	                                         self->http, g_task_get_cancellable(task), on_user_server_found, task);
+}
+
 static void
 on_store_key_looked_up(
 	GObject      *source,
@@ -1956,7 +2218,10 @@ on_store_key_looked_up(
 	}
 	if (key != NULL && g_bytes_get_size(key) == MATRIX_STORE_KEY_LEN)
 	{
-		open_store_async(self, key, g_task_get_cancellable(task), on_login_store_opened, task);
+		g_object_set_data_full(G_OBJECT(task), "lattice-store-key", g_steal_pointer(&key),
+		                       (GDestroyNotify)g_bytes_unref);
+		matrix_secret_store_lookup_async(MATRIX_SECRET_STORE(source), self->user_id, LATTICE_SECRET_HOMESERVER,
+		                                 g_task_get_cancellable(task), on_kept_homeserver, task);
 		return;
 	}
 
@@ -2247,6 +2512,8 @@ lattice_account_login_password_async(
 	login = g_task_get_task_data(task);
 	flow = matrix_login_password_new(user, password);
 	matrix_login_password_set_device_display_name(flow, LATTICE_CLIENT_NAME);
+	find_expired_device(self, login, user);
+	matrix_login_password_set_device_id(flow, login->device_id);
 	login->flow = MATRIX_AUTH_FLOW(flow);
 	run_flow(task);
 }
@@ -2357,6 +2624,8 @@ on_sso_redirect(
 	flow = matrix_login_token_new(token);
 	matrix_secure_free_string(token);
 	matrix_login_token_set_device_display_name(flow, LATTICE_CLIENT_NAME);
+	find_expired_device(self, login, NULL);
+	matrix_login_token_set_device_id(flow, login->device_id);
 	login->flow = MATRIX_AUTH_FLOW(flow);
 	run_flow(task);
 }
@@ -2528,7 +2797,8 @@ on_oidc_registered(
 		if (matrix_login_oidc_get_client_registration(login->oidc, &client_id, &issuer))
 			lattice_account_manager_remember_oidc_client_internal(self->manager, issuer, client_id);
 	}
-	url = matrix_login_oidc_build_authorization_url(login->oidc, NULL, &error);
+	find_expired_device(self, login, NULL);
+	url = matrix_login_oidc_build_authorization_url(login->oidc, login->device_id, &error);
 	if (url == NULL)
 	{
 		login_fail(task, error);
@@ -2819,6 +3089,8 @@ on_session_restored(
 	}
 	self->busy = FALSE;
 	adopt_client(self);
+	matrix_secret_store_lookup_async(g_object_get_data(G_OBJECT(task), "lattice-secrets"), self->user_id,
+	                                 LATTICE_SECRET_HOMESERVER, NULL, on_homeserver_known, g_object_ref(self));
 	g_task_return_boolean(task, TRUE);
 	g_object_unref(task);
 }
@@ -2947,6 +3219,7 @@ typedef struct
 	gboolean  delete_local;
 	guint     pending;
 	GError   *server_error;
+	gchar   **rooms;          /* the account's, while it still knew them */
 } LogoutData;
 
 static void
@@ -2957,7 +3230,52 @@ logout_data_free(
 
 	logout = data;
 	g_clear_error(&logout->server_error);
+	g_strfreev(logout->rooms);
 	g_free(logout);
+}
+
+/* The ids of the rooms the account is in, as far as it knows them. */
+static gchar **
+dup_room_ids(
+	LatticeAccount *self
+){
+	g_autoptr(GListModel) rooms = lattice_room_list_model_list_rooms(lattice_account_get_rooms(self));
+	g_autoptr(GStrvBuilder) ids = g_strv_builder_new();
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(rooms, i);
+
+		g_strv_builder_add(ids, lattice_room_list_item_get_room_id(room));
+	}
+	return g_strv_builder_end(ids);
+}
+
+/* A client of the daemon: it signed the account out and deleted what was
+ * here.  The daemon cleaned the drafts file; this is for what this client
+ * has in memory and would write again. */
+static void
+on_remote_logout(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeAccount *self = g_task_get_source_object(G_TASK(object));
+	gchar **rooms = user_data;
+
+	(void)pspec;
+	if (!g_task_had_error(G_TASK(object)) && self->manager != NULL)
+		lattice_account_manager_forget_drafts_internal(self->manager, self, (const gchar * const *)rooms);
+}
+
+static void
+free_room_ids(
+	gpointer  data,
+	GClosure *closure
+){
+	(void)closure;
+	g_strfreev(data);
 }
 
 /* Recursively deletes @dir (our own account directory only). */
@@ -3036,6 +3354,9 @@ logout_done(
 		gchar **dirs = g_new0(gchar *, 3);
 		g_autofree gchar *hash = lattice_account_hash_user_id(self->user_id);
 
+		/* before the files: the same thread, in order */
+		lattice_account_manager_forget_drafts_internal(self->manager, self,
+		                                               (const gchar * const *)logout->rooms);
 		dirs[0] = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
 		dirs[1] = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
 		g_task_set_task_data(wipe, dirs, (GDestroyNotify)g_strfreev);
@@ -3069,7 +3390,8 @@ clear_secrets(
 	LatticeAccount *self;
 	LogoutData *logout;
 	MatrixSecretStore *secrets;
-	static const gchar * const local_names[] = { LATTICE_SECRET_STORE_KEY, MATRIX_CLIENT_MEDIA_CACHE_SECRET };
+	static const gchar * const local_names[] = { LATTICE_SECRET_STORE_KEY, LATTICE_SECRET_HOMESERVER,
+	                                             MATRIX_CLIENT_MEDIA_CACHE_SECRET };
 	static const gchar * const e2ee_names[] = LATTICE_E2EE_SECRET_NAMES;
 	guint i;
 
@@ -3094,6 +3416,8 @@ clear_secrets(
 			matrix_secret_store_clear_async(secrets, self->user_id, e2ee_names[i], NULL, on_secret_cleared, task);
 		}
 	}
+	if (logout->delete_local)
+		logout->rooms = dup_room_ids(self);
 	release_client(self);
 	self->signed_in = FALSE;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
@@ -3127,7 +3451,8 @@ on_server_logout(
  * lattice_account_logout_async:
  * @self: a #LatticeAccount
  * @delete_local_data: also delete the account's store, media cache and
- *   their keys (otherwise a later sign-in reuses them)
+ *   their keys (otherwise a later sign-in reuses them), and the drafts of
+ *   its rooms but for those another listed account is in
  * @cancellable: (nullable): a #GCancellable
  * @callback: completed with lattice_account_logout_finish()
  * @user_data: data for @callback
@@ -3155,6 +3480,9 @@ lattice_account_logout_async(
 		JsonObject *params = json_object_new();
 
 		json_object_set_boolean_member(params, "delete_local", delete_local_data);
+		if (delete_local_data)
+			g_signal_connect_data(task, "notify::completed", G_CALLBACK(on_remote_logout), dup_room_ids(self),
+			                      free_room_ids, 0);
 		lattice_remote_account_run(self->remote, "account.logout", params, task);
 		return;
 	}
@@ -3206,6 +3534,10 @@ on_rooms_restored(
 	/* signed out (or in again) meanwhile */
 	if ((gpointer)source != (gpointer)self->client || self->rooms_known)
 		return;
+	/* with the rooms came what the last run did not send */
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_update_held_internal(self->bridge);
+	lattice_security_center_data_restored_internal(self->security);
 	self->rooms_known = TRUE;
 	rooms_are_known(self);
 }
@@ -4079,6 +4411,133 @@ lattice_account_cancel_scheduled(
 	return lattice_matrix_bridge_cancel_scheduled(self->bridge, id, error);
 }
 
+/* ── messages of an earlier run ──────────────────────────────────────── */
+
+void
+lattice_account_set_held_internal(
+	LatticeAccount *self,
+	GPtrArray      *rooms
+){
+	lattice_held_rooms_update_internal(self->held, rooms);
+}
+
+/**
+ * lattice_account_get_held_rooms:
+ * @self: a #LatticeAccount
+ *
+ * The rooms with messages an earlier run did not send
+ * (#LatticeHeldRoom).  Such messages are never sent by themselves: ask
+ * the user, then lattice_account_send_held() or
+ * lattice_account_discard_held() (one message:
+ * lattice_chat_controller_retry(), lattice_chat_controller_discard()).
+ * The list is the same object as long as the account lives, empty while
+ * nothing waits; its #GListModel::items-changed says when to look again
+ * (the rooms are known a moment after the start, and a count that changed
+ * is another #LatticeHeldRoom).
+ *
+ * Returns: (transfer none): the rooms
+ */
+GListModel *
+lattice_account_get_held_rooms(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return G_LIST_MODEL(self->held);
+}
+
+/* Whether @room_id (or any room, for NULL) has held messages. */
+static gboolean
+has_held(
+	LatticeAccount  *self,
+	const gchar     *room_id,
+	GError         **error
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->held)); i++)
+	{
+		g_autoptr(LatticeHeldRoom) room = g_list_model_get_item(G_LIST_MODEL(self->held), i);
+
+		if (room_id == NULL || g_strcmp0(lattice_held_room_get_room_id(room), room_id) == 0)
+			return TRUE;
+	}
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no message waits to be sent");
+	return FALSE;
+}
+
+static gboolean
+act_on_held(
+	LatticeAccount  *self,
+	const gchar     *room_id,
+	gboolean         send,
+	GError         **error
+){
+	if (self->remote != NULL)
+	{
+		JsonObject *params;
+
+		if (!has_held(self, room_id, error))
+			return FALSE;
+		params = json_object_new();
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_remote_account_tell(self->remote, send ? "held.send" : "held.discard", params);
+		return TRUE;
+	}
+	if (self->bridge == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	return send ? lattice_matrix_bridge_send_held(self->bridge, room_id, error)
+	            : lattice_matrix_bridge_discard_held(self->bridge, room_id, error);
+}
+
+/**
+ * lattice_account_send_held:
+ * @self: a #LatticeAccount
+ * @room_id: (nullable): a room, or %NULL for every room
+ * @error: return location for a #GError
+ *
+ * Sends the messages an earlier run did not send, in the order they were
+ * written.  In a room with sessions the user has not verified the error is
+ * %LATTICE_ERROR_NEEDS_CONFIRMATION and its messages stay held (those of
+ * the other rooms are sent): open the room and ask, as for any message
+ * (lattice_chat_controller_accept_unverified()).  Through the daemon that
+ * comes as #LatticeAccount::action-failed.
+ *
+ * Returns: %TRUE if they were queued
+ */
+gboolean
+lattice_account_send_held(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	GError        **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return act_on_held(self, room_id, TRUE, error);
+}
+
+/**
+ * lattice_account_discard_held:
+ * @self: a #LatticeAccount
+ * @room_id: (nullable): a room, or %NULL for every room
+ * @error: return location for a #GError
+ *
+ * Drops the messages an earlier run did not send, from their timelines and
+ * from the store.  One that had arrived all the same stays in the room.
+ *
+ * Returns: %TRUE if there were any
+ */
+gboolean
+lattice_account_discard_held(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	GError        **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return act_on_held(self, room_id, FALSE, error);
+}
+
 /**
  * lattice_account_retry_decryption:
  * @self: a #LatticeAccount
@@ -4282,7 +4741,8 @@ on_media(
 /**
  * lattice_account_download_media_async:
  * @self: a #LatticeAccount
- * @mxc_uri: an `mxc://` URI from a timeline item, room or member
+ * @mxc_uri: an `mxc://` URI from a timeline item (as it gives it,
+ *   #LatticeTimelineItem:media-mxc), room or member
  * @thumbnail_width: a thumbnail width, or 0 for the original
  * @thumbnail_height: a thumbnail height, or 0 for the original
  * @cancellable: (nullable): a #GCancellable
@@ -4304,17 +4764,19 @@ lattice_account_download_media_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
+	/* an encrypted attachment's address has more than the URI */
+	g_autofree gchar *uri = lattice_convert_media_uri(mxc_uri);
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_download_media_async);
-	if (self->remote != NULL && mxc_uri != NULL && matrix_mxc_uri_is_valid(mxc_uri))
+	if (self->remote != NULL && uri != NULL && matrix_mxc_uri_is_valid(uri))
 	{
 		lattice_remote_account_download(self->remote, mxc_uri, thumbnail_width, thumbnail_height, task);
 		return;
 	}
-	if (self->bridge == NULL || mxc_uri == NULL || !matrix_mxc_uri_is_valid(mxc_uri))
+	if (self->bridge == NULL || uri == NULL || !matrix_mxc_uri_is_valid(uri))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an mxc:// address");
 		g_object_unref(task);
@@ -5193,6 +5655,12 @@ lattice_account_apply_state_internal(
 		lattice_account_data_apply_json(self->data, lattice_ipc_get_object(state, "data"));
 	if (lattice_ipc_get_array(state, "scheduled") != NULL)
 		take_scheduled(self, lattice_ipc_get_array(state, "scheduled"));
+	if (lattice_ipc_get_array(state, "held") != NULL)
+	{
+		g_autoptr(GPtrArray) held = lattice_held_rooms_from_json_internal(lattice_ipc_get_array(state, "held"));
+
+		lattice_account_set_held_internal(self, held);
+	}
 	/* only when they changed */
 	if (self->notification_settings != NULL && lattice_ipc_get_object(state, "notifications") != NULL)
 		lattice_notification_settings_apply_json_internal(self->notification_settings,

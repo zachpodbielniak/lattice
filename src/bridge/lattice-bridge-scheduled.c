@@ -46,8 +46,42 @@ struct _LatticeBridgeScheduled
 	guint                timer;      /* the next local message, or 0 */
 	guint                save_id;
 	gboolean             loaded;
-	GHashTable          *live;       /* the GTasks below hold @self alive: "id" set */
+	GHashTable          *handing;    /* id: the server was asked to hold it, no answer yet */
+	GHashTable          *now;        /* id: "send now", as soon as its room is ready */
+	GPtrArray           *leaving;    /* Leaving: out of the list, not settled with the server */
 };
+
+/* A message the user cancelled or sent now, until the server agreed: it is
+ * out of the list and still in the store, and comes back when it did not. */
+typedef struct
+{
+	LatticeScheduledMessage *message;
+	MatrixDelayedAction      action;
+} Leaving;
+
+static void
+leaving_free(
+	gpointer data
+){
+	Leaving *l = data;
+
+	g_object_unref(l->message);
+	g_free(l);
+}
+
+/* The one with @id, or NULL. */
+static Leaving *
+find_leaving(
+	LatticeBridgeScheduled *self,
+	const gchar            *id
+){
+	guint i;
+
+	for (i = 0; i < self->leaving->len; i++)
+		if (g_strcmp0(lattice_scheduled_message_get_id(((Leaving *)self->leaving->pdata[i])->message), id) == 0)
+			return self->leaving->pdata[i];
+	return NULL;
+}
 
 /*
  * scheduled_now_ms:
@@ -199,6 +233,16 @@ on_save_timeout(
 
 		json_array_add_object_element(list, lattice_scheduled_message_to_json_internal(m));
 	}
+	/* what the server has not let go of yet: lattice asks which ones it
+	 * still holds at the next start, and those are listed again */
+	for (i = 0; i < self->leaving->len; i++)
+	{
+		LatticeScheduledMessage *m = ((Leaving *)self->leaving->pdata[i])->message;
+
+		if (lattice_scheduled_message_get_on_server(m))
+			json_array_add_object_element(list, lattice_scheduled_message_to_json_internal(m));
+	}
+	n = json_array_get_length(list);
 	json_node_set_array(root, list);
 	job = g_new0(StoreJob, 1);
 	job->store = g_object_ref(store);
@@ -223,6 +267,11 @@ save(
 /* ── sending (here) ──────────────────────────────────────────────────── */
 
 static void arm(LatticeBridgeScheduled *self);
+static gboolean on_due(gpointer user_data);
+
+/* An encrypted room that is not ready (encryption starts, its members are
+ * loaded): a message for it waits this long and is looked at again. */
+#define NOT_READY_MS (1000)
 
 /* The message as the send path takes it. */
 static LatticeEventData *
@@ -252,6 +301,17 @@ send_here(
 	g_autoptr(LatticeEventData) data = event_data_of(self, m);
 	g_autoptr(GError) local = NULL;
 
+	/* in a moment: the timer sends it as soon as the room is ready */
+	if (lattice_matrix_bridge_not_ready_internal(self->bridge, lattice_scheduled_message_get_room_id(m)))
+	{
+		g_hash_table_add(self->now, g_strdup(lattice_scheduled_message_get_id(m)));
+		lattice_scheduled_message_set_state_internal(m, LATTICE_SCHEDULED_STATE_SENDING, NULL);
+		changed(self, m);
+		g_clear_handle_id(&self->timer, g_source_remove);
+		self->timer = g_timeout_add(NOT_READY_MS, on_due, self);
+		return TRUE;
+	}
+	g_hash_table_remove(self->now, lattice_scheduled_message_get_id(m));
 	if (!lattice_matrix_bridge_send_scheduled_internal(self->bridge, lattice_scheduled_message_get_room_id(m),
 	                                                   data, &local))
 	{
@@ -274,6 +334,7 @@ on_due(
 	LatticeBridgeScheduled *self = user_data;
 	gint64 now = scheduled_now_ms();
 	g_autoptr(GPtrArray) due = g_ptr_array_new_with_free_func(g_object_unref);
+	gboolean starting = FALSE;
 	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->items));
 	guint i;
 
@@ -282,18 +343,28 @@ on_due(
 	{
 		LatticeScheduledMessage *m = g_list_model_get_item(G_LIST_MODEL(self->items), i);
 
-		if (!lattice_scheduled_message_get_on_server(m) &&
-		    lattice_scheduled_message_get_state(m) == LATTICE_SCHEDULED_STATE_WAITING &&
-		    lattice_scheduled_message_get_send_at(m) <= now)
+		if (g_hash_table_contains(self->now, lattice_scheduled_message_get_id(m)) ||
+		    (!lattice_scheduled_message_get_on_server(m) &&
+		     lattice_scheduled_message_get_state(m) == LATTICE_SCHEDULED_STATE_WAITING &&
+		     lattice_scheduled_message_get_send_at(m) <= now))
 			g_ptr_array_add(due, m);
 		else
 			g_object_unref(m);
 	}
 	for (i = 0; i < due->len; i++)
-		if (!send_here(self, due->pdata[i], NULL))
+		if (lattice_matrix_bridge_not_ready_internal(self->bridge,
+		                                                   lattice_scheduled_message_get_room_id(due->pdata[i])))
+			starting = TRUE;
+		else if (!send_here(self, due->pdata[i], NULL))
 			g_message("a scheduled message could not be sent: %s",
 			          lattice_scheduled_message_get_error(due->pdata[i]));
-	arm(self);
+	if (starting)
+	{
+		g_clear_handle_id(&self->timer, g_source_remove);
+		self->timer = g_timeout_add(NOT_READY_MS, on_due, self);
+	}
+	else
+		arm(self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -327,15 +398,112 @@ arm(
 typedef struct
 {
 	LatticeBridgeScheduled *self;
+	GCancellable           *cancel;   /* cancelled when @self is gone */
 	gchar                  *id;
 } ServerAsk;
+
+static ServerAsk *
+server_ask_new(
+	LatticeBridgeScheduled  *self,
+	LatticeScheduledMessage *m
+){
+	ServerAsk *ask = g_new0(ServerAsk, 1);
+
+	ask->self = self;
+	ask->cancel = g_object_ref(self->cancel);
+	ask->id = g_strdup(lattice_scheduled_message_get_id(m));
+	return ask;
+}
 
 static void
 server_ask_free(
 	ServerAsk *ask
 ){
+	g_object_unref(ask->cancel);
 	g_free(ask->id);
 	g_free(ask);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(ServerAsk, server_ask_free)
+
+/*
+ * on_server_settled:
+ *
+ * The server's answer to "cancel" or "send now".  Agreed: the message is
+ * gone.  Refused, or no answer: it is still there and will be sent at its
+ * time, so it is listed again and the user is told.
+ */
+static void
+on_server_settled(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(ServerAsk) ask = user_data;
+	g_autoptr(GError) error = NULL;
+	LatticeBridgeScheduled *self;
+	Leaving *l;
+	gboolean cancel;
+	gboolean ok;
+
+	ok = matrix_client_update_delayed_event_finish(MATRIX_CLIENT(source), result, &error);
+	if (g_cancellable_is_cancelled(ask->cancel))
+		return;
+	self = ask->self;
+	l = find_leaving(self, ask->id);
+	if (l == NULL)
+		return;
+	cancel = l->action == MATRIX_DELAYED_ACTION_CANCEL;
+	if (!ok && g_error_matches(error, MATRIX_SERVER_ERROR, MATRIX_SERVER_ERROR_NOT_FOUND))
+	{
+		/* not there: its time had come */
+		if (cancel)
+			lattice_matrix_bridge_report_internal(self->bridge, "Could not cancel the scheduled message",
+			                                      "it had already been sent");
+	}
+	else if (!ok)
+	{
+		g_autofree gchar *why = g_strdup_printf(cancel ? "not cancelled (%s): it will be sent at its time"
+		                                               : "not sent now (%s): it will be sent at its time",
+		                                        error->message);
+
+		lattice_scheduled_message_set_state_internal(l->message, LATTICE_SCHEDULED_STATE_FAILED, why);
+		g_list_store_insert_sorted(self->items, l->message, by_time, NULL);
+		lattice_matrix_bridge_report_internal(self->bridge, "The scheduled message", why);
+	}
+	g_ptr_array_remove(self->leaving, l);
+	save(self);
+}
+
+/* Asks the server to do what the user wants with a message it holds. */
+static void
+ask_server(
+	LatticeBridgeScheduled *self,
+	Leaving                *l
+){
+	matrix_client_update_delayed_event_async(self->client, lattice_scheduled_message_get_delay_id_internal(l->message),
+	                                         l->action, self->cancel, on_server_settled,
+	                                         server_ask_new(self, l->message));
+}
+
+/* Out of the list, until the server agreed (or was not asked after all). */
+static void
+leave(
+	LatticeBridgeScheduled  *self,
+	LatticeScheduledMessage *m,
+	MatrixDelayedAction      action
+){
+	Leaving *l = g_new0(Leaving, 1);
+
+	l->message = g_object_ref(m);
+	l->action = action;
+	g_ptr_array_add(self->leaving, l);
+	remove_item(self, l->message);
+	/* no delay id yet: on_server_holds() goes on */
+	if (lattice_scheduled_message_get_on_server(l->message))
+		ask_server(self, l);
+	save(self);
+	arm(self);
 }
 
 static gboolean
@@ -354,23 +522,45 @@ on_server_holds(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	ServerAsk *ask = user_data;
+	g_autoptr(ServerAsk) ask = user_data;
 	g_autofree gchar *delay_id = NULL;
 	g_autoptr(GError) error = NULL;
 	LatticeBridgeScheduled *self;
 	LatticeScheduledMessage *m;
+	Leaving *l;
 
 	delay_id = matrix_client_send_delayed_event_finish(MATRIX_CLIENT(source), result, &error);
-	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	if (g_cancellable_is_cancelled(ask->cancel))
+		return;
+	self = ask->self;
+	g_hash_table_remove(self->handing, ask->id);
+	l = find_leaving(self, ask->id);
+	if (l != NULL)
 	{
-		server_ask_free(ask);
+		/* cancelled or sent now meanwhile: the server has it all the same */
+		if (delay_id != NULL)
+		{
+			lattice_scheduled_message_set_delay_id_internal(l->message, delay_id);
+			ask_server(self, l);
+			save(self);
+			return;
+		}
+		/* it never had it */
+		if (l->action == MATRIX_DELAYED_ACTION_SEND)
+		{
+			g_autoptr(GError) refused = NULL;
+
+			g_list_store_insert_sorted(self->items, l->message, by_time, NULL);
+			if (!send_here(self, l->message, &refused))
+				lattice_matrix_bridge_report_internal(self->bridge, "The scheduled message was not sent",
+				                                      refused->message);
+		}
+		g_ptr_array_remove(self->leaving, l);
 		return;
 	}
-	self = ask->self;
 	m = find(self, ask->id, NULL);
-	server_ask_free(ask);
 	if (m == NULL)
-		return;   /* cancelled meanwhile */
+		return;
 	if (delay_id == NULL)
 	{
 		/* the server would not hold it: kept here instead */
@@ -395,20 +585,18 @@ hand_to_server(
 ){
 	g_autoptr(LatticeEventData) data = event_data_of(self, m);
 	g_autoptr(JsonObject) content = NULL;
-	ServerAsk *ask;
 	gint64 delay = lattice_scheduled_message_get_send_at(m) - scheduled_now_ms();
 
 	content = lattice_matrix_bridge_scheduled_content_internal(self->bridge, lattice_scheduled_message_get_room_id(m),
 	                                                           data);
 	if (content == NULL || delay < 1000 || (guint64)delay > MATRIX_DELAYED_EVENTS_MAX_DELAY_MS)
 		return;
-	ask = g_new0(ServerAsk, 1);
-	ask->self = self;
-	ask->id = g_strdup(lattice_scheduled_message_get_id(m));
+	g_hash_table_add(self->handing, g_strdup(lattice_scheduled_message_get_id(m)));
 	lattice_scheduled_message_set_state_internal(m, LATTICE_SCHEDULED_STATE_SENDING, NULL);
 	changed(self, m);
 	matrix_client_send_delayed_event_async(self->client, lattice_scheduled_message_get_room_id(m), "m.room.message",
-	                                       content, (guint64)delay, self->cancel, on_server_holds, ask);
+	                                       content, (guint64)delay, self->cancel, on_server_holds,
+	                                       server_ask_new(self, m));
 }
 
 /* ── loading ─────────────────────────────────────────────────────────── */
@@ -518,6 +706,9 @@ lattice_bridge_scheduled_new(
 	self->config = config != NULL ? g_object_ref(config) : NULL;
 	self->items = g_list_store_new(LATTICE_TYPE_SCHEDULED_MESSAGE);
 	self->cancel = g_cancellable_new();
+	self->handing = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->now = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->leaving = g_ptr_array_new_with_free_func(leaving_free);
 	/* the load's callback finds us through the cancellable (it outlives us) */
 	g_object_set_data(G_OBJECT(self->cancel), "lattice-scheduled", self);
 	if (store != NULL)
@@ -564,6 +755,9 @@ lattice_bridge_scheduled_free(
 	g_cancellable_cancel(self->cancel);
 	g_clear_object(&self->cancel);
 	g_clear_object(&self->items);
+	g_hash_table_unref(self->handing);
+	g_hash_table_unref(self->now);
+	g_ptr_array_unref(self->leaving);
 	g_clear_object(&self->client);
 	g_clear_object(&self->config);
 	g_free(self);
@@ -610,20 +804,6 @@ lattice_bridge_scheduled_add(
 	return TRUE;
 }
 
-static void
-on_server_sent_now(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(GError) error = NULL;
-
-	(void)user_data;
-	if (!matrix_client_update_delayed_event_finish(MATRIX_CLIENT(source), result, &error) &&
-	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		g_warning("the server did not send the scheduled message now: %s", error->message);
-}
-
 /* Sends @id now: here, or by asking the server to. */
 gboolean
 lattice_bridge_scheduled_send_now(
@@ -640,29 +820,13 @@ lattice_bridge_scheduled_send_now(
 		return FALSE;
 	}
 	keep = g_object_ref(m);
-	if (lattice_scheduled_message_get_on_server(m))
+	if (lattice_scheduled_message_get_on_server(m) ||
+	    g_hash_table_contains(self->handing, lattice_scheduled_message_get_id(m)))
 	{
-		matrix_client_update_delayed_event_async(self->client, lattice_scheduled_message_get_delay_id_internal(m),
-		                                         MATRIX_DELAYED_ACTION_SEND, self->cancel, on_server_sent_now, NULL);
-		remove_item(self, m);
-		save(self);
+		leave(self, m, MATRIX_DELAYED_ACTION_SEND);
 		return TRUE;
 	}
 	return send_here(self, m, error);
-}
-
-static void
-on_server_cancelled(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(GError) error = NULL;
-
-	(void)user_data;
-	if (!matrix_client_update_delayed_event_finish(MATRIX_CLIENT(source), result, &error) &&
-	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		g_warning("the server did not cancel the scheduled message: %s", error->message);
 }
 
 /* Cancels @id; returns its text (for "edit": back to the composer). */
@@ -681,10 +845,13 @@ lattice_bridge_scheduled_cancel(
 		return NULL;
 	}
 	text = g_strdup(lattice_scheduled_message_get_body(m));
-	if (lattice_scheduled_message_get_on_server(m))
-		matrix_client_update_delayed_event_async(self->client, lattice_scheduled_message_get_delay_id_internal(m),
-		                                         MATRIX_DELAYED_ACTION_CANCEL, self->cancel, on_server_cancelled,
-		                                         NULL);
+	if (lattice_scheduled_message_get_on_server(m) ||
+	    g_hash_table_contains(self->handing, lattice_scheduled_message_get_id(m)))
+	{
+		leave(self, m, MATRIX_DELAYED_ACTION_CANCEL);
+		return text;
+	}
+	g_hash_table_remove(self->now, id);
 	remove_item(self, m);
 	save(self);
 	arm(self);

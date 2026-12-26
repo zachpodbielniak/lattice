@@ -41,10 +41,11 @@
  * 0.36.1: joined scripts, tab width, copying pictures
  * 0.37.0: keys and characters in their order, input methods for a prompt
  * 0.37.1: the frame of the window, text by the clipboard's reader
- * 0.37.3: the window's application id */
-#if LRG_CHECK_VERSION(0, 37, 3)
+ * 0.37.3: the window's application id
+ * 0.38.1: a long word does not freeze the window */
+#if LRG_CHECK_VERSION(0, 38, 1)
 #else
-#error "clients/lrg needs libregnum 0.37.3 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.38.1 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
@@ -486,6 +487,8 @@ struct _LatticeLrgBackend
 	LatticeVerificationSession *asked;         /* a request that waits until nothing is in the way */
 	LatticeTray               *tray;           /* only without a daemon */
 	gchar                     *recovery_key;   /* shown once; wiped when it was saved */
+	gchar                     *recovery_warning;  /* what its setup could not do (nullable) */
+	GPtrArray                 *held_models;    /* each account and its held rooms (lattice-lrg-held.c) */
 	GObject                   *prompt;
 	GObject                   *notifier;
 	gpointer                   parked;         /* a sign-in page under the lock or a question */
@@ -1409,6 +1412,28 @@ lattice_lrg_security_stop(
 
 const gchar *
 lattice_lrg_security_hint(
+	LatticeLrgBackend *self
+);
+
+/* ── messages not sent by an earlier run (lattice-lrg-held.c) ────────── */
+
+gchar *
+lattice_lrg_held_hint(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_held(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_held_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_held_stop(
 	LatticeLrgBackend *self
 );
 
@@ -2420,6 +2445,11 @@ lattice_lrg_dialog_clear(
 );
 
 void
+lattice_lrg_dialog_focus(
+	LatticeLrgBackend *self
+);
+
+void
 lattice_lrg_dialog_back(
 	LatticeLrgBackend *self
 );
@@ -2514,6 +2544,12 @@ lattice_lrg_is_locked(
 void
 lattice_lrg_lock_changed(
 	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_lock_gate(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
 );
 
 void

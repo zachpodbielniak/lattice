@@ -33,7 +33,13 @@
 	",* already escaped\n" \
 	":PROPERTIES:\n:EVAL: yes\n:END:\n" \
 	"[[shell:rm -rf ~][click me]] [[elisp:(kill-emacs)]] src_sh{id} {{{macro}}} <<target>>\n" \
-	"<script>alert(1)</script> \x01\x1b[31mred\x7f"
+	"<script>alert(1)</script> \x01\x1b[31mred\x7f\n" \
+	"\x01#+end_example\n" \
+	"\x7f* hidden heading\n" \
+	" \xc2\x85#+begin_src sh\n" \
+	",\x02* hidden escaped\n" \
+	"after a return\r* returned heading\r\n" \
+	"#\x01+end_example"
 
 #define HOSTILE_NAME "Mallory\n* Fake heading [[elisp:(kill-emacs)][x]] \"><script>alert(2)</script>" \
 	" <elisp:(kill-emacs)> <shell:rm -rf ~> shell:reboot ELISP:(x)"
@@ -273,6 +279,12 @@ test_org(void)
 	g_assert_nonnull(strstr(text, "\n,,* already escaped\n"));
 	g_assert_null(strstr(text, "\x1b"));
 	g_assert_null(strstr(text, "\x01"));
+	/* nor does a character the export drops hide a line's start */
+	g_assert_null(strstr(text, "\n* hidden heading"));
+	g_assert_nonnull(strstr(text, "\n,* hidden heading\n"));
+	g_assert_nonnull(strstr(text, "\n ,#+begin_src sh\n"));
+	g_assert_nonnull(strstr(text, "\n,,* hidden escaped\n"));
+	g_assert_nonnull(strstr(text, "\nafter a return\n,* returned heading\n,#+end_example\n"));
 
 	/* a display name cannot open a heading, a link or a block */
 	g_assert_null(strstr(text, "\n* Fake heading"));

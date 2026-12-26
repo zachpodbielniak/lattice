@@ -216,6 +216,7 @@ typedef struct _LatticeEventData LatticeEventData;
  *   this room (#LatticeEventData:forward_event_id); the backend sends
  *   that event's content again
  * @forward_event_id: (nullable): outgoing: the forwarded message
+ * @cleartext_warning: the event was not encrypted although its room is
  *
  * One event as the timeline model takes it: plain data with no
  * matrix-glib type in it, so the model is testable on its own.  The
@@ -255,6 +256,7 @@ struct _LatticeEventData
 	guint                     n_waveform;
 	gchar                    *forward_room_id;
 	gchar                    *forward_event_id;
+	gboolean                  cleartext_warning;
 };
 
 GType
@@ -336,6 +338,12 @@ lattice_event_data_set_encryption(
 	LatticeEventData    *data,
 	gboolean             encrypted,
 	LatticeVerification  verification
+);
+
+void
+lattice_event_data_set_cleartext_warning(
+	LatticeEventData *data,
+	gboolean          warning
 );
 
 void

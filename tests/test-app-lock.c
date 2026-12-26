@@ -32,6 +32,9 @@
 #include <matrix-glib.h>
 #include <string.h>
 
+/* liblattice's own, for the tests */
+void lattice_app_lock_add_suspended_internal(LatticeAppLock *self, gint64 us);
+
 /* ── a prompt that answers the start-up passphrase ───────────────────── */
 
 #define TEST_TYPE_PROMPT (test_prompt_get_type())
@@ -59,6 +62,10 @@ test_prompt_init(
 ){
 }
 
+/* what the user types, and whether it was asked for twice */
+static const gchar *prompt_answer = "start-up passphrase";
+static gboolean prompt_twice = FALSE;
+
 static void
 test_prompt_ask_async(
 	LatticeSecretPrompt *prompt,
@@ -72,7 +79,8 @@ test_prompt_ask_async(
 	GTask *task;
 
 	task = g_task_new(prompt, cancellable, callback, user_data);
-	g_task_return_pointer(task, g_strdup("start-up passphrase"), g_free);
+	prompt_twice = create;
+	g_task_return_pointer(task, g_strdup(prompt_answer), g_free);
 	g_object_unref(task);
 }
 
@@ -287,6 +295,19 @@ test_idle(void)
 	g_assert_true(lattice_app_lock_check_idle(lock, g_get_monotonic_time() + timeout_us + 1));
 	g_assert_true(lattice_app_lock_get_locked(lock));
 	g_assert_cmpuint(notifies, ==, 1);
+
+	/* a suspended machine's time counts: the first key after it locks
+	 * instead of starting the clock again */
+	g_assert_true(unlock(lock, "2468", &error));
+	lattice_app_lock_add_suspended_internal(lock, timeout_us / 2);
+	lattice_app_lock_report_activity(lock);
+	g_assert_false(lattice_app_lock_get_locked(lock));
+	lattice_app_lock_add_suspended_internal(lock, timeout_us / 2);
+	g_assert_false(lattice_app_lock_check_idle(lock, g_get_monotonic_time()));
+	lattice_app_lock_add_suspended_internal(lock, timeout_us / 2 + G_USEC_PER_SEC);
+	lattice_app_lock_report_activity(lock);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	notifies = 1;
 
 	/* activity does not open it; unlocking does */
 	lattice_app_lock_report_activity(lock);
@@ -748,6 +769,80 @@ test_passphrase(void)
 	check_passphrase("passphrase");
 }
 
+/* One start of lattice with the passphrase store in @dir and nobody signed
+ * in: whether @answer opens it. */
+static gboolean
+opens_with(
+	const gchar *dir,
+	const gchar *answer,
+	gboolean     add_secret
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(TestPrompt) prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
+	g_autoptr(LatticeAccountManager) manager = NULL;
+	GAsyncResult *result = NULL;
+	gboolean opened;
+
+	g_assert_true(lattice_config_set_string(config, "security.secret_backend", "passphrase", &error));
+	manager = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+	prompt_answer = answer;
+	lattice_account_manager_unlock_async(manager, NULL, store_result, &result);
+	await(&result);
+	opened = lattice_account_manager_unlock_finish(manager, result, &error);
+	if (!opened)
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_object(&result);
+	prompt_answer = "start-up passphrase";
+	if (opened && add_secret)
+	{
+		MatrixSecretStore *store = MATRIX_SECRET_STORE(lattice_account_manager_get_secret_store(manager));
+		g_autoptr(GBytes) value = g_bytes_new_static("kept", 4);
+
+		matrix_secret_store_store_async(store, "@gone:mock.test", "lattice.store-key", value, NULL, store_result,
+		                                &result);
+		await(&result);
+		g_assert_true(matrix_secret_store_store_finish(store, result, &error));
+		g_clear_object(&result);
+	}
+	return opened;
+}
+
+/* A mistyped passphrase is noticed with no account listed, too. */
+static void
+test_passphrase_checked(void)
+{
+	g_autofree gchar *dir = g_build_filename(g_get_user_data_dir(), "passphrase-checked", NULL);
+	g_autofree gchar *secrets = g_build_filename(dir, "secrets", NULL);
+	g_autoptr(MatrixSecretStorePassphrase) names = NULL;
+	g_autofree gchar *check = NULL;
+	gint64 deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+
+	/* a new store: chosen, so typed twice */
+	g_assert_true(opens_with(dir, "the right one", TRUE));
+	g_assert_true(prompt_twice);
+	names = matrix_secret_store_passphrase_new(secrets, "-", NULL);
+	check = matrix_secret_store_passphrase_get_path(names, "lattice", "lattice.passphrase-check");
+	/* made in the background */
+	while (!g_file_test(check, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(g_file_test(check, G_FILE_TEST_EXISTS));
+
+	g_assert_false(opens_with(dir, "the rihgt one", FALSE));
+	g_assert_false(prompt_twice);
+	g_assert_true(opens_with(dir, "the right one", FALSE));
+
+	/* a store from before the check, with nobody listed: asked for twice,
+	 * and what was typed is not made the check */
+	g_assert_cmpint(g_unlink(check), ==, 0);
+	g_assert_true(opens_with(dir, "the right one", FALSE));
+	g_assert_true(prompt_twice);
+	while (g_main_context_iteration(NULL, FALSE));
+	g_assert_false(g_file_test(check, G_FILE_TEST_EXISTS));
+}
+
 /* macOS has no Secret Service: the default `libsecret` is the passphrase */
 static void
 test_passphrase_default_macos(void)
@@ -770,6 +865,7 @@ main(
 	g_test_add_func("/app-lock/unlock", test_unlock);
 	g_test_add_func("/app-lock/option-from-outside", test_option_from_outside);
 	g_test_add_func("/app-lock/passphrase", test_passphrase);
+	g_test_add_func("/app-lock/passphrase-checked", test_passphrase_checked);
 	g_test_add_func("/app-lock/passphrase-default-macos", test_passphrase_default_macos);
 	g_test_add_func("/app-lock/start-locked", test_start_locked);
 	g_test_add_func("/app-lock/start-locked-no-keyring", test_start_locked_no_keyring);

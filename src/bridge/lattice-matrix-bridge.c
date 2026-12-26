@@ -59,6 +59,7 @@
 #include "bridge/lattice-bridge-scheduled-private.h"
 #include "model/lattice-chat-actions-private.h"
 #include "model/lattice-timeline-model-private.h"
+#include "model/lattice-held-private.h"
 #include "util/lattice-io.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
@@ -76,7 +77,10 @@ typedef struct
 	MatrixTimeline       *mtimeline;       /* ref */
 	GPtrArray            *mirror;          /* MatrixEvent refs, as in mtimeline */
 	LatticeTimelineModel *timeline;        /* NULL until asked for */
-	GHashTable           *fed_reactions;   /* target id -> (reaction id -> "key\nsender") */
+	GHashTable           *cleartext;       /* event ids: in clear text after encrypted messages */
+	gboolean              secret_seen;     /* the mirror has an encrypted event, or the encryption's start */
+	gboolean              feed_late;       /* the event being fed comes after such a one */
+	GHashTable           *fed_reactions;   /* target id -> (reaction id -> "sender\nkey") */
 	GListStore           *members;         /* LatticeMember, NULL until asked for */
 	GListModel           *mmembers;        /* matrix members model (ref) */
 	LatticeRoom          *wrapper;         /* NULL until asked for */
@@ -94,6 +98,8 @@ typedef struct
 	gboolean              page_stale;      /* the timeline was emptied under the page in flight */
 	gboolean              holed;           /* such a page landed: see ..._get_timeline_holed() */
 	gboolean              members_loading;  /* the full member list was asked for */
+	gboolean              members_complete; /* ... and is here, with the sessions of an encrypted room's */
+	gboolean              members_failed;   /* ... or did not come */
 	gulong                items_id;
 	gulong                notify_id;
 	gulong                receipts_id;
@@ -122,7 +128,7 @@ struct _LatticeMatrixBridge
 	GHashTable           *txn_map;         /* matrix txn id -> lattice txn id */
 	GHashTable           *echoes;          /* lattice txn id -> MatrixEvent (ref) */
 	gchar                *sending_txn;     /* lattice txn of the send in progress */
-	GHashTable           *encrypted_files; /* mxc -> MatrixEncryptedFile (ref) */
+	GHashTable           *encrypted_files; /* lattice_convert_media_address() -> MatrixEncryptedFile (ref) */
 	GHashTable           *sticker_mxc;     /* file sha256 -> mxc (this session) */
 	GHashTable           *previews;        /* url -> LatticeUrlPreview, or the failure marker */
 	GHashTable           *preview_waiting; /* url -> GPtrArray of "room id\nevent id" */
@@ -131,6 +137,8 @@ struct _LatticeMatrixBridge
 	LatticeBridgeScheduled *scheduled;     /* send later */
 	gboolean              live;
 	gboolean              shut_down;
+	guint                 held_idle;       /* the held messages are to be counted */
+	gulong                held_sent_id;    /* MatrixSendQueue::sent */
 	gulong                room_added_id;
 	gulong                room_removed_id;
 	gulong                synced_id;
@@ -173,6 +181,7 @@ static void on_check_trust(LatticeChatController *controller, gpointer user_data
 static void on_outgoing(LatticeChatController *controller, LatticeEventData *data, const gchar *local_path,
                         gpointer user_data);
 static void on_discard(LatticeChatController *controller, const gchar *txn_id, gpointer user_data);
+static void on_held_sent(MatrixSendQueue *queue, MatrixEvent *echo, gpointer user_data);
 static gboolean on_room_command(LatticeChatController *controller, const gchar *command, const gchar *argument,
                                 gpointer user_data);
 
@@ -395,9 +404,10 @@ lattice_txn_for(
 	return g_hash_table_lookup(self->txn_map, mtxn);
 }
 
-/* Remembers the JWK of an encrypted attachment so it can be downloaded. */
-static void
-register_media(
+/* Remembers the JWK of an encrypted attachment so it can be downloaded:
+ * for every event that becomes a row, wherever it came from. */
+void
+lattice_matrix_bridge_register_media_internal(
 	LatticeMatrixBridge *self,
 	MatrixEvent         *event
 ){
@@ -417,7 +427,7 @@ register_media(
 		return;
 	file = matrix_encrypted_file_new_from_json(file_json, NULL);
 	if (file != NULL)
-		g_hash_table_replace(self->encrypted_files, g_strdup(matrix_media_info_get_url(info)), file);
+		g_hash_table_replace(self->encrypted_files, lattice_convert_media_address(info), file);
 }
 
 /*
@@ -463,7 +473,8 @@ sync_reactions(
 
 				rid = matrix_reaction_summary_get_reaction_event_id(summary, keys[i], senders[j]);
 				id = (rid != NULL) ? g_strdup(rid) : g_strdup_printf("~pending\n%s\n%s", keys[i], senders[j]);
-				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", keys[i], senders[j]));
+				/* the sender first: a user id has no newline, a key may */
+				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", senders[j], keys[i]));
 			}
 		}
 	}
@@ -502,9 +513,9 @@ sync_reactions(
 		parts = g_strsplit(value, "\n", 2);
 		if (parts[0] == NULL || parts[1] == NULL)
 			continue;
-		data = lattice_event_data_new(key, parts[1], matrix_event_get_origin_server_ts(event),
+		data = lattice_event_data_new(key, parts[0], matrix_event_get_origin_server_ts(event),
 		                              LATTICE_TIMELINE_ITEM_KIND_TEXT);
-		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[0]);
+		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[1]);
 		lattice_timeline_model_append_event(rb->timeline, data);
 		g_hash_table_insert(fed, g_strdup(key), g_strdup(value));
 	}
@@ -558,6 +569,7 @@ apply_echo_state(
 		g_autofree gchar *reason = lattice_matrix_bridge_describe_send_error(matrix_event_get_send_error(echo));
 
 		lattice_timeline_model_set_send_failed(rb->timeline, txn, reason);
+		lattice_timeline_model_set_held(rb->timeline, txn, lattice_matrix_bridge_held_state_internal(self, echo));
 		break;
 	}
 	case MATRIX_SEND_STATE_CANCELLED:
@@ -671,6 +683,35 @@ utd_backup_detail(
 	return NULL;
 }
 
+/* An encrypted event, or the one that turned encryption on: from there
+ * on, a message in clear text does not belong. */
+static gboolean
+starts_secrecy(
+	MatrixEvent *event
+){
+	return MATRIX_IS_ENCRYPTED_EVENT(event) ||
+	       (matrix_event_is_state(event) && g_strcmp0(matrix_event_get_event_type(event), "m.room.encryption") == 0);
+}
+
+/* Remembers a clear-text message that comes after encrypted ones, however
+ * old it claims to be (its time is the homeserver's word). */
+static void
+note_cleartext(
+	RoomBridge  *rb,
+	MatrixEvent *event,
+	gboolean     at_start
+){
+	const gchar *event_id = matrix_event_get_event_id(event);
+
+	if ((at_start ? rb->feed_late : rb->secret_seen) && event_id != NULL &&
+	    lattice_convert_may_be_cleartext(rb->room, event) &&
+	    /* one that is loaded was judged when it came */
+	    (at_start || lattice_timeline_model_lookup(rb->timeline, event_id, NULL) == NULL))
+		g_hash_table_add(rb->cleartext, g_strdup(event_id));
+	if (starts_secrecy(event))
+		rb->secret_seen = TRUE;
+}
+
 static void
 feed_event(
 	RoomBridge  *rb,
@@ -680,9 +721,10 @@ feed_event(
 	g_autoptr(LatticeEventData) data = NULL;
 	const gchar *txn;
 
-	register_media(rb->bridge, event);
+	lattice_matrix_bridge_register_media_internal(rb->bridge, event);
 	if (rb->timeline == NULL)
 		return;
+	note_cleartext(rb, event, at_start);
 	/* poll tallies and live-location positions (lattice-bridge-polls.c) */
 	lattice_bridge_polls_feed(rb->polls, event);
 	/* games: start rows and their actions (lattice-bridge-games.c) */
@@ -703,6 +745,9 @@ feed_event(
 	data = lattice_convert_event(rb->room, event, config_bool(rb->bridge, "ui.show_hidden_events"));
 	if (data == NULL)
 		return;
+	if (matrix_event_get_event_id(event) != NULL &&
+	    g_hash_table_contains(rb->cleartext, matrix_event_get_event_id(event)))
+		lattice_convert_warn_cleartext(data);
 	if (utd_backup_detail(rb, event) != NULL)
 		lattice_event_data_set_verification_detail(data, utd_backup_detail(rb, event));
 	txn = lattice_txn_for(rb->bridge, event);
@@ -762,6 +807,8 @@ resync(
 
 	lattice_timeline_model_clear(rb->timeline);
 	g_hash_table_remove_all(rb->fed_reactions);
+	/* the whole timeline again, oldest first */
+	rb->secret_seen = FALSE;
 	/* everything at once: the rows are worked out one time, not per event */
 	lattice_timeline_model_freeze_internal(rb->timeline);
 	/* identity-reset rows go back where they happened, by time */
@@ -1458,10 +1505,18 @@ timeline_items_changed(
 		}
 		else if (removed == 0 && position == 0)
 		{
-			/* a page of history: one change to the rows */
+			guint secret = 0;
+
+			/* a page of history: one change to the rows.  What comes
+			 * after its first encrypted event should be, too */
+			while (secret < added && !starts_secrecy(rb->mirror->pdata[secret]))
+				secret++;
 			lattice_timeline_model_freeze_internal(rb->timeline);
 			for (i = added; i > 0; i--)
+			{
+				rb->feed_late = i - 1 > secret;
 				feed_event(rb, rb->mirror->pdata[i - 1], TRUE);
+			}
 			lattice_timeline_model_thaw_internal(rb->timeline);
 		}
 		else if (removed == added)
@@ -1564,12 +1619,25 @@ key_recipients(
 	return ids;
 }
 
+/* Whether key_recipients() names everybody: the full list was loaded, or
+ * is as long as the server says it is (members are lazy-loaded). */
+static gboolean
+knows_everybody(
+	RoomBridge *rb,
+	guint       n_recipients
+){
+	return rb->members_complete ||
+	       n_recipients >= (guint64)matrix_room_get_joined_member_count(rb->room) +
+	                       matrix_room_get_invited_member_count(rb->room);
+}
+
 /*
  * room_trust:
  *
  * An identity reset of anyone in the room outranks an unverified session,
  * which outranks "all verified".  A member whose sessions are not known
- * yet counts as unverified: the shield never claims more than is known.
+ * yet counts as unverified, and so does one who is not known: the shield
+ * never claims more than is known.
  */
 static LatticeTrustLevel
 room_trust(
@@ -1583,7 +1651,7 @@ room_trust(
 	    lattice_security_center_get_crypto_state(rb->bridge->security) != LATTICE_CRYPTO_STATE_READY)
 		return LATTICE_TRUST_LEVEL_NONE;
 	ids = key_recipients(rb);
-	worst = LATTICE_TRUST_LEVEL_VERIFIED;
+	worst = knows_everybody(rb, ids->len) ? LATTICE_TRUST_LEVEL_VERIFIED : LATTICE_TRUST_LEVEL_UNVERIFIED;
 	for (i = 0; i < ids->len; i++)
 	{
 		LatticeTrustLevel level = user_trust(rb->bridge, ids->pdata[i]);
@@ -1956,18 +2024,25 @@ on_trust_changed(
 	LatticeMatrixBridge *self;
 	GHashTableIter iter;
 	gpointer value;
+	gboolean own;
 	guint i;
 
 	self = LATTICE_MATRIX_BRIDGE(user_data);
 	if (self->shut_down)
 		return;
-	g_hash_table_remove(self->trust_cache, user_id);
+	/* everybody we verified is trusted through our own identity: with it,
+	 * the trust of them all changes */
+	own = g_strcmp0(user_id, own_user_id(self)) == 0;
+	if (own)
+		g_hash_table_remove_all(self->trust_cache);
+	else
+		g_hash_table_remove(self->trust_cache, user_id);
 	g_hash_table_iter_init(&iter, self->room_bridges);
 	while (g_hash_table_iter_next(&iter, NULL, &value))
 	{
 		RoomBridge *rb = value;
 
-		if (!matrix_room_is_encrypted(rb->room) || !room_has_member(rb, user_id))
+		if (!matrix_room_is_encrypted(rb->room) || (!own && !room_has_member(rb, user_id)))
 			continue;
 		refresh_member_trust(rb);
 		room_bridge_update_list(rb);
@@ -2748,6 +2823,7 @@ room_bridge_free(
 	if (rb->awaiting_id != 0)
 		g_source_remove(rb->awaiting_id);
 	g_ptr_array_unref(rb->awaiting_keys);
+	g_hash_table_unref(rb->cleartext);
 	g_hash_table_unref(rb->notified);
 	g_clear_signal_handler(&rb->items_id, rb->mtimeline);
 	g_clear_signal_handler(&rb->notify_id, rb->room);
@@ -2801,6 +2877,7 @@ add_room(
 	rb->pending_notify = g_ptr_array_new_with_free_func(g_object_unref);
 	rb->awaiting_keys = g_ptr_array_new_with_free_func(awaiting_key_free);
 	rb->notified = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	rb->cleartext = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	rb->fed_reactions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_hash_table_unref);
 	rb->mmembers = g_object_ref(matrix_room_get_members(room));
 	rb->seen_highlight = matrix_room_get_highlight_count(room);
@@ -2811,7 +2888,7 @@ add_room(
 		MatrixEvent *event = g_list_model_get_item(G_LIST_MODEL(rb->mtimeline), i);
 
 		g_ptr_array_add(rb->mirror, event);
-		register_media(self, event);
+		lattice_matrix_bridge_register_media_internal(self, event);
 		if (matrix_event_is_local_echo(event))
 			watch_echo(rb, event);
 	}
@@ -2922,6 +2999,8 @@ on_synced(
 		}
 		self->live = TRUE;
 	}
+	if (self->account != NULL && lattice_account_get_data_internal(self->account) != NULL)
+		lattice_account_data_emit_synced(lattice_account_get_data_internal(self->account));
 }
 
 /*
@@ -3170,6 +3249,9 @@ lattice_matrix_bridge_new(
 	                                     self);
 	self->lookup_id = g_signal_connect(self->security, "backup-lookup-changed", G_CALLBACK(on_backup_lookup_changed),
 	                                   self);
+	self->held_sent_id = g_signal_connect(matrix_client_get_send_queue(client), "sent", G_CALLBACK(on_held_sent),
+	                                      self);
+	lattice_matrix_bridge_update_held_internal(self);
 	/* the stored order of the groups first, so rooms sort into it */
 	apply_group_order(self);
 	rooms = matrix_client_get_rooms(client);
@@ -3218,6 +3300,9 @@ lattice_matrix_bridge_shutdown(
 		g_clear_signal_handler(&self->show_presence_id, self->config);
 	}
 	g_clear_handle_id(&self->presence_poll, g_source_remove);
+	g_clear_handle_id(&self->held_idle, g_source_remove);
+	if (self->client != NULL)
+		g_clear_signal_handler(&self->held_sent_id, matrix_client_get_send_queue(self->client));
 	if (self->client != NULL)
 		g_clear_signal_handler(&self->presence_id, self->client);
 	if (self->security != NULL)
@@ -3456,7 +3541,7 @@ on_controller_gone(
 	g_ptr_array_remove(self->controllers, where);
 }
 
-static void send_message(RoomBridge *rb, LatticeEventData *data);
+static gboolean send_message(RoomBridge *rb, LatticeEventData *data, GError **error);
 static JsonObject *mention_content(RoomBridge *rb, const LatticeEventData *data, const gchar *body);
 static void report(LatticeMatrixBridge *self, const gchar *what, const GError *error);
 
@@ -3482,6 +3567,43 @@ on_schedule(
 		return TRUE;   /* handled: said why */
 	}
 	return TRUE;
+}
+
+/*
+ * check_sessions:
+ *
+ * For a message that goes out without a composer: the same
+ * unverified-session gate the composer applies, so which room is open
+ * never decides whether a new session gets the room key without the user
+ * being asked.  It needs the full list of members, which is asked for
+ * when it is not here.
+ */
+static gboolean
+check_sessions(
+	RoomBridge  *rb,
+	GError     **error
+){
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *description = NULL;
+
+	if (!config_bool(rb->bridge, "security.warn_unverified_devices"))
+		return TRUE;
+	if (matrix_room_is_encrypted(rb->room) && !rb->members_complete)
+	{
+		gboolean failed = rb->members_failed;
+
+		load_all_members(rb);
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		                    failed ? "who is in this room could not be loaded, so nobody checked their sessions"
+		                           : "who is in this room is still being loaded; try again in a moment");
+		return FALSE;
+	}
+	unverified_sessions(rb, &key, &description);
+	if (key == NULL)
+		return TRUE;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+	                    description != NULL ? description : "This room has sessions you have not verified");
+	return FALSE;
 }
 
 /* The content a scheduled message is sent with (the server keeps it). */
@@ -3528,31 +3650,47 @@ lattice_matrix_bridge_send_scheduled_internal(
 		    lattice_chat_controller_get_thread_root(c) == NULL)
 			return lattice_chat_controller_queue_prepared_internal(c, data, error);
 	}
-	/* no composer open for the room: the same unverified-session gate
-	 * the composer applies, so which room is open never decides whether
-	 * a new session gets the room key without the user being asked */
-	if (config_bool(self, "security.warn_unverified_devices"))
-	{
-		g_autofree gchar *key = NULL;
-		g_autofree gchar *description = NULL;
-
-		unverified_sessions(rb, &key, &description);
-		if (key != NULL)
-		{
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
-			                    description != NULL ? description
-			                                        : "This room has sessions you have not verified");
-			return FALSE;
-		}
-	}
+	/* no composer open for the room */
+	if (!check_sessions(rb, error))
+		return FALSE;
 	if (data->txn_id == NULL)
 	{
 		g_autofree gchar *txn = g_uuid_string_random();
 
 		lattice_event_data_set_txn_id(data, txn);
 	}
-	send_message(rb, data);
+	/* a refusal has no row to be shown at: the caller keeps the message */
+	return send_message(rb, data, error);
+}
+
+gboolean
+lattice_matrix_bridge_not_ready_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+
+	if (rb == NULL || self->security == NULL || !matrix_room_is_encrypted(rb->room))
+		return FALSE;
+	if (lattice_security_center_get_crypto_state(self->security) == LATTICE_CRYPTO_STATE_STARTING)
+		return TRUE;
+	/* the gate below needs everybody; a list that did not come is the
+	 * gate's to refuse */
+	if (!config_bool(self, "security.warn_unverified_devices") || rb->members_complete || rb->members_failed)
+		return FALSE;
+	load_all_members(rb);
 	return TRUE;
+}
+
+void
+lattice_matrix_bridge_report_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *what,
+	const gchar         *why
+){
+	g_autoptr(GError) error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, why);
+
+	report(self, what, error);
 }
 
 /*
@@ -3593,6 +3731,207 @@ lattice_matrix_bridge_cancel_scheduled(
 		return NULL;
 	}
 	return lattice_bridge_scheduled_cancel(self->scheduled, id, error);
+}
+
+/* ── messages of an earlier run ──────────────────────────────────────── */
+
+LatticeHeldState
+lattice_matrix_bridge_held_state_internal(
+	LatticeMatrixBridge *self,
+	MatrixEvent         *echo
+){
+	gboolean maybe = FALSE;
+
+	if (self->client == NULL || !matrix_send_queue_is_held(matrix_client_get_send_queue(self->client), echo, &maybe))
+		return LATTICE_HELD_STATE_NONE;
+	return maybe ? LATTICE_HELD_STATE_MAYBE_SENT : LATTICE_HELD_STATE_UNSENT;
+}
+
+/* The echoes held in @room_id, or in every room for NULL (never NULL). */
+GPtrArray *
+lattice_matrix_bridge_get_held_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+){
+	GPtrArray *echoes = self->client != NULL
+	                    ? matrix_send_queue_get_held(matrix_client_get_send_queue(self->client))
+	                    : g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	for (i = echoes->len; room_id != NULL && i > 0; i--)
+		if (g_strcmp0(matrix_event_get_room_id(echoes->pdata[i - 1]), room_id) != 0)
+			g_ptr_array_remove_index(echoes, i - 1);
+	return echoes;
+}
+
+static void
+on_held_state(
+	GObject    *echo,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)echo;
+	(void)pspec;
+	lattice_matrix_bridge_update_held_internal(user_data);
+}
+
+/* One of them came with a sync after all: it leaves the queue like this. */
+static void
+on_held_sent(
+	MatrixSendQueue *queue,
+	MatrixEvent     *echo,
+	gpointer         user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+
+	(void)queue;
+	(void)echo;
+	if (g_list_model_get_n_items(lattice_account_get_held_rooms(self->account)) > 0)
+		lattice_matrix_bridge_update_held_internal(self);
+}
+
+/* The rooms with held messages, counted, into the account's list. */
+static gboolean
+count_held(
+	gpointer user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+	g_autoptr(GPtrArray) echoes = NULL;
+	g_autoptr(GPtrArray) rooms = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+	guint j;
+
+	self->held_idle = 0;
+	if (self->shut_down)
+		return G_SOURCE_REMOVE;
+	echoes = lattice_matrix_bridge_get_held_internal(self, NULL);
+	for (i = 0; i < echoes->len; i++)
+	{
+		const gchar *room_id = matrix_event_get_room_id(echoes->pdata[i]);
+		guint messages = 0;
+		guint maybe = 0;
+		gboolean seen = FALSE;
+
+		/* sent, dropped or gone: count again */
+		g_signal_handlers_disconnect_by_func(echoes->pdata[i], on_held_state, self);
+		g_signal_connect_object(echoes->pdata[i], "notify::send-state", G_CALLBACK(on_held_state), self, 0);
+		for (j = 0; j < rooms->len && !seen; j++)
+			seen = g_strcmp0(lattice_held_room_get_room_id(rooms->pdata[j]), room_id) == 0;
+		if (seen)
+			continue;
+		for (j = i; j < echoes->len; j++)
+			if (g_strcmp0(matrix_event_get_room_id(echoes->pdata[j]), room_id) == 0)
+			{
+				messages++;
+				if (lattice_matrix_bridge_held_state_internal(self, echoes->pdata[j]) == LATTICE_HELD_STATE_MAYBE_SENT)
+					maybe++;
+			}
+		g_ptr_array_add(rooms, lattice_held_room_new_internal(room_id, messages, maybe));
+		/* sending them asks the unverified-session gate, which needs
+		 * everybody in the room */
+		if (lookup_room(self, room_id) != NULL && matrix_room_is_encrypted(lookup_room(self, room_id)->room))
+			load_all_members(lookup_room(self, room_id));
+	}
+	lattice_account_set_held_internal(self->account, rooms);
+	return G_SOURCE_REMOVE;
+}
+
+/* Soon, once for all the changes of this turn of the loop. */
+void
+lattice_matrix_bridge_update_held_internal(
+	LatticeMatrixBridge *self
+){
+	if (self->held_idle == 0 && !self->shut_down)
+		self->held_idle = g_idle_add(count_held, self);
+}
+
+/*
+ * act_on_held:
+ *
+ * Sends or drops what is held in @room_id, or in every room for NULL.
+ * Sending asks the unverified-session gate per room; a room that does not
+ * pass keeps its messages and the others are sent all the same.
+ */
+static gboolean
+act_on_held(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	gboolean             send,
+	GError             **error
+){
+	MatrixSendQueue *queue;
+	g_autoptr(GPtrArray) echoes = NULL;
+	g_autoptr(GHashTable) refused = NULL;
+	g_autoptr(GError) why = NULL;
+	guint i;
+
+	if (self->client == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	queue = matrix_client_get_send_queue(self->client);
+	echoes = lattice_matrix_bridge_get_held_internal(self, room_id);
+	if (echoes->len == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no message waits to be sent");
+		return FALSE;
+	}
+	refused = g_hash_table_new(g_str_hash, g_str_equal);
+	for (i = 0; i < echoes->len; i++)
+	{
+		const gchar *in = matrix_event_get_room_id(echoes->pdata[i]);
+		RoomBridge *rb = lookup_room(self, in);
+
+		if (!send)
+		{
+			matrix_send_queue_cancel(queue, echoes->pdata[i], NULL);
+			continue;
+		}
+		if (rb == NULL || g_hash_table_contains(refused, in))
+			continue;
+		if (!check_sessions(rb, why == NULL ? &why : NULL))
+			g_hash_table_add(refused, (gpointer)in);
+		else if (!matrix_send_queue_retry(queue, echoes->pdata[i], why == NULL ? &why : NULL))
+			g_debug("a held message was not sent again");
+	}
+	if (why != NULL)
+	{
+		g_propagate_error(error, g_steal_pointer(&why));
+		return FALSE;
+	}
+	return TRUE;
+}
+
+gboolean
+lattice_matrix_bridge_send_held(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	GError             **error
+){
+	return act_on_held(self, room_id, TRUE, error);
+}
+
+gboolean
+lattice_matrix_bridge_discard_held(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	GError             **error
+){
+	return act_on_held(self, room_id, FALSE, error);
+}
+
+/* Whether the bridge knows @event_id came in clear text among encrypted
+ * messages (note_cleartext()). */
+gboolean
+lattice_matrix_bridge_is_cleartext_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *event_id
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+
+	return rb != NULL && event_id != NULL && g_hash_table_contains(rb->cleartext, event_id);
 }
 
 /*
@@ -3662,20 +4001,112 @@ lattice_matrix_bridge_open_room(
 	lattice_matrix_bridge_mark_read(self, room_id);
 }
 
-/* The full member list arrived (or not: lazy members stay usable). */
+/* Everybody in the room is known, or could not be loaded (lazy members stay
+ * usable). */
+static void
+members_settled(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	gboolean             complete
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+	guint i;
+
+	if (self->shut_down || rb == NULL)
+		return;
+	rb->members_loading = FALSE;
+	rb->members_complete = complete;
+	rb->members_failed = !complete;
+	if (!complete || !matrix_room_is_encrypted(rb->room))
+		return;
+	/* the shield and the open composers' gate now know them */
+	room_bridge_update_list(rb);
+	for (i = 0; i < self->controllers->len; i++)
+		if (self->controllers->pdata[i] != NULL)
+			on_check_trust(self->controllers->pdata[i], self);
+}
+
+/* The members whose sessions a query asked for. */
+typedef struct
+{
+	LatticeMatrixBridge *self;
+	gchar               *room_id;
+} MemberKeys;
+
+static void
+on_member_keys(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	MemberKeys *keys = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = matrix_crypto_machine_query_keys_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+
+	if (!ok)
+		g_debug("Could not load the members' sessions: %s", error->message);
+	members_settled(keys->self, keys->room_id, ok);
+	g_object_unref(keys->self);
+	g_free(keys->room_id);
+	g_free(keys);
+}
+
+/*
+ * on_members_loaded:
+ *
+ * The full member list arrived.  In an encrypted room the sessions of the
+ * members nobody asked about yet come next: the shield and the gate are
+ * about sessions.
+ */
 static void
 on_members_loaded(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	g_autoptr(LatticeMatrixBridge) self = LATTICE_MATRIX_BRIDGE(user_data);
 	g_autoptr(GError) error = NULL;
+	RoomBridge *rb = lookup_room(self, matrix_room_get_room_id(MATRIX_ROOM(source)));
 	gint added;
+	guint i;
 
-	(void)user_data;
 	added = matrix_room_load_members_finish(MATRIX_ROOM(source), result, &error);
 	if (added < 0)
 		g_debug("Could not load the full member list: %s", error->message);
+	if (self->shut_down || rb == NULL)
+		return;
+	if (added >= 0 && matrix_room_is_encrypted(rb->room))
+	{
+		MatrixCryptoMachine *machine = lattice_account_get_crypto_internal(self->account);
+		g_autoptr(GPtrArray) ids = key_recipients(rb);
+		g_autoptr(GPtrArray) unknown = g_ptr_array_new();
+		MemberKeys *keys;
+
+		/* encryption not running: asked again when a message needs it */
+		if (machine == NULL || !matrix_crypto_machine_is_ready(machine))
+		{
+			members_settled(self, rb->room_id, FALSE);
+			return;
+		}
+		for (i = 0; i < ids->len; i++)
+		{
+			g_autoptr(GListModel) devices = matrix_crypto_machine_get_devices(machine, ids->pdata[i]);
+
+			if (devices == NULL || g_list_model_get_n_items(devices) == 0)
+				g_ptr_array_add(unknown, ids->pdata[i]);
+		}
+		if (unknown->len > 0)
+		{
+			g_ptr_array_add(unknown, NULL);
+			keys = g_new0(MemberKeys, 1);
+			keys->self = g_object_ref(self);
+			keys->room_id = g_strdup(rb->room_id);
+			matrix_crypto_machine_query_keys_async(machine, (const gchar * const *)unknown->pdata, NULL,
+			                                       on_member_keys, keys);
+			return;
+		}
+	}
+	members_settled(self, rb->room_id, added >= 0);
 }
 
 /*
@@ -3690,10 +4121,10 @@ static void
 load_all_members(
 	RoomBridge *rb
 ){
-	if (rb->members_loading)
+	if (rb->members_loading || rb->members_complete)
 		return;
 	rb->members_loading = TRUE;
-	matrix_room_load_members_async(rb->room, NULL, on_members_loaded, NULL);
+	matrix_room_load_members_async(rb->room, NULL, on_members_loaded, g_object_ref(rb->bridge));
 }
 
 /* A read marker on its way: what to forget if the server refuses it. */
@@ -4094,6 +4525,11 @@ reply_content(
  * matrix-glib v0.6.2 it checks an encrypted original on its decrypted
  * event (own sender, a message, its msgtype kept), so an original whose
  * remote copy replaced the local echo is edited like any other.
+ *
+ * matrix-glib's builder names nobody, so an edit with mentions (pills) is
+ * built here: `m.new_content` names everyone the message now mentions, the
+ * outer `m.mentions` only those it did not mention before, as the
+ * specification asks (nobody is notified twice).
  */
 static MatrixEvent *
 send_edit(
@@ -4103,9 +4539,100 @@ send_edit(
 	GError                **error
 ){
 	const gchar *body;
+	const gchar *msgtype = "m.text";
+	MatrixEvent *original;
+	MatrixEvent *subject;
+	JsonArray *before = NULL;
+	JsonArray *added;
+	JsonArray *all;
+	JsonObject *mentions;
+	JsonObject *relates;
+	JsonObject *new_content;
+	g_autoptr(JsonObject) content = NULL;
+	g_autofree gchar *fallback = NULL;
+	guint i;
 
 	body = (data->body != NULL) ? data->body : "";
-	return matrix_room_send_edit(rb->room, data->relates_to, body, data->formatted_body, error);
+	original = data->relates_to != NULL ? matrix_timeline_lookup_event(rb->mtimeline, data->relates_to) : NULL;
+	subject = original;
+	if (original != NULL && MATRIX_IS_ENCRYPTED_EVENT(original))
+		subject = matrix_encrypted_event_get_decrypted(MATRIX_ENCRYPTED_EVENT(original));
+	/* nobody named; or nothing to check it against, or not ours: matrix-glib
+	 * says so */
+	if (data->mentions == NULL || data->mentions[0] == NULL || subject == NULL || !MATRIX_IS_MESSAGE_EVENT(subject) ||
+	    g_strcmp0(matrix_event_get_sender(original), own_user_id(self)) != 0 ||
+	    g_strcmp0(matrix_event_get_sender(subject), matrix_event_get_sender(original)) != 0)
+		return matrix_room_send_edit(rb->room, data->relates_to, body, data->formatted_body, error);
+
+	/* the kind it has, and whom it names now (its latest edit) */
+	{
+		JsonObject *effective = matrix_event_get_effective_content(subject);
+		JsonNode *node = json_object_get_member(effective, "msgtype");
+
+		if (node != NULL && JSON_NODE_HOLDS_VALUE(node) &&
+		    (g_strcmp0(json_node_get_string(node), "m.emote") == 0 ||
+		     g_strcmp0(json_node_get_string(node), "m.notice") == 0))
+			msgtype = json_node_get_string(node);
+		node = json_object_get_member(effective, "m.mentions");
+		if (node != NULL && JSON_NODE_HOLDS_OBJECT(node))
+			node = json_object_get_member(json_node_get_object(node), "user_ids");
+		else
+			node = NULL;
+		if (node != NULL && JSON_NODE_HOLDS_ARRAY(node))
+			before = json_node_get_array(node);
+	}
+	all = json_array_new();
+	added = json_array_new();
+	for (i = 0; data->mentions[i] != NULL; i++)
+	{
+		gboolean had = FALSE;
+		guint j;
+
+		if (!matrix_id_is_valid_user_id(data->mentions[i]))
+			continue;
+		json_array_add_string_element(all, data->mentions[i]);
+		for (j = 0; before != NULL && j < json_array_get_length(before); j++)
+		{
+			JsonNode *node = json_array_get_element(before, j);
+
+			had = had || (JSON_NODE_HOLDS_VALUE(node) &&
+			              g_strcmp0(json_node_get_string(node), data->mentions[i]) == 0);
+		}
+		if (!had)
+			json_array_add_string_element(added, data->mentions[i]);
+	}
+
+	new_content = json_object_new();
+	json_object_set_string_member(new_content, "msgtype", msgtype);
+	json_object_set_string_member(new_content, "body", body);
+	content = json_object_new();
+	fallback = g_strconcat("* ", body, NULL);
+	json_object_set_string_member(content, "msgtype", msgtype);
+	json_object_set_string_member(content, "body", fallback);
+	if (data->formatted_body != NULL)
+	{
+		g_autofree gchar *html = g_strconcat("* ", data->formatted_body, NULL);
+
+		json_object_set_string_member(new_content, "format", LATTICE_MARKDOWN_FORMAT);
+		json_object_set_string_member(new_content, "formatted_body", data->formatted_body);
+		json_object_set_string_member(content, "format", LATTICE_MARKDOWN_FORMAT);
+		json_object_set_string_member(content, "formatted_body", html);
+	}
+	mentions = json_object_new();
+	json_object_set_array_member(mentions, "user_ids", all);
+	json_object_set_object_member(new_content, "m.mentions", mentions);
+	json_object_set_object_member(content, "m.new_content", new_content);
+	mentions = json_object_new();
+	if (json_array_get_length(added) > 0)
+		json_object_set_array_member(mentions, "user_ids", added);
+	else
+		json_array_unref(added);
+	json_object_set_object_member(content, "m.mentions", mentions);
+	relates = json_object_new();
+	json_object_set_string_member(relates, "rel_type", "m.replace");
+	json_object_set_string_member(relates, "event_id", data->relates_to);
+	json_object_set_object_member(content, "m.relates_to", relates);
+	return matrix_room_send_event(rb->room, "m.room.message", content, error);
 }
 
 /*
@@ -4147,6 +4674,8 @@ thread_content(
 	return content;
 }
 
+static void set_mentions(RoomBridge *rb, const LatticeEventData *data, JsonObject *content);
+
 /*
  * mention_content:
  *
@@ -4163,11 +4692,6 @@ mention_content(
 ){
 	const gchar *msgtype;
 	JsonObject *content;
-	JsonObject *mentions;
-	JsonArray *users;
-	g_autoptr(GPtrArray) ids = g_ptr_array_new();
-	guint i;
-	guint j;
 
 	msgtype = data->kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE ? "m.emote"
 	        : data->kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE ? "m.notice" : "m.text";
@@ -4186,6 +4710,22 @@ mention_content(
 			json_object_set_string_member(content, "formatted_body", data->formatted_body);
 		}
 	}
+	set_mentions(rb, data, content);
+	return content;
+}
+
+/* @content's `m.mentions` for @data. */
+static void
+set_mentions(
+	RoomBridge             *rb,
+	const LatticeEventData *data,
+	JsonObject             *content
+){
+	JsonObject *mentions;
+	JsonArray *users;
+	g_autoptr(GPtrArray) ids = g_ptr_array_new();
+	guint i;
+	guint j;
 
 	/* the users named, valid ids only, each once; the replied-to sender too */
 	for (i = 0; data->mentions != NULL && data->mentions[i] != NULL; i++)
@@ -4212,18 +4752,97 @@ mention_content(
 	mentions = json_object_new();
 	json_object_set_array_member(mentions, "user_ids", users);
 	json_object_set_object_member(content, "m.mentions", mentions);
-	return content;
+}
+
+/*
+ * send_media_related:
+ *
+ * An attachment, a voice message or a sticker that answers a message or
+ * mentions users: matrix-glib's media functions take neither, so the
+ * content they would build is built here with both.  An encrypted room
+ * takes only an encrypted file, as there; a sticker's image may be a
+ * pack's, which everybody can read.
+ */
+static MatrixEvent *
+send_media_related(
+	RoomBridge              *rb,
+	const LatticeEventData  *data,
+	MatrixMsgType            msgtype,
+	const gchar             *body,
+	const gchar             *formatted,
+	MatrixMediaInfo         *info,
+	GError                 **error
+){
+	gboolean sticker = data->kind == LATTICE_TIMELINE_ITEM_KIND_STICKER;
+	const gchar *type = matrix_msg_type_to_string(msgtype);
+	g_autoptr(JsonObject) content = NULL;
+
+	if (!sticker && matrix_room_is_encrypted(rb->room) && !matrix_media_info_is_encrypted(info))
+	{
+		g_set_error_literal(error, MATRIX_ERROR, MATRIX_ERROR_UNTRUSTED,
+		                    "Refusing to send an unencrypted attachment to an encrypted room");
+		return NULL;
+	}
+	/* the relation, then the media over it */
+	if (data->thread_root != NULL)
+		content = thread_content(type, body, formatted, data->thread_root, data->reply_to);
+	else if (data->reply_to != NULL)
+		content = reply_content(type, body, formatted, data->reply_to);
+	else
+	{
+		content = json_object_new();
+		json_object_set_string_member(content, "msgtype", type);
+		json_object_set_string_member(content, "body", body);
+		if (formatted != NULL)
+		{
+			json_object_set_string_member(content, "format", LATTICE_MARKDOWN_FORMAT);
+			json_object_set_string_member(content, "formatted_body", formatted);
+		}
+	}
+	if (sticker)
+		json_object_remove_member(content, "msgtype");
+	matrix_media_info_write_to_content(info, content);
+	set_mentions(rb, data, content);
+	/* MSC3245, as matrix_room_send_voice_message() writes it */
+	if (data->voice)
+	{
+		gint64 duration = CLAMP((gint64)data->audio_duration_ms, 0, MATRIX_VOICE_MAX_DURATION_MS);
+		JsonObject *audio = json_object_new();
+		JsonArray *samples = json_array_new();
+		guint i;
+
+		if (json_object_has_member(content, "info"))
+			json_object_set_int_member(json_object_get_object_member(content, "info"), "duration", duration);
+		for (i = 0; i < MIN(data->n_waveform, MATRIX_VOICE_WAVEFORM_MAX_SAMPLES); i++)
+			json_array_add_int_element(samples, MIN(data->waveform[i], MATRIX_VOICE_WAVEFORM_MAX_VALUE));
+		json_object_set_int_member(audio, "duration", duration);
+		json_object_set_array_member(audio, "waveform", samples);
+		json_object_set_string_member(content, "org.matrix.msc1767.text", body);
+		json_object_set_object_member(content, "org.matrix.msc1767.audio", audio);
+		json_object_set_object_member(content, "org.matrix.msc3245.voice", json_object_new());
+	}
+	return matrix_room_send_event(rb->room, sticker ? "m.sticker" : "m.room.message", content, error);
+}
+
+/* Whether @data needs send_media_related(). */
+static gboolean
+is_related(
+	const LatticeEventData *data
+){
+	return data->reply_to != NULL || data->thread_root != NULL || (data->mentions != NULL && data->mentions[0] != NULL);
 }
 
 /*
  * send_message:
  *
  * Sends a message: the matrix echo is mapped to @txn while the call runs.
+ * What matrix-glib refuses is a failed row, when there is one, and FALSE.
  */
-static void
+static gboolean
 send_message(
-	RoomBridge       *rb,
-	LatticeEventData *data
+	RoomBridge        *rb,
+	LatticeEventData  *data,
+	GError           **failure
 ){
 	LatticeMatrixBridge *self;
 	g_autoptr(MatrixEvent) echo = NULL;
@@ -4293,7 +4912,9 @@ send_message(
 				matrix_media_info_set_dimensions(info, (gint)data->media_width, (gint)data->media_height);
 			if (data->media_size > 0)
 				matrix_media_info_set_size(info, (gint64)data->media_size);
-			echo = matrix_room_send_sticker(rb->room, body, info, &error);
+			echo = is_related(data)
+			       ? send_media_related(rb, data, MATRIX_MSG_TYPE_IMAGE, body, NULL, info, &error)
+			       : matrix_room_send_sticker(rb->room, body, info, &error);
 		}
 		break;
 	}
@@ -4310,7 +4931,8 @@ send_message(
 	if (echo == NULL)
 	{
 		fail_echo(rb, data->txn_id, error);
-		return;
+		g_propagate_error(failure, g_steal_pointer(&error));
+		return FALSE;
 	}
 	/* the echo was mapped when it entered the timeline; make sure */
 	if (matrix_event_get_transaction_id(echo) != NULL &&
@@ -4319,6 +4941,7 @@ send_message(
 		g_hash_table_insert(self->txn_map, g_strdup(matrix_event_get_transaction_id(echo)), g_strdup(data->txn_id));
 		g_hash_table_replace(self->echoes, g_strdup(data->txn_id), g_object_ref(echo));
 	}
+	return TRUE;
 }
 
 /* ── forwarding ──────────────────────────────────────────────────────── */
@@ -4519,12 +5142,20 @@ attach_send(
 	g_free(self->sending_txn);
 	self->sending_txn = g_strdup(a->data->txn_id);
 	if (a->data->kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
-		echo = matrix_room_send_sticker(rb->room, body, info, &error);
+		echo = is_related(a->data)
+		       ? send_media_related(rb, a->data, MATRIX_MSG_TYPE_IMAGE, body, NULL, info, &error)
+		       : matrix_room_send_sticker(rb->room, body, info, &error);
+	else if (a->data->voice && is_related(a->data))
+		echo = send_media_related(rb, a->data, MATRIX_MSG_TYPE_AUDIO, "Voice message", NULL, info, &error);
 	else if (a->data->voice)
 		echo = matrix_room_send_voice_message(rb->room, info, a->data->audio_duration_ms, a->data->waveform,
 		                                      a->data->n_waveform, NULL, &error);
 	else
 	{
+		gboolean caption = a->data->media_filename != NULL && a->upload->filename != NULL &&
+		                   a->data->body != NULL && *a->data->body != '\0' &&
+		                   strcmp(a->data->body, a->data->media_filename) != 0;
+
 		/* the sniffed type decides: a renamed file is not an image */
 		if (a->upload->is_image)
 			msgtype = MATRIX_MSG_TYPE_IMAGE;
@@ -4536,8 +5167,10 @@ attach_send(
 			msgtype = MATRIX_MSG_TYPE_FILE;
 		/* a caption (the body differs from the file's name): body is the
 		 * caption, filename the name, formatted_body the rendered caption */
-		if (a->data->media_filename != NULL && a->upload->filename != NULL && a->data->body != NULL &&
-		    *a->data->body != '\0' && strcmp(a->data->body, a->data->media_filename) != 0)
+		if (is_related(a->data))
+			echo = send_media_related(rb, a->data, msgtype, body, caption ? a->data->formatted_body : NULL, info,
+			                          &error);
+		else if (caption)
 			echo = matrix_room_send_media_with_caption(rb->room, msgtype, info, a->data->body,
 			                                           a->data->formatted_body, &error);
 		else
@@ -4896,6 +5529,8 @@ on_outgoing(
 	LatticeMatrixBridge *self;
 	RoomBridge *rb;
 	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeEventData) kept = NULL;
+	g_autofree gchar *kept_path = NULL;
 
 	self = LATTICE_MATRIX_BRIDGE(user_data);
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
@@ -4960,12 +5595,34 @@ on_outgoing(
 			return;
 		}
 	}
+	/* as it was written first: a client of the daemon started since makes
+	 * a second try from the row, which knows no file and no forward */
+	{
+		const gchar *path = NULL;
+		const LatticeEventData *first = lattice_chat_controller_get_unsent_internal(controller, data->txn_id, &path);
+
+		if (first != NULL)
+		{
+			kept = lattice_event_data_copy(first);
+			kept_path = g_strdup(path);
+			data = kept;
+			local_path = kept_path;
+		}
+	}
 	if (data->forward_event_id != NULL)
 		send_forward(rb, data);
 	else if (local_path != NULL)
 		send_attachment(rb, data, local_path);
+	else if (data->kind != LATTICE_TIMELINE_ITEM_KIND_TEXT && data->kind != LATTICE_TIMELINE_ITEM_KIND_EMOTE &&
+	         data->kind != LATTICE_TIMELINE_ITEM_KIND_NOTICE && data->kind != LATTICE_TIMELINE_ITEM_KIND_STICKER)
+	{
+		/* never its file name or caption as a text in its place */
+		error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+		                            "lattice no longer has what this message was made of: discard it and send it anew");
+		fail_echo(rb, data->txn_id, error);
+	}
 	else
-		send_message(rb, data);
+		send_message(rb, data, NULL);
 }
 
 /* LatticeChatController::discard: cancel what matrix-glib still holds. */
@@ -5538,8 +6195,9 @@ on_downloaded(
  * lattice_matrix_bridge_download_async:
  *
  * An mxc:// file through matrix-glib's authenticated media path and
- * encrypted cache: decrypted when it is an encrypted attachment this
- * account has seen, a server-side thumbnail when a size is given.
+ * encrypted cache: decrypted when @mxc_uri is the address of an encrypted
+ * attachment (lattice_convert_media_address()), a server-side thumbnail
+ * when a size is given.
  */
 void
 lattice_matrix_bridge_download_async(
@@ -5565,6 +6223,14 @@ lattice_matrix_bridge_download_async(
 	}
 	media = matrix_client_get_media_manager(self->client);
 	file = g_hash_table_lookup(self->encrypted_files, mxc_uri);
+	/* never the bytes as the server has them for the file itself */
+	if (file == NULL && strchr(mxc_uri, '#') != NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+		                        "the key of this attachment is not loaded; open its message again");
+		g_object_unref(task);
+		return;
+	}
 	if (file != NULL)
 	{
 		g_task_set_task_data(task, GINT_TO_POINTER(DOWNLOAD_ENCRYPTED), NULL);
@@ -5699,7 +6365,10 @@ fetch_event_done(
 	if (data == NULL)
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that is not a message");
 	else
+	{
+		lattice_matrix_bridge_register_media_internal(g_task_get_source_object(task), f->event);
 		g_task_return_pointer(task, data, (GDestroyNotify)lattice_event_data_free);
+	}
 }
 
 static void

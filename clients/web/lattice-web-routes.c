@@ -212,6 +212,40 @@ lattice_web_gated(
 }
 
 /*
+ * lattice_web_complete:
+ *
+ * Completes @deferred with @response, unless the gate closed while the
+ * answer was on its way: then the page gets the gate's refresh, and
+ * nothing of a room.
+ */
+void
+lattice_web_complete(
+	LatticeWebBackend *self,
+	HtmxResponse      *deferred,
+	HtmxResponse      *response
+){
+	g_autoptr(HtmxResponse) gate = (self->app != NULL) ? gated(self) : NULL;
+
+	htmx_response_complete(deferred, gate != NULL ? gate : response);
+}
+
+/*
+ * app_locked:
+ *
+ * The app lock is closed: whoever holds the page must open it first.
+ * The other gates' forms (a passphrase, a sign-in) are not served then,
+ * and what they post is not taken either.
+ */
+static gboolean
+app_locked(
+	LatticeWebBackend *self
+){
+	LatticeAppLock *lock = lattice_app_get_app_lock(self->app);
+
+	return lock != NULL && lattice_app_lock_get_locked(lock);
+}
+
+/*
  * lattice_web_lookup_item:
  *
  * The timeline item @event_id of @room_id: in the room's timeline, or in
@@ -322,9 +356,43 @@ handle_chat(
 	return lattice_web_html(g_strconcat(chat, rooms, NULL));
 }
 
-/* GET /timeline: one room's rows (they refresh on "timeline"). */
+/*
+ * GET /timeline: one room's rows (they refresh on "timeline"), or the
+ * ones around a message (at).  Nothing is read by this: a page in a
+ * background tab refreshes too.  The page says what was seen (POST /read).
+ */
 static HtmxResponse *
 handle_timeline(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	const gchar *thread;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	if (room_id == NULL)
+		return not_found();
+	thread = request_thread(self, request, room_id);
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread,
+	                                                    lattice_web_valid_id(htmx_request_get_query_param(request, "at"))));
+}
+
+/*
+ * handle_read:
+ *
+ * POST /read (room, thread): the newest messages are on a visible page:
+ * the read marker (and receipt) moves.  The script sends it; it is not
+ * activity for the app lock (guard_middleware()).
+ */
+static HtmxResponse *
+handle_read(
 	HtmxRequest *request,
 	GHashTable  *params,
 	gpointer     user_data
@@ -346,7 +414,7 @@ handle_timeline(
 		lattice_app_mark_thread_read(self->app, room_id, thread);
 	else
 		lattice_app_mark_read(self->app, room_id);
-	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
+	return lattice_web_html(NULL);
 }
 
 /*
@@ -483,7 +551,7 @@ room_job_complete(
 	else
 		response = lattice_web_html(lattice_web_render_room_settings(job->self, job->room_id, FALSE,
 		                                                             error != NULL ? error->message : job->done));
-	htmx_response_complete(job->deferred, response);
+	lattice_web_complete(job->self, job->deferred, response);
 	room_job_free(job);
 }
 
@@ -731,7 +799,7 @@ handle_complete_apply(
 	item = g_list_model_get_item(items, (guint)index);
 	result = lattice_composer_completion_apply(body, cursor, item, &new_cursor);
 	return lattice_web_html(lattice_web_render_composer_at(self, room_id, thread, result != NULL ? result : body,
-	                                                       NULL, result != NULL ? new_cursor : -1));
+	                                                       NULL, NULL, result != NULL ? new_cursor : -1));
 }
 
 /* ── Security & Privacy ──────────────────────────────────────────────── */
@@ -807,8 +875,10 @@ handle_verify(
  * handle_verification:
  *
  * POST /verification (action=accept|sas|match|mismatch|cancel|close):
- * one step of the verification the pane shows.  A step the state does
- * not allow is the library's error, shown as the notice.
+ * one step of the verification the pane shows; "n" names the one the
+ * button was drawn for, so "They match" never reaches another that took
+ * its place.  A step the state does not allow is the library's error,
+ * shown as the notice.
  */
 static HtmxResponse *
 handle_verification(
@@ -820,6 +890,8 @@ handle_verification(
 	HtmxResponse *gate;
 	LatticeVerificationSession *v;
 	const gchar *action;
+	const gchar *which;
+	guint64 n = 0;
 	g_autoptr(GError) error = NULL;
 
 	(void)params;
@@ -828,8 +900,14 @@ handle_verification(
 		return gate;
 	v = self->verify;
 	action = param(request, "action");
+	which = param(request, "n");
 	if (v == NULL || action == NULL)
 		return not_found();
+	if (which == NULL || !g_ascii_string_to_unsigned(which, 10, 0, G_MAXUINT, &n, NULL) || (guint)n != self->verify_n)
+	{
+		lattice_web_set_status(self, "That was another verification: nothing was done. Look at this one first.");
+		return security_part(self, NULL);
+	}
 	if (g_strcmp0(action, "accept") == 0)
 		(void)lattice_verification_session_accept(v, &error);
 	else if (g_strcmp0(action, "sas") == 0)
@@ -844,7 +922,7 @@ handle_verification(
 	{
 		if (!lattice_verification_session_is_finished(v))
 			lattice_verification_session_cancel(v);
-		lattice_web_set_verification(self, NULL);
+		lattice_web_next_verification(self);
 	}
 	else
 		return not_found();
@@ -1045,6 +1123,21 @@ handle_media(
 	return g_object_ref(job->deferred);
 }
 
+/* The timeline's newest rows as an out-of-band swap ("" if there are none). */
+static gchar *
+timeline_oob(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread
+){
+	g_autofree gchar *timeline = lattice_web_render_timeline(self, room_id, thread, NULL);
+
+	/* <div id="timeline" ...> becomes an out-of-band swap */
+	if (!g_str_has_prefix(timeline, "<div"))
+		return g_strdup("");
+	return g_strdup_printf("<div hx-swap-oob=\"true\"%s", timeline + strlen("<div"));
+}
+
 /*
  * lattice_web_composer_and_timeline:
  *
@@ -1060,17 +1153,130 @@ lattice_web_composer_and_timeline(
 	const gchar       *draft,
 	const gchar       *notice
 ){
-	g_autofree gchar *composer = NULL;
-	g_autofree gchar *timeline = NULL;
-	g_autofree gchar *oob = NULL;
+	g_autofree gchar *composer = lattice_web_render_composer(self, room_id, thread, draft, notice);
+	g_autofree gchar *timeline = timeline_oob(self, room_id, thread);
 
-	composer = lattice_web_render_composer(self, room_id, thread, draft, notice);
-	timeline = lattice_web_render_timeline(self, room_id, thread);
-	/* <div id="timeline" ...> becomes an out-of-band swap */
-	oob = g_strdup_printf("<div hx-swap-oob=\"true\"%s", timeline + strlen("<div"));
-	if (!g_str_has_prefix(timeline, "<div"))
-		return lattice_web_html(g_steal_pointer(&composer));
-	return lattice_web_html(g_strconcat(composer, oob, NULL));
+	return lattice_web_html(g_strconcat(composer, timeline, NULL));
+}
+
+/*
+ * lattice_web_composer_asks:
+ *
+ * The composer with @draft and @asks, a question's HTML
+ * (lattice_web_confirm_ask()).
+ */
+HtmxResponse *
+lattice_web_composer_asks(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *draft,
+	const gchar       *asks
+){
+	return lattice_web_html(lattice_web_render_composer_at(self, room_id, thread, draft, NULL, asks, -1));
+}
+
+/*
+ * lattice_web_upload_answer:
+ *
+ * The answer to POST /upload: the line under the form (@notice, or the
+ * question @asks), the timeline and the composer's banner (the file may
+ * have been the reply).  The composer itself is not in it: somebody may
+ * be typing there while a large file is on its way.
+ */
+HtmxResponse *
+lattice_web_upload_answer(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *notice,
+	const gchar       *asks
+){
+	HtmxDiv *line = htmx_div_new();
+	g_autofree gchar *head = NULL;
+	g_autofree gchar *mode = lattice_web_render_mode(self, room_id, thread, TRUE);
+	g_autofree gchar *timeline = timeline_oob(self, room_id, thread);
+
+	htmx_element_set_id(HTMX_ELEMENT(line), "upload-notice");
+	lattice_web_dress(line, "upload-notice", asks == NULL ? notice : NULL);
+	if (asks != NULL)
+		/* our own markup, built through htmx-glib */
+		htmx_node_set_html_content(HTMX_NODE(line), asks);
+	head = lattice_web_finish(line);
+	return lattice_web_html(g_strconcat(head, mode, timeline, NULL));
+}
+
+/* @text with "\n" line ends: a browser posts a text box with "\r\n". */
+static gchar *
+unix_lines(
+	const gchar *text
+){
+	GString *out = g_string_new(text);
+
+	g_string_replace(out, "\r\n", "\n", 0);
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * send_text_again:
+ *
+ * "Send anyway" for a text (@data): exactly what was refused.  When the
+ * box holds something else by now, nothing is sent and the box stays.
+ */
+static HtmxResponse *
+send_text_again(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *sid,
+	gboolean           agreed,
+	gpointer           data
+){
+	LatticeChatController *controller = controller_for(self, room_id, thread);
+	const gchar *now = request_body(request);
+	g_autofree gchar *feedback = NULL;
+	g_autofree gchar *asks = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (now != NULL)
+	{
+		g_autofree gchar *shown = unix_lines(now);
+		g_autofree gchar *asked = unix_lines(data);
+
+		if (g_strcmp0(shown, asked) != 0)
+			return lattice_web_composer_and_timeline(self, room_id, thread, now,
+			                                         "Nothing was sent: the text is not the one the question was about. "
+			                                         "Send it again to be asked anew.");
+	}
+	if (agreed)
+		lattice_web_confirm_agree(self, room_id, thread);
+	if (lattice_chat_controller_send_text(controller, data, &feedback, &error))
+	{
+		lattice_app_set_typing(self->app, room_id, FALSE);
+		return lattice_web_composer_and_timeline(self, room_id, thread, NULL, feedback);
+	}
+	/* somebody else came in between: a new question */
+	asks = lattice_web_confirm_ask(self, sid, room_id, thread, "composer", error, send_text_again, g_strdup(data), g_free);
+	if (asks != NULL)
+		return lattice_web_composer_asks(self, room_id, thread, data, asks);
+	return lattice_web_composer_and_timeline(self, room_id, thread, data, error != NULL ? error->message : "not sent");
+}
+
+/* The slash commands this page draws itself: /threads. */
+static gboolean
+on_room_command(
+	LatticeChatController *controller,
+	const gchar           *command,
+	const gchar           *argument,
+	gpointer               user_data
+){
+	(void)controller;
+	(void)argument;
+	if (g_strcmp0(command, "threads") != 0)
+		return FALSE;
+	*(gboolean *)user_data = TRUE;
+	return TRUE;
 }
 
 /* POST /send: what Send means, decided by LatticeChatController. */
@@ -1087,7 +1293,12 @@ handle_send(
 	const gchar *thread;
 	const gchar *body;
 	g_autofree gchar *feedback = NULL;
+	g_autofree gchar *asks = NULL;
+	g_autofree gchar *sid = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean threads = FALSE;
+	gboolean sent;
+	gulong command_id;
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
@@ -1099,9 +1310,31 @@ handle_send(
 	if (controller == NULL)
 		return not_found();
 	body = htmx_request_get_form_value(request, "body");
-	if (!lattice_chat_controller_send_text(controller, body != NULL ? body : "", &feedback, &error))
-		/* refused: the text stays in the composer, with the reason */
+	command_id = g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), &threads);
+	sent = lattice_chat_controller_send_text(controller, body != NULL ? body : "", &feedback, &error);
+	g_signal_handler_disconnect(controller, command_id);
+	if (threads)
+	{
+		/* the list takes the chat pane's place, not the composer's */
+		HtmxResponse *response;
+
+		lattice_app_set_typing(self->app, room_id, FALSE);
+		lattice_web_widgets_hide(self);
+		response = lattice_web_html(lattice_web_render_threads(self, room_id));
+		(void)htmx_response_retarget(response, "#chat");
+		return response;
+	}
+	if (!sent)
+	{
+		/* refused: the text stays in the composer, with the reason, or with
+		 * the question and its "Send anyway" */
+		sid = request_body(request) != NULL ? lattice_web_request_sid(self, request) : NULL;
+		asks = lattice_web_confirm_ask(self, sid, room_id, thread, "composer", error, send_text_again, g_strdup(body),
+		                               g_free);
+		if (asks != NULL)
+			return lattice_web_composer_asks(self, room_id, thread, body, asks);
 		return lattice_web_composer_and_timeline(self, room_id, thread, body, error != NULL ? error->message : "not sent");
+	}
 	lattice_app_set_typing(self->app, room_id, FALSE);
 	return lattice_web_composer_and_timeline(self, room_id, thread, NULL, feedback);
 }
@@ -1226,7 +1459,7 @@ handle_react(
 		return not_found();
 	if (!lattice_chat_controller_toggle_reaction(controller, event_id, key, &error))
 		lattice_web_set_status(self, error->message);
-	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread, NULL));
 }
 
 /*
@@ -1264,7 +1497,7 @@ handle_vote(
 		return not_found();
 	if (!lattice_chat_controller_vote_poll(controller, event_id, answer_id, &error))
 		lattice_web_set_status(self, error->message);
-	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread, NULL));
 }
 
 /* POST /endpoll (room, event): ends the poll, if the library allows it. */
@@ -1294,7 +1527,7 @@ handle_endpoll(
 		return not_found();
 	if (!lattice_chat_controller_end_poll(controller, event_id, &error))
 		lattice_web_set_status(self, error->message);
-	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread, NULL));
 }
 
 /* ── the app lock ────────────────────────────────────────────────────── */
@@ -1374,7 +1607,6 @@ prompt_ask_async(
 	LatticeWebBackend *backend;
 	GTask *task;
 
-	(void)description;
 	self = LATTICE_WEB_PROMPT(prompt);
 	backend = self->backend;
 	task = g_task_new(prompt, cancellable, callback, user_data);
@@ -1388,6 +1620,8 @@ prompt_ask_async(
 	backend->pass_create = create;
 	g_free(backend->pass_title);
 	backend->pass_title = g_strdup(title != NULL ? title : "Unlock lattice");
+	g_free(backend->pass_description);
+	backend->pass_description = g_strdup(description);
 	g_clear_pointer(&backend->pass_error, g_free);
 	backend->rooms_dirty = TRUE;
 	lattice_web_queue_push(backend, NULL);
@@ -1459,7 +1693,7 @@ handle_passphrase(
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
-	if (self->pass_task == NULL)
+	if (self->pass_task == NULL || app_locked(self))
 		return see_page();
 	first = htmx_request_get_form_value(request, "passphrase");
 	second = htmx_request_get_form_value(request, "passphrase2");
@@ -1535,6 +1769,8 @@ lattice_web_notifier_init(
 
 /* ── accounts and sign-in ────────────────────────────────────────────── */
 
+static void on_signin_open_uri(LatticeAccount *account, const gchar *uri, gpointer user_data);
+
 static void
 signin_done(
 	LatticeWebBackend *self,
@@ -1544,8 +1780,9 @@ signin_done(
 	g_free(self->signin_error);
 	self->signin_error = g_strdup(error);
 	g_clear_pointer(&self->signin_uri, g_free);
+	/* only the handler this file added: a session followed elsewhere stays */
 	if (self->signin_account != NULL)
-		g_signal_handlers_disconnect_by_data(self->signin_account, self);
+		g_signal_handlers_disconnect_by_func(self->signin_account, on_signin_open_uri, self);
 	if (self->signin_password != NULL)
 		lattice_secret_free(g_steal_pointer(&self->signin_password));
 	self->rooms_dirty = TRUE;
@@ -1709,7 +1946,7 @@ handle_signin_options(
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
-	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self))
+	if (lattice_app_get_demo(self->app) || self->signin_busy || app_locked(self) || !lattice_web_needs_gate(self))
 		return see_page();
 	server = lattice_web_valid_id(htmx_request_get_form_value(request, "server"));
 	g_clear_pointer(&self->signin_error, g_free);
@@ -1754,7 +1991,7 @@ handle_signin_sso(
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
-	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self) ||
+	if (lattice_app_get_demo(self->app) || self->signin_busy || app_locked(self) || !lattice_web_needs_gate(self) ||
 	    self->signin_hs == NULL)
 		return see_page();
 	oidc = g_strcmp0(htmx_request_get_form_value(request, "method"), "oidc") == 0;
@@ -1880,7 +2117,7 @@ handle_signin_qr(
 	(void)request;
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
-	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self) ||
+	if (lattice_app_get_demo(self->app) || self->signin_busy || app_locked(self) || !lattice_web_needs_gate(self) ||
 	    self->signin_hs == NULL || !lattice_homeserver_supports_qr_login(self->signin_hs))
 		return see_page();
 	g_clear_pointer(&self->signin_error, g_free);
@@ -1916,7 +2153,7 @@ handle_signin_qr_code(
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
-	if (self->signin_qr == NULL ||
+	if (app_locked(self) || self->signin_qr == NULL ||
 	    lattice_qr_login_get_state(self->signin_qr) != LATTICE_QR_LOGIN_STATE_CONFIRM_CODE)
 		return see_page();
 	value = htmx_request_get_form_value(request, "code");
@@ -1944,6 +2181,8 @@ handle_signin_qr_cancel(
 	(void)request;
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
+	if (app_locked(self))
+		return see_page();
 	if (self->signin_qr != NULL)
 	{
 		g_signal_handlers_disconnect_by_data(self->signin_qr, self);
@@ -1975,6 +2214,8 @@ handle_signin_cancel(
 	(void)request;
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
+	if (app_locked(self))
+		return see_page();
 	if (self->signin_cancel != NULL)
 		g_cancellable_cancel(self->signin_cancel);
 	if (self->signin_busy)
@@ -1996,7 +2237,7 @@ handle_signin(
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
-	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self))
+	if (lattice_app_get_demo(self->app) || self->signin_busy || app_locked(self) || !lattice_web_needs_gate(self))
 		return see_page();
 	server = lattice_web_valid_id(htmx_request_get_form_value(request, "server"));
 	user = lattice_web_valid_id(htmx_request_get_form_value(request, "user"));
@@ -2124,6 +2365,7 @@ lattice_web_routes_register(
 	htmx_router_post(router, "/groups/toggle", handle_group_toggle, self);
 	htmx_router_get(router, "/chat", handle_chat, self);
 	htmx_router_get(router, "/timeline", handle_timeline, self);
+	htmx_router_post(router, "/read", handle_read, self);
 	htmx_router_get(router, "/media", handle_media, self);
 	htmx_router_get(router, "/thread", handle_thread, self);
 	htmx_router_get(router, "/complete", handle_complete, self);
@@ -2161,4 +2403,5 @@ lattice_web_routes_register(
 	lattice_web_ai_register(self, router);
 	lattice_web_picker_register(self, router);
 	lattice_web_actions_register(self, router);
+	lattice_web_confirm_register(self, router);
 }

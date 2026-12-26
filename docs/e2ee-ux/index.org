@@ -35,6 +35,8 @@ Rules that hold throughout ([[file:../../AGENTS.md][AGENTS.md]], Security first)
 | =has-cross-signing-keys= | this session holds the private keys | |
 | =has-secret-storage= | the account has a recovery key | "Recovery is set up" |
 | =key-backup= | =UNKNOWN=, =NONE=, =UNTRUSTED=, =TRUSTED_NO_KEY=, =ENABLED= | key backup row |
+| =backup-key-storage= | =UNKNOWN=, =STORED=, =NOT_STORED= ([[*Key backup][Key backup]]) | a warning on the key backup row, with an action to store the key |
+| =recovery-warning= | what failed after the recovery key was made, or =NULL= | beside the new recovery key |
 | =busy=, =status-text=, =restored-keys= | the running operation and what it said | spinner and status line |
 | =restoring=, =restore-progress=, =restore-total=, =restore-imported=, =restore-failed= | a key backup restore runs; the share handled (0.0 to 1.0, -1.0 while the total is unknown) and the counts | progress bar (spinner while indeterminate) with Cancel; the terminal's text bar |
 
@@ -49,7 +51,7 @@ Rules that hold throughout ([[file:../../AGENTS.md][AGENTS.md]], Security first)
 1. If the account has no cross-signing identity (or =reset_identity=), it bootstraps one.  The homeserver asks for user-interactive auth: lattice first tries without a password; if the server wants =m.login.password=, the account's =LatticeSecretPrompt= asks ("Confirm it is you") and the step runs again; the password is wiped when the operation ends. A cancelled prompt is =G_IO_ERROR_CANCELLED=.
 2. Secret storage: a random key, or one derived from the optional passphrase (PBKDF2, 500 000 rounds), holding the cross-signing keys.
 3. Key backup (=security.key_backup=): a new backup when none exists that this session can restore; its key goes into secret storage too.
-4. The finish function returns the recovery key. Frontends show it once (GTK: selectable, a Copy button, closable only after "I saved my recovery key"; terminal: shown until =y=), then =lattice_secret_free()=.
+4. The finish function returns the recovery key. A key that was made is returned whatever fails after it: from step 2 on it opens the account's storage, and nothing else shows it again. When the key backup could not be made, or its key could not be stored, =recovery-warning= (=lattice_security_center_get_recovery_warning()=) says so in one sentence: show it beside the key. Frontends show it once (GTK: selectable, a Copy button, closable only after "I saved my recovery key"; terminal: shown until =y=), then =lattice_secret_free()=.
 
 A session that is not verified and holds no cross-signing keys cannot set up recovery without a reset (=LATTICE_ERROR_DENIED=): verify it or enter the recovery key first.
 
@@ -63,7 +65,17 @@ A session that is not verified and holds no cross-signing keys cannot set up rec
 
 ** Key backup
 
-=lattice_security_center_enable_backup_async()= creates a backup; =lattice_security_center_restore_backup_async(center, recovery_key_or_NULL, ...)= restores (with the key this session holds, or the recovery key).
+=lattice_security_center_enable_backup_async()= creates a backup. Its key belongs in secret storage: without that the recovery key opens an account whose old messages nobody can read. When the account has secret storage that this session did not open since it started, the account's =LatticeSecretPrompt= asks for the recovery key (or the passphrase) first; a cancelled prompt makes no backup (=G_IO_ERROR_CANCELLED=). If the storage already holds the key of the account's current backup, that one is used and no other is made.
+
+=backup-key-storage= (=lattice_security_center_get_backup_key_storage()=, =LatticeBackupKeyStorage=) is the truth about the key:
+
+| Value | Meaning | What to show |
+|-------+---------+--------------|
+| =UNKNOWN= | no backup is on, or nobody can tell yet: secret storage has a backup key, and while it is locked not even lattice knows whose | nothing |
+| =STORED= | the recovery key opens this backup | "On" |
+| =NOT_STORED= | this session has the only copy of the key | a warning, and an action that calls =lattice_security_center_store_backup_key_async()= (it asks for the recovery key as above, and tries again) |
+
+=lattice_security_center_restore_backup_async(center, recovery_key_or_NULL, ...)= restores (with the key this session holds, or the recovery key).
 
 ** Messages from before this session
 
@@ -167,6 +179,8 @@ The camera itself needs hardware; the path is tested with a generated picture fo
 | =UNTRUSTED_FORWARDED= | decrypted with a forwarded or backed-up key | "Sender not confirmed" | =⚠ sender not confirmed= |
 | =UNDECRYPTABLE= | no key; the detail says why (not arrived yet, withheld from an unverified session, joined later, replayed, unsupported) | "Unable to decrypt this message" and the reason | =✗ unable to decrypt…: reason= |
 
+*Clear text in an encrypted room.* =lattice_timeline_item_get_cleartext_warning()= (=cleartext-warning=) is =TRUE= for a message, sticker, poll or game that came unencrypted although its room is encrypted: the homeserver could read it, and could have written it in the sender's name. =verification= stays =NONE=, =verification-detail= has the sentence for the tooltip; frontends draw it as a warning. Messages from before the room was encrypted are not marked. When that was is the homeserver's word, so the bridge also looks at the order: what comes after encrypted messages is marked whatever time it claims (=/e2ee/cleartext-warning=). Reactions, state, redactions and call signalling are not marked.
+
 A message that could not be decrypted is re-rendered in place when its key arrives (a to-device key, a restored backup): the matrix-glib timeline re-announces the event, the bridge reloads the row (=/e2ee/late-key-rerender=).
 
 A badge follows trust after the message was decrypted. When a session is verified (emoji, QR, by hand), blocked or unset, or cross-signing trust changes, matrix-glib (0.10.11) checks the decrypted messages of the people concerned again and re-announces the ones whose verdict moved; the bridge redraws those rows. Before, a message received from a session not yet verified kept "Unverified session" for good, even after a successful verification, while the room and member shields already showed the green lock. Test: =/e2ee/sas= (a message from before the verification turns verified).
@@ -175,7 +189,7 @@ Verification is not reciprocal by itself: each side records its own trust. When 
 
 ** Rooms and members
 
-The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
+The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet, or the room's full member list is not here yet: members are lazy-loaded), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
 
 ** Identity resets
 
@@ -184,7 +198,7 @@ When a user's master key changes (=MatrixCryptoMachine::identity-changed=), the 
 * Sending
 
 - Encrypted rooms send text, Markdown, emotes, replies, edits, reactions, redactions, attachments (uploaded as encrypted files) and stickers; the server sees ciphertext only (=/bridge/encrypted-refused=, =/bridge/attachment-stripped=, =/e2ee/encrypted-media=).
-- *The unverified-session gate* (=security.warn_unverified_devices=, on by default): before a message (or an edit, attachment, sticker) goes out, the controller emits =::check-trust=; the bridge answers with =lattice_chat_controller_set_unverified()= naming the room's unverified sessions. While there are any the user has not accepted, the send fails with =LATTICE_ERROR_NEEDS_CONFIRMATION= and a message ("1 session in this room is not verified: Bob Martin (1). Send anyway, or verify first?"). The frontends ask Send anyway / Verify / Cancel; Send anyway calls =lattice_chat_controller_accept_unverified()= and sends again. The accepted sessions are remembered for the account (the controller's =::unverified-accepted=; the bridge keeps them in the account's encrypted store under =lattice.accepted_sessions=, never in a plain file someone could edit to silence the warning), so they do not ask again after a restart. A session is remembered by user, device id and ed25519 key: a session that appears later, or a device id that comes back with another key, asks again. Verifying or blocking a session still takes it out of the question either way. Test: =/e2ee/send-anyway-remembered=. Reactions and redactions are not gated. The remembered set is read on lattice's I/O thread when the account's bridge starts and written there after each "send anyway" (never on the main loop); until it has been read the gate asks rather than stays quiet, and anything accepted meanwhile is merged and written back.
+- *The unverified-session gate* (=security.warn_unverified_devices=, on by default): before anything with content of the user's goes out, the controller emits =::check-trust=; the bridge answers with =lattice_chat_controller_set_unverified()= naming the room's unverified sessions. While there are any the user has not accepted, the send fails with =LATTICE_ERROR_NEEDS_CONFIRMATION= and a message ("1 session in this room is not verified: Bob Martin (1). Send anyway, or verify first?"). The frontends ask Send anyway / Verify / Cancel; Send anyway calls =lattice_chat_controller_accept_unverified()= and sends again. The accepted sessions are remembered for the account (the controller's =::unverified-accepted=; the bridge keeps them in the account's encrypted store under =lattice.accepted_sessions=, never in a plain file someone could edit to silence the warning), so they do not ask again after a restart. A session is remembered by user, device id and ed25519 key: a session that appears later, or a device id that comes back with another key, asks again. Verifying or blocking a session still takes it out of the question either way. Test: =/e2ee/send-anyway-remembered=. What asks: messages of every kind (text, files, voice, stickers, GIFs, replies, thread replies, forwards, scheduled ones when they are scheduled and when they go), edits, a new poll, a shared position (a pin, starting a live share, each update of it), and every retry of a message that failed, because a session may have come since. What does not, on purpose: reactions, redactions, a vote, the end of a poll, stopping a live share, and games (an invitation and its moves). They say little, follow what the room already has, or, for a game, are sent by the protocol by itself, where a question would stop it. Tests: =/polls/unverified=, =/location/unverified=, =/chat-controller/retry=. A forward has two questions, never at once: about the sessions of an encrypted room it goes to, and about going into a room that is not encrypted (=/commands/forward-unverified=). The remembered set is read on lattice's I/O thread when the account's bridge starts and written there after each "send anyway" (never on the main loop); until it has been read the gate asks rather than stays quiet, and anything accepted meanwhile is merged and written back.
 - *Edits and trust*: an encrypted message is only replaced by an encrypted edit (a plaintext =m.replace= claiming its sender, which a homeserver can forge, is ignored), and the row's shield shows the weaker of the original's and the edit's: a verified message edited from an unverified session shows that session's warning (=/timeline/edit-trust=).
 - Private rooms and direct chats lattice creates are encrypted by default.
 
@@ -241,6 +255,8 @@ The dehydration key and the pickle never cross lattice's code. =lattice_security
 | existing ("Link a new device") | =lattice_qr_login_new_link(account)= | encryption runs and this session holds the cross-signing keys; =lattice_account_check_qr_login_async()= says whether the server offers the device grant |
 | new ("Sign in with a QR code") | =lattice_qr_login_new_sign_in(manager, base_url)= | the probed homeserver =supports_qr_login()= (OAuth 2.0 with the device authorization grant) |
 
+=lattice_qr_login_cancel()= stops it at any step; a new device that was signing in, or is in and importing the keys, is signed out again here and on the server.
+
 =lattice_qr_login_start_async(scanned)= runs the whole attempt; =LatticeQrLogin:state= drives the frontends:
 
 | State | The frontend shows |
@@ -272,7 +288,11 @@ Rules: the side that showed the code does nothing before the check code matches 
 
 ** Terminal
 
-=E= (=Alt+E=) Security & Privacy: =j/k= sessions, =v= verify, =n= rename, =d= sign out, =u= recovery key, =p= passphrase, =R= restore (a "Restoring" line with a 20-cell text bar, the percentage and "handled of total", "downloading the backup…" before the total is known; =C= cancels), =b= backup on, =s= set up recovery, =X= reset (asks), =o= keep receiving keys while offline (asks before turning it on; the "Offline keys" line shows the state), =L= link a new device (=s= shows the code as Unicode half blocks, =f= scans the other device's code from an image file, then the check code is typed or shown), =M= account settings. The sign-in screen lists "A QR code from a device that is already signed in" when the server supports it. =V= (=Alt+V=) opens a pending verification: =a= accept, =s= compare emoji, =f= scan the other side's QR code from an image file, =y= / =n= they match / don't (or it scanned / did not), =#= numbers. Secrets are masked while typed and wiped from the line editor when handed over. The send confirmation: =y= send anyway, =v= room info, =Esc= keep the text. Capture: [[file:../screenshots/tui-verification.txt][tui-verification.txt]].
+=E= (=Alt+E=) Security & Privacy: =j/k= sessions, =v= verify, =n= rename, =d= sign out, =u= recovery key, =p= passphrase, =R= restore (a "Restoring" line with a 20-cell text bar, the percentage and "handled of total", "downloading the backup…" before the total is known; =C= cancels), =b= backup on, =s= set up recovery, =X= reset (asks), =o= keep receiving keys while offline (asks before turning it on; the "Offline keys" line shows the state), =L= link a new device (=s= shows the code as Unicode half blocks, =f= scans the other device's code from an image file, then the check code is typed or shown), =M= account settings. The sign-in screen lists "A QR code from a device that is already signed in" when the server supports it. =V= (=Alt+V=) opens a pending verification: =a= accept, =s= compare emoji, =f= scan the other side's QR code from an image file, =y= / =n= they match / don't (or it scanned / did not), =#= numbers. Secrets are masked while typed and wiped from the line editor when handed over. The send confirmation: =y= send anyway (exactly what was refused, once), =v= the room's members, =Esc= keep the text. In the member list =v= verifies the selected one and =i= accepts a changed identity (asks). =K= in Security & Privacy stores a key of the key backup that only this session has. Capture: [[file:../screenshots/tui-verification.txt][tui-verification.txt]].
+
+** Web
+
+Security & Privacy verifies our own sessions and answers requests; "Send anyway" is a button bound to the one message it was asked about ([[file:../frontends/web.org][web.org]], [[file:../security/web-frontend.org][its rules]]); a changed identity is accepted from the timeline's notice or the member list. A recovery key is never shown or typed in a browser: the page points to the desktop and terminal apps.
 
 ** libregnum
 
@@ -297,11 +317,16 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 | =/e2ee/late-key-rerender= | a held key makes the row undecryptable; releasing it turns the same row into the text |
 | =/e2ee/sas= | to-device SAS between two accounts: same emoji, names and numbers on both sides, nothing trusted before both confirm, done, devices, room and member shields verified, the next message badged =VERIFIED= |
 | =/e2ee/sas-mismatch= | "they don't match" cancels with a reason, nothing trusted |
+| =/e2ee/lazy-members= | a room whose member list is not complete is never shown as verified; a message sent without a composer waits for the list and the members' sessions, and is held back for one of them |
+| =/e2ee/own-trust= | contacts become verified in a second session when it is unlocked, and unverified when the own identity is reset; the own reset is no "identity changed" for oneself |
 | =/e2ee/identity-reset= | recovery setup with the password prompt, then a reset: the warning row, the red shield, acknowledging; a cancelled prompt fails cleanly |
 | =/e2ee/recovery= | set up with a passphrase (backup on), a second session is untrusted, a wrong key is refused, the recovery key restores cross-signing and the backup, uploads a signature for the session, the first session then lists it verified through cross-signing (not a local mark), and the old message decrypts as =UNTRUSTED_FORWARDED=; the passphrase works on a third session |
+| =/e2ee/recovery-key-shown= | the new recovery key is returned also when the key backup cannot be made (and it opens the account) and when the backup's key cannot be stored; =recovery-warning= and =backup-key-storage= say so, =store_backup_key= mends it |
+| =/e2ee/backup-after-restart= | recovery from an earlier run, no backup: turning it on asks for the recovery key; cancelled, nothing is made; answered, a new session reads a new message with the recovery key alone |
+| =/e2ee/cleartext-warning= | a message in clear text in an encrypted room is marked, also one that claims to be older than the encryption |
 | =/e2ee/restore-progress= | 150 sessions plus two broken entries in the backup: unlocking a new session restores with =restoring= on then off, =restore-progress= from -1.0 rising to 1.0 in several steps, 2 failed, the status line naming them; a third session cancels after the first batch: =G_IO_ERROR_CANCELLED=, the imported keys kept and counted, "Restore cancelled", cross-signing still unlocked |
 | =/e2ee/devices= | the own list with names and last activity, rename (cleaned), the current session refused, sign out behind UIA |
-| =/e2ee/encrypted-media= | an encrypted attachment: ciphertext on the server, the decrypted PNG through the account's media API, decoded by the library |
+| =/e2ee/encrypted-media= | an encrypted attachment: ciphertext on the server, the decrypted PNG through the account's media API, decoded by the library; an event of somebody else that names the same file with another key changes nothing for it; one fetched by itself (a pinned message) opens too |
 | =/e2ee/decode-negative= | junk, wrong types, truncated images refused; the size box honoured |
 | =/e2ee/qr= | module bitmaps (or =NOT_SUPPORTED= with =QRENCODE=0=), the finder pattern, empty input refused |
 | =/e2ee/qr-scan= | QR verification end to end: both sides set up cross-signing, alice shows her code, its modules are drawn into pixels and decoded (zbar, binary), bob scans the bytes, alice confirms the reciprocation, both =DONE= |
@@ -315,6 +340,8 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 |------+--------|
 | =/dehydrated/toggle= | the option needs confirmation to turn on; =OFF=, then =NEEDS_SETUP= until recovery exists, then =ACTIVE= with the device on the server (one =PUT=); the dehydrated device is not listed among the sessions; neither the recovery key nor the pickle in any file lattice wrote; the option off deletes the device (one =DELETE=) and keeps the key, on again reuses it; =_delete_dehydrated_async(forget_key)= turns the option off, deletes the device and clears the key from secret storage |
 | =/dehydrated/rehydrate-offline-message= | alice goes offline with a dehydrated device, bob sends; a fresh sign-in reports =NEEDS_KEY=, the recovery key unlocks, the room key is imported from the dehydrated device's inbox, the message decrypts, a new dehydrated device replaces the old one (=ACTIVE=) |
+| =/dehydrated/unlock-makes-device= | turned on after a restart, with secret storage locked: no device goes to the server, because its key could not be stored; the unlock makes one |
+| =/dehydrated/rehydrate-again= | the server does not hand out what the dehydrated device received: lattice asks again (after 15 s, then twice as long each time, up to an hour) and makes no new device before, which would lose the keys |
 | =/dehydrated/states= | the demo shows =ACTIVE=; the enum is registered |
 
 =tests/test-qr-login.c= (the same homeserver plus an MSC4388 rendezvous and an OAuth 2.0 device-grant server, ported from matrix-glib's =tests/test-qr-login.c=):

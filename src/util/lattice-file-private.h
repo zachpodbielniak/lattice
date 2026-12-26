@@ -32,6 +32,21 @@ lattice_file_unlock_dir_internal(
 	gint lock
 );
 
+/*
+ * The file that a write to @path means when @path is the user's own and may
+ * be a link (a configuration kept in a dotfiles repository, linked by GNU
+ * Stow): @path itself, or what the link leads to, which may not exist yet.
+ * A link lattice should not write through fails with %LATTICE_ERROR_DENIED:
+ * into a directory that is not the user's or that anybody may write, or to
+ * something that is not the user's file; one that leads nowhere fails with
+ * %LATTICE_ERROR_IO.  It reads the disk, so never on the main loop.
+ */
+G_GNUC_INTERNAL gchar *
+lattice_file_resolve_link_internal(
+	const gchar  *path,
+	GError      **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_FILE_PRIVATE_H */

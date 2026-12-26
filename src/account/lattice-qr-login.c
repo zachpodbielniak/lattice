@@ -73,6 +73,7 @@ struct _LatticeQrLogin
 	gchar                 *id;           /* what both sides call the attempt, or NULL */
 	LatticeDaemonClient   *daemon;       /* ref, with @id */
 	gulong                 event_id;
+	GCancellable *sign_in_cancel;   /* the new account's sign-in, cancelled with the attempt */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeQrLogin, lattice_qr_login, G_TYPE_OBJECT)
@@ -133,17 +134,31 @@ set_status(
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATUS_TEXT]);
 }
 
+/* The attempt ended already; what still comes in changes nothing. */
+static gboolean
+is_over(
+	LatticeQrLogin *self
+){
+	return self->state == LATTICE_QR_LOGIN_STATE_DONE || self->state == LATTICE_QR_LOGIN_STATE_FAILED;
+}
+
 static void
 set_state(
 	LatticeQrLogin      *self,
 	LatticeQrLoginState  state,
 	const gchar         *status
 ){
-	set_status(self, status);
-	if (self->state == state)
+	gboolean changed = self->state != state;
+
+	if (is_over(self))
 		return;
+	/* both at once: whoever is told may cancel, which is then the last word */
 	self->state = state;
-	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATE]);
+	g_object_freeze_notify(G_OBJECT(self));
+	set_status(self, status);
+	if (changed)
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATE]);
+	g_object_thaw_notify(G_OBJECT(self));
 }
 
 /*
@@ -183,6 +198,11 @@ fail(
 	GTask *task;
 	g_autofree gchar *line = describe(error);
 
+	if (is_over(self))
+	{
+		g_error_free(error);
+		return;
+	}
 	set_state(self, LATTICE_QR_LOGIN_STATE_FAILED, line);
 	task = g_steal_pointer(&self->task);
 	if (task == NULL)
@@ -201,6 +221,8 @@ succeed(
 ){
 	GTask *task;
 
+	if (is_over(self))
+		return;
 	set_state(self, LATTICE_QR_LOGIN_STATE_DONE, status);
 	task = g_steal_pointer(&self->task);
 	if (task == NULL)
@@ -243,6 +265,7 @@ lattice_qr_login_dispose(
 		g_clear_object(&self->login);
 	}
 	g_clear_object(&self->oidc);
+	g_clear_object(&self->sign_in_cancel);
 	g_clear_object(&self->account);
 	g_clear_object(&self->manager);
 	G_OBJECT_CLASS(lattice_qr_login_parent_class)->dispose(object);
@@ -351,6 +374,7 @@ lattice_qr_login_init(
 	LatticeQrLogin *self
 ){
 	self->state = LATTICE_QR_LOGIN_STATE_IDLE;
+	self->sign_in_cancel = g_cancellable_new();
 }
 
 /* ── construction ────────────────────────────────────────────────────── */
@@ -760,6 +784,27 @@ on_crypto_state(
 }
 
 static void
+on_undone(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)user_data;
+	(void)lattice_account_logout_finish(LATTICE_ACCOUNT(source), result, NULL);
+}
+
+/* The user cancelled, but the account is in: out again, on the server too.
+ * What an earlier sign-in of the user left here stays. */
+static void
+undo_sign_in(
+	LatticeQrLogin *self
+){
+	release_crypto_watch(self);
+	if (self->new_device && self->account != NULL && lattice_account_get_signed_in(self->account))
+		lattice_account_logout_async(self->account, FALSE, NULL, on_undone, NULL);
+}
+
+static void
 on_new_account_signed_in(
 	GObject      *source,
 	GAsyncResult *result,
@@ -776,7 +821,19 @@ on_new_account_signed_in(
 		g_object_unref(self);
 		return;
 	}
+	if (is_over(self))
+	{
+		/* cancelled as it finished */
+		undo_sign_in(self);
+		g_object_unref(self);
+		return;
+	}
 	set_state(self, LATTICE_QR_LOGIN_STATE_SIGNING_IN, "Importing your encryption keys");
+	if (is_over(self))
+	{
+		g_object_unref(self);
+		return;
+	}
 	self->crypto_id = g_signal_connect(lattice_account_get_security(self->account), "notify::crypto-state",
 	                                   G_CALLBACK(on_crypto_state), self);
 	import_when_ready(self);
@@ -814,7 +871,10 @@ on_run(
 		g_object_unref(self);
 		return;
 	}
-	set_state(self, LATTICE_QR_LOGIN_STATE_SIGNING_IN, "Signing in");
+	/* cancelled meanwhile: the server has made the device all the same, and
+	 * a sign-in that is cancelled from the start logs it out */
+	if (!is_over(self))
+		set_state(self, LATTICE_QR_LOGIN_STATE_SIGNING_IN, "Signing in");
 	self->account = lattice_account_manager_new_account(self->manager, self->base_url, &error);
 	if (self->account == NULL)
 	{
@@ -822,7 +882,7 @@ on_run(
 		g_object_unref(self);
 		return;
 	}
-	lattice_account_login_session_internal(self->account, session, NULL, on_new_account_signed_in, self);
+	lattice_account_login_session_internal(self->account, session, self->sign_in_cancel, on_new_account_signed_in, self);
 }
 
 static void
@@ -1134,7 +1194,8 @@ lattice_qr_login_confirm_check_code(
  * lattice_qr_login_cancel:
  * @self: a #LatticeQrLogin
  *
- * Stops the attempt and tells the other device.
+ * Stops the attempt and tells the other device.  A new device that was
+ * signing in is signed out again, on the server too.
  */
 void
 lattice_qr_login_cancel(
@@ -1149,7 +1210,10 @@ lattice_qr_login_cancel(
 		remote_tell(self, "qr.cancel", json_object_new());
 	g_clear_pointer(&self->payload, g_bytes_unref);
 	g_clear_pointer(&self->modules, g_bytes_unref);
+	g_cancellable_cancel(self->sign_in_cancel);
 	fail(self, g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled"));
+	/* signed in already, and importing the keys */
+	undo_sign_in(self);
 }
 
 /* ── accessors ───────────────────────────────────────────────────────── */

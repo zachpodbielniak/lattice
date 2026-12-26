@@ -13,6 +13,7 @@
 
 #include <gio/gio.h>
 #include "model/lattice-event-data.h"
+#include "model/lattice-held.h"
 #include "render/lattice-rich-text.h"
 #include "model/lattice-thread.h"
 #include "model/lattice-poll.h"
@@ -215,6 +216,16 @@ lattice_timeline_item_get_verification(
 
 const gchar *
 lattice_timeline_item_get_verification_detail(
+	LatticeTimelineItem *self
+);
+
+gboolean
+lattice_timeline_item_get_cleartext_warning(
+	LatticeTimelineItem *self
+);
+
+LatticeHeldState
+lattice_timeline_item_get_held(
 	LatticeTimelineItem *self
 );
 

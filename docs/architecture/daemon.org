@@ -45,7 +45,7 @@ A restart (the icon, =lattice daemon restart=) lets the store go completely and 
 - The socket is =$XDG_RUNTIME_DIR/lattice/<hash of the store>.sock=, mode =0600= in a =0700= directory, created closed (umask) rather than closed afterwards. The other end's user id is checked on every connection, both ways. A program of the same user can connect; it could read the keyring too.
 - *Access tokens, room keys and the store key never cross it*, and no method asks for them. =tests/test-daemon.c= searches everything a client receives.
 - What the user has to see or type crosses it once, between the daemon and the one client it concerns: a password, the store's passphrase, a recovery key (new, or typed in), the code of a QR sign-in. The keys a client uses itself, of plugins and AI providers, are read and written with =secrets.*=, which knows those two owners and refuses every other. With a keyring the client reads them there and does not ask. The buffers they pass through are wiped; json-glib's own copies are freed, not wiped.
-- *The unverified-session gate is the daemon's.* A client's controller asks its user, and the daemon checks again when the message arrives, against what it knows then. "Send anyway" names the sessions it was shown; with others it is refused. A client that never asks cannot send past it.
+- *The unverified-session gate is the daemon's.* A client's controller asks its user, and the daemon checks again when the message arrives, against what it knows then. "Send anyway" names the sessions it was shown; with others it is refused. A client that never asks cannot send past it. It covers what [[file:../e2ee-ux/index.org][the gate in the library]] covers: messages, edits, new polls and positions; not reactions, votes, the end of a poll or games.
 - What a room allows is decided in the daemon and sent as a list (=can=); a client allows nothing before it came.
 - The app lock is each client's. While any client is locked, notifications say nothing about a message; a locked client's queries are refused and nothing it does marks a room read.
 - With =security.app_lock= and =security.secret_backend: passphrase= the passphrase is the lock's too. The daemon may have been given it long ago, so such a client starts locked. It opens with the passphrase, checked against the salted PBKDF2 verifier the daemon sends (=hello=, =lock.verifier=), never the passphrase itself.
@@ -90,7 +90,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =account.data_set=, =.store_get=, =.store_set= | | liblattice's own account data and local store (dashboards, smart folders) |
 | =security.devices= | =account= | the sessions; changes follow as events |
 | =security.verify=, =.verify_manually=, =.session=, =.acknowledge_identity= | | verifying a session or a person; =security.session= carries the emoji and each step, both ways |
-| =security.setup_recovery=, =.unlock=, =.enable_backup=, =.restore_backup=, =.cancel_restore= | | recovery and key backup |
+| =security.setup_recovery=, =.unlock=, =.enable_backup=, =.store_backup_key=, =.restore_backup=, =.cancel_restore= | | recovery and key backup |
 | =security.rename_device=, =.delete_device=, =.block_device=, =.delete_dehydrated=, =.refresh= | | |
 | =admin.*= | | password, e-mail addresses, deactivation |
 | =pushers.list=, =.add=, =.remove= | | push gateways |
@@ -98,6 +98,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =emotes.open=, =.publish=, =.enable=, =.delete= | | emoji and sticker packs of the account and of rooms |
 | =space.children=, =.create=, =.add_child= | | spaces |
 | =scheduled.send_now=, =.cancel=; =live.open= | | scheduled messages; who shares a live location |
+| =held.send=, =.discard= | =room= (none: every room) | messages an earlier run did not send; the account's state lists their rooms (=held=) |
 | =reach.open=, =.fetch=, =.stop=, =.close=; =search.index_room= | | fetching older messages while searching; indexing a room |
 | =call.open=, =.join=, =.leave=, =.decline=, =.mute=, =.camera=, =.screen=, =.devices=, =.select_device=, =.record=, =.record_stop= | | calls |
 | =chat.game=, =game.send= | | games |
@@ -123,14 +124,16 @@ A frontend that links liblattice has the game engines, the dashboard, the plugin
 | =board.act= | =id, room, action, payload= | a plugin's action; the client carries out the other kinds itself (and asks first where =confirm= is set) |
 | =board.new=, =.select=, =.rename=, =.remove=, =.reset= | =id, name= | the dashboards themselves |
 | =folders.open=, =.add=, =.change=, =.watch=, =.seen=, =.remove= | =id, name, query, enabled, quiet= | smart folders; =folders.changed= |
-| =plugins.open=, =.reload=, =.enable=, =.grant=, =.approve=, =.set= | =id, on, capability, key, value= | plugins, what they may do, their settings; =plugins.changed=, =plugins.show= (text a command wants shown). A secret is written and never read back |
-| =picker.more=, =.preview=, =.choose=, =.close= | =id, group, position= | a plugin's media picker (a GIF search); =picker.changed= opens it and says what is new |
+| =plugins.open=, =.reload=, =.enable=, =.grant=, =.approve=, =.set= | =id, on, capability, key, value= | plugins, what they may do, their settings; =plugins.changed=, =plugins.show= (text a command wants shown). =plugins.reload= is answered when they are loaded: they are read and compiled on a worker, and the daemon goes on serving. A secret is written and never read back |
+| =picker.more=, =.preview=, =.choose=, =.close= | =id, group, position= | a plugin's media picker (a GIF search); =picker.changed= opens it, says what is new (each group as its answer comes) and, with =closed=, that it is gone |
 | =config.list=, =config.set= | =key, value= (as text), =values= (a list) | the options by the schema, with their documentation |
 | =text.qr=, =text.scan= | =text=, or =payload= (base64); =data= (a picture, base64) | a QR code (=modules, width=), and what one says (=payload=, base64) |
 | =text.copy= | =text, html, format= | a message as =plain=, =markdown= or =org= |
 | =account.probe= | =homeserver= | how one can sign in there: =password, sso, oidc, qr, providers= |
 
 Giving a plugin a capability, accepting what an update of it asks for, and an option that lowers a protection are refused with =NEEDS_CONFIRMATION= and the question; the client asks its user and sends the same again with =confirmed: true=. An option that sends messages to an AI provider can ask twice: =agreed= says how many of its questions were answered with yes.
+
+No method runs a slash command: a client with the library runs them itself, with its own plugins. A picker is therefore the daemon's only when a command was run in its own process, and one opened there goes to the clients without the library that follow the plugins (=plugins.open=).
 
 A player's duties in a game (answering a shot, shuffling, handing out a card's key) are done by the daemon for every client, once. The watches of the smart folders are told of by a client with the library when one is connected, and by the daemon otherwise.
 
@@ -192,9 +195,9 @@ Everything =lattice --standalone= does works through the daemon. These run somew
 
 * Tests
 
-- =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why.
-- =tests/test-daemon.c=, =/daemon/host/*=: a bare client plays, edits the dashboard, sets options and plugins.
-- =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up, and a window that closes while another client shows the call (=/daemon-calls/leave-calls=).
+- =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why. A test that starts lattice again on the same store gets a client of the daemon that is still running, as a real start would: the store's lock lets nobody else sign its accounts in beside it.
+- =tests/test-daemon.c=, =/daemon/host/*=: a bare client plays, edits the dashboard, sets options and plugins, and sees a media picker open, fill and close (=/daemon/host/picker=).
+- =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up, a window that closes while another client shows the call (=/daemon-calls/leave-calls=), and whose recording it is (=/daemon-calls/recorder=).
 - =tests/test-daemon-notify.c=: a notification service on a private bus gets one of every kind, a mention among them: none is critical.
 - =tests/test-plugin-lua.c=, =storage-shared=: two processes' worth of plugins on one storage file.
 - =tests/test-daemon.c=: daemon and clients in one process against the mock homeserver: snapshots against live, two clients, signing in, reconnecting, the gate, the passphrase, settings, the socket, hostile input. =rooms-kept= starts the daemon again with its store closed, =rooms-gone= with nothing in it, =room-joined= makes a room in one of three clients, =older= and =older-replies= end the history with an empty page while another client watches, =settings-shared= has two clients and the daemon on one file.

@@ -15,7 +15,9 @@ The account layer ([[file:../accounts/index.org][accounts]]) holds the most valu
 | Files are private | =accounts.yaml= 0600 via =lattice_file_write_atomic()= in a 0700 directory; account directories 0700, named by a hash of the user id | =/account/password-login= |
 | No secret in an error or a log line | errors come from matrix-glib (which never puts a secret in a =GError=) or name what failed; the bridge cuts server messages to one clean line; a wrong password is the server's =M_FORBIDDEN= | =/account/wrong-password= checks the password is not in the message |
 | Passwords, login tokens and redirect URLs are wiped | matrix-glib wipes the password and token it holds; lattice frees loopback URLs, tokens and states with =matrix_secure_free_string()=, passphrases with =lattice_secret_free()= | code review |
-| Sign-out removes the tokens | =POST /logout=, then the =session= secret cleared (and with "delete local data" the store key, the media cache key, the store and the cache) | =/account/logout= |
+| Sign-out removes the tokens | =POST /logout=, then the =session= secret cleared (and with "delete local data" the store key, the media cache key, the store and the cache, and the drafts of the account's rooms) | =/account/logout=, =/account/logout-drafts= |
+| Another server cannot claim kept data | a server names the user id itself, so the homeserver is recorded under =lattice.homeserver= with the store key, and a listed account or data kept after a sign-out is taken over only through that one | =/account/takeover-refused=, =/account/kept-data-server= |
+| A mistyped passphrase is refused | every passphrase is tried on a secret kept for that, with or without a listed account | =/app-lock/passphrase-checked= |
 | A second sign-in of the same user leaves no stray device | the new session is logged out again and the sign-in refused | =/account/multi-account= |
 | Plugins never see tokens or the store | hooks carry room id, event id, sender, name and body only | =/bridge/plugin-hooks= |
 

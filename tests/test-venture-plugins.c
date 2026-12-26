@@ -472,6 +472,13 @@ test_entity_by_id_or_name(void)
 	run_and_wait(&f, "/venture-pnl @Copper");
 	g_assert_nonnull(strstr(f.shown_text, "could be more than one entity: 3 Copper Kettle, 4 Copper Kettle Cafe"));
 
+	/* two of one name are two, whichever is listed first */
+	mock_answer(f.mock, "GET /api/v1/organization?search=Twin&limit=50",
+	            "200\n{\"total\":3,\"count\":3,\"records\":[{\"id\":5,\"name\":\"Twin\"},{\"id\":6,\"name\":\"twin\"},"
+	            "{\"id\":7,\"name\":\"Twin Peaks\"}]}");
+	run_and_wait(&f, "/venture-pnl @Twin");
+	g_assert_nonnull(strstr(f.shown_text, "\"Twin\" could be more than one entity: 5 Twin, 6 twin. Use the ID"));
+
 	/* the default entity setting, by ID */
 	g_assert_true(lattice_plugin_manager_set_setting(f.plugins, "venture-report", "entity", "4", &error));
 	run_and_wait(&f, "/venture-mrr");
@@ -641,7 +648,11 @@ test_reports_and_more(void)
 	            "200\n{\"count\":1,\"items\":[{\"kind\":\"event\",\"title\":\"Supplier call\",\"day\":\"2026-12-10\","
 	            "\"start\":\"2026-12-10T10:30:00\",\"all_day\":false,\"overdue\":false}]}");
 	run_and_wait(&f, "/venture-agenda");
-	g_assert_nonnull(strstr(f.shown_text, "2026-12-10 10:30  Supplier call (event)"));
+	g_assert_nonnull(strstr(f.shown_text, "2026-12-10 10:30   Supplier call (event)"));
+	mock_answer(f.mock, "GET /api/v1/calendar",
+	            "200\n{\"count\":1,\"items\":[{\"kind\":\"event\",\"title\":\"Fair\",\"day\":\"2026-12-10\",\"all_day\":true}]}");
+	run_and_wait(&f, "/venture-agenda");
+	g_assert_nonnull(strstr(f.shown_text, "2026-12-10 all day Fair (event)"));
 	/* one day is on=DATE: VENTURE refuses view=day */
 	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/calendar?on="));
 	g_assert_null(mock_find(f.mock, "GET /api/v1/calendar?view=day"));
@@ -663,6 +674,26 @@ test_reports_and_more(void)
 	            "\"rule_name\":\"Cheap linen\",\"observed\":{\"formatted\":\"9g 50s GOLD\"}}]}");
 	run_and_wait(&f, "/venture-alerts");
 	g_assert_nonnull(strstr(f.shown_text, "Linen below 10g 9g 50s GOLD [Cheap linen]"));
+	fixture_teardown(&f);
+}
+
+/* a table's column is cut and padded by characters: text cut inside one
+ * is not UTF-8, and lattice refused the whole report */
+static void
+test_wide_text(void)
+{
+	Fixture f = { 0 };
+
+	fixture_setup(&f);
+	mock_answer(f.mock, "GET /api/v1/reports/pnl",
+	            "200\n{\"title\":\"T\",\"period\":{\"label\":\"P\"},\"metrics\":[],\"columns\":["
+	            "{\"key\":\"name\",\"label\":\"Name\"},{\"key\":\"v\",\"label\":\"Value\"}],\"rows\":["
+	            "{\"name\":\"aaaaaaaaaaaaaaaa\303\251bbbb\",\"v\":\"1\"},{\"name\":\"Caf\303\251\",\"v\":\"2\"}]}");
+	run_and_wait(&f, "/venture-report pnl ytd");
+	g_assert_true(g_utf8_validate(f.shown_text, -1, NULL));
+	g_assert_nonnull(strstr(f.shown_text, "aaaaaaaaaaaaaaaa\303\251~ 1"));
+	/* 18 characters and a space, whatever their bytes */
+	g_assert_nonnull(strstr(f.shown_text, "Caf\303\251               2"));
 	fixture_teardown(&f);
 }
 
@@ -764,6 +795,55 @@ tick(
 	until = g_get_monotonic_time() + G_USEC_PER_SEC;
 	while (g_get_monotonic_time() < until)
 		g_main_context_iteration(NULL, FALSE);
+}
+
+/* the digest's minute timer, then the main loop until @shows digests were
+ * shown (or, with @wait FALSE, for a second) */
+static void
+tick_clock(
+	Fixture  *f,
+	guint     shows,
+	gboolean  wait
+){
+	GVariantDict dict;
+	gint64 until = g_get_monotonic_time() + (wait ? WAIT_US : G_USEC_PER_SEC);
+
+	g_variant_dict_init(&dict, NULL);
+	g_variant_dict_insert(&dict, "name", "s", "clock");
+	lattice_plugin_manager_dispatch(f->plugins, LATTICE_PLUGIN_HOOK_TIMER, g_variant_dict_end(&dict));
+	while ((!wait || f->shows < shows) && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpuint(f->shows, ==, shows);
+}
+
+/* the timer: past the time set is late, not never; once a day; a time
+ * that is none is said */
+static void
+test_digest_timer(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GPtrArray) seen = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	guint wrong = 0;
+	guint i;
+
+	fixture_setup(&f);
+	g_signal_connect(f.plugins, "notification", G_CALLBACK(on_notification), seen);
+	g_assert_true(lattice_plugin_manager_set_setting(f.plugins, "venture-digest", "time", "25:00", &error));
+	lattice_plugin_manager_load_all(f.plugins);
+	tick_clock(&f, 0, FALSE);
+	tick_clock(&f, 0, FALSE);
+	for (i = 0; i < seen->len; i++)
+		if (strstr(g_ptr_array_index(seen, i), "is not a time of day") != NULL)
+			wrong++;
+	g_assert_cmpuint(wrong, ==, 1);
+	/* midnight, written with one digit: past at any time of the day */
+	g_assert_true(lattice_plugin_manager_set_setting(f.plugins, "venture-digest", "time", "0:00", &error));
+	lattice_plugin_manager_load_all(f.plugins);
+	tick_clock(&f, 1, TRUE);
+	g_assert_true(g_str_has_prefix(f.shown_title, "VENTURE digest, "));
+	tick_clock(&f, 1, FALSE);
+	fixture_teardown(&f);
 }
 
 /* the first look notes what waits; a write that waits after it is told */
@@ -1184,7 +1264,9 @@ main(
 	g_test_add_func("/venture/invoices", test_invoices);
 	g_test_add_func("/venture/crm-and-tickets", test_crm_and_tickets);
 	g_test_add_func("/venture/reports-and-more", test_reports_and_more);
+	g_test_add_func("/venture/wide-text", test_wide_text);
 	g_test_add_func("/venture/digest", test_digest);
+	g_test_add_func("/venture/digest-timer", test_digest_timer);
 	g_test_add_func("/venture/token-bound-to-server", test_token_bound_to_server);
 	g_test_add_func("/venture/polls", test_polls);
 	g_test_add_func("/venture/widgets/report", test_report_widgets);

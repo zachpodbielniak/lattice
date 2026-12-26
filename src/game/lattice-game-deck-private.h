@@ -44,6 +44,7 @@ typedef struct
 	gchar         *audit_deck_key[LATTICE_GAME_MAX_PLAYERS];
 	gchar        **audit_keys[LATTICE_GAME_MAX_PLAYERS];  /* 52 each */
 	gboolean       void_;                               /* abandoned */
+	gchar         *session[LATTICE_GAME_MAX_PLAYERS];   /* who shuffled: it alone has the participant's keys */
 } LatticeDeck;
 
 G_GNUC_INTERNAL void
@@ -57,6 +58,14 @@ lattice_deck_init(
 G_GNUC_INTERNAL void
 lattice_deck_clear(
 	LatticeDeck *deck
+);
+
+/* whether this client's player is in the deal with keys another of their
+ * sessions has */
+G_GNUC_INTERNAL gboolean
+lattice_deck_is_elsewhere(
+	LatticeGame       *game,
+	const LatticeDeck *deck
 );
 
 G_GNUC_INTERNAL gboolean

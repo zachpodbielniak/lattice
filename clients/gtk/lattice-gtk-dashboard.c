@@ -444,18 +444,6 @@ menu_button(
 	return button;
 }
 
-static void
-on_save_failed(
-	LatticeDashboard *dashboard,
-	const gchar      *message,
-	gpointer          user_data
-){
-	LatticeGtkDashboard *view = user_data;
-
-	(void)dashboard;
-	lattice_gtk_toast(view->backend, message);
-}
-
 /*
  * lattice_gtk_dashboard_new:
  *
@@ -545,7 +533,6 @@ lattice_gtk_dashboard_new(
 	gtk_box_append(GTK_BOX(view->root), view->stack);
 
 	view->dashboard_changed_id = g_signal_connect(view->dashboard, "changed", G_CALLBACK(on_dashboard_changed), view);
-	g_signal_connect(view->dashboard, "save-failed", G_CALLBACK(on_save_failed), view);
 	bind_board(view);
 }
 

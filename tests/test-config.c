@@ -12,6 +12,7 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static gchar *
 write_tmp(
@@ -424,6 +425,49 @@ test_set_preserves_comments(void)
 	g_unlink(path);
 }
 
+/*
+ * A comment block that stands alone (a blank line after it) stays: every
+ * line of the documented default configuration, the options it only shows
+ * included, is still there after a setting was saved.
+ */
+static void
+test_save_keeps_comment_blocks(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *whole = g_strconcat("# standing alone\n\n", lattice_config_get_default_yaml(), NULL);
+	g_autofree gchar *path = write_tmp("blocks.yaml", whole);
+	g_autoptr(LatticeConfig) c = lattice_config_new_from_file(path, &error);
+	g_autofree gchar *text = NULL;
+	g_auto(GStrv) before = g_strsplit(whole, "\n", -1);
+	g_auto(GStrv) after = NULL;
+	guint comments = 0;
+	guint at = 0;
+	guint i;
+
+	g_assert_no_error(error);
+	g_assert_true(lattice_config_set_string(c, "ui.theme", "nord", &error));
+	g_assert_true(lattice_config_save(c, &error));
+	g_assert_no_error(error);
+	text = read_all(path);
+	after = g_strsplit(text, "\n", -1);
+	/* the same comments in the same order */
+	for (i = 0; before[i] != NULL; i++)
+	{
+		const gchar *line = g_strchug(before[i]);
+
+		if (*line != '#')
+			continue;
+		comments++;
+		while (after[at] != NULL && strcmp(g_strchug(after[at]), line) != 0)
+			at++;
+		if (after[at] == NULL)
+			g_error("lost: %s", line);
+		at++;
+	}
+	g_assert_cmpuint(comments, >, 100);
+	g_unlink(path);
+}
+
 /* A new key (and section) gets the schema documentation as a comment. */
 static void
 test_new_key_gets_doc(void)
@@ -566,6 +610,109 @@ test_save_permissions(void)
 	g_unlink(path);
 }
 
+/*
+ * A configuration linked into a dotfiles repository (Stow): the link stays
+ * and the repository's file is written, also when it is only missing.  A
+ * link into a place that is not the user's own is refused and nothing is
+ * replaced.
+ */
+static void
+test_save_through_link(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) c = NULL;
+	g_autofree gchar *top = g_build_filename(g_get_tmp_dir(), "linked", NULL);
+	g_autofree gchar *repo = g_build_filename(top, "dotfiles", NULL);
+	g_autofree gchar *home = g_build_filename(top, "home", NULL);
+	g_autofree gchar *alias = g_build_filename(top, "alias", NULL);
+	g_autofree gchar *file = g_build_filename(repo, "config.yaml", NULL);
+	g_autofree gchar *link = g_build_filename(alias, "config.yaml", NULL);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *target = NULL;
+	GStatBuf st;
+
+	g_assert_cmpint(g_mkdir_with_parents(repo, 0700), ==, 0);
+	g_assert_cmpint(g_mkdir_with_parents(home, 0700), ==, 0);
+	/* reached through a directory that is a link itself, as /home may be */
+	g_assert_cmpint(symlink("home", alias), ==, 0);
+	g_assert_true(g_file_set_contents(file, "ui:\n  theme: dark  # mine\n", -1, NULL));
+	g_assert_cmpint(symlink("../dotfiles/config.yaml", link), ==, 0);
+	c = lattice_config_new_from_file(link, &error);
+	g_assert_no_error(error);
+	g_assert_true(lattice_config_set_string(c, "ui.theme", "nord", &error));
+	g_assert_true(lattice_config_save(c, &error));
+	g_assert_no_error(error);
+	target = g_file_read_link(link, &error);
+	g_assert_cmpstr(target, ==, "../dotfiles/config.yaml");
+	g_assert_cmpint(g_lstat(file, &st), ==, 0);
+	g_assert_true(S_ISREG(st.st_mode));
+	text = read_all(file);
+	g_assert_nonnull(strstr(text, "nord"));
+	g_assert_nonnull(strstr(text, "# mine"));
+
+	/* only the file is missing: it is made where the link says */
+	g_unlink(file);
+	g_assert_true(lattice_config_save(c, &error));
+	g_assert_no_error(error);
+	g_assert_true(g_file_test(link, G_FILE_TEST_IS_SYMLINK));
+	g_assert_cmpint(g_lstat(file, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+
+	/* the repository is gone: refused, and no directory is made for it */
+	g_unlink(file);
+	g_assert_cmpint(g_rmdir(repo), ==, 0);
+	g_assert_false(lattice_config_save(c, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	g_clear_error(&error);
+	g_assert_false(g_file_test(repo, G_FILE_TEST_EXISTS));
+	g_assert_true(g_file_test(link, G_FILE_TEST_IS_SYMLINK));
+
+	/* a circle */
+	g_unlink(link);
+	g_assert_cmpint(symlink("config.yaml", link), ==, 0);
+	g_assert_false(lattice_config_save(c, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	g_clear_error(&error);
+
+	/* a directory anybody may write to */
+	g_assert_cmpint(g_mkdir(repo, 0700), ==, 0);
+	g_assert_cmpint(g_chmod(repo, 0777), ==, 0);
+	g_unlink(link);
+	g_assert_cmpint(symlink(file, link), ==, 0);
+	g_assert_false(lattice_config_save(c, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_assert_nonnull(strstr(error->message, file));
+	g_clear_error(&error);
+	g_assert_false(g_file_test(file, G_FILE_TEST_EXISTS));
+
+	/* one that is not the user's (the tests never run as root, but a
+	 * container may) */
+	if (geteuid() != 0)
+	{
+		g_unlink(link);
+		g_assert_cmpint(symlink("/etc/lattice-test-config.yaml", link), ==, 0);
+		g_assert_false(lattice_config_save(c, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+		g_clear_error(&error);
+		g_assert_true(g_file_test(link, G_FILE_TEST_IS_SYMLINK));
+	}
+
+	/* something else than a file */
+	g_assert_cmpint(g_chmod(repo, 0700), ==, 0);
+	g_assert_cmpint(g_mkdir(file, 0700), ==, 0);
+	g_unlink(link);
+	g_assert_cmpint(symlink(file, link), ==, 0);
+	g_assert_false(lattice_config_save(c, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+
+	g_rmdir(file);
+	g_rmdir(repo);
+	g_unlink(link);
+	g_unlink(alias);
+	g_rmdir(home);
+	g_rmdir(top);
+}
+
 /* Loosening a SECURITY-flagged option needs confirmation; tightening does not. */
 static void
 test_needs_confirmation(void)
@@ -599,6 +746,8 @@ main(
 	g_test_add_func("/config/malformed-files", test_malformed_files);
 	g_test_add_func("/config/search-order", test_search_order);
 	g_test_add_func("/config/set-preserves-comments", test_set_preserves_comments);
+	g_test_add_func("/config/save-keeps-comment-blocks", test_save_keeps_comment_blocks);
+	g_test_add_func("/config/save-through-link", test_save_through_link);
 	g_test_add_func("/config/new-key-gets-doc", test_new_key_gets_doc);
 	g_test_add_func("/config/setter-validation", test_setter_validation);
 	g_test_add_func("/config/changed-signal", test_changed_signal);

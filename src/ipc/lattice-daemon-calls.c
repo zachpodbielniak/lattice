@@ -451,8 +451,8 @@ lattice_calls_watch_drop_peer(
 		match_streams(open);
 		if (open->peers->len > 0)
 			continue;
-		if (lattice_call_get_joined(open->call))
-			lattice_call_hang_up(open->call);
+		/* also a join that is still under way: nobody would see the call */
+		lattice_call_hang_up(open->call);
 		g_hash_table_iter_remove(&it);
 	}
 }
@@ -493,7 +493,27 @@ typedef struct
 	LatticeAccount    *account; /* ref */
 	LatticeIpcCall    *asked;
 	gboolean         (*finish)(LatticeCall *, GAsyncResult *, GError **);
+	LatticeIpcLink    *recorder; /* ref, or NULL: who asked to record */
 } Pending;
+
+/*
+ * The recording @link asked for runs: it gets the file.  Only now, as one
+ * that was refused must not be the recorder of another client's.
+ */
+static void
+take_recorder(
+	OpenCall       *open,
+	LatticeCall    *call,
+	LatticeIpcLink *link
+){
+	/* gone while it started: nobody would take the file */
+	if (open == NULL || !lattice_ipc_link_get_open(link))
+	{
+		lattice_call_stop_recording(call);
+		return;
+	}
+	g_set_object(&open->recorder, link);
+}
 
 static void
 on_done(
@@ -503,12 +523,15 @@ on_done(
 ){
 	g_autofree Pending *p = user_data;
 	g_autoptr(LatticeAccount) account = p->account;
+	g_autoptr(LatticeIpcLink) recorder = p->recorder;
 	GError *error = NULL;
 	gboolean ok = p->finish(LATTICE_CALL(source), result, &error);
 	LatticeCallsWatch *watch = g_object_get_data(G_OBJECT(account), "lattice-calls-watch");
 	OpenCall *open = watch != NULL ? g_hash_table_lookup(watch->open, lattice_call_get_room_id(LATTICE_CALL(source)))
 	                               : NULL;
 
+	if (ok && recorder != NULL)
+		take_recorder(open, LATTICE_CALL(source), recorder);
 	/* what the answer is about goes first: a question about another call
 	 * server names it */
 	if (open != NULL)
@@ -544,6 +567,17 @@ describe_devices(
 		}
 	json_object_set_array_member(object, "devices", list);
 	return object;
+}
+
+/* The probe has answered: so does the daemon. */
+static void
+on_devices_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)result;
+	lattice_ipc_call_return(user_data, describe_devices(LATTICE_CALL(source)));
 }
 
 static gboolean
@@ -603,6 +637,8 @@ lattice_calls_watch_run(
 		 * call asks for the rest again */
 		if (lattice_ipc_get_bool(params, "unencrypted"))
 			lattice_call_confirm_unencrypted(call);
+		if (!lattice_call_get_joined(call))
+			call->direct_media_confirmed = lattice_ipc_get_bool(params, "direct_media");
 		if (lattice_ipc_get_bool(params, "own_server"))
 			lattice_call_use_own_call_server(call);
 		else if (server != NULL && lattice_call_service_url_equal_internal(server, call->foreign_service))
@@ -630,8 +666,7 @@ lattice_calls_watch_run(
 	}
 	if (strcmp(method, "call.record") == 0)
 	{
-		if (open->recorder == NULL)
-			open->recorder = g_object_ref(peer->link);
+		p->recorder = g_object_ref(peer->link);
 		p->finish = lattice_call_start_recording_finish;
 		lattice_call_start_recording_async(call, c, on_done, p);
 		return TRUE;
@@ -640,7 +675,7 @@ lattice_calls_watch_run(
 	g_free(p);
 	if (strcmp(method, "call.devices") == 0)
 	{
-		lattice_ipc_call_return(asked, describe_devices(call));
+		lattice_call_wait_devices_internal(call, g_task_new(call, NULL, on_devices_listed, asked));
 		return TRUE;
 	}
 	if (strcmp(method, "call.open") == 0)

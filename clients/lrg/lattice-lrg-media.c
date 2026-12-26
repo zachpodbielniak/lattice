@@ -24,6 +24,7 @@
 /* Textures kept at most; an avatar is 36 KiB, a large picture 2 MiB, and an
  * original in the viewer up to 23 MiB, so their size counts as well */
 #define MAX_TEXTURES      (400)
+#define MAX_EMOTES        (2000)  /* custom emoji, 16 KiB each, are counted by themselves */
 #define MAX_TEXTURE_BYTES (G_GUINT64_CONSTANT(384) * 1024 * 1024)
 
 /* How long a picture that did not come is left alone */
@@ -35,6 +36,8 @@ typedef struct
 	guint64     bytes;
 	guint64     used;
 	gint64      retry_at;  /* it failed: when to try again, 0 otherwise */
+	gboolean    loading;   /* asked for: stays in the table until the answer */
+	gboolean    emote;
 } LatticeLrgTexture;
 
 /* Decoded frames kept at most; one animation may hold
@@ -114,7 +117,14 @@ upload(
 	return texture;
 }
 
-/* Drops the textures not drawn for the longest time. */
+/*
+ * lattice_lrg_media_trim:
+ *
+ * Drops the textures not drawn for the longest time.  Those on their way
+ * stay, so that nothing is asked for twice at once; and custom emoji have a
+ * limit of their own, for a room full of them, read in the same order each
+ * time, would push out the next one it needs, forever.
+ */
 void
 lattice_lrg_media_trim(
 	LatticeLrgBackend *self
@@ -124,24 +134,37 @@ lattice_lrg_media_trim(
 		GHashTableIter iter;
 		gpointer key;
 		gpointer value;
-		gpointer oldest = NULL;
-		guint64 used = G_MAXUINT64;
+		gpointer oldest[2] = { NULL, NULL };   /* a picture, an emoji */
+		guint64 used[2] = { G_MAXUINT64, G_MAXUINT64 };
+		guint count[2] = { 0, 0 };
 		guint64 bytes = 0;
 
 		g_hash_table_iter_init(&iter, self->textures);
 		while (g_hash_table_iter_next(&iter, &key, &value))
 		{
-			bytes += ((LatticeLrgTexture *)value)->bytes;
-			if (((LatticeLrgTexture *)value)->used < used)
+			const LatticeLrgTexture *t = value;
+			guint kind = t->emote ? 1 : 0;
+
+			if (t->loading)
+				continue;
+			count[kind]++;
+			bytes += t->bytes;
+			if (t->used < used[kind])
 			{
-				used = ((LatticeLrgTexture *)value)->used;
-				oldest = key;
+				used[kind] = t->used;
+				oldest[kind] = key;
 			}
 		}
-		if (g_hash_table_size(self->textures) <= 1 ||
-		    (g_hash_table_size(self->textures) <= MAX_TEXTURES && bytes <= MAX_TEXTURE_BYTES))
+		if (count[0] + count[1] <= 1)
 			return;
-		g_hash_table_remove(self->textures, oldest);
+		if (count[1] > MAX_EMOTES)
+			g_hash_table_remove(self->textures, oldest[1]);
+		else if (count[0] > MAX_TEXTURES)
+			g_hash_table_remove(self->textures, oldest[0]);
+		else if (bytes > MAX_TEXTURE_BYTES)
+			g_hash_table_remove(self->textures, used[0] < used[1] ? oldest[0] : oldest[1]);
+		else
+			return;
 	}
 }
 
@@ -161,6 +184,8 @@ on_decoded(
 	(void)source;
 	pixels = lattice_media_decode_image_finish(result, &w, &h, &error);
 	t = r->self->textures != NULL ? g_hash_table_lookup(r->self->textures, r->key) : NULL;
+	if (t != NULL)
+		t->loading = FALSE;
 	if (t != NULL && pixels != NULL && t->texture == NULL)
 	{
 		t->texture = upload(pixels, w, h);
@@ -191,6 +216,8 @@ on_downloaded(
 	{
 		LatticeLrgTexture *t = r->self->textures != NULL ? g_hash_table_lookup(r->self->textures, r->key) : NULL;
 
+		if (t != NULL)
+			t->loading = FALSE;
 		if (t != NULL && t->texture == NULL)
 			t->retry_at = g_get_monotonic_time() + RETRY_US;
 		request_free(r);
@@ -221,7 +248,7 @@ get(
 		if (failed != NULL)
 			*failed = t->retry_at != 0;
 		t->used = ++self->texture_clock;
-		if (t->retry_at == 0 || g_get_monotonic_time() < t->retry_at)
+		if (t->loading || t->retry_at == 0 || g_get_monotonic_time() < t->retry_at)
 			return t->texture;
 		t->retry_at = 0;
 	}
@@ -229,9 +256,10 @@ get(
 	{
 		t = g_new0(LatticeLrgTexture, 1);
 		t->used = ++self->texture_clock;
+		t->emote = !original && size == LATTICE_LRG_EMOTE_PIXELS;
 		g_hash_table_insert(self->textures, g_strdup(key), t);
-		lattice_lrg_media_trim(self);
 	}
+	t->loading = TRUE;
 	r = g_new0(Request, 1);
 	r->self = g_object_ref(self);
 	r->key = g_steal_pointer(&key);

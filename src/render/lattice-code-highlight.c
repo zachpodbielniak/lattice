@@ -264,7 +264,7 @@ emit(
 ){
 	LatticeCodeSpan span;
 
-	if (end <= start || token == LATTICE_CODE_TOKEN_NONE)
+	if (end <= start || token == LATTICE_CODE_TOKEN_NONE || lx->spans->len >= LATTICE_CODE_HIGHLIGHT_MAX_SPANS)
 		return;
 	span.start = start;
 	span.end = end;
@@ -634,7 +634,8 @@ lex_diff(
  * The tokens of @text, in order and never overlapping: [start, end) and a
  * LatticeCodeToken.  Plain text between tokens has no span.  NULL for a
  * language that is not known (the block stays plain); only the first
- * LATTICE_CODE_HIGHLIGHT_MAX_BYTES are looked at.
+ * LATTICE_CODE_HIGHLIGHT_MAX_BYTES are looked at, and at most
+ * LATTICE_CODE_HIGHLIGHT_MAX_SPANS tokens are returned.
  *
  * Returns: (transfer full) (nullable): a GArray of LatticeCodeSpan
  */

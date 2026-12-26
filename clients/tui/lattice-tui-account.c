@@ -237,7 +237,6 @@ prompt_ask_async(
 	LatticeTuiBackend *backend;
 	GTask *task;
 
-	(void)description;
 	self = LATTICE_TUI_PROMPT(prompt);
 	backend = self->backend;
 	task = g_task_new(prompt, cancellable, callback, user_data);
@@ -252,9 +251,14 @@ prompt_ask_async(
 	backend->pass_focus = 0;
 	g_free(backend->pass_title);
 	backend->pass_title = g_strdup(title != NULL ? title : "Unlock lattice");
+	g_free(backend->pass_description);
+	backend->pass_description = g_strdup(description);
 	g_clear_pointer(&backend->pass_error, g_free);
 	lattice_tui_wipe_string(backend->pass1);
 	lattice_tui_wipe_string(backend->pass2);
+	/* what it covers comes back when it is answered: the sign-in screen,
+	 * the settings, the security page */
+	backend->pass_covers = backend->overlay;
 	backend->overlay = TUI_OVERLAY_PASSPHRASE;
 	lattice_tui_queue_redraw(backend);
 }
@@ -303,7 +307,15 @@ pass_finish(
 	lattice_tui_wipe_string(self->pass1);
 	lattice_tui_wipe_string(self->pass2);
 	if (self->overlay == TUI_OVERLAY_PASSPHRASE)
-		self->overlay = TUI_OVERLAY_NONE;
+	{
+		/* back to what asked.  Not to the sign-in screen that only fills
+		 * the start-up: on_loaded() shows it if nobody is signed in */
+		if (self->accounts_loading && self->pass_covers == TUI_OVERLAY_LOGIN &&
+		    self->login_step == TUI_LOGIN_SERVER && !self->login_touched)
+			self->pass_covers = TUI_OVERLAY_NONE;
+		self->overlay = self->pass_covers;
+		self->pass_covers = TUI_OVERLAY_NONE;
+	}
 	if (task == NULL)
 	{
 		lattice_secret_free(answer);
@@ -440,10 +452,11 @@ on_account_notify(
 }
 
 /*
- * Another client of the daemon signed in while this one still asks who to
- * be: there is somebody now.  The account may come first and be signed in
- * a moment later, so this is asked at both.  Not once the user has begun
- * to answer.
+ * Somebody is signed in while the sign-in screen, shown because there was
+ * nobody, still asks who to be: the stored accounts were loaded, or
+ * another client of the daemon signed in.  The account may come first and
+ * be signed in a moment later, so this is asked at both.  Not once the
+ * user has begun to answer.
  */
 static void
 leave_sign_in(
@@ -452,9 +465,8 @@ leave_sign_in(
 	if (!self->login_nobody || self->account == NULL || !lattice_account_get_signed_in(self->account))
 		return;
 	self->login_nobody = FALSE;
-	if (lattice_app_get_daemon_client(self->app) != NULL && self->overlay == TUI_OVERLAY_LOGIN &&
-	    self->login_step == TUI_LOGIN_SERVER && self->login_account == NULL)
-		self->overlay = TUI_OVERLAY_NONE;
+	if (self->login_step == TUI_LOGIN_SERVER && self->login_account == NULL && !self->login_touched)
+		lattice_tui_overlay_dismiss(self, TUI_OVERLAY_LOGIN);
 }
 
 static void
@@ -552,12 +564,22 @@ on_loaded(
 		}
 		lattice_tui_set_status(self, error->message);
 	}
+	self->accounts_loading = FALSE;
+	if (self->app == NULL)
+	{
+		g_object_unref(self);
+		return;
+	}
 	watch_active_account(self);
+	leave_sign_in(self);
 	/* nothing signed in (none stored, or the session is gone): sign in */
-	if (self->app != NULL && self->overlay == TUI_OVERLAY_NONE &&
+	if (self->overlay == TUI_OVERLAY_NONE &&
 	    (lattice_app_get_active_account(self->app) == NULL ||
 	     !lattice_account_get_signed_in(lattice_app_get_active_account(self->app))))
+	{
 		lattice_tui_login_open(self);
+		self->login_nobody = TRUE;
+	}
 	lattice_tui_queue_redraw(self);
 	g_object_unref(self);
 }
@@ -596,6 +618,8 @@ lattice_tui_accounts_start(
 
 	/* drawn at once, so the screen never starts empty */
 	lattice_tui_login_open(self);
+	self->login_nobody = TRUE;
+	self->accounts_loading = TRUE;
 	lattice_account_manager_load_async(manager, NULL, on_loaded, g_object_ref(self));
 }
 
@@ -693,9 +717,13 @@ lattice_tui_login_open(
 		lattice_tui_set_status(self, "the offline demo has no accounts to add");
 		return;
 	}
-	self->overlay = TUI_OVERLAY_LOGIN;
+	lattice_tui_overlay_open(self, TUI_OVERLAY_LOGIN);
 	self->login_step = TUI_LOGIN_SERVER;
 	self->login_focus = 0;
+	/* asked for by the user: leave_sign_in() is only for the one that
+	 * opened by itself (its callers say so after this) */
+	self->login_nobody = FALSE;
+	self->login_touched = FALSE;
 	g_clear_pointer(&self->login_error, g_free);
 	g_clear_pointer(&self->login_uri, g_free);
 	if (self->login_server->len == 0)
@@ -797,7 +825,9 @@ on_logged_in(
 
 	self = LATTICE_TUI_BACKEND(user_data);
 	ok = lattice_account_login_finish(LATTICE_ACCOUNT(source), result, &error);
-	g_signal_handlers_disconnect_by_data(source, self);
+	/* only the sign-in's own handler: the account is the active one by
+	 * now, and watch_active_account() listens to it with the same data */
+	g_signal_handlers_disconnect_by_func(source, on_open_uri, self);
 	if (self->app == NULL)
 	{
 		g_object_unref(self);
@@ -812,8 +842,7 @@ on_logged_in(
 		g_object_unref(self);
 		return;
 	}
-	if (self->overlay == TUI_OVERLAY_LOGIN)
-		self->overlay = TUI_OVERLAY_NONE;
+	lattice_tui_overlay_dismiss(self, TUI_OVERLAY_LOGIN);
 	lattice_tui_wipe_string(self->login_pass);
 	{
 		g_autofree gchar *label = lattice_account_get_label(LATTICE_ACCOUNT(source));
@@ -1032,6 +1061,7 @@ login_key(
 		login_back(self);
 		return;
 	}
+	self->login_touched = TRUE;
 	switch (self->login_step)
 	{
 	case TUI_LOGIN_SERVER:
@@ -1103,16 +1133,17 @@ draw_passphrase(
 	gint h;
 	gint w;
 	gint row;
+	const gchar *why;
 
+	/* what the answer is for: a store's passphrase, the recovery key, the
+	 * account's password */
+	why = self->pass_description != NULL && *self->pass_description != '\0' ? self->pass_description
+	      : self->pass_create ? "Your sign-in tokens and keys are encrypted with it. It cannot be recovered."
+	                          : "Your tokens and keys are encrypted with it.";
 	w = 80;
-	h = self->pass_create ? 13 : 11;
+	h = (self->pass_create ? 12 : 10) + lattice_tui_count_rows(why, MIN(w, self->cols - 2) - 4);
 	lattice_tui_draw_box(self, &y, &x, &h, &w, self->pass_title != NULL ? self->pass_title : "Unlock lattice");
-	row = y + 3;
-	lattice_tui_draw_text(row++, x + 2, w - 4,
-	                      self->pass_create ? "Your sign-in tokens and keys are encrypted with it. It cannot be recovered."
-	                                        : "Your tokens and keys are encrypted with it.",
-	                      A_NORMAL, PAIR_POPUP_DIM);
-	row++;
+	row = lattice_tui_draw_rows(y + 3, x + 2, w - 4, 4, why, A_NORMAL, PAIR_POPUP_DIM) + 1;
 	draw_field(row++, x + 2, w - 4, "Passphrase", self->pass1->str, TRUE, self->pass_focus == 0);
 	if (self->pass_create)
 	{
@@ -1121,7 +1152,7 @@ draw_passphrase(
 	}
 	if (self->pass_error != NULL)
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->pass_error, A_BOLD, PAIR_ERROR);
-	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "Enter unlock \xc2\xb7 Esc cancel", A_NORMAL, PAIR_POPUP_DIM);
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "Enter confirm \xc2\xb7 Esc cancel", A_NORMAL, PAIR_POPUP_DIM);
 }
 
 static void

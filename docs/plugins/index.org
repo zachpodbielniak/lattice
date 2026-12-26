@@ -91,14 +91,14 @@ Each plugin gets its own =lua_State= on a custom allocator.
 - =load(text [, name])= and =loadstring(text [, name])= are replaced by a text-only loader (=luaL_loadbufferx= in mode ="t"=): precompiled bytecode, which LuaJIT does not verify, is refused, and reader functions are refused. The entry script itself is compiled in mode ="t"=, so a bytecode entry file fails to load.
 - =collectgarbage= keeps ="count"=, ="collect"= and ="step"= only.
 - The JIT compiler is off (=luaJIT_setmode(L, 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF)=): compiled traces would skip the count hook.
-- *Instruction budget*: a count hook adds up instructions per call; past =plugins.lua_max_instructions= it raises, then fires on every instruction, so a =pcall= in the plugin that swallows the error gets another one at once. The call fails even if the plugin caught the error.
+- *Instruction budget*: a count hook adds up instructions per call; past =plugins.lua_max_instructions= it raises, then fires on every instruction, so a =pcall= in the plugin that swallows the error gets another one at once. The call fails even if the plugin caught the error. =xpcall= is lattice's own (same arguments and results, extra arguments passed on): once the budget is gone its message handler is not run, because LuaJIT would run it with the hook off.
 - *Memory limit*: the allocator refuses growth past =plugins.lua_max_memory_mb= for the whole state (=LUA_ERRMEM=). A call that hit the limit fails even if the plugin caught the allocation error.
 - Every call runs under =lua_pcall= with a traceback handler; nothing unwinds into lattice.
 - =lattice= is a read-only proxy (=__newindex= raises, =__metatable= locked); =print= is =lattice.log=.
 
 ** Tallow sandbox
 
-- One =TallowSuet= per plugin, with =sandbox= on and *no* Tallow capability granted (no =fs=, =net=, =exec=, =env=, =ffi=, =gui=): =read_file=, =write_file= and =run_command= get a =sandbox: denied= error value; =getenv= ends the call.
+- One =TallowSuet= per plugin, with =sandbox= on and *no* Tallow capability granted (no =fs=, =net=, =exec=, =env=, =ffi=, =gui=): =read_file=, =write_file= and =run_command= get a =sandbox: denied= error value; =getenv= ends the call. =read_stdin()= is refused as well (Tallow's =stdin= capability is never granted), and so is anything of the standard library Tallow has not reviewed for a sandbox.
 - =restrict-gir= on with an empty allowlist: no GIR call at all, so no GIO networking or anything else from a typelib.
 - =max-steps= per call from =plugins.tallow_max_steps=, =max-memory= from =plugins.tallow_max_memory_mb=, =max-depth= 1000.
 - The =lattice= host module ([[file:../../src/plugin/lattice-tallow-host.tlw][src/plugin/lattice-tallow-host.tlw]], embedded in the library and readable through =lattice_suet_runtime_get_host_module_source()=) declares the host API as =extern fn=s bound to lattice's own C functions; being the host's, they pass the sandbox, and each checks lattice capabilities instead.
@@ -501,6 +501,7 @@ The demo has a picker of its own (=lattice_media_picker_new_demo()=, generated G
 | runtime error, panic, instruction or step budget, memory limit, a sandbox refusal suet cannot hand back | =LATTICE_ERROR_PLUGIN= | the plugin is unloaded for the session: state =failed=, the reason kept, its commands removed, =LatticePluginManager::plugin-failed= emitted; every other plugin keeps running |
 | a host call refused for want of a capability (uncaught) | =LATTICE_ERROR_DENIED= | that call fails; the plugin stays loaded |
 | invalid host-call arguments, storage full | =LATTICE_ERROR_FAILED= / =LATTICE_ERROR_IO= | that call fails; the plugin stays loaded |
+| more than 128 notifications, texts, widget updates and pickers (or 4 MiB of them) in one call, or a 65th command | =LATTICE_ERROR_DENIED= | that call fails; the plugin stays loaded |
 
 The log line for a failed plugin names the plugin and the hook only: the reason can quote the plugin's own data, which may be message content, so it is kept on the plugin (=lattice_plugin_get_state_reason()=) and not logged. =lattice_plugin_manager_disable()= switches a plugin off for the session (state =disabled=); add it to =plugins.disabled= to keep it off. Hook dispatch is not re-entrant: a dispatch from inside a running plugin call is refused.
 

@@ -28,6 +28,7 @@
 #include "query/lattice-query-private.h"
 #include "account/lattice-account-private.h"
 #include "core/lattice-app-groups-private.h"
+#include "bridge/lattice-event-convert-private.h"
 
 #include <string.h>
 
@@ -53,7 +54,8 @@ struct _LatticeQueryContext
 	GHashTable   *by_id;         /* room id -> LatticeQueryRoom* (borrowed) */
 	GHashTable   *members;       /* room id -> GPtrArray of LatticeQueryMember* (run's thread) */
 	GHashTable   *names;         /* "room\nuser" -> display name (run's thread) */
-	gchar        *own_user_id;
+	gchar        *own_user_id;   /* the active account's */
+	GHashTable   *own_ids;       /* the user id of every open account */
 	gboolean      server_search; /* search.server is not "never" (read on the main loop) */
 };
 
@@ -312,7 +314,7 @@ demo_row(
 	const gchar *event_type;
 	const gchar *msgtype;
 	const gchar *mimetype;
-	const gchar *mxc;
+	g_autofree gchar *mxc = NULL;
 
 	msgtype = kind_msgtype(lattice_timeline_item_get_kind(item), &event_type);
 	if (msgtype == NULL || lattice_timeline_item_get_event_id(item) == NULL ||
@@ -325,7 +327,7 @@ demo_row(
 	matrix_indexed_event_set_msgtype(row, *msgtype != '\0' ? msgtype : NULL);
 	matrix_indexed_event_set_body(row, lattice_timeline_item_get_body(item));
 	mimetype = lattice_timeline_item_get_media_mimetype(item);
-	mxc = lattice_timeline_item_get_media_mxc(item);
+	mxc = lattice_convert_media_uri(lattice_timeline_item_get_media_mxc(item));
 	if (mimetype != NULL || mxc != NULL)
 		matrix_indexed_event_set_media(row, mxc, mimetype, lattice_timeline_item_get_media_filename(item),
 		                               (gint64)lattice_timeline_item_get_media_size(item) > 0
@@ -452,12 +454,14 @@ lattice_query_context_new_internal(
 	self->by_id = g_hash_table_new(g_str_hash, g_str_equal);
 	self->members = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
 	self->names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	self->own_ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 
 	demo = lattice_app_get_demo_source_internal(app);
 	if (demo != NULL)
 	{
 		self->demo = TRUE;
 		self->own_user_id = g_strdup(lattice_demo_source_get_own_user_id(demo));
+		g_hash_table_add(self->own_ids, g_strdup(self->own_user_id));
 		add_rooms(self, lattice_demo_source_get_rooms(demo), self->own_user_id);
 		copy_demo_rows(self, demo);
 		return self;
@@ -487,6 +491,8 @@ lattice_query_context_new_internal(
 		MatrixClient *client = lattice_account_get_client_internal(account);
 		QueryAccount *entry;
 
+		if (lattice_account_get_user_id(account) != NULL)
+			g_hash_table_add(self->own_ids, g_strdup(lattice_account_get_user_id(account)));
 		add_rooms(self, lattice_account_get_rooms(account), lattice_account_get_user_id(account));
 		if (client == NULL || !matrix_client_get_index_events(client))
 			continue;
@@ -516,6 +522,7 @@ lattice_query_context_free_internal(
 	g_hash_table_unref(self->by_id);
 	g_hash_table_unref(self->members);
 	g_hash_table_unref(self->names);
+	g_hash_table_unref(self->own_ids);
 	g_ptr_array_unref(self->rooms);
 	g_free(self->own_user_id);
 	g_free(self);
@@ -542,6 +549,16 @@ lattice_query_context_get_own_user_id_internal(
 	LatticeQueryContext *self
 ){
 	return self->own_user_id;
+}
+
+/* Whether @user_id is the user: any account that is open, not only the
+ * active one or the one a row is of. */
+gboolean
+lattice_query_context_is_own_internal(
+	LatticeQueryContext *self,
+	const gchar         *user_id
+){
+	return user_id != NULL && g_hash_table_contains(self->own_ids, user_id);
 }
 
 /* ── Members (asked through the main loop) ───────────────────────────── */
@@ -711,7 +728,71 @@ add_hit(
 	room = lattice_query_context_lookup_room_internal(self, matrix_indexed_event_get_room_id(event));
 	/* the room table outlives the hits; else the account's own id */
 	hit->account = room != NULL ? room->account : account;
+	hit->own_store = g_strcmp0(hit->account, account) == 0;
 	g_ptr_array_add(hits, hit);
+}
+
+static guint
+hit_hash(
+	gconstpointer key
+){
+	const LatticeQueryHit *hit = key;
+
+	return g_str_hash(matrix_indexed_event_get_event_id(hit->event)) * 31 +
+	       g_str_hash(matrix_indexed_event_get_room_id(hit->event));
+}
+
+static gboolean
+hit_equal(
+	gconstpointer a,
+	gconstpointer b
+){
+	const LatticeQueryHit *x = a;
+	const LatticeQueryHit *y = b;
+
+	return strcmp(matrix_indexed_event_get_event_id(x->event), matrix_indexed_event_get_event_id(y->event)) == 0 &&
+	       strcmp(matrix_indexed_event_get_room_id(x->event), matrix_indexed_event_get_room_id(y->event)) == 0;
+}
+
+/*
+ * merge_accounts:
+ *
+ * Two signed-in accounts in one room both hold its messages: each is one
+ * row, the one from the index of the account the row is said to be of,
+ * whichever answered first.  Before the sort and the limit, so counts are
+ * right and a limit is reached with that many messages.
+ */
+static void
+merge_accounts(
+	GPtrArray *hits
+){
+	g_autoptr(GHashTable) seen = g_hash_table_new(hit_hash, hit_equal);
+	guint kept = 0;
+	guint i;
+
+	for (i = 0; i < hits->len; i++)
+	{
+		LatticeQueryHit *hit = g_ptr_array_index(hits, i);
+		LatticeQueryHit *first = g_hash_table_lookup(seen, hit);
+
+		if (first == NULL)
+		{
+			g_hash_table_add(seen, hit);
+			hits->pdata[i] = hits->pdata[kept];
+			hits->pdata[kept++] = hit;
+		}
+		else if (hit->own_store && !first->own_store)
+		{
+			/* the same message (the same key): only what is in it changes */
+			MatrixIndexedEvent *event = first->event;
+
+			first->event = hit->event;
+			hit->event = event;
+			first->own_store = TRUE;
+		}
+	}
+	/* the duplicates were moved behind the kept ones; they are freed */
+	g_ptr_array_set_size(hits, (gint)kept);
 }
 
 /* The answers of every account's index, gathered on the main loop. */
@@ -840,6 +921,7 @@ lattice_query_context_find_events_internal(
 		}
 		main_call_unref(call);
 	}
+	merge_accounts(hits);
 	g_ptr_array_sort(hits, matrix_event_query_get_newest_first(query) ? compare_hits_newest : compare_hits_oldest);
 	if (hits->len > limit)
 	{
@@ -1061,6 +1143,7 @@ lattice_query_context_search_server_internal(
 		return NULL;
 	}
 	main_call_unref(call);
+	merge_accounts(hits);
 	g_ptr_array_sort(hits, compare_hits_newest);
 	return g_steal_pointer(&hits);
 }

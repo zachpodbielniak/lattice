@@ -431,6 +431,16 @@ test_updates_propagate(void)
 	g_assert_nonnull(event_item(timeline, "$u4"));
 	g_assert_null(event_item(timeline, "$u1"));
 
+	/* a key with a line and a user id in it is a reaction of its own: it
+	 * neither counts for the first line nor names another sender */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"forged\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.reaction\",\"sender\":\"@evil:mock.test\",\"event_id\":\"$forged\","
+	             "\"origin_server_ts\":1900,\"content\":{\"m.relates_to\":{\"rel_type\":\"m.annotation\","
+	             "\"event_id\":\"$t3\",\"key\":\"\xf0\x9f\x8e\x89\\n@victim:mock.test\"}}}]}}}}}");
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_timeline_item_get_reactions(event_item(timeline, "$t3"))) == 2);
+	g_assert_cmpuint(reaction_count(event_item(timeline, "$t3"), "\xf0\x9f\x8e\x89"), ==, 1);
+
 	/* the room list follows: counts, preview */
 	item = NULL;
 	g_assert_cmpuint(lattice_room_list_item_get_unread_count(room_item(&f, MAIN_ROOM)), ==, 4);
@@ -621,6 +631,29 @@ test_outgoing(void)
 	g_assert_cmpstr(json_object_get_string_member(relates, "event_id"), ==, sent_id);
 	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "m.new_content"), "body"),
 	                ==, "hello *again*");
+
+	/* an edit that mentions people: all of them in the new content; the
+	 * outer mentions, which notify, only who was not named before */
+	g_assert_true(lattice_chat_controller_edit(controller, sent_id, "hello @bob:mock.test", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+	              puts + 6);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "* hello @bob:mock.test");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "m.relates_to"), "event_id"), ==,
+	                sent_id);
+	g_assert_nonnull(strstr(json_object_get_string_member(json_object_get_object_member(body, "m.new_content"),
+	                                                      "formatted_body"), "matrix.to/#/@bob:mock.test"));
+	{
+		JsonObject *outer = json_object_get_object_member(body, "m.mentions");
+		JsonObject *inner = json_object_get_object_member(json_object_get_object_member(body, "m.new_content"),
+		                                                  "m.mentions");
+
+		g_assert_cmpuint(json_array_get_length(json_object_get_array_member(outer, "user_ids")), ==, 1);
+		g_assert_cmpstr(json_array_get_string_element(json_object_get_array_member(inner, "user_ids"), 0), ==,
+		                "@bob:mock.test");
+	}
 
 	/* a reaction, then taking it back (a redaction of the reaction) */
 	g_assert_true(lattice_chat_controller_toggle_reaction(controller, "$t2", "\xe2\x9c\x85", &error));
@@ -829,6 +862,295 @@ test_attachment_stripped_unprobed(void)
 	fixture_clear(&f);
 }
 
+/*
+ * An upload that fails, tried again, is that file again with its caption:
+ * never the file's name or the caption as a text message.
+ */
+static void
+test_attachment_retry(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	LatticeTimelineItem *item = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *txn = NULL;
+	JsonObject *body;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = write_leaky_png();
+	f.th->fail_uploads = 1;
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(controller, path, "our holiday", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = lattice_chat_controller_get_last_failed(controller)) != NULL);
+	txn = g_strdup(lattice_timeline_item_get_txn_id(item));
+	g_assert_cmpuint(f.th->uploads, ==, 0);
+	g_assert_true(lattice_chat_controller_retry(controller, txn, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "holiday.png");
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "our holiday");
+
+	/* the file went away meanwhile: it fails again, and nothing is sent */
+	f.th->fail_uploads = 1;
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	TH_WAIT_UNTIL((item = lattice_chat_controller_get_last_failed(controller)) != NULL);
+	g_free(txn);
+	txn = g_strdup(lattice_timeline_item_get_txn_id(item));
+	g_unlink(path);
+	g_assert_true(lattice_chat_controller_retry(controller, txn, &error));
+	TH_WAIT_UNTIL(lattice_chat_controller_get_last_failed(controller) != NULL);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"), ==, 1);
+	fixture_clear(&f);
+}
+
+/* ── photos on their side ────────────────────────────────────────────── */
+
+static void
+put_be32(
+	GByteArray *out,
+	guint32     value
+){
+	value = GUINT32_TO_BE(value);
+	g_byte_array_append(out, (const guint8 *)&value, 4);
+}
+
+static void
+put_png_chunk(
+	GByteArray   *out,
+	const gchar  *type,
+	const guint8 *data,
+	gsize         len
+){
+	guint32 crc = 0xFFFFFFFFu;
+	guint start;
+	guint i;
+	guint bit;
+
+	put_be32(out, (guint32)len);
+	start = out->len;
+	g_byte_array_append(out, (const guint8 *)type, 4);
+	g_byte_array_append(out, data, (guint)len);
+	for (i = start; i < out->len; i++)
+	{
+		crc ^= out->data[i];
+		for (bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320u : 0);
+	}
+	put_be32(out, crc ^ 0xFFFFFFFFu);
+}
+
+/* An EXIF block as a phone writes it: the camera's name, then Orientation 6
+ * (turn right), then the name's text; in the byte order asked for. */
+static GByteArray *
+phone_exif(
+	gboolean little
+){
+	static const guint8 be[] = {
+		'M', 'M', 0, 42, 0, 0, 0, 8, 0, 2,
+		0x01, 0x10, 0, 2, 0, 0, 0, 9, 0, 0, 0, 38,
+		0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0,
+		0, 0, 0, 0, 'S', 'E', 'R', 'I', 'A', 'L', '9', '9', 0
+	};
+	static const guint8 le[] = {
+		'I', 'I', 42, 0, 8, 0, 0, 0, 2, 0,
+		0x10, 0x01, 2, 0, 9, 0, 0, 0, 38, 0, 0, 0,
+		0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0,
+		0, 0, 0, 0, 'S', 'E', 'R', 'I', 'A', 'L', '9', '9', 0
+	};
+	GByteArray *exif = g_byte_array_new();
+
+	g_byte_array_append(exif, little ? le : be, sizeof be);
+	return exif;
+}
+
+/* A real grey PNG of @width x @height with that EXIF. */
+static gchar *
+write_sideways_png(
+	const gchar *name,
+	guint        width,
+	guint        height
+){
+	static const guint8 sig[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+	g_autoptr(GByteArray) out = g_byte_array_new();
+	g_autoptr(GByteArray) ihdr = g_byte_array_new();
+	g_autoptr(GByteArray) exif = phone_exif(FALSE);
+	g_autoptr(GZlibCompressor) zlib = g_zlib_compressor_new(G_ZLIB_COMPRESSOR_FORMAT_ZLIB, -1);
+	g_autofree guint8 *rows = NULL;
+	g_autofree guint8 *packed = NULL;
+	gsize raw = (gsize)(width + 1) * height;
+	gsize read = 0;
+	gsize written = 0;
+	guint y;
+	gchar *path;
+
+	rows = g_malloc(raw);
+	memset(rows, 0x80, raw);
+	for (y = 0; y < height; y++)
+		rows[(gsize)y * (width + 1)] = 0;   /* no filter */
+	packed = g_malloc(raw + 1024);
+	g_assert_cmpint(g_converter_convert(G_CONVERTER(zlib), rows, raw, packed, raw + 1024, G_CONVERTER_INPUT_AT_END, &read,
+	                                    &written, NULL), ==, G_CONVERTER_FINISHED);
+	put_be32(ihdr, width);
+	put_be32(ihdr, height);
+	g_byte_array_append(ihdr, (const guint8 *)"\x08\x00\x00\x00\x00", 5);
+	g_byte_array_append(out, sig, 8);
+	put_png_chunk(out, "IHDR", ihdr->data, ihdr->len);
+	put_png_chunk(out, "eXIf", exif->data, exif->len);
+	put_png_chunk(out, "IDAT", packed, written);
+	put_png_chunk(out, "IEND", NULL, 0);
+	path = g_build_filename(g_get_tmp_dir(), name, NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)out->data, (gssize)out->len, NULL));
+	return path;
+}
+
+/* The bytes of a JPEG of 32x16 with that EXIF: enough to be read, not decoded. */
+static gchar *
+write_sideways_jpeg(void)
+{
+	static const guint8 rest[] = {
+		0xFF, 0xC0, 0, 11, 8, 0, 16, 0, 32, 1, 1, 0x11, 0,
+		0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 63, 0, 'P', 'I', 'X', 'E', 'L', 'S', 0xFF, 0xD9
+	};
+	static const guint8 jfif[] = { 0xFF, 0xD8, 0xFF, 0xE0, 0, 16, 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
+	g_autoptr(GByteArray) out = g_byte_array_new();
+	g_autoptr(GByteArray) exif = phone_exif(TRUE);
+	guint8 head[10] = { 0xFF, 0xE1, 0, 0, 'E', 'x', 'i', 'f', 0, 0 };
+	gchar *path;
+
+	head[3] = (guint8)(exif->len + 8);
+	g_byte_array_append(out, jfif, sizeof jfif);
+	g_byte_array_append(out, head, sizeof head);
+	g_byte_array_append(out, exif->data, exif->len);
+	g_byte_array_append(out, rest, sizeof rest);
+	path = g_build_filename(g_get_tmp_dir(), "portrait.jpg", NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)out->data, (gssize)out->len, NULL));
+	return path;
+}
+
+/* An extended WebP of 10x5 with that EXIF: read, not decoded. */
+static gchar *
+write_sideways_webp(void)
+{
+	static const guint8 head[] = {
+		'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P',
+		'V', 'P', '8', 'X', 10, 0, 0, 0, 0x08, 0, 0, 0, 9, 0, 0, 4, 0, 0,
+		'V', 'P', '8', 'L', 6, 0, 0, 0, 'P', 'I', 'X', 'E', 'L', 'S',
+		'E', 'X', 'I', 'F', 0, 0, 0, 0
+	};
+	g_autoptr(GByteArray) out = g_byte_array_new();
+	g_autoptr(GByteArray) exif = phone_exif(FALSE);
+	gchar *path;
+
+	g_byte_array_append(out, head, sizeof head);
+	out->data[out->len - 4] = (guint8)exif->len;
+	g_byte_array_append(out, exif->data, exif->len);
+	if (exif->len % 2 != 0)
+		g_byte_array_append(out, (const guint8 *)"", 1);
+	out->data[4] = (guint8)(out->len - 8);
+	path = g_build_filename(g_get_tmp_dir(), "portrait.webp", NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)out->data, (gssize)out->len, NULL));
+	return path;
+}
+
+/*
+ * A phone's photo lies on its side in the file, and its EXIF says so.  The
+ * EXIF goes, but which way up the picture is stays: on its own in the file
+ * (JPEG, PNG, WebP), or turned into the pixels when it is compressed.  The
+ * event has the size people see.
+ */
+static void
+test_photo_orientation(void)
+{
+	static const guint8 kept[] = {
+		'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0
+	};
+	static const guint widths[] = { 16, 5, 5 };
+	static const guint heights[] = { 32, 9, 10 };
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	gchar *paths[4] = { NULL };
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	paths[0] = write_sideways_jpeg();
+	paths[1] = write_sideways_png("portrait.png", 9, 5);
+	paths[2] = write_sideways_webp();
+	paths[3] = write_sideways_png("panorama.png", LATTICE_MEDIA_COMPRESS_MAX_DIMENSION * 2, 64);
+	for (i = 0; i < G_N_ELEMENTS(paths); i++)
+	{
+		g_autoptr(JsonParser) parser = json_parser_new();
+		JsonObject *info;
+		const gchar *data;
+		gsize len;
+		guint width = 0;
+		guint height = 0;
+
+		if (i == 3 && !lattice_media_can_decode())
+			break;
+		g_assert_true(lattice_chat_controller_send_attachment(controller, paths[i], &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+		              i + 1);
+		data = g_bytes_get_data(f.th->last_upload, &len);
+		g_assert_null(memmem(data, len, "SERIAL99", 8));
+		info = json_object_get_object_member(
+			body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"), parser),
+			"info");
+		if (i < 3)
+		{
+			g_autoptr(GBytes) once = NULL;
+			gboolean changed = FALSE;
+
+			/* the one tag, and a file whose structure is whole */
+			g_assert_nonnull(memmem(data, len, kept, sizeof kept));
+			once = lattice_media_strip_metadata(f.th->last_upload, NULL, &changed, &error);
+			g_assert_no_error(error);
+			g_assert_true(changed);
+			g_assert_null(memmem(g_bytes_get_data(once, NULL), g_bytes_get_size(once), kept, sizeof kept));
+			g_assert_cmpint(json_object_get_int_member(info, "w"), ==, widths[i]);
+			g_assert_cmpint(json_object_get_int_member(info, "h"), ==, heights[i]);
+			continue;
+		}
+		/* compressed: upright pixels, and nothing left to say about them */
+		g_assert_null(memmem(data, len, kept, sizeof kept));
+		g_assert_true(lattice_media_probe_image(f.th->last_upload, NULL, &width, &height, &error));
+		g_assert_cmpuint(width, ==, 32);
+		g_assert_cmpuint(height, ==, LATTICE_MEDIA_COMPRESS_MAX_DIMENSION);
+		g_assert_cmpint(json_object_get_int_member(info, "w"), ==, 32);
+		g_assert_cmpint(json_object_get_int_member(info, "h"), ==, LATTICE_MEDIA_COMPRESS_MAX_DIMENSION);
+	}
+	for (i = 0; i < G_N_ELEMENTS(paths); i++)
+	{
+		g_unlink(paths[i]);
+		g_free(paths[i]);
+	}
+	fixture_clear(&f);
+}
+
+/* Whether @content's m.mentions names @user_id. */
+static gboolean
+mentions_user(
+	JsonObject  *content,
+	const gchar *user_id
+){
+	JsonArray *ids = json_object_get_array_member(json_object_get_object_member(content, "m.mentions"), "user_ids");
+	guint i;
+
+	for (i = 0; ids != NULL && i < json_array_get_length(ids); i++)
+		if (g_strcmp0(json_array_get_string_element(ids, i), user_id) == 0)
+			return TRUE;
+	return FALSE;
+}
+
 static void
 test_attachment_stripped(void)
 {
@@ -893,6 +1215,22 @@ test_attachment_stripped(void)
 	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "our *holiday*");
 	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "holiday.png");
 	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"), "<em>holiday</em>"));
+
+	/* as a reply, with somebody named in the caption: the relation and the
+	 * mention are sent, with the caption and the file as before */
+	lattice_chat_controller_set_reply_to(controller, "$t2");
+	g_assert_cmpstr(lattice_chat_controller_get_reply_to(controller), ==, "$t2");
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(controller, path, "@bob:mock.test look", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 3);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	g_assert_nonnull(json_object_get_string_member(body, "url"));
+	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "holiday.png");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(json_object_get_object_member(
+	                        body, "m.relates_to"), "m.in_reply_to"), "event_id"), ==, "$t2");
+	g_assert_true(mentions_user(body, TH_BOB));
 	g_unlink(path);
 	fixture_clear(&f);
 }
@@ -1101,11 +1439,28 @@ test_voice_message(void)
 		g_assert_cmpuint(shown[3], ==, 512);
 	}
 
+	/* as a reply: still a voice message, with the relation */
+	lattice_chat_controller_set_reply_to(controller, "$t2");
+	g_assert_true(lattice_chat_controller_send_voice(controller, path, 4000, waveform, G_N_ELEMENTS(waveform),
+	                                                 &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 2);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.audio");
+	g_assert_true(json_object_has_member(body, "org.matrix.msc3245.voice"));
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(body, "info"), "duration"), ==, 4000);
+	wave = json_object_get_array_member(json_object_get_object_member(body, "org.matrix.msc1767.audio"),
+	                                    "waveform");
+	g_assert_cmpuint(json_array_get_length(wave), ==, 5);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(json_object_get_object_member(
+	                        body, "m.relates_to"), "m.in_reply_to"), "event_id"), ==, "$t2");
+	g_assert_true(json_object_has_member(body, "m.mentions"));
+
 	/* an encrypted room: the upload is ciphertext, the event m.room.encrypted */
 	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
 	g_assert_true(lattice_chat_controller_send_voice(controller, path, 2000, waveform, G_N_ELEMENTS(waveform),
 	                                                 &error));
-	TH_WAIT_UNTIL(f.th->uploads == 2);
+	TH_WAIT_UNTIL(f.th->uploads == 3);
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/m.room.encrypted/") == 1);
 	g_assert_null(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/")->body,
 	                     "msc3245"));
@@ -1951,6 +2306,19 @@ test_server_search(void)
 	g_assert_nonnull(strstr(request->body, "\"search_term\":\"steak\""));
 	g_assert_nonnull(strstr(request->body, "\"rooms\":[\"!main:mock.test\"]"));
 
+	/* the query pane (what "search the server too" opens) asks as well: it
+	 * is a query, not words to look for in local messages */
+	{
+		g_autoptr(LatticeQueryPane) pane = lattice_query_pane_new(lattice_app_get_query_engine(f.app));
+
+		lattice_query_pane_set_text(pane, "server_messages | filter contains(body, \"steak\")");
+		lattice_query_pane_run(pane);
+		TH_WAIT_UNTIL(lattice_query_pane_get_state(pane) != LATTICE_QUERY_PANE_RUNNING);
+		g_assert_cmpint(lattice_query_pane_get_state(pane), ==, LATTICE_QUERY_PANE_DONE);
+		g_assert_cmpuint(lattice_query_result_get_n_rows(lattice_query_pane_get_result(pane)), ==, 1);
+		g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/search"), ==, 2);
+	}
+
 	/* no words: refused before anything is sent */
 	result = lattice_query_engine_run_sync(lattice_app_get_query_engine(f.app), "server_messages", NULL, &error);
 	g_assert_null(result);
@@ -2050,6 +2418,40 @@ test_send_later_server(void)
 	g_assert_no_error(error);
 	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
 	TH_WAIT_UNTIL(f.th->delayed->len == 0);
+
+	/* cancelled before the server said that it has it: it lets it go too */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/");
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "changed my mind", in_two_hours, &error));
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1);
+	g_clear_pointer(&text, g_free);
+	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/") == puts + 1);
+	TH_WAIT_UNTIL(f.th->delayed->len == 0);
+
+	/* the server does not do it: the message is listed again and says so,
+	 * because it will be sent at its time */
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "still there", in_two_hours, &error));
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 && lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
+	f.th->delayed_down = TRUE;
+	g_clear_pointer(&text, g_free);
+	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 &&
+	              lattice_scheduled_message_get_state(scheduled_at(&f, 0)) == LATTICE_SCHEDULED_STATE_FAILED);
+	g_assert_nonnull(strstr(lattice_scheduled_message_get_error(scheduled_at(&f, 0)), "will be sent at its time"));
+	g_assert_true(lattice_app_send_scheduled_now(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)),
+	                                             &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 &&
+	              lattice_scheduled_message_get_state(scheduled_at(&f, 0)) == LATTICE_SCHEDULED_STATE_FAILED &&
+	              strstr(lattice_scheduled_message_get_error(scheduled_at(&f, 0)), "not sent now") != NULL);
+	g_assert_cmpuint(f.th->delayed->len, ==, 1);
+	f.th->delayed_down = FALSE;
+	g_clear_pointer(&text, g_free);
+	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0 && f.th->delayed->len == 0);
 
 	/* composer.send_later.server never: kept here even so */
 	g_assert_true(lattice_config_set_string(f.config, "composer.send_later.server", "never", &error));
@@ -2485,5 +2887,7 @@ main(
 	g_test_add_func("/bridge/report-after-signout", test_report_after_signout);
 	g_test_add_func("/bridge/no-read-while-locked", test_no_read_while_locked);
 	g_test_add_func("/bridge/sticker-upload-reused", test_sticker_upload_reused);
+	g_test_add_func("/bridge/attachment-retry", test_attachment_retry);
+	g_test_add_func("/bridge/photo-orientation", test_photo_orientation);
 	return g_test_run();
 }

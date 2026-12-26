@@ -52,6 +52,7 @@ struct _FakeBackend
 	guint      list_delay_ms; /* list_models answers this late */
 	gboolean   echo;         /* chat answers with the prompt it was sent */
 	guint      answered;     /* chats answered or failed */
+	gchar     *cut_off;      /* chat's answer is not whole, for this reason */
 };
 
 static void fake_iface_init(LatticeAiBackendInterface *iface);
@@ -69,6 +70,7 @@ fake_finalize(
 	g_free(self->reply);
 	g_strfreev(self->stream);
 	g_free(self->fail);
+	g_free(self->cut_off);
 	G_OBJECT_CLASS(fake_backend_parent_class)->finalize(object);
 }
 
@@ -117,6 +119,7 @@ fake_return(
 	LatticeAiCall *call
 ){
 	self->answered++;
+	lattice_ai_call_set_cut_off(call, self->cut_off);
 	if (self->fail != NULL)
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", self->fail);
 	else if (self->stream != NULL)

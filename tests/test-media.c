@@ -419,6 +419,77 @@ test_sniff(void)
 	}
 }
 
+/* What a player may be given: containers of sound and film, and nothing that
+ * names other addresses, whatever is put before it. */
+static void
+test_playable(void)
+{
+	static const struct
+	{
+		const gchar *data;
+		gsize        length;
+		gboolean     playable;
+	} cases[] = {
+#define CASE(text, ok) { text, sizeof(text) - 1, ok }
+		CASE("\0\0\0\x10" "ftypisom\0\0\0\0", TRUE),
+		CASE("\x1a\x45\xdf\xa3\x01\0\0\0", TRUE),
+		CASE("OggS\0\x02\0\0", TRUE),
+		CASE("fLaC\0\0\0\x22", TRUE),
+		CASE("RIFF\x24\0\0\0WAVEfmt ", TRUE),
+		CASE("RIFF\x24\0\0\0AVI LIST", TRUE),
+		CASE("FORM\0\0\0\x24" "AIFF", TRUE),
+		CASE("\xff\xfb\x90\x64\0\0", TRUE),
+		CASE("\xff\xf1\x50\x80\0\0", TRUE),
+		CASE("ID3\x04\0\0\0\0\0\x04tagsxxxx" "\xff\xfb\x90\x64", FALSE),   /* rubbish after the tag */
+		CASE("ID3\x04\0\0\0\0\0\x04tags\xff\xfb\x90\x64", TRUE),
+		CASE("ID3\x04\0\0\0\0\0\x04tags\0\0\0\0\xff\xfb\x90\x64", TRUE),
+		/* lists of addresses */
+		CASE("#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1/a.ts\n", FALSE),
+		CASE("\xef\xbb\xbf#EXTM3U\nhttp://127.0.0.1/a.ts\n", FALSE),
+		CASE("<?xml version=\"1.0\"?><MPD></MPD>", FALSE),
+		CASE("<SmoothStreamingMedia/>", FALSE),
+		CASE("[playlist]\nFile1=http://127.0.0.1/a\n", FALSE),
+		CASE("[Reference]\nRef1=http://127.0.0.1/a\n", FALSE),
+		CASE("v=0\no=- 0 0 IN IP4 127.0.0.1\n", FALSE),
+		CASE("http://127.0.0.1/a.mp4\n", FALSE),
+		CASE("ffconcat version 1.0\nfile http://127.0.0.1/a\n", FALSE),
+		CASE("RTSPtext rtsp://127.0.0.1/a", FALSE),
+		CASE("ID3\x04\0\0\0\0\0\x04tags#EXTM3U\nhttp://127.0.0.1/a.ts\n", FALSE),
+		CASE("ID3\x04\0\0\0\0\0\0ID3\x04\0\0\0\0\0\0#EXTM3U\n", FALSE),
+		CASE("ID3\x04\0\0\x7f\x7f\x7f\x7f#EXTM3U\n", FALSE),
+		/* a QuickTime movie that is an address, plain, behind another box,
+		 * and one that may hide it */
+		CASE("\0\0\0\x20moov\0\0\0\x18rmra\0\0\0\x10rmdarurl://xx", FALSE),
+		CASE("\0\0\0\x0c" "ftypqt  \0\0\0\x18moov\0\0\0\x10rmra12345678", FALSE),
+		CASE("\0\0\0\x0c" "ftypqt  \0\0\0\x20moov\0\0\0\x08udta\0\0\0\x10" "cmov12345678", FALSE),
+		CASE("\0\0\0\x0c" "ftypqt  \0\0\0\x18moov\0\0\0\x10mvhd12345678", TRUE),
+		CASE("\0\0\0\x0c" "ftypqt  \0\0\0\0moov\0\0\0\x10rmra12345678", FALSE),
+		CASE("\0\0\0\x0c" "ftypqt  \0\0\0\x01moov\0\0\0\0\0\0\0\x20\0\0\0\x10rmra12345678", FALSE),
+		CASE("#", FALSE),
+		CASE("\xff", FALSE),
+		CASE("RIFF", FALSE)
+#undef CASE
+	};
+	g_autoptr(GBytes) none = g_bytes_new_static("", 0);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(GBytes) bytes = g_bytes_new_static(cases[i].data, cases[i].length);
+		gboolean ok = lattice_media_check_playable(bytes, &error);
+
+		if (ok != cases[i].playable)
+			g_error("case %u: %s", i, ok ? "played" : "refused");
+		if (ok)
+			g_assert_no_error(error);
+		else
+			g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+		g_clear_error(&error);
+	}
+	g_assert_false(lattice_media_check_playable(none, NULL));
+}
+
 int
 main(
 	int   argc,
@@ -431,5 +502,6 @@ main(
 	g_test_add_func("/media/png-malformed", test_png_malformed);
 	g_test_add_func("/media/webp-strip", test_webp_strip);
 	g_test_add_func("/media/sniff", test_sniff);
+	g_test_add_func("/media/playable", test_playable);
 	return g_test_run();
 }

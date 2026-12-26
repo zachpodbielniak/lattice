@@ -130,6 +130,7 @@ LIB_SOURCES = \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
 	src/model/lattice-poll.c \
+	src/model/lattice-held.c \
 	src/model/lattice-scheduled.c \
 	src/game/lattice-chess.c \
 	src/game/lattice-cards.c \
@@ -166,6 +167,7 @@ LIB_SOURCES = \
 	src/account/lattice-account-manager.c \
 	src/account/lattice-account-admin.c \
 	src/account/lattice-account-data.c \
+	src/account/lattice-account-saver.c \
 	src/account/lattice-pushers.c \
 	src/account/lattice-qr-login.c \
 	src/account/lattice-account-emotes.c \
@@ -267,6 +269,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-event-data.h \
 	src/model/lattice-poll.h \
 	src/model/lattice-presence.h \
+	src/model/lattice-held.h \
 	src/model/lattice-scheduled.h \
 	src/game/lattice-chess.h \
 	src/game/lattice-cards.h \
@@ -1032,6 +1035,45 @@ tui-smoke: $(BIN_TARGET)
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))-ai/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))-ai/.local/share \
 		LATTICE_AI_SMOKE_ECHO=1 $(abspath $(BIN_TARGET)) --demo --backend tui; \
 	else echo 'tui-smoke: AI checks need make AI=1 tui-smoke'; fi
+	# a paste of several lines is one text: no line is sent by itself, none
+	# is run as a command (/directory would say it needs an account); Enter
+	# sends it, as one message
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --paste 'pasted first\n/directory\npasted last\n' \
+		--expect 'pasted first' --keys 'Enter' --keys 'Escape' --expect 'pasted last' \
+		$(SMOKE_TMP)/paste.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	@! grep -q 'needs a signed-in account' $(SMOKE_TMP)/paste.txt \
+		|| { echo "tui-smoke: a pasted line was run as a command" >&2; exit 1; }
+	# /threads opens the threads overlay
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text '/threads' --keys 'Enter Enter' \
+		--expect 'Threads' --expect '3 replies' $(SMOKE_TMP)/threads.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# the room info's Invite leaves a typed message alone and says so, on the
+	# whole status line; an edit left for another room has its text again
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text 'half written' --keys 'Escape' --keys 'I' --keys 'i' \
+		--expect 'The composer holds a message' --expect 'half written' $(SMOKE_TMP)/compose.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys '/' --text 'Weekend' --keys 'Enter' --keys 'i' \
+		--text 'my own words' --keys 'Enter' --keys 'Escape' --keys 'e' --text ' and more' --keys 'Escape' \
+		--keys 'J' --keys 'K' --expect 'my own words and more' $(SMOKE_TMP)/edit.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# a room with an unverified session: the question, "y" sends it anyway;
+	# M-x review-identities: the member whose identity changed
+	tools/lattice-tui-capture.sh --size 120x36 --keys '/' --text 'Bob' --keys 'Enter' --keys 'i' \
+		--text 'to bob anyway' --keys 'Enter' --expect 'y send anyway' --keys 'y' --keys 'Escape' \
+		--keys 'M-x' --text 'review-identities' --keys 'Enter' --expect 'identity changed' \
+		$(SMOKE_TMP)/unverified.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'a' --expect 'In call (video' \
 		--keys 'i' --text '/mute' --keys 'Enter Enter' --expect 'You [muted]' \
 		--keys 'Escape i' --text '/screenshare' --keys 'Enter Enter' --expect 'You are sharing your' \

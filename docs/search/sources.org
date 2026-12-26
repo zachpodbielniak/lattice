@@ -105,7 +105,7 @@ members | filter room == "Release notes"
 The homeserver's own search (=POST /_matrix/client/v3/search=), for history this device never synced: rooms you joined before this device existed, or history older than what was fetched. It has the columns of =messages=. It needs words: a =contains(body, "...")= (or =text=) filter right after it; the words, and a =room_id == "..."= filter if there is one, are sent to the server. Every other condition is checked again by lattice on what comes back, so the server cannot widen a result.
 
 #+begin_src lql
-server_messages | filter contains(body, "brisket") and room_id == "!abc:example.org" | sort ts desc
+server_messages | filter contains(body, "brisket") and room_id == "!abc:example.org" | sort ts DESC
 #+end_src
 
 - The words leave this computer, so this source is a choice: =search.server= =never= turns it off (it then refuses); quick search only offers it (see [[file:quick-search.org][quick search]]).

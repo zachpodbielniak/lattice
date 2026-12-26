@@ -138,7 +138,7 @@ Expenses, sales, calls, tickets and reminders are proposed (=?stage=1=) while *P
 | venture-approvals | Check for new approvals (5, 15 minutes, an hour, never) | a notification for each new write waiting |
 | venture-inbox | Check the inbox | a notification for each new inbox item |
 | venture-alerts | Check for alert hits; Post hits to a room | each new hit as a notification, or a message to the room (sent as you) |
-| venture-digest | Send it at (HH:MM); Post it to a room | the digest once a day at that time, shown or posted, and a notification |
+| venture-digest | Send it at (HH:MM); Post it to a room | the digest once a day at that time (or as soon as lattice runs after it that day), shown or posted, and a notification. A time that is not HH:MM is said once and sends nothing |
 
 The first look of each only notes what is there; later ones report what is new. They use the default entity.
 

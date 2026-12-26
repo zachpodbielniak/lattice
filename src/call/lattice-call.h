@@ -207,6 +207,16 @@ lattice_call_use_own_call_server(
 );
 
 gboolean
+lattice_call_get_asks_direct_media(
+	LatticeCall *self
+);
+
+void
+lattice_call_confirm_direct_media(
+	LatticeCall *self
+);
+
+gboolean
 lattice_call_check_join(
 	LatticeCall  *self,
 	GError      **error

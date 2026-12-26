@@ -14,6 +14,10 @@
  *     the cursor lands where the library put it;
  *   - keeps the timeline scrolled to the newest row while it was there,
  *     or scrolls to the message a pane was opened at (data-focus);
+ *   - says what was read (POST /read) only when the newest message is in
+ *     view on a visible page;
+ *   - loads the page again when the gate (sign-in, passphrase, lock) is
+ *     another one than the page shows ("gate");
  *   - appends the pieces of an AI answer ("ai-delta") as text, never
  *     markup;
  *   - copies a text box or an answer (buttons with data-copy);
@@ -38,13 +42,56 @@
 		}
 	}
 
-	/* a gate (sign-in, passphrase, lock) is a whole page: reload it */
-	function onRooms() {
-		if (document.getElementById("gate")) {
+	/* a gate (sign-in, passphrase, lock) is a whole page: load it again,
+	 * but only when it is another one than this page shows, so what is
+	 * typed into it stays */
+	function onGate(state) {
+		var shown = document.body.getAttribute("data-gate");
+		if (shown !== null && state !== shown) {
 			window.location.reload();
+		}
+	}
+
+	function gated() {
+		return document.getElementById("gate") !== null;
+	}
+
+	/* the room or thread, and its newest message, that was last reported read */
+	var lastRead = null;
+
+	/* the newest message is on a visible page: it was read */
+	function reportRead() {
+		var chat = document.getElementById("chat");
+		var timeline = document.getElementById("timeline");
+		var scroller = document.querySelector(".chat-body");
+		var room = currentRoom();
+		var thread;
+		var rows;
+		var i;
+		var newest = "";
+		var values;
+		var key;
+
+		if (!chat || !timeline || !scroller || !room || !window.htmx || gated() ||
+		    document.visibilityState !== "visible" || timeline.hasAttribute("data-window") ||
+		    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 48) {
 			return;
 		}
-		refresh("rooms");
+		rows = timeline.querySelectorAll("li[data-event]");
+		for (i = rows.length - 1; i >= 0 && newest === ""; i--) {
+			newest = rows[i].getAttribute("data-event");
+		}
+		thread = chat.getAttribute("data-thread");
+		key = JSON.stringify([room, thread, newest]);
+		if (key === lastRead) {
+			return;
+		}
+		lastRead = key;
+		values = {room: room};
+		if (thread) {
+			values.thread = thread;
+		}
+		window.htmx.ajax("POST", "/read", {source: document.body, target: document.body, swap: "none", values: values});
 	}
 
 	function connect() {
@@ -53,13 +100,30 @@
 		if (!window.EventSource) {
 			/* no server-sent events: poll instead */
 			window.setInterval(function () {
-				onRooms();
+				window.fetch("/gate", {credentials: "same-origin"}).then(function (answer) {
+					return answer.ok ? answer.text() : null;
+				}).then(function (state) {
+					if (state !== null) {
+						onGate(state);
+					}
+				}).catch(function () {
+					/* lattice is away: the next one asks again */
+				});
+				if (gated()) {
+					return;
+				}
+				refresh("rooms");
 				["timeline", "pins", "security", "dashboard", "room-info", "query-result", "ai"].forEach(refresh);
 			}, 5000);
 			return;
 		}
 		source = new window.EventSource("/events");
-		source.addEventListener("rooms", onRooms);
+		source.addEventListener("gate", function (event) {
+			onGate(event.data);
+		});
+		source.addEventListener("rooms", function () {
+			refresh("rooms");
+		});
 		source.addEventListener("timeline", function (event) {
 			if (event.data === currentRoom()) {
 				refresh("timeline");
@@ -121,7 +185,7 @@
 	function scrollToEnd() {
 		var scroller = timelineScroller();
 		/* only a room's timeline sticks to its end; other panes start at the top */
-		if (scroller && stickToBottom && scroller.querySelector("#timeline")) {
+		if (scroller && stickToBottom && scroller.querySelector("#timeline:not([data-window])")) {
 			scroller.scrollTop = scroller.scrollHeight;
 		}
 	}
@@ -132,6 +196,9 @@
 			scroller.dataset.tracked = "1";
 			scroller.addEventListener("scroll", function () {
 				stickToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+				if (stickToBottom) {
+					reportRead();
+				}
 			});
 		}
 	}
@@ -211,10 +278,11 @@
 		}
 	});
 
-	/* a sent file: the picker empties for the next one */
+	/* a sent file: the picker empties for the next one; refused, it stays */
 	document.addEventListener("htmx:afterRequest", function (event) {
 		var form = event.detail && event.detail.elt;
-		if (form && form.id === "upload" && event.detail.successful) {
+		if (form && form.id === "upload" && event.detail.successful &&
+		    !document.querySelector("#upload-notice:not(:empty)")) {
 			form.reset();
 		}
 	});
@@ -260,6 +328,7 @@
 			if (!focusEvent()) {
 				scrollToEnd();
 			}
+			reportRead();
 		}
 		/* the composer comes back after a send: keep typing */
 		if (event.target && event.target.id === "composer") {
@@ -280,5 +349,11 @@
 		stickToBottom = true;
 		scrollToEnd();
 		connect();
+		reportRead();
+	});
+
+	/* back at a tab that was hidden: what came meanwhile is seen now */
+	document.addEventListener("visibilitychange", function () {
+		reportRead();
 	});
 }());

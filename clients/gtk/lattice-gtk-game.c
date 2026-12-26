@@ -1200,11 +1200,21 @@ lattice_gtk_game_card(
 
 typedef struct
 {
-	LatticeGtkChat *chat;
-	AdwDialog      *dialog;
-	GtkWidget      *kind;      /* AdwComboRow */
-	GtkWidget      *invitees;  /* AdwEntryRow */
+	LatticeGtkTarget *target;    /* the room it is started in */
+	AdwDialog        *dialog;
+	GtkWidget        *kind;      /* AdwComboRow */
+	GtkWidget        *invitees;  /* AdwEntryRow */
 } NewGame;
+
+static void
+new_game_free(
+	gpointer data
+){
+	NewGame *ng = data;
+
+	lattice_gtk_target_free(ng->target);
+	g_free(ng);
+}
 
 static void
 on_new_game_start(
@@ -1223,7 +1233,7 @@ on_new_game_start(
 
 	ng = user_data;
 	pick = adw_combo_row_get_selected(ADW_COMBO_ROW(ng->kind));
-	if (pick >= G_N_ELEMENTS(kinds) || ng->chat->controller == NULL)
+	if (pick >= G_N_ELEMENTS(kinds) || !lattice_gtk_target_check(ng->target))
 		return;
 	/* user ids, separated by spaces or commas; checked by the library */
 	text = gtk_editable_get_text(GTK_EDITABLE(ng->invitees));
@@ -1238,10 +1248,10 @@ on_new_game_start(
 		g_ptr_array_add(out, NULL);
 		invitees = (GStrv)g_ptr_array_free(out, FALSE);
 	}
-	if (!lattice_chat_controller_start_game(ng->chat->controller, kinds[pick], (const gchar * const *)invitees,
+	if (!lattice_chat_controller_start_game(ng->target->controller, kinds[pick], (const gchar * const *)invitees,
 	                                        &error))
 	{
-		lattice_gtk_toast(ng->chat->backend, error->message);
+		lattice_gtk_target_toast(ng->target, error->message);
 		return;
 	}
 	adw_dialog_close(ng->dialog);
@@ -1267,12 +1277,14 @@ lattice_gtk_game_dialog(
 	GtkWidget *group;
 	GtkStringList *kinds;
 
+	if (chat->controller == NULL)
+		return;
 	ng = g_new0(NewGame, 1);
-	ng->chat = chat;
+	ng->target = lattice_gtk_target_new(chat);
 	ng->dialog = adw_dialog_new();
 	adw_dialog_set_title(ng->dialog, "New game");
 	adw_dialog_set_content_width(ng->dialog, 420);
-	g_object_set_data_full(G_OBJECT(ng->dialog), "lattice-new-game", ng, g_free);
+	g_object_set_data_full(G_OBJECT(ng->dialog), "lattice-new-game", ng, new_game_free);
 
 	view = adw_toolbar_view_new();
 	header = adw_header_bar_new();

@@ -847,6 +847,68 @@ test_random_operations(void)
 }
 
 /* Link previews: hostile strings cleaned, mxc:// images only, which link is asked. */
+/* @event_id's row with @body, as the server sends it again */
+static void
+replace(
+	LatticeTimelineModel    *m,
+	const gchar             *event_id,
+	LatticeTimelineItemKind  kind,
+	const gchar             *body
+){
+	g_autoptr(LatticeEventData) e = lattice_event_data_new(event_id, ALICE, utc_ms(7, 10, 0), kind);
+
+	lattice_event_data_set_body(e, body, NULL);
+	g_assert_true(lattice_timeline_model_replace_event(m, e));
+}
+
+/* A preview goes with the link it is of: when the message is deleted or
+ * edited, by an event of its own or loaded again; and one that arrives
+ * after that is not shown. */
+static void
+test_url_preview_stale(void)
+{
+	g_autoptr(LatticeTimelineModel) m = lattice_timeline_model_new(ME);
+	g_autoptr(LatticeUrlPreview) p = lattice_url_preview_new("https://example.org/a", "A page", NULL, NULL, NULL, 0, 0);
+	LatticeTimelineItem *item;
+
+	setup();
+	append(m, "$1", ALICE, utc_ms(7, 10, 0), "see https://example.org/a");
+	append(m, "$2", ALICE, utc_ms(7, 10, 1), "and https://example.org/a");
+	item = item_at(m, 1);
+	g_assert_true(lattice_timeline_model_set_url_preview(m, "$1", p));
+	g_assert_true(lattice_timeline_item_get_url_preview(item) == p);
+
+	/* the same link in other words: kept */
+	replace(m, "$1", LATTICE_TIMELINE_ITEM_KIND_TEXT, "look at https://example.org/a");
+	g_assert_true(lattice_timeline_item_get_url_preview(item) == p);
+	replace(m, "$1", LATTICE_TIMELINE_ITEM_KIND_TEXT, "never mind");
+	g_assert_null(lattice_timeline_item_get_url_preview(item));
+	/* the answer comes late */
+	g_assert_true(lattice_timeline_model_set_url_preview(m, "$1", p));
+	g_assert_null(lattice_timeline_item_get_url_preview(item));
+
+	replace(m, "$1", LATTICE_TIMELINE_ITEM_KIND_TEXT, "see https://example.org/a");
+	g_assert_true(lattice_timeline_model_set_url_preview(m, "$1", p));
+	replace(m, "$1", LATTICE_TIMELINE_ITEM_KIND_REDACTED, NULL);
+	g_assert_null(lattice_timeline_item_get_url_preview(item));
+	g_assert_true(lattice_timeline_model_set_url_preview(m, "$1", p));
+	g_assert_null(lattice_timeline_item_get_url_preview(item));
+
+	/* an edit as an event of its own */
+	item = item_at(m, 2);
+	g_assert_true(lattice_timeline_model_set_url_preview(m, "$2", p));
+	g_assert_true(lattice_timeline_item_get_url_preview(item) == p);
+	{
+		g_autoptr(LatticeEventData) e = lattice_event_data_new("$e", ALICE, utc_ms(7, 10, 5),
+		                                                       LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+		lattice_event_data_set_body(e, "https://example.org/b", NULL);
+		lattice_event_data_set_relation(e, LATTICE_EVENT_RELATION_REPLACE, "$2", NULL);
+		lattice_timeline_model_append_event(m, e);
+	}
+	g_assert_null(lattice_timeline_item_get_url_preview(item));
+}
+
 static void
 test_url_preview_values(void)
 {
@@ -956,6 +1018,7 @@ main(
 	g_test_add_func("/timeline/replace", test_replace_event);
 	g_test_add_func("/timeline/random", test_random_operations);
 	g_test_add_func("/timeline/url-preview-values", test_url_preview_values);
+	g_test_add_func("/timeline/url-preview-stale", test_url_preview_stale);
 	g_test_add_func("/timeline/cursor", test_cursor);
 	return g_test_run();
 }

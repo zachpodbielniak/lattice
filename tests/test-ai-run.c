@@ -289,6 +289,29 @@ test_app_disposed_gathering(
 	g_clear_error(&w.error);
 }
 
+/* An answer the model did not finish says so beside its text; one that is
+ * whole says nothing. */
+static void
+test_cut_off(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_REPHRASE);
+	g_autoptr(LatticeAiResult) half = NULL;
+	g_autoptr(LatticeAiResult) whole = NULL;
+
+	agree(f, LATTICE_AI_FEATURE_REPHRASE, FALSE);
+	lattice_ai_request_set_text(request, "make this nicer");
+	f->fake->cut_off = g_strdup("The answer was cut off at 3 tokens.");
+	half = run_ok(f, request);
+	g_assert_cmpstr(lattice_ai_result_get_text(half), ==, "A short summary.");
+	g_assert_cmpstr(lattice_ai_result_get_notice(half), ==, "The answer was cut off at 3 tokens.");
+
+	g_clear_pointer(&f->fake->cut_off, g_free);
+	whole = run_ok(f, request);
+	g_assert_null(lattice_ai_result_get_notice(whole));
+}
+
 int
 main(
 	int   argc,
@@ -298,6 +321,7 @@ main(
 	/* nothing in the user's config or secret store is read */
 	g_setenv("LATTICE_CONFIG", "/nonexistent/lattice-test-config.yaml", TRUE);
 
+	g_test_add("/ai/cut-off", Fixture, NULL, fixture_init, test_cut_off, fixture_clear);
 #define ADD(path, fn) g_test_add(path, Fixture, NULL, fixture_init, fn, fixture_clear)
 	ADD("/ai/cancel", test_cancel);
 	ADD("/ai/stream/delta", test_stream_delta);

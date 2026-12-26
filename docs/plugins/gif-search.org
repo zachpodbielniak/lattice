@@ -54,7 +54,7 @@ Klipy's answer is read from its documented sizes (=file.md.gif= sent, =file.xs.g
 | =commands= | =/gif-search= |
 | =network= | the providers' API sites and the sites their pictures come from (the =network:= list in =plugin.yaml=, plus =giphy_site= and =klipy_site=) |
 | =media= | the picker: lattice shows the pictures from those sites and sends the one you pick, as you |
-| =storage= | what each request was for, and the queue of providers waiting (four requests at a time per plugin); nothing else |
+| =storage= | what each request was for, and the queue of providers waiting (four requests at a time per plugin, those of a search you have since replaced included); nothing else |
 
 * Privacy
 
@@ -74,4 +74,4 @@ Klipy's answer is read from its documented sizes (=file.md.gif= sent, =file.xs.g
 | The provider's answer was too long to read (64 KiB) | a plugin reads at most 64 KiB of an answer; a smaller =results= fits (GIPHY is asked for the title and the two pictures only, its =fields= parameter, so its answers stay far below) |
 | No GIFs found. | the search found nothing there |
 
-Tests: =tests/test-gif-search-plugin.c= runs the shipped plugin against recorded answers ([[file:../../tests/fixtures/gif/PROVENANCE.org][fixtures]]): each provider, all at once, paging, settings in the query, failures per tab, urGIF's NSFW filter, no words, nothing on, no keys.
+Tests: =tests/test-gif-search-plugin.c= runs the shipped plugin against recorded answers ([[file:../../tests/fixtures/gif/PROVENANCE.org][fixtures]]): each provider, all at once, a second search while the first is answered, paging, settings in the query, failures per tab, urGIF's NSFW filter, no words, nothing on, no keys.

@@ -72,7 +72,7 @@ A place shows its name and coordinates. No map is ever fetched: "Open map" opens
 
 Under the header, one line has the pinned messages: a click goes to the one shown, and the next click to the next. Its button lists them all. Each running live location has a line too, with "Stop" on your own. A window too low for these lines does without.
 
-The button with three lines in the header lists the room's threads, those with something new first; =/threads= does the same. A thread opens in place of the room; the arrow (=h=) goes back, and "Room beside it" opens the room in a second pane.
+The button with three lines in the header lists the room's threads, those with something new first; =/threads= does the same. (=/thread= is the terminal's: here a message's own menu replies in a thread.) A thread opens in place of the room; the arrow (=h=) goes back, and "Room beside it" opens the room in a second pane.
 
 * Whom to trust
 

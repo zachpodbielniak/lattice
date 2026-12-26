@@ -122,7 +122,7 @@ fn on_http_response(ev: Event) -> own ?str {
 		if V.s(ev.body, "items.${i}.overdue") == "true" {
 			late = "  OVERDUE".dup();
 		}
-		let when = V.pad("${day} ${start}", 17);
+		let when = V.pad("${day} ${start}", 18);
 		out.push("${when} ${what} (${kind_of})${late}".dup());
 	}
 	if n <= 0 {

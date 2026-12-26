@@ -94,6 +94,49 @@ test_plain_rich_text(void)
 	g_assert_cmpuint(lattice_text_span_get_start(span), ==, 8);
 }
 
+/* what lattice_rich_text_new_from_plain() uses; exported, not public */
+GListModel *
+lattice_text_find_links_internal(
+	const gchar *text,
+	guint64     *steps
+);
+
+/*
+ * The work a stranger's message causes grows with its length, never with
+ * its square: a URL and thousands of closing brackets, URLs glued
+ * together, a URL far too long to be one (which stays text).
+ */
+static void
+test_links_linear(void)
+{
+	static const gchar * const tails[] = { ")", ")]}", "().", "].,", "x", "(", NULL };
+	guint i;
+
+	for (i = 0; tails[i] != NULL; i++)
+	{
+		GString *big = g_string_new("http://a");
+		g_autoptr(GListModel) links = NULL;
+		guint64 steps = 0;
+
+		while (big->len < 64 * 1024)
+			g_string_append(big, tails[i]);
+		links = lattice_text_find_links_internal(big->str, &steps);
+		g_assert_cmpuint(steps, <=, 4 * big->len);
+		g_string_free(big, TRUE);
+	}
+	{
+		g_autofree gchar *brackets = g_strnfill(60000, ')');
+		g_autofree gchar *closed = g_strconcat("(http://a.example/b_(c)", brackets, NULL);
+		g_autofree gchar *path = g_strnfill(5000, 'x');
+		g_autofree gchar *longer = g_strconcat("http://a/", path, " http://b.example", NULL);
+		const gchar *kept[] = { "http://a.example/b_(c)", NULL };
+		const gchar *second[] = { "http://b.example", NULL };
+
+		check_links(closed, kept);
+		check_links(longer, second);
+	}
+}
+
 /* ── emoji ───────────────────────────────────────────────────────────── */
 
 static void
@@ -276,6 +319,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/text/find-links", test_find_links);
+	g_test_add_func("/text/links-linear", test_links_linear);
 	g_test_add_func("/text/plain-rich-text", test_plain_rich_text);
 	g_test_add_func("/text/emoji-only", test_emoji_only);
 	g_test_add_func("/text/time-labels", test_time_labels);

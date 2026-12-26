@@ -43,6 +43,68 @@ lattice_file_unlock_dir_internal(
 		close(lock);
 }
 
+/* As many links in a row as the kernel follows. */
+#define MAX_LINKS (40)
+
+gchar *
+lattice_file_resolve_link_internal(
+	const gchar  *path,
+	GError      **error
+){
+	g_autofree gchar *at = g_strdup(path);
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *real_dir = NULL;
+	g_autofree gchar *name = NULL;
+	struct stat info;
+	guint links = 0;
+
+	/* only the last part of the path: directories on the way that are
+	 * links (/home on some systems) are nobody's concern */
+	while (g_lstat(at, &info) == 0 && S_ISLNK(info.st_mode))
+	{
+		g_autofree gchar *target = g_file_read_link(at, NULL);
+		g_autofree gchar *from = g_path_get_dirname(at);
+
+		if (target == NULL || ++links > MAX_LINKS)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "Cannot write %s: it is a link that leads nowhere",
+			            path);
+			return NULL;
+		}
+		g_free(at);
+		at = g_path_is_absolute(target) ? g_strdup(target) : g_build_filename(from, target, NULL);
+	}
+	if (links == 0)
+		return g_steal_pointer(&at);
+
+	/* a file that is not there yet is made, a directory is not: a link to a
+	 * place that is gone (a repository that moved) is the user's to mend */
+	dir = g_path_get_dirname(at);
+	real_dir = realpath(dir, NULL);
+	if (real_dir == NULL || g_stat(real_dir, &info) != 0 || !S_ISDIR(info.st_mode))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO,
+		            "Cannot write %s: it is a link to %s, and that directory does not exist", path, at);
+		return NULL;
+	}
+	if (info.st_uid != geteuid() || (info.st_mode & S_IWOTH) != 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "Cannot write %s: it is a link to %s, a place that is not only yours", path, at);
+		return NULL;
+	}
+	name = g_path_get_basename(at);
+	g_free(at);
+	at = g_build_filename(real_dir, name, NULL);
+	if (g_lstat(at, &info) == 0 && (!S_ISREG(info.st_mode) || info.st_uid != geteuid()))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "Cannot write %s: it is a link to %s, which is not a file of yours", path, at);
+		return NULL;
+	}
+	return g_steal_pointer(&at);
+}
+
 /**
  * lattice_file_write_atomic:
  * @path: destination path
@@ -55,6 +117,7 @@ lattice_file_unlock_dir_internal(
  * it over @path, so a crash leaves either the old file or the new one,
  * never a truncated mix.  Missing parent directories are created 0700:
  * lattice's directories hold account state and must not be world-readable.
+ * A symbolic link at @path is replaced, not followed.
  *
  * Returns: %TRUE on success
  */

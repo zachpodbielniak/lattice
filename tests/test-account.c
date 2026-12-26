@@ -626,6 +626,128 @@ test_logout(void)
 	fixture_clear(&f);
 }
 
+/* The drafts file as it is on the disk now, or NULL. */
+static gchar *
+drafts_text(void)
+{
+	g_autofree gchar *path = lattice_draft_store_get_default_path();
+	gchar *text = NULL;
+
+	lattice_io_flush();
+	(void)g_file_get_contents(path, &text, NULL, NULL);
+	return text;
+}
+
+/* Signs @account out and deletes what is here of it. */
+static void
+sign_out_and_delete(
+	LatticeAccount *account
+){
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	lattice_account_logout_async(account, TRUE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+}
+
+/* A sign-out that deletes the account's messages takes its drafts too: not
+ * those of a room another account is in, unless there is no other. */
+static void
+test_logout_drafts(void)
+{
+	static const gchar * const texts[][2] = {
+		{ "!alice:mock.test", "draft-of-alice" },
+		{ "!both:mock.test", "draft-of-both" },
+		{ "!bob:mock.test", "draft-of-bob" },
+		{ "!left:mock.test", "draft-of-nobody" }
+	};
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) alice = NULL;
+	g_autoptr(LatticeAccount) bob = NULL;
+	g_autoptr(LatticeDraftStore) drafts = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	guint i;
+
+	fixture_init(&f, FALSE);
+	alice = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	bob = th_login(f.th, f.manager, TH_BOB, "battery staple", TH_BOB_TOKEN);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"a2\",\"rooms\":{\"join\":{\"!alice:mock.test\":{},"
+	             "\"!both:mock.test\":{}}}}");
+	th_push_sync(f.th, TH_BOB_TOKEN, "{\"next_batch\":\"b2\",\"rooms\":{\"join\":{\"!bob:mock.test\":{},"
+	             "\"!both:mock.test\":{}}}}");
+	TH_WAIT_UNTIL(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(alice)) == 2 &&
+	              lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(bob)) == 2);
+
+	drafts = lattice_draft_store_new(NULL);
+	for (i = 0; i < G_N_ELEMENTS(texts); i++)
+		g_assert_true(lattice_draft_store_set(drafts, texts[i][0], texts[i][1], &error));
+	g_assert_true(lattice_draft_store_save(drafts, &error));
+	g_assert_no_error(error);
+
+	sign_out_and_delete(alice);
+	first = drafts_text();
+	g_assert_nonnull(first);
+	g_assert_null(strstr(first, "draft-of-alice"));
+	g_assert_nonnull(strstr(first, "draft-of-both"));
+	g_assert_nonnull(strstr(first, "draft-of-bob"));
+	g_assert_nonnull(strstr(first, "draft-of-nobody"));
+
+	sign_out_and_delete(bob);
+	second = drafts_text();
+	g_assert_nonnull(second);
+	g_assert_null(strstr(second, "draft-of"));
+	fixture_clear(&f);
+}
+
+/* An open composer of the app has the draft in memory: it is not written
+ * back, and typing goes on being saved once somebody signs in again. */
+static void
+test_logout_drafts_open(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(LatticeAccount) again = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+	LatticeDraftStore *drafts;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *later = NULL;
+
+	fixture_init(&f, FALSE);
+	app = lattice_app_new(f.config);
+	/* the app's own manager */
+	lattice_account_manager_set_data_dir(lattice_app_get_accounts(app), f.dir);
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(app));
+	drafts = lattice_app_get_drafts(app);
+	TH_WAIT_UNTIL(lattice_draft_store_get_loaded(drafts));
+	account = th_login(f.th, lattice_app_get_accounts(app), "alice", "correct horse", TH_ALICE_TOKEN);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"a2\",\"rooms\":{\"join\":{\"!alice:mock.test\":{}}}}");
+	TH_WAIT_UNTIL(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(account)) == 1);
+	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "draft-in-memory", &error));
+
+	sign_out_and_delete(account);
+	g_assert_null(lattice_draft_store_get(drafts, "!alice:mock.test"));
+	/* what the composer does when its room goes */
+	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "draft-in-memory", &error));
+	lattice_draft_store_save_in_background(drafts);
+	text = drafts_text();
+	g_assert_true(text == NULL || strstr(text, "draft-in-memory") == NULL);
+
+	again = lattice_account_manager_new_account(lattice_app_get_accounts(app), th_url(f.th), &error);
+	g_assert_no_error(error);
+	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "typed later", &error));
+	g_assert_true(lattice_draft_store_save(drafts, &error));
+	later = drafts_text();
+	g_assert_nonnull(strstr(later, "typed later"));
+	lattice_account_manager_stop_all(lattice_app_get_accounts(app));
+	fixture_clear(&f);
+}
+
 /* ── several accounts ────────────────────────────────────────────────── */
 
 static void
@@ -748,6 +870,148 @@ test_takeover_refused(void)
 	fixture_clear(&f);
 }
 
+/*
+ * The same for data that is kept after a sign-out, when nothing is listed
+ * any more: another server that names the user does not get it opened, and
+ * the server it is from does.
+ */
+static void
+test_kept_data_server(void)
+{
+	Fixture f = { 0 };
+	ThServer *evil = th_server_new(FALSE);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) first = NULL;
+	g_autoptr(LatticeAccount) other = NULL;
+	g_autoptr(LatticeAccount) again = NULL;
+	g_autoptr(GBytes) key = NULL;
+	g_autoptr(GBytes) after = NULL;
+	GAsyncResult *result = NULL;
+
+	fixture_init(&f, FALSE);
+	/* without a daemon: its answer would only add a round trip */
+	first = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	lattice_account_login_password_async(first, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(first, result, &error));
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	lattice_account_logout_async(first, FALSE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(first, result, &error));
+	g_clear_object(&result);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 0);
+	key = lookup_secret(f.manager, TH_ALICE, "lattice.store-key");
+	g_assert_nonnull(key);
+
+	other = lattice_account_manager_new_account(f.manager, th_url(evil), &error);
+	lattice_account_login_password_async(other, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(other, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_assert_nonnull(strstr(error->message, "another homeserver"));
+	g_clear_error(&error);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(mock_homeserver_count(evil->mock, "/_matrix/client/v3/logout") == 1);
+	after = lookup_secret(f.manager, TH_ALICE, "lattice.store-key");
+	g_assert_true(g_bytes_equal(key, after));
+
+	again = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	lattice_account_login_password_async(again, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(again, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	fixture_clear(&f);
+	th_server_free(evil);
+}
+
+/* The device id the last sign-in asked for, or NULL. */
+static gchar *
+login_device(
+	ThServer *th
+){
+	const MockRequest *request = th_last_prefix(th, "POST", "/_matrix/client/v3/login");
+	g_autoptr(JsonParser) parser = json_parser_new();
+
+	g_assert_nonnull(request);
+	g_assert_true(json_parser_load_from_data(parser, request->body, -1, NULL));
+	return g_strdup(json_object_get_string_member_with_default(json_node_get_object(json_parser_get_root(parser)),
+	                                                           "device_id", NULL));
+}
+
+static LatticeAccount *
+login_here(
+	Fixture     *f,
+	const gchar *user,
+	const gchar *password
+){
+	g_autoptr(GError) error = NULL;
+	LatticeAccount *account = lattice_account_manager_new_account(f->manager, th_url(f->th), &error);
+	GAsyncResult *result = NULL;
+
+	g_assert_no_error(error);
+	lattice_account_login_password_async(account, user, password, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	/* signed out while it starts, matrix-glib warns about its keys */
+	TH_WAIT_UNTIL(lattice_security_center_get_crypto_state(lattice_account_get_security(account)) ==
+	              LATTICE_CRYPTO_STATE_READY);
+	return account;
+}
+
+/* A session that expired (a soft logout) goes on with its device; another
+ * user's sign-in and one after a sign-out get a new one. */
+static void
+test_soft_logout_device(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) first = NULL;
+	g_autoptr(LatticeAccount) bob = NULL;
+	g_autoptr(LatticeAccount) again = NULL;
+	g_autoptr(LatticeAccount) later = NULL;
+	g_autofree gchar *none = NULL;
+	g_autofree gchar *of_bob = NULL;
+	g_autofree gchar *same = NULL;
+	g_autofree gchar *fresh = NULL;
+	GAsyncResult *result = NULL;
+
+	fixture_init(&f, FALSE);
+	first = login_here(&f, "alice", "correct horse");
+	none = login_device(f.th);
+	g_assert_null(none);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+
+	f.th->expired_token = g_strdup(TH_ALICE_TOKEN);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"s1\"}");
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(first) == LATTICE_SYNC_STATE_SIGNED_OUT);
+	g_clear_pointer(&f.th->expired_token, g_free);
+
+	bob = login_here(&f, "bob", "battery staple");
+	of_bob = login_device(f.th);
+	g_assert_null(of_bob);
+
+	again = login_here(&f, "alice", "correct horse");
+	same = login_device(f.th);
+	g_assert_cmpstr(same, ==, "ALICEDEV");
+	g_assert_true(lattice_account_manager_lookup(f.manager, TH_ALICE) == again);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 2);
+	/* no device was signed out on the way */
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/client/v3/logout"), ==, 0);
+
+	lattice_account_logout_async(again, FALSE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(again, result, &error));
+	g_clear_object(&result);
+	later = login_here(&f, "alice", "correct horse");
+	fresh = login_device(f.th);
+	g_assert_null(fresh);
+	fixture_clear(&f);
+}
+
 /* A damaged account list is reported and left alone. */
 static void
 test_damaged_list(void)
@@ -791,6 +1055,62 @@ test_damaged_list(void)
 	g_test_assert_expected_messages();
 	g_object_unref(result);
 	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 0);
+	fixture_clear(&f);
+}
+
+/* A sign-in after a list that could not be read keeps that file aside: it
+ * names accounts whose data is still here. */
+static void
+test_damaged_list_kept(void)
+{
+	static const gchar damaged[] = "accounts:\n  - user_id: \"@old:mock.test\"\n   homeserver: [\n";
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *kept = NULL;
+	const gchar *name;
+	GAsyncResult *result = NULL;
+	guint n_kept = 0;
+
+	fixture_init(&f, FALSE);
+	path = accounts_file(f.manager);
+	g_assert_cmpint(g_mkdir_with_parents(lattice_account_manager_get_data_dir(f.manager), 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path, damaged, -1, NULL));
+	lattice_account_manager_load_async(f.manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_manager_load_finish(f.manager, result, &error));
+	g_clear_error(&error);
+	g_clear_object(&result);
+
+	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	lattice_account_login_password_async(account, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	/* another save: the good list is not put aside */
+	g_assert_true(lattice_account_manager_save(f.manager, &error));
+	lattice_io_flush();
+
+	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
+	g_assert_nonnull(strstr(list, TH_ALICE));
+	dir = g_dir_open(lattice_account_manager_get_data_dir(f.manager), 0, NULL);
+	while ((name = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *file = NULL;
+
+		if (!g_str_has_prefix(name, LATTICE_ACCOUNTS_FILE ".damaged-"))
+			continue;
+		n_kept++;
+		g_free(kept);
+		file = g_build_filename(lattice_account_manager_get_data_dir(f.manager), name, NULL);
+		g_assert_true(g_file_get_contents(file, &kept, NULL, NULL));
+	}
+	g_assert_cmpuint(n_kept, ==, 1);
+	g_assert_cmpstr(kept, ==, damaged);
 	fixture_clear(&f);
 }
 
@@ -1268,9 +1588,14 @@ main(
 	g_test_add_func("/account/first-login-unlocks", test_first_login_unlocks);
 	g_test_add_func("/account/restore", test_restore);
 	g_test_add_func("/account/logout", test_logout);
+	g_test_add_func("/account/logout-drafts", test_logout_drafts);
+	g_test_add_func("/account/logout-drafts-open", test_logout_drafts_open);
 	g_test_add_func("/account/multi-account", test_multi_account);
 	g_test_add_func("/account/takeover-refused", test_takeover_refused);
+	g_test_add_func("/account/kept-data-server", test_kept_data_server);
+	g_test_add_func("/account/soft-logout-device", test_soft_logout_device);
 	g_test_add_func("/account/damaged-list", test_damaged_list);
+	g_test_add_func("/account/damaged-list-kept", test_damaged_list_kept);
 	g_test_add_func("/account/sso", test_sso);
 	g_test_add_func("/account/sso-cancel", test_sso_cancel);
 	g_test_add_func("/account/oidc", test_oidc);

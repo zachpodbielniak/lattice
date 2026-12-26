@@ -387,6 +387,9 @@ append_meta(
 		else if (trust == LATTICE_VERIFICATION_UNTRUSTED_FORWARDED)
 			add_text(segs, " \xe2\x9a\xa0 sender not confirmed", A_NORMAL, PAIR_WARNING);
 	}
+	/* the room is encrypted, this message was not */
+	if (lattice_timeline_item_get_cleartext_warning(item))
+		add_text(segs, " \xe2\x9a\xa0 not encrypted", A_BOLD, PAIR_WARNING);
 	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
 		add_text(segs, " \xe2\x80\xa6sending", A_NORMAL, PAIR_DIM);
 }
@@ -518,6 +521,10 @@ layout_item(
 			add_text(body, lattice_timeline_item_get_body(item), A_NORMAL, PAIR_WARNING);
 			lattice_tui_wrap(out, body, width, 2, 2);
 		}
+		/* where it is answered: verify them, or accept the new identity */
+		line = lattice_tui_line_new(2);
+		lattice_tui_line_add(line, "M-x review-identities verifies them or accepts it", A_NORMAL, PAIR_DIM);
+		g_ptr_array_add(out, line);
 		return;
 	}
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_STATE || kind == LATTICE_TIMELINE_ITEM_KIND_CALL)
@@ -620,6 +627,11 @@ layout_item(
 		TuiLine *failed = lattice_tui_line_new(gutter);
 		const gchar *reason = lattice_timeline_item_get_send_error(item);
 
+		/* written in an earlier run, and what the retry may do */
+		if (lattice_timeline_item_get_held(item) == LATTICE_HELD_STATE_MAYBE_SENT)
+			reason = "may have been sent already";
+		else if (lattice_timeline_item_get_held(item) == LATTICE_HELD_STATE_UNSENT)
+			reason = "not sent before lattice closed";
 		/* the library's reason (plain text, no secrets), else a generic line */
 		lattice_tui_line_add(failed, "\xe2\x9c\x97 ", A_BOLD, PAIR_ERROR);
 		lattice_tui_line_add(failed, reason != NULL ? reason : "not sent", A_BOLD, PAIR_ERROR);
@@ -789,6 +801,7 @@ lattice_tui_timeline_draw(
 	gint header_rows;            /* the header, and the pinned line under it */
 	gint jump_from_bottom = 0;   /* its first line, counted from the bottom */
 	gboolean jump_mark = FALSE;
+	gboolean anchored = self->anchor_id == NULL;
 	gint cursor_lines = -1;      /* the selected message's lines (lattice-tui-cursor.c) */
 	gint cursor_from_bottom = 0;
 	g_autoptr(GPtrArray) shown = g_ptr_array_new_with_free_func(g_free);  /* "key", for j / k's start */
@@ -926,8 +939,16 @@ lattice_tui_timeline_draw(
 			}
 			g_ptr_array_add(shown, g_strdup(lattice_timeline_cursor_key(item)));
 			g_array_append_vals(shown_at, at, 2);
+			/* scrolled up: what came or grew below the message at the bottom
+			 * of the pane does not move what is being read */
+			if (!anchored && g_strcmp0(lattice_timeline_cursor_key(item), self->anchor_id) == 0)
+			{
+				anchored = TRUE;
+				if (self->scroll > 0)
+					self->scroll = MAX(1, self->scroll + (gint)lines->len - self->anchor_lines);
+			}
 		}
-		if ((gint)lines->len >= body_h + self->scroll + 1 &&
+		if ((gint)lines->len >= body_h + self->scroll + 1 && (anchored || self->scroll == 0) &&
 		    (self->jump_event_id == NULL || self->jump_scrolled || jump_lines >= 0) &&
 		    (self->cursor_id == NULL || !self->cursor_reveal || cursor_lines >= 0))
 		{
@@ -982,10 +1003,19 @@ lattice_tui_timeline_draw(
 		first = 0;
 	}
 
-	/* where j / k start with nothing selected: the lowest message on screen */
+	/* where j / k start with nothing selected: the lowest message on screen;
+	 * and the anchor, the message the pane's last line belongs to */
 	{
 		guint m;
 
+		g_clear_pointer(&self->anchor_id, g_free);
+		for (m = 0; m < shown->len && self->anchor_id == NULL; m++)
+		{
+			if (g_array_index(shown_at, gint, m * 2) <= self->scroll)
+				continue;
+			self->anchor_id = g_strdup(g_ptr_array_index(shown, m));
+			self->anchor_lines = g_array_index(shown_at, gint, m * 2);
+		}
 		g_clear_pointer(&self->cursor_start, g_free);
 		for (m = 0; m < shown->len && self->cursor_start == NULL; m++)
 		{

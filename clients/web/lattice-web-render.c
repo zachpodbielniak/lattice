@@ -657,6 +657,14 @@ lattice_web_render_rooms(
 		}
 		if (self->status != NULL)
 			adopt(status, span("notice", self->status));
+		/* messages of an earlier run wait for a word */
+		if (lattice_web_held_count(self) > 0)
+		{
+			g_autofree gchar *text = g_strdup_printf("%u not sent before lattice closed \xe2\x80\x94 review",
+			                                         lattice_web_held_count(self));
+
+			adopt(status, pane_link("/", "/held", "security-link held-link", text));
+		}
 		/* the browser cannot verify or set up recovery: say where to */
 		{
 			LatticeSecurityCenter *security = lattice_app_get_security(self->app);
@@ -981,12 +989,20 @@ message_meta(
 		else if (trust == LATTICE_VERIFICATION_UNTRUSTED_FORWARDED)
 			adopt(meta, span("trust warning", "\xe2\x9a\xa0 sender not confirmed"));
 	}
+	/* the room is encrypted, this message was not */
+	if (lattice_timeline_item_get_cleartext_warning(item))
+		adopt(meta, span("trust warning", "\xe2\x9a\xa0 not encrypted"));
 	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
 		adopt(meta, span("dim", "\xe2\x80\xa6sending"));
 	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED)
 	{
 		const gchar *reason = lattice_timeline_item_get_send_error(item);
 
+		/* written in an earlier run, and what sending it again may do */
+		if (lattice_timeline_item_get_held(item) == LATTICE_HELD_STATE_MAYBE_SENT)
+			reason = "may have been sent already";
+		else if (lattice_timeline_item_get_held(item) == LATTICE_HELD_STATE_UNSENT)
+			reason = "not sent before lattice closed";
 		adopt(meta, span("error", reason != NULL ? reason : "not sent"));
 	}
 	return meta;
@@ -1004,6 +1020,18 @@ message_actions(
 	const gchar *event_id;
 	guint i;
 
+	/* not sent: again, or away with it */
+	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED && room_id != NULL &&
+	    lattice_timeline_item_get_txn_id(item) != NULL)
+	{
+		HtmxDiv *failed = htmx_div_new();
+		g_autofree gchar *vals = vals_json(room_id, NULL, lattice_timeline_item_get_txn_id(item));
+
+		dress(failed, "failed-actions", NULL);
+		adopt(failed, action_button("Send again", "act", "/retry", vals, "#composer", NULL));
+		adopt(failed, action_button("Discard", "act", "/discard", vals, "#composer", NULL));
+		adopt(row, failed);
+	}
 	event_id = lattice_timeline_item_get_event_id(item);
 	if (event_id == NULL)
 		return;
@@ -1057,6 +1085,7 @@ message_actions(
 /* One timeline row. */
 static HtmxLi *
 timeline_row(
+	LatticeWebBackend     *self,
 	LatticeTimelineItem   *item,
 	LatticeChatController *controller,
 	const gchar           *room_id,
@@ -1083,6 +1112,12 @@ timeline_row(
 		dress(row, "security-warning", NULL);
 		adopt(row, dress(htmx_strong_new(), NULL, "\xe2\x9a\xa0 Encryption identity changed"));
 		adopt(row, span(NULL, lattice_timeline_item_get_body(item)));
+		{
+			HtmxButton *accept = lattice_web_identity_button(self, room_id, lattice_timeline_item_get_sender_id(item));
+
+			if (accept != NULL)
+				adopt(row, accept);
+		}
 		return row;
 	case LATTICE_TIMELINE_ITEM_KIND_STATE:
 	case LATTICE_TIMELINE_ITEM_KIND_CALL:
@@ -1146,13 +1181,16 @@ timeline_row(
  * lattice_web_render_timeline:
  *
  * The newest LATTICE_WEB_MAX_ROWS rows of @room_id, which refresh
- * themselves on the room's "timeline" event.
+ * themselves on the room's "timeline" event.  With @at, a message older
+ * than those, as many rows around it (data-window), which stay around it
+ * when they refresh, and a link to the newest ones.
  */
 gchar *
 lattice_web_render_timeline(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
-	const gchar       *thread
+	const gchar       *thread,
+	const gchar       *at
 ){
 	HtmxDiv *pane;
 	HtmxOl *list;
@@ -1162,6 +1200,8 @@ lattice_web_render_timeline(
 	guint64 animate_max;
 	g_autofree gchar *format = NULL;
 	g_autofree gchar *refresh = NULL;
+	guint first;
+	guint end;
 	guint n;
 	guint i;
 
@@ -1179,7 +1219,6 @@ lattice_web_render_timeline(
 		g_free(refresh);
 		refresh = with_thread;
 	}
-	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-get", refresh);
 	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-trigger", "lattice-refresh");
 	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-swap", "outerHTML");
 
@@ -1189,6 +1228,28 @@ lattice_web_render_timeline(
 	                              : lattice_app_get_timeline(self->app, room_id);
 	if (timeline == NULL)
 		return finish(pane);
+	/* which rows: the newest, or the ones around @at */
+	n = g_list_model_get_n_items(G_LIST_MODEL(timeline));
+	first = (n > LATTICE_WEB_MAX_ROWS) ? n - LATTICE_WEB_MAX_ROWS : 0;
+	end = n;
+	for (i = 0; at != NULL && i < first; i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+		g_autofree gchar *event = NULL;
+		gchar *with_at;
+
+		if (g_strcmp0(lattice_timeline_item_get_event_id(item), at) != 0)
+			continue;
+		first = (i > LATTICE_WEB_MAX_ROWS / 2) ? i - LATTICE_WEB_MAX_ROWS / 2 : 0;
+		end = MIN(n, first + LATTICE_WEB_MAX_ROWS);
+		event = g_uri_escape_string(at, NULL, FALSE);
+		with_at = g_strdup_printf("%s&at=%s", refresh, event);
+		g_free(refresh);
+		refresh = with_at;
+		htmx_element_set_attribute(HTMX_ELEMENT(pane), "data-window", "1");
+		break;
+	}
+	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-get", refresh);
 	controller = (thread != NULL) ? lattice_app_get_thread_controller(self->app, room_id, thread)
 	                              : lattice_app_get_chat_controller(self->app, room_id);
 	format = lattice_config_get_string(lattice_app_get_config(self->app), "ui.time_format");
@@ -1217,14 +1278,20 @@ lattice_web_render_timeline(
 		}
 	}
 	list = htmx_ol_new();
-	n = g_list_model_get_n_items(G_LIST_MODEL(timeline));
-	for (i = (n > LATTICE_WEB_MAX_ROWS) ? n - LATTICE_WEB_MAX_ROWS : 0; i < n; i++)
+	for (i = first; i < end; i++)
 	{
 		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
 
-		adopt(list, timeline_row(item, controller, room_id, time_format, animate_max));
+		adopt(list, timeline_row(self, item, controller, room_id, time_format, animate_max));
 	}
 	adopt(pane, list);
+	if (end < n)
+	{
+		g_autofree gchar *url = (thread != NULL) ? thread_url(room_id, thread) : url_with("/chat", "room", room_id);
+		g_autofree gchar *href = url_with("/", "room", room_id);
+
+		adopt(pane, pane_link(href, url, "newest-link", "\xe2\x86\x93 To the newest messages"));
+	}
 	return finish(pane);
 }
 
@@ -1329,6 +1396,39 @@ lattice_web_render_completion(
 /* ── the composer ────────────────────────────────────────────────────── */
 
 /*
+ * lattice_web_render_mode:
+ *
+ * "Replying to Alice: …" or "Editing your message", from the library,
+ * with Cancel; empty (but there, so it can be swapped) otherwise.  @oob
+ * swaps it alone, so what is typed under it is left as it is.
+ */
+gchar *
+lattice_web_render_mode(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	gboolean           oob
+){
+	LatticeChatController *controller = lattice_web_controller_for(self, room_id, thread);
+	HtmxDiv *banner = htmx_div_new();
+	g_autofree gchar *mode = NULL;
+
+	htmx_element_set_id(HTMX_ELEMENT(banner), "composer-mode");
+	if (oob)
+		htmx_element_set_attribute(HTMX_ELEMENT(banner), "hx-swap-oob", "true");
+	mode = (controller != NULL) ? lattice_chat_controller_describe_mode(controller) : NULL;
+	if (mode != NULL)
+	{
+		g_autofree gchar *vals = vals_json(room_id, NULL, NULL);
+
+		dress(banner, "mode", NULL);
+		adopt(banner, span(NULL, mode));
+		adopt(banner, action_button("Cancel", "act", "/cancel", vals, "#composer", NULL));
+	}
+	return finish(banner);
+}
+
+/*
  * lattice_web_render_composer:
  *
  * The composer form: the library's reply/edit banner with a cancel
@@ -1343,7 +1443,7 @@ lattice_web_render_composer(
 	const gchar       *draft,
 	const gchar       *notice
 ){
-	return lattice_web_render_composer_at(self, room_id, thread, draft, notice, -1);
+	return lattice_web_render_composer_at(self, room_id, thread, draft, notice, NULL, -1);
 }
 
 /**
@@ -1353,9 +1453,13 @@ lattice_web_render_composer(
  * @thread: (nullable): the thread the composer replies in
  * @draft: (nullable): the text
  * @notice: (nullable): a plain-text line under the mode banner
+ * @asks: (nullable): a question's HTML (lattice_web_confirm_ask())
  * @cursor: where the script puts the cursor (characters), -1 for the end
  *
- * lattice_web_render_composer() with a cursor (after a completion).
+ * lattice_web_render_composer() with a question, or with a cursor (after
+ * a completion).  Without a @draft, a message being edited is there: an
+ * edit left by going to another room comes back with its text, not with
+ * an empty box that would replace the message.
  *
  * Returns: (transfer full): the HTML
  */
@@ -1366,13 +1470,14 @@ lattice_web_render_composer_at(
 	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice,
+	const gchar       *asks,
 	gint               cursor
 ){
 	HtmxForm *form;
 	HtmxTextarea *text;
 	HtmxButton *send;
 	LatticeChatController *controller;
-	g_autofree gchar *mode = NULL;
+	g_autofree gchar *edited = NULL;
 
 	form = htmx_form_new();
 	htmx_element_set_id(HTMX_ELEMENT(form), "composer");
@@ -1394,20 +1499,35 @@ lattice_web_render_composer_at(
 		adopt(form, root);
 	}
 
-	/* "Replying to Alice: …" or "Editing your message", from the library */
-	mode = (controller != NULL) ? lattice_chat_controller_describe_mode(controller) : NULL;
-	if (mode != NULL)
+	if (draft == NULL && controller != NULL && lattice_chat_controller_get_editing(controller) != NULL)
 	{
-		HtmxDiv *banner = htmx_div_new();
-		g_autofree gchar *vals = vals_json(room_id, NULL, NULL);
+		g_autofree gchar *event_id = g_strdup(lattice_chat_controller_get_editing(controller));
 
-		dress(banner, "mode", NULL);
-		adopt(banner, span(NULL, mode));
-		adopt(banner, action_button("Cancel", "act", "/cancel", vals, "#composer", NULL));
-		adopt(form, banner);
+		/* the message can be edited no more (removed meanwhile): no edit */
+		if (lattice_chat_controller_start_edit(controller, event_id, &edited))
+			draft = edited;
+		else
+			lattice_chat_controller_cancel(controller);
+	}
+	{
+		g_autofree gchar *mode = lattice_web_render_mode(self, room_id, thread, FALSE);
+		HtmxDiv *holder = htmx_div_new();
+
+		/* our own markup, rendered above */
+		htmx_node_set_html_content(HTMX_NODE(holder), mode);
+		dress(holder, "mode-holder", NULL);
+		adopt(form, holder);
 	}
 	if (notice != NULL)
 		adopt(form, dress(htmx_div_new(), "composer-notice", notice));
+	if (asks != NULL)
+	{
+		HtmxDiv *holder = htmx_div_new();
+
+		htmx_node_set_html_content(HTMX_NODE(holder), asks);
+		dress(holder, "confirm-holder", NULL);
+		adopt(form, holder);
+	}
 
 	/* suggestions, filled by GET /complete as the user types */
 	{
@@ -1452,9 +1572,11 @@ lattice_web_render_composer_at(
 /*
  * attach_bar:
  *
- * Under the composer: a file to send (multipart POST /upload, the
- * composer and timeline come back) with an optional caption, and a
- * link to create a poll.  The CSRF token rides in htmx's header.
+ * Under the composer: a file to send (multipart POST /upload; the line
+ * under the form, the timeline and the reply banner come back, never the
+ * composer, where a message may be half written) with an optional
+ * caption, and a link to create a poll.  The CSRF token rides in htmx's
+ * header.
  */
 static HtmxDiv *
 attach_bar(
@@ -1466,13 +1588,14 @@ attach_bar(
 	HtmxInput *file = htmx_input_new(HTMX_INPUT_FILE);
 	HtmxInput *caption = htmx_input_new(HTMX_INPUT_TEXT);
 	HtmxButton *send = htmx_button_new_with_label("Send file");
+	HtmxDiv *notice = htmx_div_new();
 
 	dress(bar, "attach-bar", NULL);
 	htmx_element_set_id(HTMX_ELEMENT(form), "upload");
 	dress(form, "upload", NULL);
 	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-post", "/upload");
 	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-encoding", "multipart/form-data");
-	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-target", "#composer");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-target", "#upload-notice");
 	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-swap", "outerHTML");
 	adopt(form, htmx_input_new_hidden("room", room_id));
 	if (thread != NULL)
@@ -1495,6 +1618,9 @@ attach_bar(
 
 		adopt(bar, pane_link(href, poll, "header-link", "New poll"));
 	}
+	htmx_element_set_id(HTMX_ELEMENT(notice), "upload-notice");
+	dress(notice, "upload-notice", NULL);
+	adopt(bar, notice);
 	return bar;
 }
 
@@ -1514,6 +1640,7 @@ lattice_web_render_chat(
 ){
 	HtmxMain *chat;
 	LatticeRoomListItem *room;
+	g_autofree gchar *at = NULL;
 
 	chat = htmx_main_new();
 	htmx_element_set_id(HTMX_ELEMENT(chat), "chat");
@@ -1530,8 +1657,8 @@ lattice_web_render_chat(
 	/* opened at a message (a search result, a pin): the script scrolls to it */
 	if (self->focus_event != NULL)
 	{
-		htmx_element_set_attribute(HTMX_ELEMENT(chat), "data-focus", self->focus_event);
-		g_clear_pointer(&self->focus_event, g_free);
+		at = g_steal_pointer(&self->focus_event);
+		htmx_element_set_attribute(HTMX_ELEMENT(chat), "data-focus", at);
 	}
 
 	/* the header: name, topic, encryption; Threads, or the way back */
@@ -1578,7 +1705,7 @@ lattice_web_render_chat(
 
 	/* the timeline, the typing line, the composer */
 	{
-		g_autofree gchar *timeline = lattice_web_render_timeline(self, room_id, thread);
+		g_autofree gchar *timeline = lattice_web_render_timeline(self, room_id, thread, at);
 		g_autofree gchar *composer = lattice_web_render_composer(self, room_id, thread, draft, notice);
 		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, room_id);
 		HtmxDiv *holder = htmx_div_new();
@@ -1911,6 +2038,20 @@ lattice_web_render_room_settings(
 					adopt(li, span("dim", "admin"));
 				else if (power >= 50)
 					adopt(li, span("dim", "moderator"));
+				/* who the unverified-session question is about */
+				if (lattice_member_get_trust(member) == LATTICE_TRUST_LEVEL_VERIFIED)
+					adopt(li, span("trust verified", "\xe2\x9c\x93 verified"));
+				else if (lattice_member_get_trust(member) == LATTICE_TRUST_LEVEL_UNVERIFIED)
+					adopt(li, span("trust warning", "\xe2\x9a\xa0 not verified"));
+				else if (lattice_member_get_trust(member) == LATTICE_TRUST_LEVEL_IDENTITY_CHANGED)
+				{
+					HtmxButton *accept = lattice_web_identity_button(self, room_id,
+					                                                 lattice_member_get_user_id(member));
+
+					adopt(li, span("trust warning", "\xe2\x9c\x97 identity changed"));
+					if (accept != NULL)
+						adopt(li, accept);
+				}
 				/* presence and status: plain text, escaped by the node */
 				{
 					g_autofree gchar *presence = lattice_presence_describe(lattice_member_get_presence(member),
@@ -2063,14 +2204,17 @@ vals_one(
 	return json_generator_to_data(generator, NULL);
 }
 
-/* A button that POSTs {"action": @action} to /verification. */
+/* A button that POSTs {"action": @action, "n": @n} to /verification: a
+ * step of the verification it was drawn for, not of one that came since. */
 static HtmxButton *
 verify_button(
+	guint        n,
 	const gchar *label,
 	const gchar *cls,
 	const gchar *action
 ){
-	g_autofree gchar *vals = vals_one("action", action);
+	g_autofree gchar *which = g_strdup_printf("%u", n);
+	g_autofree gchar *vals = lattice_web_vals("action", action, "n", which, NULL);
 
 	return action_button(label, cls, "/verification", vals, "#security", NULL);
 }
@@ -2086,7 +2230,8 @@ verify_button(
  */
 static HtmxSection *
 verification_card(
-	LatticeVerificationSession *v
+	LatticeVerificationSession *v,
+	guint                       n
 ){
 	HtmxSection *card;
 	HtmxDiv *actions;
@@ -2124,18 +2269,18 @@ verification_card(
 	actions = htmx_div_new();
 	dress(actions, "verify-actions", NULL);
 	if (state == LATTICE_VERIFICATION_STATE_REQUESTED && lattice_verification_session_get_incoming(v))
-		adopt(actions, verify_button("Accept", "suggested", "accept"));
+		adopt(actions, verify_button(n, "Accept", "suggested", "accept"));
 	else if (state == LATTICE_VERIFICATION_STATE_READY)
-		adopt(actions, verify_button("Compare emoji", "suggested", "sas"));
+		adopt(actions, verify_button(n, "Compare emoji", "suggested", "sas"));
 	else if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED)
 	{
-		adopt(actions, verify_button("They match", "suggested", "match"));
-		adopt(actions, verify_button("They don't match", "destructive", "mismatch"));
+		adopt(actions, verify_button(n, "They match", "suggested", "match"));
+		adopt(actions, verify_button(n, "They don't match", "destructive", "mismatch"));
 	}
 	if (lattice_verification_session_is_finished(v))
-		adopt(actions, verify_button("Close", NULL, "close"));
+		adopt(actions, verify_button(n, "Close", NULL, "close"));
 	else
-		adopt(actions, verify_button(state == LATTICE_VERIFICATION_STATE_REQUESTED &&
+		adopt(actions, verify_button(n, state == LATTICE_VERIFICATION_STATE_REQUESTED &&
 		                             lattice_verification_session_get_incoming(v) ? "Decline" : "Cancel",
 		                             NULL, "cancel"));
 	adopt(card, actions);
@@ -2227,10 +2372,18 @@ lattice_web_render_security(
 			adopt(part, dress(htmx_p_new(), "dim",
 			                  "Recovery (setting it up, entering the key) is done in the desktop or terminal app: "
 			                  "a recovery key is never shown in a browser."));
+		/* the message keys are backed up, but nothing else can open them */
+		if (lattice_security_center_get_backup_key_storage(security) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED)
+			adopt(part, dress(htmx_p_new(), "warning",
+			                  "The key of your key backup is only on this session, not in your secret storage: if you "
+			                  "lose this session, the backup cannot be opened. Store it from the desktop or terminal "
+			                  "app (Security & Privacy); it asks for your recovery key."));
+		if (lattice_security_center_get_recovery_warning(security) != NULL)
+			adopt(part, dress(htmx_p_new(), "warning", lattice_security_center_get_recovery_warning(security)));
 
 		/* a verification in progress */
 		if (self->verify != NULL)
-			adopt(part, verification_card(self->verify));
+			adopt(part, verification_card(self->verify, self->verify_n));
 
 		/* our sessions */
 		{
@@ -2342,6 +2495,7 @@ static gchar *
 page_shell(
 	const gchar *title,
 	const gchar *csrf,
+	const gchar *gate,
 	const gchar *content
 ){
 	g_autoptr(HtmxBuilder) builder = htmx_builder_new();
@@ -2384,6 +2538,10 @@ page_shell(
 	htmx_builder_end(builder);
 	htmx_builder_end(builder); /* head */
 	htmx_builder_begin(builder, "body");
+	/* which gate this page is (lattice_web_gate_state()), or none: the
+	 * script reloads when the server says another */
+	if (gate != NULL)
+		htmx_builder_attr(builder, "data-gate", gate);
 	if (csrf != NULL)
 	{
 		g_autofree gchar *headers = NULL;
@@ -2507,7 +2665,30 @@ lattice_web_render_token_page(
 	adopt(form, go);
 	adopt(card, form);
 	content = finish(card);
-	return page_shell("lattice", NULL, content);
+	return page_shell("lattice", NULL, NULL, content);
+}
+
+/**
+ * lattice_web_gate_state:
+ * @self: the backend
+ *
+ * What the gate shows, as a short name: "open" when there is none.  It is
+ * another one exactly when the gate's card is (another question, a wrong
+ * PIN, the next step of a sign-in), so a page being typed into is only
+ * loaded again for that, never because a room changed behind the lock.
+ *
+ * Returns: (transfer full): the name
+ */
+gchar *
+lattice_web_gate_state(
+	LatticeWebBackend *self
+){
+	g_autofree gchar *card = NULL;
+
+	if (!lattice_web_needs_gate(self))
+		return g_strdup("open");
+	card = lattice_web_render_gate(self, NULL);
+	return g_compute_checksum_for_string(G_CHECKSUM_SHA256, card, -1);
 }
 
 /*
@@ -2569,9 +2750,12 @@ lattice_web_render_gate(
 	}
 	if (self->pass_task != NULL)
 	{
+		/* what it is for, in the library's words: the store, a recovery key,
+		 * the account's password */
 		card = gate_card(self->pass_title != NULL ? self->pass_title : "Unlock lattice",
-		                 self->pass_create ? "Choose a passphrase for lattice's secret store; it is asked at every start."
-		                                   : "lattice's secrets are kept under a passphrase.");
+		                 self->pass_description != NULL && *self->pass_description != '\0' ? self->pass_description
+		                 : self->pass_create ? "Choose a passphrase for lattice's secret store; it is asked at every start."
+		                                     : "lattice's secrets are kept under a passphrase.");
 		if (self->pass_error != NULL)
 			adopt(card, dress(htmx_p_new(), "error", self->pass_error));
 		form = gate_form("/passphrase", csrf);
@@ -2717,12 +2901,14 @@ lattice_web_render_page(
 	HtmxAside *side;
 	g_autofree gchar *content = NULL;
 	g_autofree gchar *first = NULL;
+	g_autofree gchar *state = NULL;
 
+	state = lattice_web_gate_state(self);
 	if (lattice_web_needs_gate(self))
 	{
 		g_autofree gchar *gate = lattice_web_render_gate(self, csrf);
 
-		return page_shell("lattice", csrf, gate);
+		return page_shell("lattice", csrf, state, gate);
 	}
 	/* the first room, not a smart folder */
 	if (room_id == NULL && self->rooms != NULL)
@@ -2811,5 +2997,5 @@ lattice_web_render_page(
 		adopt(app, holder);
 	}
 	content = finish(app);
-	return page_shell("lattice", csrf, content);
+	return page_shell("lattice", csrf, state, content);
 }

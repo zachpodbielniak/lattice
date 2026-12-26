@@ -641,6 +641,60 @@ test_players_choose(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
 }
 
+/*
+ * test_players_proxy:
+ *
+ * With matrix.proxy set a chosen player asks before it opens a link by
+ * itself (nothing is started); a yes starts it, a file needs no yes, and
+ * neither does anything once the proxy is gone.
+ */
+static void
+test_players_proxy(void)
+{
+	g_autofree gchar *root = g_dir_make_tmp("lattice-players-XXXXXX", NULL);
+	g_autofree gchar *bin = g_build_filename(root, "bin", NULL);
+	g_autofree gchar *mpv = g_build_filename(bin, "mpv", NULL);
+	g_autofree gchar *ran = g_build_filename(root, "ran", NULL);
+	g_autofree gchar *script = g_strdup_printf("#!/bin/sh\nfor a; do last=$a; done\necho \"$last\" >> '%s'\n", ran);
+	g_autofree gchar *log = NULL;
+	g_autoptr(GListModel) found = NULL;
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeExternalPlayer) p = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+
+	touch_exec(bin, "mpv");
+	g_assert_true(g_file_set_contents(mpv, script, -1, NULL));
+	found = lattice_external_players_detect_in(bin, NULL, NULL);
+	g_assert_true(lattice_config_set_string(config, "matrix.proxy", "socks5://127.0.0.1:9050", &error));
+	p = lattice_external_players_choose(found, config, &error);
+	g_assert_no_error(error);
+
+	g_assert_false(lattice_external_player_launch_at(p, "https://youtu.be/one", 0, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_assert_nonnull(strstr(error->message, "matrix.proxy"));
+	g_clear_error(&error);
+	g_assert_false(lattice_external_player_launch(p, "https://youtu.be/two", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+
+	g_assert_true(lattice_external_player_launch_direct(p, "https://youtu.be/yes", 0, &error));
+	g_assert_no_error(error);
+	while (g_get_monotonic_time() < deadline && (log == NULL || strstr(log, "yes\n") == NULL))
+	{
+		g_clear_pointer(&log, g_free);
+		(void)g_file_get_contents(ran, &log, NULL, NULL);
+		g_usleep(10000);
+	}
+	g_assert_cmpstr(log, ==, "https://youtu.be/yes\n");
+
+	g_assert_true(lattice_external_player_launch(p, "/nonexistent/film.mp4", &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_config_set_string(config, "matrix.proxy", "", &error));
+	g_assert_true(lattice_external_player_launch(p, "https://youtu.be/three", &error));
+	g_assert_no_error(error);
+}
+
 /* ── long signed URLs, files before playlists ─────────────────────── */
 
 /* a signed URL longer than any title is kept whole (cut short, its server
@@ -834,6 +888,8 @@ test_stream_ranges(void)
 	forbidden = g_strconcat(rs.base, "forbidden", NULL);
 
 	g_assert_null(lattice_video_stream_new("file:///etc/passwd", NULL, NULL));
+	/* a proxy no request can go through is not left out */
+	g_assert_null(lattice_video_stream_new(uri, NULL, "ftp://127.0.0.1:1"));
 	stream = lattice_video_stream_new(uri, headers, NULL);
 	g_assert_cmpint(lattice_video_stream_get_size(stream), ==, -1);
 	/* the whole stream, read on: two requests, each bounded */
@@ -1452,6 +1508,7 @@ main(
 	g_test_add_func("/video/players-detect", test_players_detect);
 	g_test_add_func("/video/players-argv", test_players_argv);
 	g_test_add_func("/video/players-choose", test_players_choose);
+	g_test_add_func("/video/players-proxy", test_players_proxy);
 	g_test_add_func("/video/start", test_start);
 	g_test_add_func("/video/players-start", test_players_start);
 	return g_test_run();

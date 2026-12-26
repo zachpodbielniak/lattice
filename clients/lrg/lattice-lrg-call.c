@@ -171,6 +171,25 @@ server_free(
 
 static const LatticeLrgFormFuncs server_funcs = { .name = "call-server", .fill = server_fill, .act = server_act };
 
+/* Yes: around the proxy; the question about encryption may follow. */
+static void
+on_direct_media(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	Join *j = user_data;
+
+	(void)self;
+	if (!yes)
+	{
+		join_free(j);
+		return;
+	}
+	lattice_call_confirm_direct_media(j->call);
+	ask_or_join(j);
+}
+
 static void
 ask_or_join(
 	Join *j
@@ -209,6 +228,13 @@ ask_or_join(
 		form = lattice_lrg_open_form(self, &server_funcs, "Whose call server?", held, server_free);
 		if (form != NULL)
 			form->small = TRUE;
+		return;
+	}
+	/* matrix.proxy is set, and calls do not go through it */
+	if (lattice_call_get_asks_direct_media(j->call))
+	{
+		lattice_lrg_ask_text(self, "Connect without your proxy?", error->message, "Connect directly", on_direct_media, j,
+		                     join_free);
 		return;
 	}
 	lattice_lrg_ask_text(self, "Join without encryption?",

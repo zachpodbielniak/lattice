@@ -212,10 +212,13 @@ consent_text(
 	g_autoptr(GString) text = g_string_new(NULL);
 	guint i;
 
+	/* the name is the plugin's own word; the id is what is turned on */
 	if (capability == NULL)
-		g_string_append_printf(text, "Turn on %s? It will be able to:", lattice_plugin_get_name(plugin));
+		g_string_append_printf(text, "Turn on %s (%s)? It will be able to:", lattice_plugin_get_name(plugin),
+		                       lattice_plugin_get_id(plugin));
 	else
-		g_string_append_printf(text, "Allow %s to:", lattice_plugin_get_name(plugin));
+		g_string_append_printf(text, "Allow %s (%s) to:", lattice_plugin_get_name(plugin),
+		                       lattice_plugin_get_id(plugin));
 	if (requested == NULL || requested[0] == NULL)
 		g_string_append(text, "\n  nothing beyond running its own code, sandboxed");
 	for (i = 0; requested != NULL && requested[i] != NULL; i++)
@@ -229,6 +232,28 @@ consent_text(
 	}
 	g_string_append(text, "\nNothing else. Allow? (y/n)");
 	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+/* The question a yes on @row would answer. */
+static gchar *
+row_question(
+	Row           *row,
+	LatticePlugin *plugin
+){
+	return consent_text(plugin, row->kind == ROW_PLUGIN ? NULL
+	                            : row->kind == ROW_SETTING ? "network" : row->capability);
+}
+
+/* Asks @question (transfer full), from its first line. */
+static void
+ask(
+	LatticeTuiBackend *self,
+	gchar             *question
+){
+	g_free(self->ov_confirm);
+	self->ov_confirm = question;
+	self->consent_top = 0;
+	self->consent_seen = FALSE;
 }
 
 void
@@ -245,7 +270,8 @@ lattice_tui_plugins_draw(
 ){
 	g_autoptr(GPtrArray) rows = build_rows(self);
 	LatticePluginManager *manager = manager_of(self);
-	g_auto(GStrv) question = NULL;
+	g_autoptr(GPtrArray) question = NULL;
+	gint q_rows = 0;
 	gint bottom;
 	gint y;
 	gint x;
@@ -267,11 +293,21 @@ lattice_tui_plugins_draw(
 		                      A_NORMAL, PAIR_POPUP);
 	self->ov_sel = CLAMP(self->ov_sel, 0, MAX((gint)rows->len - 1, 0));
 
-	/* the question (several lines) sits above the key line */
-	question = self->ov_confirm != NULL ? g_strsplit(self->ov_confirm, "\n", -1) : NULL;
-	bottom = y + h - 3 - (question != NULL ? (gint)g_strv_length(question) : 0);
+	/* the question (several lines) sits above the key line; one longer than
+	 * the box scrolls, and "y" waits until its end was on screen */
+	if (self->ov_confirm != NULL)
+	{
+		question = lattice_tui_wrap_rows(self->ov_confirm, MAX(w - 4, 8));
+		q_rows = MIN((gint)question->len, MAX(1, h - 8));
+		self->consent_top = CLAMP(self->consent_top, 0, (gint)question->len - q_rows);
+		if (self->consent_top + q_rows >= (gint)question->len)
+			self->consent_seen = TRUE;
+	}
+	bottom = y + h - 3 - q_rows;
 	line = y + 4;
-	for (i = 0; i < rows->len && line < bottom; i++, line++)
+	/* the selection stays in view, with its scopes' first line */
+	self->ov_top = CLAMP(self->ov_top, MAX(0, self->ov_sel - MAX(1, bottom - line) + 1), self->ov_sel);
+	for (i = (guint)self->ov_top; i < rows->len && line < bottom; i++, line++)
 	{
 		Row *row = rows->pdata[i];
 		gboolean sel = ((gint)i == self->ov_sel);
@@ -328,12 +364,15 @@ lattice_tui_plugins_draw(
 			break;
 		}
 	}
-	for (i = 0; question != NULL && question[i] != NULL; i++)
-		lattice_tui_draw_text(bottom + (gint)i, x + 2, w - 4, question[i], A_BOLD, PAIR_WARNING);
+	for (i = 0; (gint)i < q_rows; i++)
+		lattice_tui_draw_text(bottom + (gint)i, x + 2, w - 4,
+		                      g_ptr_array_index(question, (guint)self->consent_top + i), A_BOLD, PAIR_WARNING);
 	if (question == NULL && self->ov_status != NULL)
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_ACCENT);
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_editing
 	                      ? "type the value \xc2\xb7 Enter save \xc2\xb7 Esc cancel"
+	                      : question != NULL && !self->consent_seen ? "j or PgDn shows the rest of the question \xc2\xb7 Esc no"
+	                      : question != NULL ? "y allow \xc2\xb7 any other key: no"
 	                      : "j/k move \xc2\xb7 Enter turn on/off, allow/take back, change a setting \xc2\xb7 "
 	                        "d turn off \xc2\xb7 r reload \xc2\xb7 Esc close",
 	                      A_NORMAL, PAIR_POPUP_DIM);
@@ -388,7 +427,7 @@ apply_setting(
 	    !lattice_plugin_manager_is_granted(manager, row->plugin, "network"))
 	{
 		/* y grants it; anything else saves the site, unreached */
-		self->ov_confirm = consent_text(plugin, "network");
+		ask(self, consent_text(plugin, "network"));
 		return;
 	}
 	commit(self, TRUE, NULL, "Saved");
@@ -458,12 +497,38 @@ lattice_tui_plugins_key(
 	/* a pending consent question: y allows, anything else does not */
 	if (self->ov_confirm != NULL)
 	{
-		if (!function_key && (ch == 'y' || ch == 'Y') && plugin != NULL)
+		g_autofree gchar *now = NULL;
+		gboolean yes = !function_key && (ch == 'y' || ch == 'Y');
+
+		/* reading it is no answer */
+		if ((function_key && (ch == KEY_DOWN || ch == KEY_NPAGE)) || (!function_key && ch == 'j'))
+		{
+			self->consent_top += ch == KEY_NPAGE ? 5 : 1;
+			lattice_tui_queue_redraw(self);
+			return TRUE;
+		}
+		if ((function_key && (ch == KEY_UP || ch == KEY_PPAGE)) || (!function_key && ch == 'k'))
+		{
+			self->consent_top = MAX(0, self->consent_top - (ch == KEY_PPAGE ? 5 : 1));
+			lattice_tui_queue_redraw(self);
+			return TRUE;
+		}
+		if (yes && !self->consent_seen)
+			return TRUE;
+		/* the plugins were loaded again meanwhile: only what the question
+		 * said, of the plugin it named, is allowed */
+		if (plugin != NULL && row->kind != ROW_SCOPE)
+			now = row_question(row, plugin);
+		if (yes && g_strcmp0(now, self->ov_confirm) != 0)
+			set_status(self, "The plugin asks for something else now: nothing was allowed, look again");
+		else if (yes)
 		{
 			if (row->kind == ROW_PLUGIN)
 				commit(self, lattice_plugin_manager_approve(manager, plugin, &error), error, "Turned on");
 			else
-				commit(self, lattice_plugin_manager_set_granted(manager, row->plugin, row->capability, TRUE, &error),
+				commit(self, lattice_plugin_manager_set_granted(manager, row->plugin,
+				                                                row->kind == ROW_SETTING ? "network" : row->capability,
+				                                                TRUE, &error),
 				       error, "Allowed");
 		}
 		else if (row != NULL && row->kind == ROW_SETTING)
@@ -495,7 +560,7 @@ lattice_tui_plugins_key(
 	else if (enter && plugin != NULL && row->kind == ROW_PLUGIN)
 	{
 		if (!lattice_plugin_manager_is_enabled(manager, row->plugin) || waiting(manager, plugin))
-			self->ov_confirm = consent_text(plugin, NULL);
+			ask(self, consent_text(plugin, NULL));
 		else
 			commit(self, lattice_plugin_manager_set_enabled(manager, row->plugin, FALSE, &error), error,
 			       "Turned off; its permissions were taken back");
@@ -542,7 +607,7 @@ lattice_tui_plugins_key(
 		else if (!lattice_plugin_manager_is_enabled(manager, row->plugin))
 			set_status(self, "Turn the plugin on first (Enter on its line)");
 		else
-			self->ov_confirm = consent_text(plugin, row->capability);
+			ask(self, consent_text(plugin, row->capability));
 	}
 	lattice_tui_queue_redraw(self);
 	return TRUE;

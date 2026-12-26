@@ -337,6 +337,48 @@ test_message_keys(void)
 
 /* ── rows ─────────────────────────────────────────────────────────────── */
 
+/* One message shows so many different custom emoji and no more. */
+static void
+test_emote_limit(void)
+{
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	guint shown = 0;
+	guint i;
+
+	for (i = 0; i < 900; i++)
+	{
+		g_autofree gchar *mxc = g_strdup_printf("mxc://many.test/%u", i);
+
+		if (lattice_lrg_emote_allowed(seen, mxc))
+			shown++;
+	}
+	g_assert_cmpuint(shown, ==, LATTICE_LRG_MESSAGE_EMOTES);
+	/* the same one again is no other one */
+	g_assert_true(lattice_lrg_emote_allowed(seen, "mxc://many.test/0"));
+	g_assert_false(lattice_lrg_emote_allowed(seen, "mxc://many.test/899"));
+	g_assert_false(lattice_lrg_emote_allowed(seen, NULL));
+}
+
+/* Why a message is not sent: what an earlier run left behind says so. */
+static void
+test_unsent(void)
+{
+	g_autoptr(LatticeTimelineModel) model = lattice_timeline_model_new("@me:mock.test");
+	g_autoptr(LatticeEventData) data = lattice_event_data_new(NULL, "@me:mock.test", 1000, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	g_autoptr(LatticeTimelineItem) item = NULL;
+
+	lattice_event_data_set_txn_id(data, "t1");
+	lattice_event_data_set_body(data, "hello", NULL);
+	g_assert_true(lattice_timeline_model_add_local_echo(model, data));
+	item = g_list_model_get_item(G_LIST_MODEL(model), g_list_model_get_n_items(G_LIST_MODEL(model)) - 1);
+	g_assert_true(lattice_timeline_model_set_send_failed(model, "t1", "The server is away"));
+	g_assert_cmpstr(lattice_lrg_row_unsent(item), ==, "The server is away");
+	g_assert_true(lattice_timeline_model_set_held(model, "t1", LATTICE_HELD_STATE_UNSENT));
+	g_assert_cmpstr(lattice_lrg_row_unsent(item), ==, "Not sent before lattice closed");
+	g_assert_true(lattice_timeline_model_set_held(model, "t1", LATTICE_HELD_STATE_MAYBE_SENT));
+	g_assert_nonnull(strstr(lattice_lrg_row_unsent(item), "May have been sent already"));
+}
+
 /* Every row of the demo's showcase room gets a shape and never crashes. */
 static void
 test_rows(void)
@@ -1311,5 +1353,7 @@ main(
 	g_test_add_func("/lrg/call/cover", test_picture_cover);
 	g_test_add_func("/lrg/call/frames", test_frame_is_sound);
 	g_test_add_func("/lrg/frame", test_frame);
+	g_test_add_func("/lrg/emote-limit", test_emote_limit);
+	g_test_add_func("/lrg/unsent", test_unsent);
 	return g_test_run();
 }

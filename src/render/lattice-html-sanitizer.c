@@ -629,6 +629,10 @@ valid_color(
  * Browsers ignore ASCII whitespace and control characters inside a URL's
  * scheme ("java\tscript:"), so they are removed from the whole value
  * before the scheme is read; what is checked is exactly what is emitted.
+ * Characters that are not seen or that reorder what is (bidi overrides,
+ * other format characters, C1 controls, exotic spaces) are written
+ * percent-encoded, as a browser would send them: the link leads to the
+ * same place, and the target shown beside it reads as it is.
  * The scheme must be one of the specification's list.  Relative links
  * mean nothing in a chat message and are dropped.
  */
@@ -646,11 +650,27 @@ normalize_link(
 	if (raw == NULL)
 		return NULL;
 	out = g_string_new(NULL);
-	for (p = raw; *p != '\0'; p++)
+	for (p = raw; *p != '\0'; )
 	{
-		if ((guchar)*p <= 0x20 || *p == 0x7f)
+		gunichar c = g_utf8_get_char_validated(p, -1);
+		const gchar *next;
+
+		/* not UTF-8 (only a caller of the public check): byte by byte */
+		if (c == (gunichar)-1 || c == (gunichar)-2)
+		{
+			g_string_append_printf(out, "%%%02X", (guint)(guchar)*p);
+			p++;
 			continue;
-		g_string_append_c(out, *p);
+		}
+		next = g_utf8_next_char(p);
+		if (c <= 0x20 || c == 0x7f)
+			;
+		else if (c >= 0x80 && (!g_unichar_isgraph(c) || c == 0x2028 || c == 0x2029))
+			for (; p < next; p++)
+				g_string_append_printf(out, "%%%02X", (guint)(guchar)*p);
+		else
+			g_string_append_len(out, p, next - p);
+		p = next;
 	}
 	if (out->len == 0 || out->len > MAX_LINK_LENGTH)
 	{

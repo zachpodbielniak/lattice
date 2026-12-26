@@ -800,8 +800,44 @@ write_scene(
 	Save *s = user_data;
 
 	(void)self;
-	(void)yes;
-	lattice_file_write_async(s->path, s->yaml, 0600, NULL, on_scene_written, s);
+	if (yes)
+		lattice_file_write_async(s->path, s->yaml, 0600, NULL, on_scene_written, s);
+	else
+		save_free(s);
+}
+
+/*
+ * on_scene_looked:
+ *
+ * Whether the file is there is what the disk says, not the list of scenes:
+ * one with a mistake in it is not in that, and is the user's work too.
+ */
+static void
+on_scene_looked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Save *s = user_data;
+	LatticeLrgForm *form = s->form;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GFileInfo) info = g_file_query_info_finish(G_FILE(source), result, &error);
+	g_autofree gchar *text = NULL;
+
+	if (info == NULL && g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND))
+	{
+		write_scene(form->self, TRUE, s);
+		return;
+	}
+	if (info == NULL)
+		lattice_lrg_form_say(form, error->message);
+	else if (!form->closed)
+	{
+		text = g_strdup_printf("%s is there already. What it says now, comments too, would be lost.", s->path);
+		lattice_lrg_ask_full(form, "Replace your scene?", text, "Replace", write_scene, s, save_free);
+		return;
+	}
+	save_free(s);
 }
 
 static void
@@ -815,6 +851,7 @@ editor_save(
 	g_autofree gchar *file = NULL;
 	g_autofree gchar *yaml = NULL;
 	g_autoptr(LatticeScene) there = NULL;
+	g_autoptr(GFile) where = NULL;
 	Save *s;
 	guint i;
 
@@ -857,14 +894,9 @@ editor_save(
 	s->nick = g_steal_pointer(&nick);
 	s->path = g_build_filename(dir, file, NULL);
 	s->yaml = g_bytes_new(yaml, strlen(yaml));
-	if (there != NULL)
-	{
-		g_autofree gchar *text = g_strdup_printf("%s is there already. What it says now, comments too, would be lost.", s->path);
-
-		lattice_lrg_ask_full(form, "Replace your scene?", text, "Replace", write_scene, s, save_free);
-		return;
-	}
-	write_scene(self, TRUE, s);
+	where = g_file_new_for_path(s->path);
+	g_file_query_info_async(where, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, G_PRIORITY_DEFAULT, NULL,
+	                        on_scene_looked, s);
 }
 
 static void

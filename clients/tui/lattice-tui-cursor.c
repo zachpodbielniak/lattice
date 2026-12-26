@@ -289,7 +289,7 @@ cmd_on_message(
 			lattice_minibuffer_message(self->minibuffer, "only your own messages can be edited");
 			return;
 		}
-		lattice_tui_composer_set_text(self, text != NULL ? text : "");
+		lattice_tui_composer_begin_edit(self, text);
 		self->mode = TUI_MODE_INSERT;
 	}
 	else if (strcmp(action, "thread") == 0)

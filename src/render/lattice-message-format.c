@@ -566,10 +566,17 @@ write_pre(
 		g_string_append_printf(out, "#+begin_src%s%s\n", *lang != '\0' ? " " : "", lang);
 		for (i = 0; lines[i] != NULL; i++)
 		{
-			/* org's escape inside a block: a comma before * , #+ */
-			if (lines[i][0] == '*' || lines[i][0] == ',' || g_str_has_prefix(lines[i], "#+"))
+			/* org's escape inside a block: a comma before "*", "#+" and an
+			 * escaped one, after blanks too (org ends a block at an
+			 * indented "#+end_src" as well) */
+			const gchar *p = lines[i];
+
+			while (*p == ' ' || *p == '\t')
+				p++;
+			g_string_append_len(out, lines[i], p - lines[i]);
+			if (*p == '*' || *p == ',' || g_str_has_prefix(p, "#+"))
 				g_string_append_c(out, ',');
-			g_string_append(out, lines[i]);
+			g_string_append(out, p);
 			g_string_append_c(out, '\n');
 		}
 		g_string_append(out, "#+end_src");
@@ -1223,7 +1230,7 @@ lattice_permalink_for_room(
 		escaped = g_uri_escape_string(alias, "#:", FALSE);
 		return g_strdup_printf("https://matrix.to/#/%s", escaped);
 	}
-	if (room_id == NULL || room_id[0] != '!' || strchr(room_id, ':') == NULL || !g_utf8_validate(room_id, -1, NULL))
+	if (room_id == NULL || room_id[0] != '!' || room_id[1] == '\0' || !g_utf8_validate(room_id, -1, NULL))
 		return NULL;
 	escaped = g_uri_escape_string(room_id, "!:", FALSE);
 	out = g_string_new("https://matrix.to/#/");

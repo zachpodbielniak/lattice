@@ -94,6 +94,59 @@ test_media_word(void)
 	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_STICKER, "image/gif"), ==, "sticker");
 }
 
+/* @bytes fed through lattice_tui_paste_add() one character at a time */
+static gchar *
+pasted(
+	const gchar *text
+){
+	GString *out = g_string_new(NULL);
+	gboolean after_cr = FALSE;
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+		g_assert_true(lattice_tui_paste_add(out, &after_cr, g_utf8_get_char(p)));
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * A paste is text and never a key: CR, LF and CR LF are each one line
+ * break, tabs stay, escape sequences lose their ESC and the other control
+ * characters go; it is cut at TUI_PASTE_MAX bytes, on a character.
+ */
+static void
+test_paste(void)
+{
+	g_autofree gchar *lines = pasted("one\rtwo\r\nthree\nfour\r\rfive");
+	g_autofree gchar *controls = pasted("a\tb\033[31mc\001\177d\302\233e");
+	g_autofree gchar *one = lattice_tui_paste_line("https://example.org/a\n\n");
+	g_autofree gchar *joined = lattice_tui_paste_line("a\nb\tc");
+	g_autofree gchar *nothing = lattice_tui_paste_line("\n");
+	g_autoptr(GString) full = g_string_new(NULL);
+	gboolean after_cr = FALSE;
+	gsize i;
+
+	g_assert_cmpstr(lines, ==, "one\ntwo\nthree\nfour\n\nfive");
+	g_assert_cmpstr(controls, ==, "a\tb[31mcde");
+	g_assert_cmpstr(one, ==, "https://example.org/a");
+	g_assert_cmpstr(joined, ==, "a b c");
+	g_assert_cmpstr(nothing, ==, "");
+	for (i = 0; i <= TUI_PASTE_MAX && lattice_tui_paste_add(full, &after_cr, 0x20ac); i++)
+		;
+	g_assert_cmpuint(full->len, <=, TUI_PASTE_MAX);
+	g_assert_cmpuint(full->len, >, TUI_PASTE_MAX - 16);
+	g_assert_true(g_utf8_validate(full->str, (gssize)full->len, NULL));
+	g_assert_false(lattice_tui_paste_add(full, &after_cr, 'x') && full->len > TUI_PASTE_MAX);
+}
+
+/* how many rows a question needs, so all of it is there before the answer */
+static void
+test_count_rows(void)
+{
+	g_assert_cmpint(lattice_tui_count_rows("one two", 40), ==, 1);
+	g_assert_cmpint(lattice_tui_count_rows("aaaa bbbb cccc", 9), ==, 2);
+	g_assert_cmpint(lattice_tui_count_rows("one\ntwo\nthree", 40), ==, 3);
+}
+
 int
 main(
 	int    argc,
@@ -104,5 +157,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/tui/wrap-quote", test_wrap_quote);
 	g_test_add_func("/tui/media-word", test_media_word);
+	g_test_add_func("/tui/paste", test_paste);
+	g_test_add_func("/tui/count-rows", test_count_rows);
 	return g_test_run();
 }

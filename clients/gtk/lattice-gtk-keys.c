@@ -747,6 +747,20 @@ cmd_send(
 }
 
 static void
+cmd_held(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL && !lattice_gtk_held_show(self))
+		lattice_minibuffer_message(self->minibuffer, "Every message was sent");
+}
+
+static void
 cmd_clear(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -1422,6 +1436,8 @@ register_gtk_commands(
 	LatticeCommands *c = self->commands;
 
 	g_object_set_data(G_OBJECT(c), "lattice-backend", self);
+	lattice_commands_register(c, "held-messages", "Messages an earlier run did not send: send or discard them", cmd_held,
+	                          NULL, NULL);
 	lattice_commands_register(c, "send-message", "Send what is in the composer", cmd_send, NULL, NULL);
 	lattice_commands_register(c, "clear-message", "Clear the composer", cmd_clear, NULL, NULL);
 	lattice_commands_register(c, "focus-composer", "Write: the composer takes the keyboard", cmd_focus_composer, NULL,

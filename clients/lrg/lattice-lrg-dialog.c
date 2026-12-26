@@ -764,6 +764,14 @@ focus_first(
 	                              : page->reader != NULL && lrg_widget_get_visible(LRG_WIDGET(page->reader)) ? LRG_WIDGET(page->reader) : NULL);
 }
 
+/* The keyboard back to the open page's first entry. */
+void
+lattice_lrg_dialog_focus(
+	LatticeLrgBackend *self
+){
+	focus_first(self, page_of(self));
+}
+
 /* A text that is read, not changed, and scrolls when it is long. */
 static void
 add_reader(
@@ -1032,6 +1040,34 @@ lattice_lrg_lock_changed(
 	for (i = LRG_BURST_SEND; i < LRG_N_BURSTS; i++)
 		lrg_particle_system_clear(self->particles[i]);
 	lattice_lrg_open_page(self, LRG_PAGE_LOCK);
+}
+
+/*
+ * lattice_lrg_lock_gate:
+ * @input: what the user did since the last turn of the loop
+ *
+ * Asked before anything else sees @input (keys, buttons, touches, an input
+ * method's text, dropped files), and on every turn, so before anything is
+ * drawn: a machine that slept past the lock's time is locked first, and what
+ * woke it goes nowhere.
+ *
+ * Returns: whether the lock closed just now; @input is empty then
+ */
+gboolean
+lattice_lrg_lock_gate(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
+){
+	gfloat x = input->pointer_x;
+	gfloat y = input->pointer_y;
+
+	if (lattice_lrg_is_locked(self) ||
+	    !lattice_app_lock_check_idle(lattice_app_get_app_lock(self->app), g_get_monotonic_time()))
+		return FALSE;
+	lrg_canvas_input_init(input);
+	input->pointer_x = x;
+	input->pointer_y = y;
+	return TRUE;
 }
 
 /* ── signing in ───────────────────────────────────────────────────────── */

@@ -37,7 +37,11 @@
  * 0, or 1 when no room appeared in time;
  * LATTICE_SCREENSHOT_ROOM=<room id> opens that room first,
  * LATTICE_SCREENSHOT_CALL=video|incoming joins the open room's demo call
- * with video, or makes the demo's direct chat ring (lattice-gtk-call.c),
+ * with video, or makes the demo's direct chat ring (lattice-gtk-call.c;
+ * "proxy" is the question before a call goes around matrix.proxy),
+ * LATTICE_SCREENSHOT_HELD=banner|1|send the messages an earlier run did
+ * not send (lattice-gtk-held.c), LATTICE_SCREENSHOT_SECURITY=key a recovery
+ * key with what failed after it was made,
  * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step,
  * LATTICE_SCREENSHOT_QR_LOGIN=1 "Link a new device" with the demo's stand-in code,
  * LATTICE_SCREENSHOT_UNVERIFIED=1 the unverified-session send dialog (in
@@ -1438,7 +1442,7 @@ smoke_locked_check(
 	late = adw_alert_dialog_new("gui-smoke", "a dialog presented while locked");
 	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(late), "ok", "OK");
 	adw_dialog_present(late, self->window);
-	lattice_gtk_recovery_key_show(self, g_strdup("EsTs moke reco very key0"));
+	lattice_gtk_recovery_key_show(self, g_strdup("EsTs moke reco very key0"), NULL);
 	g_timeout_add(300, smoke_locked_dialogs, self);
 	return G_SOURCE_REMOVE;
 }
@@ -2125,6 +2129,64 @@ send_report(
 }
 
 /*
+ * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1): what waits in @chat's composer
+ * belongs to its room.  Another room is opened in the pane: the attached
+ * file, a text too long for the drafts and an edit must not be there, and
+ * all of them must be back with the room.
+ */
+static void
+smoke_waits_in_its_room(
+	LatticeGtkBackend *self,
+	LatticeGtkChat    *chat
+){
+	g_autofree gchar *home = g_strdup(chat->room_id);
+	g_autofree gchar *away = NULL;
+	g_autofree gchar *lengthy = g_strnfill(LATTICE_DRAFT_MAX_BYTES + 10, 'x');
+	g_autofree gchar *there = NULL;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *edited_there = NULL;
+	g_autofree gchar *edited = NULL;
+	g_autofree gchar *own = NULL;
+	guint files_there;
+	guint i;
+
+	for (i = 0; away == NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->room_selection)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(self->room_selection), i);
+		const gchar *id = lattice_room_list_item_get_room_id(room);
+
+		if (id != NULL && lattice_gtk_tiles_find(self, id) == NULL)
+			away = g_strdup(id);
+	}
+	lattice_gtk_composer_set_text(chat, lengthy);
+	lattice_gtk_chat_open_room(chat, away);
+	files_there = chat->attachments->len;
+	there = lattice_gtk_composer_get_text(chat);
+	lattice_gtk_chat_open_room(chat, home);
+	back = lattice_gtk_composer_get_text(chat);
+	g_print("gui-smoke: files wait in their room: %s (%u there, %u back)\n",
+	        files_there == 0 && chat->attachments->len == 1 ? "yes" : "no", files_there, chat->attachments->len);
+	g_print("gui-smoke: a text too long for the drafts waits in its room: %s\n",
+	        strcmp(there, lengthy) != 0 && strcmp(back, lengthy) == 0 ? "yes" : "no");
+
+	lattice_gtk_composer_set_text(chat, "the draft before");
+	if (lattice_chat_controller_start_edit_last(chat->controller, &own))
+	{
+		lattice_gtk_composer_begin_edit(chat, own);
+		lattice_gtk_composer_set_text(chat, "half an edit");
+		lattice_gtk_chat_open_room(chat, away);
+		edited_there = g_strdup(lattice_draft_store_get(lattice_app_get_drafts(self->app), home));
+		lattice_gtk_chat_open_room(chat, home);
+		edited = lattice_gtk_composer_get_text(chat);
+	}
+	g_print("gui-smoke: an edit waits in its room, and the draft is what was there before: %s\n",
+	        g_strcmp0(edited_there, "the draft before") == 0 && g_strcmp0(edited, "half an edit") == 0 &&
+	        lattice_chat_controller_get_editing(chat->controller) != NULL ? "yes" : "no");
+	lattice_chat_controller_cancel(chat->controller);
+	lattice_gtk_composer_set_text(chat, "");
+}
+
+/*
  * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1), after the screenshot: the pane
  * an image was pasted in closes (another room opened beside it first, as
  * the last pane never closes) and the pasted file must still be there,
@@ -2148,6 +2210,7 @@ paste_outlives_pane_report(
 
 	pasted_in = self->chat;
 	path = g_strdup(g_ptr_array_index(pasted_in->attachments, 0));
+	smoke_waits_in_its_room(self, pasted_in);
 	/* test-only and at exit: reading a small file here blocks nothing */
 	if (!g_file_get_contents(path, &before, &before_len, NULL))
 	{
@@ -3437,6 +3500,12 @@ on_activate(
 		}
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_APP_LOCK"), "1") == 0)
 			lattice_gtk_lock_show_page(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "key") == 0)
+			lattice_gtk_recovery_key_show(self, g_strdup("EsTs shot reco very key0"),
+			                              "Your key backup could not be made: the homeserver did not answer. Turn it on "
+			                              "in Security & Privacy.");
+		else if (g_getenv("LATTICE_SCREENSHOT_HELD") != NULL && lattice_app_get_demo(self->app))
+			lattice_gtk_held_screenshot(self, g_getenv("LATTICE_SCREENSHOT_HELD"));
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VERIFICATION"), "1") == 0)
 			screenshot_verification(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_UNVERIFIED"), "1") == 0)

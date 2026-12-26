@@ -132,6 +132,34 @@ broadcast(
 	}
 }
 
+/*
+ * push_gate:
+ *
+ * Tells the open pages which gate there is (a "gate" event with
+ * lattice_web_gate_state()) when it is another one than they were told
+ * last; a page that shows something else loads itself again.
+ *
+ * Returns: %TRUE while there is a gate
+ */
+static gboolean
+push_gate(
+	LatticeWebBackend *self
+){
+	g_autofree gchar *state = lattice_web_gate_state(self);
+	gboolean closed = lattice_web_needs_gate(self);
+
+	/* what somebody agreed to before the lock closed is not agreed after */
+	if (closed)
+		lattice_web_confirm_drop_all(self);
+	if (g_strcmp0(state, self->gate_state) != 0)
+	{
+		broadcast(self, "gate", state);
+		g_free(self->gate_state);
+		self->gate_state = g_steal_pointer(&state);
+	}
+	return closed;
+}
+
 /* The gathered changes go out as one event each. */
 static gboolean
 push_now(
@@ -143,10 +171,24 @@ push_now(
 
 	self = LATTICE_WEB_BACKEND(user_data);
 	self->push_id = 0;
-	if (self->rooms_dirty)
-		broadcast(self, "rooms", "1");
 	if (self->theme_dirty)
 		broadcast(self, "theme", "1");
+	self->theme_dirty = FALSE;
+	/* behind the gate no page hears which room moved, or that anything
+	 * did; when it opens, every page is loaded anew */
+	if (push_gate(self))
+	{
+		g_hash_table_remove_all(self->dirty);
+		self->rooms_dirty = FALSE;
+		self->security_dirty = FALSE;
+		self->widgets_dirty = FALSE;
+		self->query_dirty = FALSE;
+		self->ai_dirty = FALSE;
+		self->picker_dirty = FALSE;
+		return G_SOURCE_REMOVE;
+	}
+	if (self->rooms_dirty)
+		broadcast(self, "rooms", "1");
 	if (self->security_dirty)
 		broadcast(self, "security", "1");
 	if (self->widgets_dirty)
@@ -162,13 +204,26 @@ push_now(
 		broadcast(self, "timeline", key);
 	g_hash_table_remove_all(self->dirty);
 	self->rooms_dirty = FALSE;
-	self->theme_dirty = FALSE;
 	self->security_dirty = FALSE;
 	self->widgets_dirty = FALSE;
 	self->query_dirty = FALSE;
 	self->ai_dirty = FALSE;
 	self->picker_dirty = FALSE;
 	return G_SOURCE_REMOVE;
+}
+
+/* GET /gate: which gate there is, for a browser without server-sent events. */
+static HtmxResponse *
+handle_gate(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	g_autofree gchar *state = lattice_web_gate_state(LATTICE_WEB_BACKEND(user_data));
+
+	(void)request;
+	(void)params;
+	return plain_status(200, state);
 }
 
 /*
@@ -213,6 +268,7 @@ handle_events(
 	LatticeWebBackend *self;
 	HtmxSseConnection *conn;
 	SoupServerMessage *msg;
+	g_autofree gchar *state = NULL;
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
@@ -225,6 +281,9 @@ handle_events(
 	g_ptr_array_add(self->streams, conn);
 	htmx_sse_connection_set_retry(conn, 3000);
 	htmx_sse_connection_send_comment(conn, "lattice");
+	/* a page whose stream was away missed what happened meanwhile */
+	state = lattice_web_gate_state(self);
+	htmx_sse_connection_send_event(conn, "gate", state, NULL);
 	return htmx_response_new_streaming();
 }
 
@@ -358,9 +417,12 @@ rebind_rooms(
 		if (self->rooms != NULL)
 			self->rooms_changed_id = g_signal_connect_after(self->rooms, "items-changed",
 			                                                G_CALLBACK(on_rooms_items_changed), self);
-		/* another account: its timelines are other objects */
+		/* another account: its timelines are other objects, and what waited
+		 * for a "send anyway" was the other's */
 		g_hash_table_remove_all(self->watched);
+		lattice_web_confirm_drop_all(self);
 	}
+	lattice_web_held_follow(self);
 	self->rooms_dirty = TRUE;
 	lattice_web_queue_push(self, NULL);
 }
@@ -434,6 +496,8 @@ lattice_web_set_verification(
 	if (self->verify != NULL)
 		g_signal_handlers_disconnect_by_data(self->verify, self);
 	g_set_object(&self->verify, session);
+	/* the buttons name the one they were drawn for */
+	self->verify_n++;
 	if (session != NULL)
 		g_signal_connect(session, "notify::state", G_CALLBACK(on_security_changed), self);
 	self->security_dirty = TRUE;
@@ -446,7 +510,9 @@ lattice_web_set_verification(
  *
  * Someone asks to verify us: the security pane shows the request (with
  * Accept), the sidebar a notice that opens it.  A browser has no modal
- * to interrupt typing with; the notice is the prompt.
+ * to interrupt typing with; the notice is the prompt.  A verification
+ * already under way keeps the pane, or emoji somebody is comparing would
+ * turn into another person's; the new one waits until it is closed.
  */
 static void
 on_verification_requested(
@@ -457,7 +523,39 @@ on_verification_requested(
 	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
 
 	(void)security;
+	if (self->verify != NULL && !lattice_verification_session_is_finished(self->verify) &&
+	    !(lattice_verification_session_get_incoming(self->verify) &&
+	      lattice_verification_session_get_state(self->verify) == LATTICE_VERIFICATION_STATE_REQUESTED))
+	{
+		on_security_changed(G_OBJECT(security), NULL, self);
+		return;
+	}
 	lattice_web_set_verification(self, session);
+}
+
+/*
+ * lattice_web_next_verification:
+ *
+ * The pane's verification is closed: shows the newest one that still
+ * goes on, or none.
+ */
+void
+lattice_web_next_verification(
+	LatticeWebBackend *self
+){
+	GListModel *sessions = self->security != NULL ? lattice_security_center_get_sessions(self->security) : NULL;
+	guint n;
+
+	for (n = sessions != NULL ? g_list_model_get_n_items(sessions) : 0; n > 0; n--)
+	{
+		g_autoptr(LatticeVerificationSession) one = g_list_model_get_item(sessions, n - 1);
+
+		if (one == self->verify || lattice_verification_session_is_finished(one))
+			continue;
+		lattice_web_set_verification(self, one);
+		return;
+	}
+	lattice_web_set_verification(self, NULL);
 }
 
 /*
@@ -555,6 +653,19 @@ session_cookie(
 	htmx_cookie_set_secure(cookie, FALSE);
 	htmx_cookie_set_max_age(cookie, sid != NULL ? self->session_seconds : 0);
 	return htmx_cookie_to_set_cookie(cookie);
+}
+
+/*
+ * lattice_web_request_sid:
+ *
+ * The session the request belongs to (free with g_free()), or %NULL.
+ */
+gchar *
+lattice_web_request_sid(
+	LatticeWebBackend *self,
+	HtmxRequest       *request
+){
+	return request_session(self, request);
 }
 
 /*
@@ -985,7 +1096,25 @@ guard_middleware(
 		}
 		/* a request is activity for the app lock's idle clock */
 		if (!safe && lattice_app_get_app_lock(self->app) != NULL)
-			lattice_app_lock_report_activity(lattice_app_get_app_lock(self->app));
+		{
+			LatticeAppLock *lock = lattice_app_get_app_lock(self->app);
+			gboolean was_locked = lattice_app_lock_get_locked(lock);
+
+			/* the page reports "read" by itself: nobody did anything, so
+			 * a busy room must not keep the lock open */
+			if (g_strcmp0(path, "/read") == 0)
+				(void)lattice_app_lock_check_idle(lock, g_get_monotonic_time());
+			else
+				lattice_app_lock_report_activity(lock);
+			/* the first request after a suspend may have closed it */
+			if (!was_locked && lattice_app_lock_get_locked(lock))
+			{
+				self->rooms_dirty = TRUE;
+				lattice_web_queue_push(self, NULL);
+				htmx_context_set_response(context, plain_status(403, "lattice is locked"));
+				return;
+			}
+		}
 	}
 	else if (!safe && g_strcmp0(path, "/login") != 0)
 	{
@@ -1171,6 +1300,7 @@ register_routes(
 	htmx_router_get(router, "/static/:name", handle_static, self);
 	htmx_router_get(router, "/theme.css", handle_theme, self);
 	htmx_router_get(router, "/events", handle_events, self);
+	htmx_router_get(router, "/gate", handle_gate, self);
 	lattice_web_routes_register(self, router);
 }
 
@@ -1208,6 +1338,8 @@ web_shutdown(
 	if (self->commands != NULL)
 		g_signal_handlers_disconnect_by_data(self->commands, self);
 	g_clear_object(&self->commands);
+	/* a file that waited for "send anyway" is wiped with the others */
+	lattice_web_confirm_drop_all(self);
 	lattice_web_actions_stop(self);
 	while (self->streams->len > 0)
 	{
@@ -1224,6 +1356,9 @@ web_shutdown(
 		g_signal_handler_disconnect(self->app, (gulong)GPOINTER_TO_SIZE(l->data));
 	lattice_web_picker_stop(self);
 	g_clear_pointer(&self->app_handlers, g_slist_free);
+	if (self->held != NULL)
+		g_signal_handlers_disconnect_by_data(self->held, self);
+	g_clear_object(&self->held);
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
 	g_clear_object(&self->security);
@@ -1385,7 +1520,11 @@ lattice_web_backend_finalize(
 	g_free(self->origin);
 	g_free(self->status);
 	g_free(self->pass_title);
+	g_free(self->pass_description);
 	g_free(self->pass_error);
+	g_free(self->gate_state);
+	g_clear_pointer(&self->confirms, g_ptr_array_unref);
+	g_clear_object(&self->held);
 	g_free(self->signin_error);
 	g_free(self->signin_server);
 	g_free(self->signin_user);
@@ -1438,6 +1577,7 @@ lattice_web_backend_init(
 	self->session_seconds = 12 * 3600;
 	self->pins = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->upload_dirs = g_ptr_array_new_with_free_func(g_free);
+	self->confirms = lattice_web_confirm_new_list();
 }
 
 /**

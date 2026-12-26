@@ -58,6 +58,8 @@ Rules for tests:
 | =/config/malformed-files= | syntax errors, a non-mapping root and NUL bytes are hard errors |
 | =/config/search-order= | nothing → built-in; system config read but saved to the user path; user beats system; =$LATTICE_CONFIG= beats both; an explicit or =$LATTICE_CONFIG= path that does not exist is an error |
 | =/config/set-preserves-comments= | changing a value keeps leading and trailing comments, blank lines and unknown keys |
+| =/config/save-keeps-comment-blocks= | every comment line of the default configuration, options that are only shown included, survives a save in its place |
+| =/config/save-through-link= | a =config.yaml= that is a link stays one and its target is written (missing: made); a target directory that is gone, not the user's or open to everybody, a circle, and a target that is no file are refused with nothing replaced |
 | =/config/new-key-gets-doc= | a new key (and section) gets its schema documentation as a comment |
 | =/config/setter-validation= | setters refuse unknown keys, wrong types, out-of-range ints and invalid enum values |
 | =/config/changed-signal= | =changed= fires once per successful set, detailed by key, and not on refusal |
@@ -72,6 +74,7 @@ Rules for tests:
 | =/io/config-save= | saves one behind the other; a file edited by hand (values, comments, an unknown key, the same option) keeps all of it but the option set here, also with two saves on their way; one that cannot be parsed is left alone, the value stays and is saved when the file is mended |
 | =/io/config-first-save= | two programs that started without a file: the second save keeps what the first one chose |
 | =/io/config-followed= | another program's change arrives as =changed= for just that option, an unsaved one stays, the own save is no news, a failed save is made up for when the file is mended |
+| =/io/config-followed-link= | the same through a link: a change to the file it leads to is heard, a save keeps the link |
 | =/io/drafts=, =/io/drafts-shared= | drafts read while one types; two clients on one file: each one's rooms, the later change of a room, one that was sent, a save that fails |
 | =/io/sticker-packs= | packs read on a worker |
 
@@ -213,6 +216,8 @@ Alice on the mock with =tests/fixtures/spaces-sync.json= (a space with a child r
 | Test path | Checks |
 |-----------+--------|
 | =/spaces/filter-nested= | the room list's space filter follows sub-spaces; a cycle terminates; a "space" the list does not hold pulls nothing in; unread totals per space and overall; =_list_spaces()=, =_list_in_space()= direct and nested |
+| =/spaces/filter-mesh= | forty spaces naming each other as parents, invited and joined: each question is answered in linear work |
+| =/spaces/filter-invited= | an invited space files nothing under a joined one until it is joined itself; the nesting is worked out again after a change; eight levels, not nine |
 | =/spaces/demo= | the demo's three spaces, a room in the project through the Upstream sub-space, the demo hierarchy with the suggested unjoined room |
 | =/spaces/hierarchy-parse= | hostile hierarchy JSON: control and bidi characters cleaned, a non-mxc avatar and a bad alias dropped, negative counts, wrong types, invalid room ids and servers, a removed child (no =via=), duplicates, a paging token with a control character; non-JSON, an array, no room list, =NULL= |
 | =/spaces/bridge= | the bridge files rooms under spaces (nested through =!sub=), the filter, =lattice_room_get_space_children()=, =MANAGE_SPACE= for the space admin only |
@@ -362,7 +367,7 @@ Org, JSON, HTML and text exports of the offline demo's rooms with hostile events
 
 ** test-media — attachment preparation
 
-JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes and a restart marker, a comment after the scan), PNG (=tEXt=, =eXIf=, =iTXt=, =tIME=, =zTXt=, trailing bytes) and WebP (=EXIF=, =XMP=, =VP8X= flags) built in the test: metadata gone, image data and colour profile kept, idempotent; every truncation of the JPEG and PNG either fails or keeps no metadata (truncated PNGs always fail); lying lengths fail; magic bytes beat file names when sniffing; a name never makes a file an image.
+JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes and a restart marker, a comment after the scan), PNG (=tEXt=, =eXIf=, =iTXt=, =tIME=, =zTXt=, trailing bytes) and WebP (=EXIF=, =XMP=, =VP8X= flags) built in the test: metadata gone, image data and colour profile kept, idempotent; every truncation of the JPEG and PNG either fails or keeps no metadata (truncated PNGs always fail); lying lengths fail; magic bytes beat file names when sniffing; a name never makes a file an image. =/bridge/photo-orientation= (test-bridge): a photo that lies on its side keeps its orientation and nothing else of its EXIF (JPEG, PNG, WebP), has the size people see, and comes out upright when it is compressed.
 
 ** test-media-animation — animated images
 
@@ -417,7 +422,7 @@ Not part of =make tests=: they need tmux, a headless compositor, or podman.
 - =test-scene=: the four shipped scenes set every key and have no warnings; =extends= changes only what is named; reserved names, cycles, missing parents; wrong values, unknown keys, malformed, oversized, binary and non-UTF-8 files; shaders outside the folder, through links, too large; =/scene/documented= compares [[file:../frontends/lrg/scenes.org][scenes.org]] with the key table.
 - =test-lrg-models= includes =clients/lrg/*-model.c=: contrast of every theme with every scene, effects levels, room list sections, message runs, key names, counts, a moving picture's frames, the viewer's zoom, the picker's grid; the rows of a page: every option of the schema has one and writes back what it shows, a room's and a member's, a scene written and read again.
 - =/backend/libregnum=, =/config/lrg-options=, =/keys/messages=.
-- =test-media-clients= (=GST=1=): =clients/lattice-{voice,video,scan}-client.c= on sources of its own, one of which takes its time to open: nothing opens, closes or starts on the main thread, what is closed while it opens stays silent and does not stay open, a camera opened again waits for the last one; a recording whose source goes away is a whole file, one that never began says why; a sound that is none says so; a film with an orientation tag stands upright, one of 4400 pixels is made smaller, from a file and from a link (a server on 127.0.0.1); a refused jump is over.
+- =test-media-clients= (=GST=1=): =clients/lattice-{voice,video,scan}-client.c= on sources of its own, one of which takes its time to open: nothing opens, closes or starts on the main thread, what is closed while it opens stays silent and does not stay open, a camera opened again waits for the last one; a recording whose source goes away is a whole file, one that never began says why; a sound that is none says so; a film with an orientation tag stands upright, one of 4400 pixels is made smaller, from a file and from a link (a server on 127.0.0.1); a refused jump is over; an uploaded playlist fetches nothing, also when only the pipeline's guard is there to stop it; with an HTTP proxy and with a socks5 one (fakes on 127.0.0.1, for a name that does not exist) a film comes through it and one in pieces is refused; a failed stream's address is in no log.
 - =test-locate-client=: "Use my location" of the windowed frontends against a location portal of its own on a private bus: asked only when told to, one answer, a refusal, nonsense for a place, freed at every step.
 
 ** With LRG_BACKEND=1

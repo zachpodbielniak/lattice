@@ -474,6 +474,50 @@ lattice_ai_profile_is_local(
 }
 
 /**
+ * lattice_ai_profile_check_proxy: (skip)
+ *
+ * Whether @profile can keep to `matrix.proxy` (@proxy; "" or %NULL: none is
+ * set).  What stays on this computer needs no proxy.  The hosted APIs go
+ * through it.  A CLI agent and an Ollama that forwards to its cloud connect
+ * by themselves, around it, so they are refused while it is set.
+ */
+gboolean
+lattice_ai_profile_check_proxy(
+	const LatticeAiProfile  *profile,
+	const gchar             *proxy,
+	GError                 **error
+){
+	static const gchar *const over_http[] = {
+		"ollama", "openai-compatible", "claude", "openai", "gemini", "grok", NULL
+	};
+
+	if (proxy == NULL || *proxy == '\0' || lattice_ai_profile_is_local(profile))
+		return TRUE;
+	if (!g_str_has_prefix(proxy, "http://") && !g_str_has_prefix(proxy, "https://") &&
+	    !g_str_has_prefix(proxy, "socks5://"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+		                    "matrix.proxy is not a usable proxy address; nothing is sent without it");
+		return FALSE;
+	}
+	if (lattice_ai_model_is_cloud(profile->model) && lattice_ai_url_is_loopback(profile->base_url))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "a proxy is set (matrix.proxy), but Ollama sends %s's prompts to its cloud by itself, around the "
+		            "proxy: nothing was sent (choose a local model)", profile->model);
+		return FALSE;
+	}
+	if (!g_strv_contains(over_http, profile->provider))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "a proxy is set (matrix.proxy), but %s is a program that connects by itself, around the proxy: "
+		            "nothing was sent (choose another provider)", lattice_ai_provider_label(profile->provider));
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/**
  * lattice_ai_profile_fingerprint: (skip)
  *
  * The destination as a confirmation names it: the provider, and for a

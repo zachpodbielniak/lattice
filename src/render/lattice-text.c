@@ -58,39 +58,55 @@ lattice_time_format_from_string(
 
 /* ── links ───────────────────────────────────────────────────────────── */
 
+/* The longest URL made a link (as the HTML sanitizer's); a longer one stays text. */
+#define MAX_URL_LENGTH (4096)
+
 /*
  * url_end:
  *
  * From the start of "http(s)://", the end of the URL: up to whitespace,
  * a control character or one of <>"; then trailing sentence punctuation
  * is given back, and a closing bracket only when it is unbalanced inside
- * the URL ("(see https://x/a_(b))" keeps the inner pair).
+ * the URL ("(see https://x/a_(b))" keeps the inner pair).  The brackets
+ * are counted once, on the way there, and the count follows what is given
+ * back, so the cost is the URL's length however it ends.  @steps counts
+ * the characters looked at.
  */
 static const gchar *
 url_end(
-	const gchar *start
+	const gchar *start,
+	guint64     *steps
 ){
+	static const gchar opening[] = "([{";
+	static const gchar closing[] = ")]}";
+	gint balance[3] = { 0, 0, 0 };
 	const gchar *p;
 	const gchar *end;
 
-	p = start;
-	while (*p != '\0')
+	for (p = start; *p != '\0'; p = g_utf8_next_char(p))
 	{
+		const gchar *at;
 		gunichar c;
 
+		(*steps)++;
 		c = g_utf8_get_char(p);
 		if (g_unichar_isspace(c) || c < 0x20 || c == '<' || c == '>' || c == '"' || c == 0x7f)
 			break;
-		p = g_utf8_next_char(p);
+		if (c >= 0x80)
+			continue;
+		if ((at = strchr(opening, (gint)c)) != NULL)
+			balance[at - opening]++;
+		else if ((at = strchr(closing, (gint)c)) != NULL)
+			balance[at - closing]--;
 	}
 	end = p;
-	for (;;)
+	while (end > start)
 	{
 		const gchar *prev;
+		const gchar *at;
 		gunichar c;
 
-		if (end <= start)
-			break;
+		(*steps)++;
 		prev = g_utf8_prev_char(end);
 		c = g_utf8_get_char(prev);
 		if (c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == '\'' ||
@@ -99,28 +115,11 @@ url_end(
 			end = prev;
 			continue;
 		}
-		if (c == ')' || c == ']' || c == '}')
-		{
-			gunichar open;
-			gint balance;
-			const gchar *q;
-
-			open = (c == ')') ? '(' : (c == ']') ? '[' : '{';
-			balance = 0;
-			for (q = start; q < end; q++)
-			{
-				if ((gunichar)*q == open)
-					balance++;
-				else if ((gunichar)*q == c)
-					balance--;
-			}
-			if (balance < 0)
-			{
-				end = prev;
-				continue;
-			}
-		}
-		break;
+		at = (c < 0x80) ? strchr(closing, (gint)c) : NULL;
+		if (at == NULL || balance[at - closing] >= 0)
+			break;
+		balance[at - closing]++;
+		end = prev;
 	}
 	return end;
 }
@@ -132,7 +131,8 @@ url_end(
  * Finds `http://` and `https://` URLs (scheme case-insensitive, starting
  * at a word boundary, with at least one host character).  `matrix.to`
  * permalinks are ordinary https links.  `mxc://` URIs are never linked:
- * media is only reached through the authenticated media path.
+ * media is only reached through the authenticated media path.  A URL of
+ * more than 4096 bytes stays text.
  *
  * Returns: (transfer full): a #GListModel of #LatticeTextSpan with
  *   %LATTICE_TEXT_STYLE_LINK and the URL as the link, in text order
@@ -140,6 +140,17 @@ url_end(
 GListModel *
 lattice_text_find_links(
 	const gchar *text
+){
+	guint64 steps = 0;
+
+	return lattice_text_find_links_internal(text, &steps);
+}
+
+/* lattice_text_find_links(), adding the characters it looked at to @steps. */
+GListModel *
+lattice_text_find_links_internal(
+	const gchar *text,
+	guint64     *steps
 ){
 	GListStore *store;
 	const gchar *p;
@@ -153,6 +164,7 @@ lattice_text_find_links(
 		gsize skip;
 
 		skip = 0;
+		(*steps)++;
 		if (g_ascii_strncasecmp(p, "https://", 8) == 0)
 			skip = 8;
 		else if (g_ascii_strncasecmp(p, "http://", 7) == 0)
@@ -163,7 +175,12 @@ lattice_text_find_links(
 			g_autofree gchar *url = NULL;
 			LatticeTextSpan *span;
 
-			end = url_end(p);
+			end = url_end(p, steps);
+			if (end - p > MAX_URL_LENGTH)
+			{
+				p = end;
+				continue;
+			}
 			if ((gsize)(end - p) > skip)
 			{
 				url = g_strndup(p, end - p);

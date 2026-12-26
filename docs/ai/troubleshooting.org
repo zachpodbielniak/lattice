@@ -42,6 +42,14 @@ The chosen model takes no effort level (most non-reasoning models). See the tabl
 
 Only providers lattice can use safely are listed: the HTTP APIs, Ollama, an OpenAI-compatible server and Claude Code. Other coding agents cannot be run with every tool off ([[file:providers.org::*Coding agents][providers.org]]).
 
+* "a proxy is set (matrix.proxy), but ..."
+
+The provider is a program, or an Ollama cloud model, that connects around the proxy. Choose a local model or a hosted API ([[file:privacy.org][privacy.org]]); lattice does not send without the proxy.
+
+* "The answer was cut off at N tokens"
+
+The model reached =ai.max_output_tokens= before it was done. The text is what it had written; raise the limit and ask again.
+
 * "no API key saved for <provider>: add it in Preferences > AI"
 
 Save the key under API keys. If it says the secret store is locked, unlock lattice (the start-up passphrase) first.

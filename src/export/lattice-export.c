@@ -46,6 +46,7 @@
 #include "lattice.h"
 #include "account/lattice-account-private.h"
 #include "ipc/lattice-remote-private.h"
+#include "bridge/lattice-event-convert-private.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -603,7 +604,8 @@ typedef struct
 	gboolean                 edited;
 	gboolean                 encrypted;
 	LatticeVerification      verification;
-	gchar                   *media_mxc;
+	gchar                   *media_mxc;      /* what is written */
+	gchar                   *media_address;  /* what is downloaded */
 	gchar                   *media_mimetype;
 	gchar                   *media_filename;  /* the attachment's name (the body may be a caption) */
 	guint64                  media_size;
@@ -627,6 +629,7 @@ export_record_free(
 	g_free(r->formatted_body);
 	g_free(r->reply_to);
 	g_free(r->media_mxc);
+	g_free(r->media_address);
 	g_free(r->media_mimetype);
 	g_free(r->raw_json);
 	g_free(r->decrypted_json);
@@ -769,10 +772,13 @@ org_inline(
  * org_example:
  *
  * An untrusted body as the inside of a #+begin_example block: valid
- * UTF-8, control characters other than tab and newline dropped, and org's
- * comma escape on every line that starts (after blanks) with "*" or "#+"
- * (or an already escaped ",*" / ",#+"), so neither a heading nor
- * "#+end_example" can end the block.
+ * UTF-8, control characters other than tab and newline dropped (a
+ * carriage return ends a line), and org's comma escape on every line that
+ * starts (after blanks) with "*" or "#+" (or an already escaped ",*" /
+ * ",#+"), so neither a heading nor "#+end_example" can end the block.
+ * The text is cleaned before it is split: what decides about the escape
+ * is exactly what is written, never a line that a character dropped
+ * later still hides.
  */
 static void
 org_example(
@@ -780,11 +786,27 @@ org_example(
 	const gchar *body
 ){
 	g_autofree gchar *valid = NULL;
+	g_autoptr(GString) clean = NULL;
 	gchar **lines;
+	const gchar *b;
 	guint i;
 
 	valid = g_utf8_make_valid(body != NULL ? body : "", -1);
-	lines = g_strsplit(valid, "\n", -1);
+	clean = g_string_sized_new(strlen(valid));
+	for (b = valid; *b != '\0'; b = g_utf8_next_char(b))
+	{
+		gunichar ch = g_utf8_get_char(b);
+
+		if (ch == '\r')
+		{
+			/* "\r\n" is one line's end, a lone "\r" is one too */
+			if (b[1] != '\n')
+				g_string_append_c(clean, '\n');
+		}
+		else if ((ch >= 0x20 && ch != 0x7f && !(ch >= 0x80 && ch < 0xa0)) || ch == '\t' || ch == '\n')
+			g_string_append_unichar(clean, ch);
+	}
+	lines = g_strsplit(clean->str, "\n", -1);
 	g_string_append(out, "#+begin_example\n");
 	for (i = 0; lines[i] != NULL; i++)
 	{
@@ -804,16 +826,7 @@ org_example(
 		g_string_append_len(out, p, q - p);
 		if (*c == '*' || (c[0] == '#' && c[1] == '+'))
 			g_string_append_c(out, ',');
-		for (; *q != '\0'; q++)
-		{
-			guchar ch = (guchar)*q;
-
-			if (ch < 0x20 && ch != '\t')
-				continue;
-			if (ch == 0x7f)
-				continue;
-			g_string_append_c(out, *q);
-		}
+		g_string_append(out, q);
 		g_string_append_c(out, '\n');
 	}
 	g_string_append(out, "#+end_example\n");
@@ -1779,7 +1792,7 @@ export_next_media(
 		}
 		if (job->account != NULL)
 		{
-			lattice_account_download_media_async(job->account, r->media_mxc, 0, 0, g_task_get_cancellable(task),
+			lattice_account_download_media_async(job->account, r->media_address, 0, 0, g_task_get_cancellable(task),
 			                                     on_media_downloaded, task);
 			return;
 		}
@@ -1876,7 +1889,8 @@ collect(
 		r->edited = lattice_timeline_item_get_edited(item);
 		r->encrypted = lattice_timeline_item_get_encrypted(item);
 		r->verification = lattice_timeline_item_get_verification(item);
-		r->media_mxc = valid_dup(lattice_timeline_item_get_media_mxc(item));
+		r->media_address = valid_dup(lattice_timeline_item_get_media_mxc(item));
+		r->media_mxc = lattice_convert_media_uri(r->media_address);
 		r->media_mimetype = valid_dup(lattice_timeline_item_get_media_mimetype(item));
 		r->media_size = lattice_timeline_item_get_media_size(item);
 		if (job->format == LATTICE_EXPORT_FORMAT_JSON)

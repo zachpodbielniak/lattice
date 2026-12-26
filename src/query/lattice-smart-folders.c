@@ -50,7 +50,7 @@
  */
 
 #include "lattice.h"
-#include "account/lattice-account-data-private.h"
+#include "account/lattice-account-saver-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "account/lattice-account-private.h"
 #include "bridge/lattice-matrix-bridge-private.h"
@@ -63,7 +63,6 @@
 #define STORED_MAX_DEPTH (6)
 
 /* milliseconds after the last edit before the list is written */
-#define SAVE_DELAY_MS (500)
 
 /* the store key of this device's seen times */
 #define SEEN_KEY "lattice.smart_folders.seen"
@@ -253,15 +252,13 @@ struct _LatticeSmartFolders
 	LatticeApp          *app;             /* weak, nullable */
 	GListStore          *folders;         /* LatticeSmartFolder */
 	LatticeAccountData  *data;            /* ref, the account's; NULL: memory only */
-	gulong               account_data_id;
+	LatticeAccountSaver   *saver;          /* the account's copy; NULL: in memory only */
 	gulong               indexed_id;      /* its ::indexed runs watches */
 	gulong               store_id;        /* its ::store-changed: another client opened a folder */
 	gulong               active_account_id;
 	gulong               rooms_changed_id;
-	gchar               *last_written;    /* our last write, to ignore its echo */
 	gboolean             newer;           /* the stored list is a newer format: never write */
 	gboolean             dirty;
-	guint                save_id;
 	guint                quiet;           /* > 0 while loading: edits are not saved */
 	GHashTable          *seen;            /* folder id -> gint64* (this device) */
 	gboolean             seen_loaded;     /* the store was read (or there is none) */
@@ -519,12 +516,13 @@ lattice_smart_folders_dispose(
 ){
 	LatticeSmartFolders *self = LATTICE_SMART_FOLDERS(object);
 
-	g_clear_handle_id(&self->save_id, g_source_remove);
+	if (self->saver != NULL)
+		lattice_account_saver_close(self->saver);
+	g_clear_object(&self->saver);
 	g_clear_handle_id(&self->tick_id, g_source_remove);
 	g_cancellable_cancel(self->cancellable);
 	if (self->data != NULL)
 	{
-		g_clear_signal_handler(&self->account_data_id, self->data);
 		g_clear_signal_handler(&self->indexed_id, self->data);
 		g_clear_signal_handler(&self->store_id, self->data);
 	}
@@ -549,7 +547,6 @@ lattice_smart_folders_finalize(
 
 	g_clear_object(&self->folders);
 	g_clear_object(&self->cancellable);
-	g_free(self->last_written);
 	g_hash_table_unref(self->seen);
 	g_queue_free(self->jobs);
 	G_OBJECT_CLASS(lattice_smart_folders_parent_class)->finalize(object);
@@ -1320,57 +1317,44 @@ lattice_smart_folders_to_json(
 
 /* ── saving with the account ─────────────────────────────────────────── */
 
-static void
-on_saved(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
+static gchar *
+saver_dup_content(
+	gpointer owner
 ){
-	g_autoptr(LatticeSmartFolders) self = user_data;
+	LatticeSmartFolders *self = owner;
+
+	return self->newer ? NULL : lattice_smart_folders_to_json(self);
+}
+
+static void
+saver_load(
+	gpointer     owner,
+	const gchar *json
+){
 	g_autoptr(GError) error = NULL;
 
-	if (!lattice_account_data_finish(LATTICE_ACCOUNT_DATA(source), result, &error))
-	{
-		g_warning("could not store the smart folders: %s", error->message);
-		g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0, error->message);
-	}
+	if (!lattice_smart_folders_load_json(owner, json, &error))
+		g_warning("the smart folders stored with the account were not read: %s", error->message);
 }
 
-static gboolean
-on_save_timeout(
-	gpointer data
+static void
+saver_failed(
+	gpointer     owner,
+	const gchar *message
 ){
-	LatticeSmartFolders *self = data;
-	g_autofree gchar *json = NULL;
-	g_autoptr(JsonParser) parser = NULL;
-	JsonNode *root;
+	LatticeSmartFolders *self = owner;
+	LatticeAccount *account = self->app != NULL ? lattice_app_get_active_account(self->app) : NULL;
+	g_autofree gchar *text = g_strdup_printf("The smart folders are not stored with the account yet: %s", message);
 
-	self->save_id = 0;
-	if (self->data == NULL || self->newer)
-	{
-		self->dirty = FALSE;
-		return G_SOURCE_REMOVE;
-	}
-	json = lattice_smart_folders_to_json(self);
-	if (strlen(json) > LATTICE_SMART_FOLDERS_JSON_MAX)
-	{
-		g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0,
-		              "the smart folders are too large to store with the account; shorten or remove some");
-		return G_SOURCE_REMOVE;
-	}
-	parser = json_parser_new();
-	if (!json_parser_load_from_data(parser, json, -1, NULL) || (root = json_parser_get_root(parser)) == NULL ||
-	    !JSON_NODE_HOLDS_OBJECT(root))
-		return G_SOURCE_REMOVE;
-	self->dirty = FALSE;
-	g_free(self->last_written);
-	self->last_written = g_steal_pointer(&json);
-	lattice_account_data_set_async(self->data, LATTICE_SMART_FOLDERS_EVENT, json_node_get_object(root),
-	                                     NULL, on_saved, g_object_ref(self));
-	return G_SOURCE_REMOVE;
+	g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0, message);
+	/* every frontend shows this one */
+	if (account != NULL)
+		lattice_account_report_internal(account, text);
 }
 
-/* a store half a second after the last edit (memory only: just "dirty") */
+static const LatticeAccountSaverFuncs saver_funcs = { saver_dup_content, saver_load, saver_failed };
+
+/* the account's copy follows (memory only: just "dirty") */
 static void
 schedule_save(
 	LatticeSmartFolders *self
@@ -1378,10 +1362,8 @@ schedule_save(
 	if (self->quiet > 0)
 		return;
 	self->dirty = TRUE;
-	if (self->data == NULL)
-		return;
-	g_clear_handle_id(&self->save_id, g_source_remove);
-	self->save_id = g_timeout_add(SAVE_DELAY_MS, on_save_timeout, self);
+	if (self->saver != NULL)
+		lattice_account_saver_edited(self->saver);
 }
 
 /* ── this device's seen times (the account's store on this computer) ── */
@@ -1634,6 +1616,25 @@ own_user_id(
 	return account != NULL ? lattice_account_get_user_id(account) : NULL;
 }
 
+/*
+ * account_of_room:
+ *
+ * The user id of the account that has @room_id: a folder's query covers
+ * every signed-in account, and a notification is opened and withdrawn by
+ * its account and room, so the active account's id would not do.
+ */
+static const gchar *
+account_of_room(
+	LatticeSmartFolders *self,
+	const gchar         *room_id
+){
+	LatticeAccount *account = NULL;
+
+	if (self->app != NULL && lattice_app_get_accounts(self->app) != NULL)
+		account = lattice_account_manager_find_room_account(lattice_app_get_accounts(self->app), room_id);
+	return account != NULL ? lattice_account_get_user_id(account) : own_user_id(self);
+}
+
 /* a cell of @row in column @name, cleaned to one line, or NULL */
 static gchar *
 cell_line(
@@ -1714,7 +1715,7 @@ notify_matches(
 			body = g_strdup_printf("%s in %s%s%s", sender, room, text != NULL ? ": " : "", text != NULL ? text : "");
 		else
 			body = g_strdup(text != NULL ? text : "New match");
-		notification = lattice_notification_new(own_user_id(self), room_id, event_id, folder->name, body,
+		notification = lattice_notification_new(account_of_room(self, room_id), room_id, event_id, folder->name, body,
 		                                         LATTICE_NOTIFICATION_REASON_WATCH);
 		lattice_notification_set_sound(notification, sound);
 		if (!lattice_notifier_show(notifier, notification, &error))
@@ -1726,7 +1727,7 @@ notify_matches(
 		g_autoptr(GError) error = NULL;
 		g_autofree gchar *body = g_strdup_printf("and %u more", more);
 
-		notification = lattice_notification_new(own_user_id(self), last_room, NULL, folder->name, body,
+		notification = lattice_notification_new(account_of_room(self, last_room), last_room, NULL, folder->name, body,
 		                                         LATTICE_NOTIFICATION_REASON_WATCH);
 		lattice_notification_set_sound(notification, FALSE);
 		if (!lattice_notifier_show(notifier, notification, &error))
@@ -2070,61 +2071,6 @@ lattice_smart_folders_set_watch_interval(
 
 /* ── the account ─────────────────────────────────────────────────────── */
 
-/* the stored folders, as JSON text, or NULL when none are stored */
-static gchar *
-stored_folders(
-	LatticeSmartFolders *self
-){
-	JsonObject *content = self->data != NULL
-	                      ? lattice_account_data_get(self->data, LATTICE_SMART_FOLDERS_EVENT) : NULL;
-	g_autoptr(JsonNode) node = NULL;
-
-	if (content == NULL)
-		return NULL;
-	node = json_node_new(JSON_NODE_OBJECT);
-	json_node_set_object(node, content);
-	return json_to_string(node, FALSE);
-}
-
-/* the stored folders read again (skipping our own write echoed back) */
-static void
-reload_from_account(
-	LatticeSmartFolders *self
-){
-	g_autofree gchar *json = stored_folders(self);
-	g_autoptr(GError) error = NULL;
-
-	if (json == NULL)
-		return;
-	if (self->last_written != NULL)
-	{
-		g_autoptr(JsonParser) ours = json_parser_new();
-		g_autoptr(JsonParser) theirs = json_parser_new();
-
-		/* compared as JSON values: a server may reorder members */
-		if (json_parser_load_from_data(ours, self->last_written, -1, NULL) &&
-		    json_parser_load_from_data(theirs, json, -1, NULL) &&
-		    json_node_equal(json_parser_get_root(ours), json_parser_get_root(theirs)))
-			return;
-	}
-	/* an edit of ours still waiting: ours is written over it */
-	if (self->dirty && self->save_id != 0)
-		return;
-	if (!lattice_smart_folders_load_json(self, json, &error))
-		g_warning("the stored smart folders were not read: %s", error->message);
-}
-
-static void
-on_account_data_changed(
-	LatticeAccountData *client,
-	const gchar  *event_type,
-	gpointer      user_data
-){
-	(void)client;
-	if (g_strcmp0(event_type, LATTICE_SMART_FOLDERS_EVENT) == 0)
-		reload_from_account(user_data);
-}
-
 /*
  * attach_account:
  *
@@ -2138,6 +2084,7 @@ attach_account(
 ){
 	LatticeAccount *account = NULL;
 	LatticeAccountData *client = NULL;
+	g_autofree gchar *json = NULL;
 
 	if (self->app != NULL && lattice_app_get_demo_source_internal(self->app) == NULL)
 		account = lattice_app_get_active_account(self->app);
@@ -2151,12 +2098,8 @@ attach_account(
 	if (self->data != NULL)
 	{
 		/* an edit still waiting goes to the account it was made on */
-		if (self->save_id != 0)
-		{
-			g_source_remove(self->save_id);
-			on_save_timeout(self);
-		}
-		g_clear_signal_handler(&self->account_data_id, self->data);
+		lattice_account_saver_close(self->saver);
+		g_clear_object(&self->saver);
 		g_clear_signal_handler(&self->indexed_id, self->data);
 		g_clear_signal_handler(&self->store_id, self->data);
 		g_clear_object(&self->data);
@@ -2170,7 +2113,6 @@ attach_account(
 	self->generation++;
 	self->attached_at = g_get_real_time();
 	self->last_pass = 0;
-	g_clear_pointer(&self->last_written, g_free);
 	g_hash_table_remove_all(self->seen);
 	self->seen_loaded = FALSE;
 	self->newer = FALSE;
@@ -2181,11 +2123,14 @@ attach_account(
 	if (client != NULL)
 	{
 		self->data = g_object_ref(client);
-		self->account_data_id = g_signal_connect(client, "changed", G_CALLBACK(on_account_data_changed), self);
+		self->saver = lattice_account_saver_new(client, LATTICE_SMART_FOLDERS_EVENT, "the smart folders",
+		                                        LATTICE_SMART_FOLDERS_JSON_MAX, &saver_funcs, self);
 		self->indexed_id = g_signal_connect(client, "indexed", G_CALLBACK(on_batch_indexed), self);
 		self->store_id = g_signal_connect(client, "store-changed", G_CALLBACK(on_store_changed), self);
 	}
-	reload_from_account(self);
+	json = self->saver != NULL ? lattice_account_saver_dup_stored(self->saver) : NULL;
+	if (json != NULL)
+		saver_load(self, json);
 	self->dirty = FALSE;
 	emit_changed(self);
 	load_seen(self);

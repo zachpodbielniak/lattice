@@ -33,7 +33,13 @@
 /* Shortest live share, in milliseconds. */
 #define LIVE_MIN_MS (60 * 1000)
 
-/* Emits ::poll; FALSE with NOT_SUPPORTED when nobody took it. */
+/*
+ * emit_poll:
+ *
+ * Emits ::poll; FALSE with NOT_SUPPORTED when nobody took it.  A new poll is
+ * text of the user's and passes the unverified-session gate first; a vote
+ * and the end of a poll go like a reaction, without asking.
+ */
 static gboolean
 emit_poll(
 	LatticeChatController  *self,
@@ -44,6 +50,8 @@ emit_poll(
 ){
 	gboolean handled;
 
+	if (action == LATTICE_POLL_ACTION_START && !lattice_chat_controller_check_trust_internal(self, error))
+		return FALSE;
 	handled = FALSE;
 	g_signal_emit_by_name(self, "poll", action, poll, answer_ids, &handled);
 	if (!handled)
@@ -54,7 +62,13 @@ emit_poll(
 	return TRUE;
 }
 
-/* Emits ::location; FALSE with NOT_SUPPORTED when nobody took it. */
+/*
+ * emit_location:
+ *
+ * Emits ::location; FALSE with NOT_SUPPORTED when nobody took it.  Every
+ * position, and the start of a live share, passes the unverified-session
+ * gate first; ending a share is never held up.
+ */
 static gboolean
 emit_location(
 	LatticeChatController  *self,
@@ -66,6 +80,8 @@ emit_location(
 ){
 	gboolean handled;
 
+	if (action != LATTICE_LOCATION_ACTION_STOP_LIVE && !lattice_chat_controller_check_trust_internal(self, error))
+		return FALSE;
 	handled = FALSE;
 	g_signal_emit_by_name(self, "location", action, location, description, duration_ms, &handled);
 	if (!handled)
@@ -107,7 +123,10 @@ lookup_poll(
  * is valid; texts are trimmed).
  *
  * Returns: %TRUE when it went to the account, else %FALSE with
- *   %LATTICE_ERROR_INVALID or %LATTICE_ERROR_NOT_SUPPORTED
+ *   %LATTICE_ERROR_INVALID, %LATTICE_ERROR_NOT_SUPPORTED, or
+ *   %LATTICE_ERROR_NEEDS_CONFIRMATION while the room holds unverified
+ *   sessions the user has not accepted
+ *   (lattice_chat_controller_accept_unverified())
  */
 gboolean
 lattice_chat_controller_send_poll(
@@ -373,6 +392,8 @@ lattice_chat_controller_run_end_poll_command_internal(
  * @error: return location for a #GError
  *
  * Sends a location message (a pin, with the description as its body).
+ * Unverified sessions in the room are asked about as for a message
+ * (%LATTICE_ERROR_NEEDS_CONFIRMATION).
  *
  * Returns: %TRUE when it went to the account
  */
@@ -398,7 +419,9 @@ lattice_chat_controller_share_location(
  *
  * Starts sharing the own live location in the room.  lattice has no
  * background positioning: positions are sent with
- * lattice_chat_controller_update_live_location().
+ * lattice_chat_controller_update_live_location().  Unverified sessions in
+ * the room are asked about as for a message
+ * (%LATTICE_ERROR_NEEDS_CONFIRMATION), also before each position.
  *
  * Returns: %TRUE when it went to the account
  */

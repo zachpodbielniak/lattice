@@ -48,6 +48,8 @@ struct _LatticeRoomListModel
 	gchar             *filter_text; /* case-folded */
 	LatticeRoomFilter  filter;
 	gchar             *space;
+	GHashTable        *sub_spaces; /* space id -> GPtrArray of its sub-spaces' ids; NULL until asked for */
+	GHashTable        *nested;  /* space id -> set of it and every space below it, as asked for */
 	GStrv              order;   /* the user's group order (normalized, no invites) */
 	GPtrArray         *groups;  /* gchar*: invites, the order, and u.* tags rooms have that it lacks */
 	GHashTable        *group_index; /* group id (in groups) -> index + 1 */
@@ -175,6 +177,8 @@ lattice_room_list_model_finalize(
 	LatticeRoomListModel *self;
 
 	self = LATTICE_ROOM_LIST_MODEL(object);
+	g_clear_pointer(&self->sub_spaces, g_hash_table_unref);
+	g_hash_table_unref(self->nested);
 	g_hash_table_unref(self->rooms);
 	g_ptr_array_unref(self->folders);
 	g_ptr_array_unref(self->items);
@@ -241,6 +245,7 @@ lattice_room_list_model_init(
 	LatticeRoomListModel *self
 ){
 	self->rooms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->nested = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_hash_table_unref);
 	self->folders = g_ptr_array_new_with_free_func(g_object_unref);
 	self->items = g_ptr_array_new_with_free_func(g_object_unref);
 	self->dirty = g_hash_table_new(g_direct_hash, g_direct_equal);
@@ -486,42 +491,135 @@ compare_rooms(
 	return strcmp(lattice_room_list_item_get_room_id(a), lattice_room_list_item_get_room_id(b));
 }
 
-/* How deep nested spaces are followed (a cycle or a deep chain stops here). */
+/* How deep nested spaces are followed (a deep chain stops here). */
 #define LATTICE_SPACE_MAX_DEPTH (8)
+
+/* Forgets what nested_spaces() worked out: a room, a space or its parents changed. */
+static void
+forget_nesting(
+	LatticeRoomListModel *self
+){
+	g_clear_pointer(&self->sub_spaces, g_hash_table_unref);
+	g_hash_table_remove_all(self->nested);
+}
+
+/*
+ * index_sub_spaces:
+ *
+ * The space links turned round once: a space's id to the ids of the
+ * spaces that name it as a parent.  Spaces the account is only invited
+ * to are left out: what they claim comes unsigned from whoever sent the
+ * invitation, and must not decide where joined rooms are shown (nor
+ * give a stranger a graph to be walked).
+ */
+static void
+index_sub_spaces(
+	LatticeRoomListModel *self
+){
+	GHashTableIter it;
+	gpointer value;
+
+	self->sub_spaces = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
+	g_hash_table_iter_init(&it, self->rooms);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		LatticeRoomFlags flags = lattice_room_list_item_get_flags(value);
+		const gchar * const *parents;
+		guint i;
+
+		if (!(flags & LATTICE_ROOM_FLAGS_SPACE) || (flags & LATTICE_ROOM_FLAGS_INVITE))
+			continue;
+		parents = lattice_room_list_item_get_spaces(value);
+		for (i = 0; parents != NULL && parents[i] != NULL; i++)
+		{
+			GPtrArray *children = g_hash_table_lookup(self->sub_spaces, parents[i]);
+
+			if (children == NULL)
+			{
+				children = g_ptr_array_new_with_free_func(g_free);
+				g_hash_table_insert(self->sub_spaces, g_strdup(parents[i]), children);
+			}
+			g_ptr_array_add(children, g_strdup(lattice_room_list_item_get_room_id(value)));
+		}
+	}
+}
+
+/*
+ * nested_spaces:
+ *
+ * The set of @space_id and the spaces below it, at most
+ * LATTICE_SPACE_MAX_DEPTH levels down.  Walked breadth first, every
+ * space once, so the cost is the number of links however the spaces are
+ * nested (they may name each other in cycles).  Kept until a room
+ * changes: frontends ask for every space's badge on every redraw.
+ */
+static GHashTable *
+nested_spaces(
+	LatticeRoomListModel *self,
+	const gchar          *space_id
+){
+	g_autoptr(GPtrArray) queue = NULL;
+	GHashTable *set;
+	guint level_end;
+	guint depth;
+	guint i;
+
+	set = g_hash_table_lookup(self->nested, space_id);
+	if (set != NULL)
+		return set;
+	if (self->sub_spaces == NULL)
+		index_sub_spaces(self);
+	set = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	queue = g_ptr_array_new(); /* the set's own strings */
+	g_hash_table_add(set, g_strdup(space_id));
+	g_ptr_array_add(queue, (gpointer)space_id);
+	i = 0;
+	for (depth = 0; depth < LATTICE_SPACE_MAX_DEPTH && i < queue->len; depth++)
+	{
+		for (level_end = queue->len; i < level_end; i++)
+		{
+			GPtrArray *children = g_hash_table_lookup(self->sub_spaces, queue->pdata[i]);
+			guint j;
+
+			for (j = 0; children != NULL && j < children->len; j++)
+			{
+				if (!g_hash_table_contains(set, children->pdata[j]))
+				{
+					g_hash_table_add(set, g_strdup(children->pdata[j]));
+					g_ptr_array_add(queue, children->pdata[j]);
+				}
+			}
+		}
+	}
+	g_hash_table_insert(self->nested, g_strdup(space_id), set);
+	return set;
+}
 
 /*
  * in_space_nested:
  *
  * Whether @item belongs to @space_id directly, or through spaces it is in
  * that belong to @space_id themselves (sub-spaces), up to
- * LATTICE_SPACE_MAX_DEPTH levels.  Only spaces the list knows are
+ * LATTICE_SPACE_MAX_DEPTH levels.  Only spaces the account has joined are
  * followed, so a stranger's space cannot pull rooms in.
  */
 static gboolean
 in_space_nested(
 	LatticeRoomListModel *self,
 	LatticeRoomListItem  *item,
-	const gchar          *space_id,
-	guint                 depth
+	const gchar          *space_id
 ){
 	const gchar * const *spaces;
+	GHashTable *set;
 	guint i;
 
-	if (lattice_room_list_item_in_space(item, space_id))
-		return TRUE;
-	if (depth >= LATTICE_SPACE_MAX_DEPTH)
-		return FALSE;
 	spaces = lattice_room_list_item_get_spaces(item);
-	for (i = 0; spaces != NULL && spaces[i] != NULL; i++)
-	{
-		LatticeRoomListItem *parent = g_hash_table_lookup(self->rooms, spaces[i]);
-
-		if (parent == NULL || parent == item ||
-		    !(lattice_room_list_item_get_flags(parent) & LATTICE_ROOM_FLAGS_SPACE))
-			continue;
-		if (in_space_nested(self, parent, space_id, depth + 1))
+	if (space_id == NULL || spaces == NULL || spaces[0] == NULL)
+		return FALSE;
+	set = nested_spaces(self, space_id);
+	for (i = 0; spaces[i] != NULL; i++)
+		if (g_hash_table_contains(set, spaces[i]))
 			return TRUE;
-	}
 	return FALSE;
 }
 
@@ -575,7 +673,7 @@ matches(
 			return FALSE;
 		break;
 	}
-	if (self->space != NULL && !in_space_nested(self, item, self->space, 0))
+	if (self->space != NULL && !in_space_nested(self, item, self->space))
 		return FALSE;
 	if (self->filter_text != NULL &&
 	    strstr(lattice_room_list_item_get_search_key(item), self->filter_text) == NULL)
@@ -719,6 +817,7 @@ lattice_room_list_model_update_room(
 		g_hash_table_add(self->dirty, item);
 	else
 		return;
+	forget_nesting(self);
 	rebuild(self);
 	observe(self, LATTICE_ROOM_LIST_OP_UPDATE, data->room_id);
 }
@@ -802,6 +901,7 @@ lattice_room_list_model_remove_room(
 	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
 	if (room_id == NULL || !g_hash_table_remove(self->rooms, room_id))
 		return FALSE;
+	forget_nesting(self);
 	rebuild(self);
 	observe(self, LATTICE_ROOM_LIST_OP_REMOVE, room_id);
 	return TRUE;
@@ -1096,7 +1196,7 @@ lattice_room_list_model_room_in_space(
 	if (room_id == NULL || space_id == NULL)
 		return FALSE;
 	item = g_hash_table_lookup(self->rooms, room_id);
-	return item != NULL && in_space_nested(self, item, space_id, 0);
+	return item != NULL && in_space_nested(self, item, space_id);
 }
 
 static gint
@@ -1180,7 +1280,7 @@ lattice_room_list_model_get_space_unread(
 		guint n;
 
 		if ((lattice_room_list_item_get_flags(value) & LATTICE_ROOM_FLAGS_SPACE) ||
-		    !in_space_nested(self, value, space_id, 0))
+		    !in_space_nested(self, value, space_id))
 			continue;
 		n = lattice_room_list_item_get_unread_count(value);
 		total = (total > G_MAXUINT - n) ? G_MAXUINT : total + n;
@@ -1216,7 +1316,7 @@ lattice_room_list_model_list_in_space(
 	g_hash_table_iter_init(&it, self->rooms);
 	while (space_id != NULL && g_hash_table_iter_next(&it, NULL, &value))
 	{
-		if (direct ? lattice_room_list_item_in_space(value, space_id) : in_space_nested(self, value, space_id, 0))
+		if (direct ? lattice_room_list_item_in_space(value, space_id) : in_space_nested(self, value, space_id))
 			g_ptr_array_add(found, value);
 	}
 	g_ptr_array_sort(found, compare_spaces);

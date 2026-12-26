@@ -1398,6 +1398,41 @@ on_sticker_out(
 	(*(guint *)user_data)++;
 }
 
+/* Forwarding into a room with an unverified session asks about the session,
+ * not about encryption; "yes" forwards once, instead of asking for ever. */
+static void
+test_forward_unverified(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *target;
+	guint sent = 0;
+
+	fixture_setup(&f);
+	lattice_commands_set_room_id(f.cmds, LATTICE_DEMO_ROOM_ID);
+	target = lattice_app_get_chat_controller(f.app, "!dm-bob:lattice.demo");
+	g_assert_nonnull(lattice_chat_controller_get_unverified(target));
+	g_signal_connect(target, "outgoing", G_CALLBACK(on_sticker_out), &sent);
+	act_on(&f, "Reviews welcome", "forward");
+	type(f.mb, "Bob Martin");
+	keys(f.mb, "RET");
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_nonnull(strstr(lattice_minibuffer_get_prompt(f.mb), "not verified"));
+	type(f.mb, "no");
+	keys(f.mb, "RET");
+	g_assert_cmpuint(sent, ==, 0);
+	g_assert_nonnull(lattice_chat_controller_get_unverified(target));
+
+	act_on(&f, "Reviews welcome", "forward");
+	type(f.mb, "Bob Martin");
+	keys(f.mb, "RET");
+	type(f.mb, "yes");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Forwarded");
+	g_assert_cmpuint(sent, ==, 1);
+	g_signal_handlers_disconnect_by_func(target, on_sticker_out, &sent);
+	fixture_teardown(&f);
+}
+
 /*
  * test_sticker_picker:
  *
@@ -1518,6 +1553,7 @@ main(
 	g_test_add_func("/commands/save-video", test_save_video);
 	g_test_add_func("/commands/pinned-messages", test_pinned_messages);
 	g_test_add_func("/commands/message-actions", test_message_actions);
+	g_test_add_func("/commands/forward-unverified", test_forward_unverified);
 	g_test_add_func("/commands/search-waits", test_search_waits);
 	g_test_add_func("/minibuffer/actions", test_actions);
 	g_test_add_func("/commands/search-demo-note", test_search_demo_note);

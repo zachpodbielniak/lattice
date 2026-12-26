@@ -218,6 +218,20 @@ lattice_lrg_row_doubt(
 	LatticeTimelineItem *item
 );
 
+const gchar *
+lattice_lrg_row_unsent(
+	LatticeTimelineItem *item
+);
+
+/* How many different custom emoji of one message are shown as pictures */
+#define LATTICE_LRG_MESSAGE_EMOTES (100)
+
+gboolean
+lattice_lrg_emote_allowed(
+	GHashTable  *seen,
+	const gchar *mxc
+);
+
 /* How many of those who read a message are shown with a picture */
 #define LATTICE_LRG_READERS (5)
 

@@ -90,6 +90,30 @@ lattice_key_backup_state_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_KEY_BACKUP_STATE (lattice_key_backup_state_get_type ())
 
 /**
+ * LatticeBackupKeyStorage:
+ * @LATTICE_BACKUP_KEY_STORAGE_UNKNOWN: not known: no backup is on here, or
+ *   it was made before this start and the storage is locked
+ * @LATTICE_BACKUP_KEY_STORAGE_STORED: the backup's key is in the account's
+ *   secret storage: the recovery key opens the backup on a new session
+ * @LATTICE_BACKUP_KEY_STORAGE_NOT_STORED: it is not: if this session is
+ *   lost, nothing opens the backup.  Say so, and offer
+ *   lattice_security_center_store_backup_key_async() (without a secret
+ *   storage: setting up recovery)
+ *
+ * Whether the recovery key opens the key backup.  Append-only.
+ */
+typedef enum
+{
+	LATTICE_BACKUP_KEY_STORAGE_UNKNOWN,
+	LATTICE_BACKUP_KEY_STORAGE_STORED,
+	LATTICE_BACKUP_KEY_STORAGE_NOT_STORED
+} LatticeBackupKeyStorage;
+
+GType
+lattice_backup_key_storage_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_BACKUP_KEY_STORAGE (lattice_backup_key_storage_get_type ())
+
+/**
  * LatticeDehydratedState:
  * @LATTICE_DEHYDRATED_UNAVAILABLE: no encryption running (signed out)
  * @LATTICE_DEHYDRATED_OFF: no dehydrated device; security.dehydrated_device is off
@@ -340,6 +364,24 @@ lattice_security_center_enable_backup_async(
 	GCancellable          *cancellable,
 	GAsyncReadyCallback    callback,
 	gpointer               user_data
+);
+
+void
+lattice_security_center_store_backup_key_async(
+	LatticeSecurityCenter *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
+LatticeBackupKeyStorage
+lattice_security_center_get_backup_key_storage(
+	LatticeSecurityCenter *self
+);
+
+const gchar *
+lattice_security_center_get_recovery_warning(
+	LatticeSecurityCenter *self
 );
 
 void

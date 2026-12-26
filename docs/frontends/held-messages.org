@@ -1,0 +1,35 @@
+#+title: Held messages
+#+description: Messages lattice could not send before it ended: kept, shown, and sent or discarded by the user
+#+authors: Zach Podbielniak
+#+created: 2026-12-25
+
+* Overview
+
+You press Send without a network, and quit. The message is not lost: matrix-glib keeps what waits to be sent in the account's encrypted store. At the next start it is *held*: its row is at the end of the room's timeline, marked as not sent, and it goes out only when you say so. By then the conversation may have gone on, so lattice never sends it by itself. New messages do not wait for held ones.
+
+If lattice ended while a message was on its way, nobody knows whether the homeserver got it: that one is marked "may have been sent already". From the same session, sending it again cannot make a second copy (same transaction id). When its copy arrives with a sync, the mark goes by itself. After signing in again, a second copy is possible.
+
+* For frontends
+
+| Function | What it does |
+|----------+--------------|
+| =lattice_account_get_held_rooms(account)= | =GListModel= of =LatticeHeldRoom= (room id, how many messages, how many of them perhaps sent, =lattice_held_room_describe()= for the sentence). The same object as long as the account lives; =items-changed= says when to look again: the rooms are known a moment after the start |
+| =lattice_account_send_held(account, room, &error)=, =lattice_account_discard_held(account, room, &error)= | all of a room, or of every room for =NULL= |
+| =lattice_timeline_item_get_held(item)= (=held=, =LatticeHeldState=) | =NONE=, =UNSENT= or =MAYBE_SENT=, for a row in state =LATTICE_SEND_STATE_FAILED= |
+| =lattice_chat_controller_retry()=, =lattice_chat_controller_discard()= | one message, as for any that failed |
+
+Sending asks the unverified-session gate again, because the room may have other sessions than when the message was written: =LATTICE_ERROR_NEEDS_CONFIRMATION=, and the room's messages stay held. Open the room, let the user decide (=lattice_chat_controller_accept_unverified()=), and send again. With =NULL=, the rooms that pass are sent and the error is the first refused one's.
+
+Through the daemon ([[file:../architecture/daemon.org][daemon.org]]) all of this is the same; an error of =send_held= then comes as =LatticeAccount::action-failed=. The list has room ids and counts, no text.
+
+* In each frontend
+
+- *GTK*: a line over the conversation ("3 messages were not sent before lattice closed") with Review…, or =M-x held-messages=: a dialog with a row per room and Send and Discard. Send asks again when a message may have been sent already, Discard always. A room with unverified sessions opens and asks. The rows in the timeline have the reason and Send instead of Retry. =LATTICE_SCREENSHOT_HELD=banner=, =1= and =send= draw the three with invented rooms (only with =--demo=).
+- *libregnum*: a line at the head of the conversation, =M-x held-messages= opens the page ([[file:lrg/pages.org][pages.org]]); the same questions.
+- *Terminal*: a list opens once after the start, =M-x held-messages= opens it again ([[file:tui.org][tui.org]]).
+- *Web*: a line in the sidebar's status area opens =/held= ([[file:web.org][web.org]]).
+
+* Tests
+
+- =/e2ee/held-messages= (=tests/test-e2ee.c=): three messages without a server, a restart: nothing goes out, the rows and the room's counts are right (the one that was tried is "perhaps sent"), one is discarded, one sent, then the rest of the room; after another restart all are discarded.
+- =/lrgui-live/held= (=tests/test-lrgui-live.c=): the libregnum client's line, page and questions over a restart; "no" sends nothing.

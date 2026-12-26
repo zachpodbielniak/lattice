@@ -83,6 +83,9 @@ test_blocks(void)
 	check(code, LATTICE_COPY_FORMAT_MARKDOWN, "```c\nint main(void)\n{\n*p = 1;\n}\n```");
 	/* org escapes a line starting with * inside the block */
 	check(code, LATTICE_COPY_FORMAT_ORG, "#+begin_src c\nint main(void)\n{\n,*p = 1;\n}\n#+end_src");
+	/* org ends a block at an indented "#+end_src" too */
+	check("<pre><code>a\n  #+end_src\n\t* b\n</code></pre>", LATTICE_COPY_FORMAT_ORG,
+	      "#+begin_src\na\n  ,#+end_src\n\t,* b\n#+end_src");
 	/* a block holding ``` gets a longer fence */
 	check("<pre><code>a\n```\nb</code></pre>", LATTICE_COPY_FORMAT_MARKDOWN, "````\na\n```\nb\n````");
 	check(lists, LATTICE_COPY_FORMAT_MARKDOWN, "- one\n- two\n  - nested\n\n3. three\n4. four");

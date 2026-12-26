@@ -1879,12 +1879,17 @@ info_leave(
 		lattice_tui_overlay_close(self);
 }
 
-/* the composer holds @text, being typed */
+/* the composer holds @text, being typed; never over what is written there */
 static void
 compose(
 	LatticeTuiBackend *self,
 	const gchar       *text
 ){
+	if (self->line->len > 0 && g_strcmp0(self->line->str, text) != 0)
+	{
+		say(self, "The composer holds a message: send or clear it first");
+		return;
+	}
 	info_leave(self);
 	lattice_tui_composer_set_text(self, text);
 	self->mode = TUI_MODE_INSERT;

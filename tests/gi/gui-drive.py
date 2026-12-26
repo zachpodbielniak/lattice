@@ -181,6 +181,82 @@ class Drive(object):
         self.check("Weekend plans selected in the room list", open_room(self.app, "Weekend plans"))
         self.check("Weekend plans opened (its last message shows)", shows(self.app, "In! I'll bring snacks", 8.0))
 
+    def poll_keeps_its_room(self) -> None:
+        """A poll begun in one room goes there, although another room was opened under its dialog."""
+        self.check("Lattice Dev selected again", open_room(self.app, "Lattice Dev"))
+        self.check("Lattice Dev opened again", shows(self.app, "Which code name", 8.0))
+        button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "New poll")
+        if not self.check("new poll button found", button is not None):
+            return
+        press(button)
+        create: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Create")
+        if not self.check("the poll dialog opened", create is not None):
+            return
+        texts: dict[str, str] = {"Question": "Which room is this for?", "Answer 1": "This one", "Answer 2": "Another"}
+        for title, text in texts.items():
+            entry: Optional[Atspi.Accessible] = find(self.app, "text", lambda s, t=title: s == t)
+            if not self.check(f"the poll's {title} entry found", entry is not None):
+                return
+            Atspi.EditableText.set_text_contents(entry, text)
+        self.check("another room opened under the dialog", open_room(self.app, "Weekend plans"))
+        self.check("Weekend plans shows under the dialog", shows(self.app, "In! I'll bring snacks", 8.0))
+        press(create)
+        self.check("the poll dialog closed", self.wait_gone(
+            lambda: find(self.app, "button", lambda s: s == "Create", 0.3) is not None))
+        self.check("the poll is not in the room opened since", not shows(self.app, texts["Question"], 2.0))
+        self.check("Lattice Dev selected to look for the poll", open_room(self.app, "Lattice Dev"))
+        self.check("the poll is in the room it was begun in", shows(self.app, texts["Question"], 8.0))
+
+    def threads_command(self) -> None:
+        """/threads in the composer opens the threads pane, like the header's button."""
+        self.check("Lattice Dev selected for /threads", open_room(self.app, "Lattice Dev"))
+        time.sleep(1.0)
+        composer: Optional[Atspi.Accessible] = find(self.app, "text", lambda s: True)
+        send: Optional[Atspi.Accessible] = find(self.app, "button",
+                                                lambda s: s.startswith("Send") and not s.startswith("Send later"))
+        if not self.check("composer and send found for /threads", composer is not None and send is not None):
+            return
+        self.check("the threads pane is closed before /threads",
+                   find(self.app, "label", lambda s: s.startswith("3 replies · You"), 1.0) is None)
+        Atspi.EditableText.set_text_contents(composer, "/threads")
+        press(send)
+        self.check("/threads opened the threads pane",
+                   find(self.app, "label", lambda s: s.startswith("3 replies · You")) is not None)
+        self.check("/threads left the composer empty", (Atspi.Text.get_text(composer, 0, -1) or "") == "")
+        button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Threads")
+        if button is not None:
+            press(button)
+
+    def poll_asks_first(self) -> None:
+        """A poll into a room with an unverified session asks; "Send anyway" sends it once, from its dialog."""
+        question: str = "Is this asked about?"
+        self.check("Bob Martin selected in the room list", open_room(self.app, "Bob Martin"))
+        self.check("Bob Martin opened", shows(self.app, "Got it, thanks!", 8.0))
+        button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "New poll")
+        if not self.check("Bob's new poll button found", button is not None):
+            return
+        press(button)
+        create: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Create")
+        if not self.check("Bob's poll dialog opened", create is not None):
+            return
+        for title, text in {"Question": question, "Answer 1": "Yes", "Answer 2": "No"}.items():
+            entry: Optional[Atspi.Accessible] = find(self.app, "text", lambda s, t=title: s == t)
+            if not self.check(f"Bob's poll's {title} entry found", entry is not None):
+                return
+            Atspi.EditableText.set_text_contents(entry, text)
+        press(create)
+        anyway: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Send anyway")
+        if not self.check("the poll asks about the unverified session", anyway is not None):
+            return
+        self.check("the poll was not sent before the answer", not shows(self.app, question, 1.0))
+        press(anyway)
+        self.check("Bob's poll dialog closed", self.wait_gone(
+            lambda: find(self.app, "button", lambda s: s == "Create", 0.3) is not None))
+        self.check("the poll is in Bob's room", shows(self.app, question, 8.0))
+        time.sleep(1.0)
+        self.check("the poll is there once",
+                   sum(1 for r, n, _ in nodes(self.app) if r == "label" and n == question) == 1)
+
     def dashboard(self) -> None:
         """lattice opens on the dashboard: its widgets show, and a widget can be added."""
         self.check("the dashboard shows at start (Unread rooms)", shows(self.app, "Unread rooms", 10.0))
@@ -368,6 +444,9 @@ def main() -> int:
     drive.threads()
     drive.room_info()
     drive.switch_room()
+    drive.poll_keeps_its_room()
+    drive.threads_command()
+    drive.poll_asks_first()
     # before room settings, whose dialog stays open over the window
     drive.gif_always()
     drive.room_settings()

@@ -30,8 +30,10 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | no collector tuning | =collectgarbage= keeps =count=, =collect=, =step= | =gc_stop= |
 | host API not replaceable | =lattice= is a read-only proxy | =lattice_overwrite= |
 | instruction budget | JIT off, count hook; once over, the hook fires every instruction and the call fails even if the error was caught | =/plugin/lua/instruction-limit= (plain loop, loop inside =pcall=, loop in the chunk) |
+| the budget holds in message handlers too | LuaJIT runs an =xpcall= handler with hooks off when the error came from the count hook itself, so a loop there would never end: =xpcall= is replaced by one whose handler is refused once the budget is gone, and runs with hooks on otherwise | =/plugin/lua/budget-everywhere= (message handlers, coroutines, metamethods, iterators, =string.gsub= and =table.sort= callbacks; run in a child process with a time limit, so a regression fails the test and does not hang it), =/plugin/lua/xpcall= (arguments, results and errors as in stock =xpcall=) |
 | memory limit | custom allocator over the whole state; a call that hit it fails even if caught | =/plugin/lua/memory-limit= (growing table, one 64 MiB string under =pcall=) |
 | no unwinding into lattice | every call under =lua_pcall= with a traceback handler; C functions free before raising | ASan/UBSan release gate |
+| a full heap does not end the process | nothing allocates outside a protected call: the traceback handler is made once when the state is prepared and fetched by reference, and the collection before a call runs under =lua_cpcall= (LuaJIT ends the process on an unprotected allocation error) | =/plugin/lua/full-heap= (a child process, the heap filled to every distance from the limit) |
 | no plugin code outside a protected, budgeted call | hook functions are looked up raw (=rawget= on the globals, so an =__index= on =_G= never runs from lattice), and the event payload is converted under =lua_cpcall=, so neither a plugin metamethod nor the memory limit can raise where nothing catches it (which would end the whole process); =newproxy= is removed, so a plugin cannot make a userdata whose =__gc= runs during a collection outside the budget | =/plugin/lua/global-index-hook=; =newproxy= in =/plugin/lua/sandbox-escapes= |
 
 ** suet (Tallow)
@@ -42,6 +44,8 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | no GIR (so no GIO networking) | =restrict-gir= on, empty allowlist | =/plugin/suet/no-gir= |
 | step budget | =max-steps= per call | =/plugin/suet/step-limit= |
 | memory limit | =max-memory= over the heap | =/plugin/suet/memory-limit= |
+| standard library symbols denied by default | suet calls a C function behind the Tallow standard library only when it is on Tallow's reviewed list; =fuzz_alarm= (a process-wide alarm timer) is not, and =read_stdin()= needs the ="stdin"= capability, which lattice never grants: the terminal's input is the user's, not a plugin's | =/plugin/suet/process= |
+| a plugin's mistake is the plugin's error | =div_floor(x, 0)=, =isqrt(-1)=, a format precision out of range and a =str_repeat= past the memory limit fail the call or the compilation, never the process | =/plugin/suet/process= (each in one child process, which has to be alive at the end) |
 | call depth | =max-depth= 1000 | — |
 | entry points checked | =plugin_register= required; hook signatures checked at load | =/plugin/suet/load-checks= |
 | output contained | =print= goes to lattice's log | — |
@@ -76,10 +80,13 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 |------+------|
 | an ungranted call is =LATTICE_ERROR_DENIED=, catchable, and leaves the plugin loaded | =/plugin/lua/capabilities=, =/plugin/suet/host-functions= |
 | at most 5 messages per call; room ids validated; notification text reduced to plain one-line text | =/plugin/lua/capabilities= |
+| effects are bounded: at most 128 notifications, texts, widget updates and pickers per call and 4 MiB of text in them (they are queued in lattice's memory, outside the plugin's limit), and at most 64 commands per plugin; more is =LATTICE_ERROR_DENIED= | =/plugin/lua/effect-caps= |
+| requests follow =matrix.proxy= as it is now: a changed proxy ends the session (and what it was doing) and the next request uses a new one, so no address goes round a proxy set later | =/plugin/lua/proxy-change= |
 | effects queued during a call and emitted after it, so handlers cannot re-enter a running VM; dispatch refused while a call runs | — |
 | a crash, a budget or a memory overrun unloads that plugin only; the others keep running | =/plugin/lua/error-isolation=, =/plugin/lua/before-send-chain= |
 | storage: per-plugin JSON, =0600= in =0700=, atomic, 256 KiB cap, corrupt files refused | =/plugin/lua/storage= |
 | storage: read on a worker before the plugin loads, written by the manager's storage thread (the latest text per file wins; a load sees writes still queued); the main loop never touches the file; =lattice_plugin_manager_flush_storage()= at exit | =/plugin/lua/storage-async= |
+| storage: a write that failed (a full disk) is kept and tried again with the next write and at exit, unless a newer text replaced it | =/plugin/lua/storage-retry= |
 | loading: discovery, manifests, entry scripts, the Tallow standard library and compilation on a worker (=lattice_plugin_runtime_prepare()=); only =plugin_register= runs on the main loop; a newer load or an unload replaces one in flight | =/plugin/lua/storage-async=, =/plugin/permissions/builtin= |
 | =config_get= limited to =ui.*= | =/plugin/lua/config-get= |
 | logs name the plugin and hook, never the failure text (it may quote message content) | review |

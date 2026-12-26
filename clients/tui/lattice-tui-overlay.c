@@ -65,13 +65,18 @@ set_ov_status(
  * lattice_tui_overlay_open:
  *
  * Shows @overlay from its first row, with no edit or question pending.
+ * The passphrase prompt stays: something waits for its answer, and
+ * @overlay comes up under it.
  */
 void
 lattice_tui_overlay_open(
 	LatticeTuiBackend *self,
 	TuiOverlay         overlay
 ){
-	self->overlay = overlay;
+	if (self->overlay == TUI_OVERLAY_PASSPHRASE && self->pass_task != NULL)
+		self->pass_covers = overlay;
+	else
+		self->overlay = overlay;
 	self->ov_sel = 0;
 	self->ov_top = 0;
 	self->ov_editing = FALSE;
@@ -82,11 +87,32 @@ lattice_tui_overlay_open(
 	lattice_tui_queue_redraw(self);
 }
 
+/*
+ * lattice_tui_overlay_dismiss:
+ *
+ * Takes @overlay away if it is up, or if it waits under the passphrase
+ * prompt; any other overlay stays.
+ */
+void
+lattice_tui_overlay_dismiss(
+	LatticeTuiBackend *self,
+	TuiOverlay         overlay
+){
+	if (self->pass_covers == overlay)
+		self->pass_covers = TUI_OVERLAY_NONE;
+	if (self->overlay == overlay)
+		lattice_tui_overlay_close(self);
+}
+
 void
 lattice_tui_overlay_close(
 	LatticeTuiBackend *self
 ){
-	self->overlay = TUI_OVERLAY_NONE;
+	/* the passphrase prompt goes when it is answered (pass_finish()) */
+	if (self->overlay == TUI_OVERLAY_PASSPHRASE && self->pass_task != NULL)
+		self->pass_covers = TUI_OVERLAY_NONE;
+	else
+		self->overlay = TUI_OVERLAY_NONE;
 	self->ov_editing = FALSE;
 	g_clear_pointer(&self->ov_confirm, g_free);
 	g_clear_pointer(&self->ov_pending_key, g_free);
@@ -175,11 +201,41 @@ add_pair(
 	g_ptr_array_add(lines, line);
 }
 
-/* The info overlay's content, one TuiLine per row. */
+/* A member's shield, as a segment of their line (none for plain trust). */
+static void
+add_member_trust(
+	TuiLine       *line,
+	LatticeMember *member
+){
+	switch (lattice_member_get_trust(member))
+	{
+	case LATTICE_TRUST_LEVEL_VERIFIED:
+		lattice_tui_line_add(line, "  \xe2\x9c\x93 verified", A_NORMAL, PAIR_SUCCESS);
+		break;
+	case LATTICE_TRUST_LEVEL_UNVERIFIED:
+		lattice_tui_line_add(line, "  \xe2\x9a\xa0 not verified", A_NORMAL, PAIR_WARNING);
+		break;
+	case LATTICE_TRUST_LEVEL_IDENTITY_CHANGED:
+		lattice_tui_line_add(line, "  \xe2\x9c\x97 identity changed", A_BOLD, PAIR_ERROR);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * room_info_lines:
+ *
+ * The info overlay's content, one TuiLine per row.  ov_sel is the
+ * selected member, counted from one (none: 0); @members_at is the row of
+ * the first member, @n_members how many there are.
+ */
 static GPtrArray *
 room_info_lines(
 	LatticeTuiBackend *self,
-	LatticeRoom       *room
+	LatticeRoom       *room,
+	gint              *members_at,
+	gint              *n_members
 ){
 	GPtrArray *lines;
 	GListModel *members;
@@ -225,14 +281,20 @@ room_info_lines(
 	line = lattice_tui_line_new(0);
 	lattice_tui_line_add(line, header, A_BOLD | A_UNDERLINE, PAIR_POPUP);
 	g_ptr_array_add(lines, line);
+	*members_at = (gint)lines->len;
+	*n_members = (gint)n;
+	self->ov_sel = CLAMP(self->ov_sel, 0, (gint)n);
 	for (i = 0; i < n; i++)
 	{
 		g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
 		g_autofree gchar *level = power_label(lattice_member_get_power_level(m));
 		g_autofree gchar *extra = NULL;
+		gboolean sel = ((gint)i + 1 == self->ov_sel);
 
-		line = lattice_tui_line_new(2);
-		lattice_tui_line_add(line, lattice_member_get_display_name(m), A_BOLD, PAIR_POPUP);
+		line = lattice_tui_line_new(0);
+		lattice_tui_line_add(line, sel ? "> " : "  ", A_BOLD, PAIR_ACCENT);
+		lattice_tui_line_add(line, lattice_member_get_display_name(m), A_BOLD, sel ? PAIR_POPUP_SEL : PAIR_POPUP);
+		add_member_trust(line, m);
 		lattice_tui_line_add(line, "  ", A_NORMAL, PAIR_POPUP);
 		lattice_tui_line_add(line, lattice_member_get_user_id(m), A_NORMAL, PAIR_POPUP_DIM);
 		extra = g_strdup_printf("  \xc2\xb7 %s%s%s", level,
@@ -253,8 +315,54 @@ room_info_lines(
 		}
 		g_ptr_array_add(lines, line);
 	}
-	(void)self;
 	return lines;
+}
+
+/* The selected member of the open room (transfer full), or NULL. */
+static LatticeMember *
+selected_member(
+	LatticeTuiBackend *self
+){
+	LatticeRoom *room = (self->room_id != NULL) ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	GListModel *members = (room != NULL) ? lattice_room_get_members(room) : NULL;
+
+	return (members != NULL && self->ov_sel > 0) ? g_list_model_get_item(members, (guint)self->ov_sel - 1) : NULL;
+}
+
+/**
+ * lattice_tui_room_members_open:
+ * @self: the backend
+ *
+ * The room info on the member to look at: the first whose identity
+ * changed, else the first who is not verified.  From there "v" verifies
+ * them and "i" accepts a new identity.
+ */
+void
+lattice_tui_room_members_open(
+	LatticeTuiBackend *self
+){
+	LatticeRoom *room = (self->room_id != NULL) ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	GListModel *members = (room != NULL) ? lattice_room_get_members(room) : NULL;
+	guint n = (members != NULL) ? g_list_model_get_n_items(members) : 0;
+	gint unverified = 0;
+	gint changed = 0;
+	guint i;
+
+	for (i = 0; i < n && changed == 0; i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+		LatticeTrustLevel trust = lattice_member_get_trust(m);
+
+		if (trust == LATTICE_TRUST_LEVEL_IDENTITY_CHANGED)
+			changed = (gint)i + 1;
+		else if (trust == LATTICE_TRUST_LEVEL_UNVERIFIED && unverified == 0)
+			unverified = (gint)i + 1;
+	}
+	lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO);
+	self->ov_sel = changed != 0 ? changed : unverified;
+	self->members_reveal = TRUE;
+	if (self->ov_sel == 0 && room != NULL)
+		set_ov_status(self, "Nobody here is known to be unverified");
 }
 
 static void
@@ -269,6 +377,8 @@ draw_room_info(
 	gint w;
 	gint body;
 	gint i;
+	gint members_at = 0;
+	gint n_members = 0;
 
 	w = 90;
 	h = self->rows - 2;
@@ -280,14 +390,76 @@ draw_room_info(
 		lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "Esc close", A_NORMAL, PAIR_POPUP_DIM);
 		return;
 	}
-	lines = room_info_lines(self, room);
-	body = h - 5;
+	lines = room_info_lines(self, room, &members_at, &n_members);
+	body = MAX(1, h - 6);
+	/* the selection just moved: the least scrolling that shows it */
+	if (self->members_reveal)
+	{
+		gint at = members_at + self->ov_sel - 1;
+
+		self->members_reveal = FALSE;
+		if (self->ov_sel == 0)
+			self->ov_top = 0;
+		else if (at < self->ov_top)
+			self->ov_top = at;
+		else if (at >= self->ov_top + body)
+			self->ov_top = at - body + 1;
+	}
 	self->ov_top = CLAMP(self->ov_top, 0, MAX(0, (gint)lines->len - body));
 	for (i = 0; i < body && self->ov_top + i < (gint)lines->len; i++)
 		lattice_tui_draw_line(g_ptr_array_index(lines, self->ov_top + i), y + 3 + i, x + 2, w - 4);
-	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
-	                      "j/k scroll \xc2\xb7 Esc close \xc2\xb7 change with /topic /invite /kick /ban /leave",
+	if (self->ov_confirm != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_confirm, A_BOLD, PAIR_WARNING);
+	else if (self->ov_status != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_ACCENT);
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_sel > 0
+	                      ? "j/k member \xc2\xb7 v verify them \xc2\xb7 i accept a new identity \xc2\xb7 Esc close"
+	                      : "j/k members \xc2\xb7 Esc close \xc2\xb7 change with /topic /invite /kick /ban /leave",
 	                      A_NORMAL, PAIR_POPUP_DIM);
+}
+
+/* whose new identity the open question is about */
+#define IDENTITY_KEY "lattice-tui-identity"
+
+/* "i": asks before a new identity is taken as it is. */
+static void
+identity_ask(
+	LatticeTuiBackend *self,
+	LatticeMember     *member
+){
+	if (lattice_member_get_trust(member) != LATTICE_TRUST_LEVEL_IDENTITY_CHANGED)
+	{
+		set_ov_status(self, "Their identity did not change");
+		return;
+	}
+	g_object_set_data_full(G_OBJECT(self), IDENTITY_KEY, g_strdup(lattice_member_get_user_id(member)), g_free);
+	g_free(self->ov_confirm);
+	self->ov_confirm = g_strdup_printf("Accept the new identity of %s without verifying it? (y/n)",
+	                                   lattice_member_get_user_id(member));
+}
+
+/* The answer: the warning goes, trust does not come back. */
+static void
+identity_answer(
+	LatticeTuiBackend *self,
+	gboolean           yes
+){
+	g_autofree gchar *user_id = g_object_steal_data(G_OBJECT(self), IDENTITY_KEY);
+	g_autoptr(GError) error = NULL;
+
+	g_clear_pointer(&self->ov_confirm, g_free);
+	if (!yes || user_id == NULL)
+	{
+		set_ov_status(self, "Nothing changed");
+		return;
+	}
+	lattice_tui_security_follow(self);
+	if (self->security == NULL)
+		set_ov_status(self, "Sign in first");
+	else if (!lattice_security_center_acknowledge_identity(self->security, user_id, &error))
+		set_ov_status(self, error->message);
+	else
+		set_ov_status(self, "Accepted; they are not verified until you compare emoji with them (v)");
 }
 
 static void
@@ -296,16 +468,31 @@ room_info_key(
 	wint_t             ch,
 	gboolean           function_key
 ){
+	g_autoptr(LatticeMember) member = NULL;
+
+	if (self->ov_confirm != NULL)
+	{
+		identity_answer(self, !function_key && (ch == 'y' || ch == 'Y'));
+		return;
+	}
+	g_clear_pointer(&self->ov_status, g_free);
+	member = selected_member(self);
+	/* the drawing clamps the selection */
 	if (!function_key && (ch == 27 || ch == 'q'))
 		lattice_tui_overlay_close(self);
 	else if (is_down(ch, function_key))
-		self->ov_top++;
+		self->ov_sel++;
 	else if (is_up(ch, function_key))
-		self->ov_top = MAX(0, self->ov_top - 1);
+		self->ov_sel = MAX(0, self->ov_sel - 1);
 	else if (function_key && ch == KEY_NPAGE)
-		self->ov_top += 10;
+		self->ov_sel += 10;
 	else if (function_key && ch == KEY_PPAGE)
-		self->ov_top = MAX(0, self->ov_top - 10);
+		self->ov_sel = MAX(0, self->ov_sel - 10);
+	else if (!function_key && ch == 'v' && member != NULL)
+		lattice_tui_start_verify(self, self->room_id, lattice_member_get_user_id(member), NULL);
+	else if (!function_key && ch == 'i' && member != NULL)
+		identity_ask(self, member);
+	self->members_reveal = TRUE;
 }
 
 /* ── the room directory ──────────────────────────────────────────────── */
@@ -1067,6 +1254,9 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_CALL:
 		lattice_tui_call_draw(self);
 		break;
+	case TUI_OVERLAY_HELD:
+		lattice_tui_held_draw(self);
+		break;
 	case TUI_OVERLAY_PLUGINS:
 		lattice_tui_plugins_draw(self);
 		break;
@@ -1151,6 +1341,8 @@ lattice_tui_overlay_key(
 		return lattice_tui_spaces_key(self, ch, function_key);
 	case TUI_OVERLAY_CALL:
 		return lattice_tui_call_key(self, ch, function_key);
+	case TUI_OVERLAY_HELD:
+		return lattice_tui_held_key(self, ch, function_key);
 	case TUI_OVERLAY_PLUGINS:
 		return lattice_tui_plugins_key(self, ch, function_key);
 	case TUI_OVERLAY_PUSHERS:

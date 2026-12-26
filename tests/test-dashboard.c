@@ -752,6 +752,286 @@ test_account_sync(void)
 	th_server_free(th);
 }
 
+/* @content comes back as the layout, in a sync */
+static void
+push_layout(
+	ThServer    *th,
+	const gchar *batch,
+	const gchar *content
+){
+	g_autofree gchar *body = g_strdup_printf("{\"next_batch\":\"%s\",\"account_data\":{\"events\":[{\"type\":\""
+	                                         LATTICE_DASHBOARD_EVENT "\",\"content\":%s}]}}", batch, content);
+
+	th_push_sync(th, TH_ALICE_TOKEN, body);
+	TH_WAIT_UNTIL(th_sync_idle(th, TH_ALICE_TOKEN));
+	th_spin(50);
+}
+
+static gchar *
+last_layout(
+	ThServer *th
+){
+	const MockRequest *request = th_last_prefix(th, "PUT", LAYOUT_PATH);
+
+	g_assert_nonnull(request);
+	return request != NULL ? g_strdup(request->body) : NULL;
+}
+
+static gboolean
+has_board(
+	LatticeDashboard *dashboard,
+	const gchar      *id
+){
+	return lattice_dashboard_lookup_board(dashboard, id) != NULL;
+}
+
+/* An edit made while the one before is on its way goes out after it, and
+ * neither coming back late takes the newer one away. */
+static void
+test_late_echo(void)
+{
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autofree gchar *dir = th_fresh_dir();
+	LatticeAccountManager *manager = lattice_app_get_accounts(app);
+	LatticeDashboard *dashboard;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	dashboard = lattice_app_get_dashboard(app);
+	account = th_login(th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(lattice_dashboard_get_synced(dashboard));
+
+	/* the first write's answer is slow: the second one waits for it */
+	th->hold_account_data = TRUE;
+	g_assert_nonnull(lattice_dashboard_add_board(dashboard, "One", NULL));
+	TH_WAIT_UNTIL(th->held_account_data != NULL);
+	one = last_layout(th);
+	g_assert_nonnull(lattice_dashboard_add_board(dashboard, "Two", NULL));
+	th_spin(800);
+	g_assert_cmpuint(th_count_prefix(th, "PUT", LAYOUT_PATH), ==, 1);
+	g_assert_true(lattice_dashboard_get_dirty(dashboard));
+	/* ... and the first one's echo is faster than its answer */
+	push_layout(th, "e1", one);
+	g_assert_true(has_board(dashboard, "two"));
+	th_release_account_data(th);
+	TH_WAIT_UNTIL(th_count_prefix(th, "PUT", LAYOUT_PATH) == 2);
+	TH_WAIT_UNTIL(!lattice_dashboard_get_dirty(dashboard));
+	two = last_layout(th);
+	g_assert_nonnull(strstr(two, "\"Two\""));
+
+	/* both come back again, late */
+	push_layout(th, "e2", one);
+	g_assert_true(has_board(dashboard, "two"));
+	push_layout(th, "e3", two);
+	g_assert_true(has_board(dashboard, "two"));
+	/* the first one once more is another device putting it back */
+	push_layout(th, "e4", one);
+	TH_WAIT_UNTIL(!has_board(dashboard, "two"));
+	g_assert_true(has_board(dashboard, "one"));
+	th_spin(700);
+	g_assert_cmpuint(th_count_prefix(th, "PUT", LAYOUT_PATH), ==, 2);
+
+	lattice_account_manager_stop_all(manager);
+	g_clear_object(&account);
+	g_clear_object(&app);
+	th_server_free(th);
+}
+
+static void
+on_count(
+	LatticeDashboard *dashboard,
+	const gchar      *message,
+	gpointer          user_data
+){
+	(void)dashboard;
+	g_assert_nonnull(message);
+	(*(guint *)user_data)++;
+}
+
+/* a refused write is said once and tried again; an older layout from the
+ * account meanwhile does not take the edit away */
+static void
+test_save_retry(void)
+{
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autofree gchar *dir = th_fresh_dir();
+	g_autofree gchar *body = NULL;
+	LatticeAccountManager *manager = lattice_app_get_accounts(app);
+	LatticeDashboard *dashboard;
+	guint failed = 0;
+
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	dashboard = lattice_app_get_dashboard(app);
+	g_signal_connect(dashboard, "save-failed", G_CALLBACK(on_count), &failed);
+	account = th_login(th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(lattice_dashboard_get_synced(dashboard));
+
+	th->fail_account_data = 1;
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "could not store the dashboards*");
+	g_assert_nonnull(lattice_dashboard_add_board(dashboard, "Kept", NULL));
+	TH_WAIT_UNTIL(failed == 1);
+	g_test_assert_expected_messages();
+	g_assert_true(lattice_dashboard_get_dirty(dashboard));
+	push_layout(th, "r1", "{\"version\":1,\"active\":\"old\",\"dashboards\":[{\"id\":\"old\",\"name\":\"Old\","
+	            "\"widgets\":[]}]}");
+	g_assert_true(has_board(dashboard, "kept"));
+	TH_WAIT_UNTIL(th_count_prefix(th, "PUT", LAYOUT_PATH) == 2);
+	TH_WAIT_UNTIL(!lattice_dashboard_get_dirty(dashboard));
+	body = last_layout(th);
+	g_assert_nonnull(strstr(body, "\"Kept\""));
+	g_assert_cmpuint(failed, ==, 1);
+
+	/* a waiting edit does not go over what a newer lattice wrote */
+	g_assert_nonnull(lattice_dashboard_add_board(dashboard, "Late", NULL));
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*newer lattice*");
+	push_layout(th, "r2", "{\"version\":9,\"dashboards\":[]}");
+	g_test_assert_expected_messages();
+	g_assert_false(lattice_dashboard_get_synced(dashboard));
+	th_spin(700);
+	g_assert_cmpuint(th_count_prefix(th, "PUT", LAYOUT_PATH), ==, 2);
+
+	lattice_account_manager_stop_all(manager);
+	g_clear_object(&account);
+	g_clear_object(&app);
+	th_server_free(th);
+}
+
+/* lattice started on the store in @dir, @secrets signing alice in */
+static LatticeApp *
+start_again(
+	ThServer      *th,
+	LatticeConfig *config,
+	const gchar   *dir,
+	GObject       *secrets
+){
+	LatticeApp *app = lattice_app_new(config);
+	LatticeAccountManager *manager = lattice_app_get_accounts(app);
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	lattice_account_manager_set_data_dir(manager, dir);
+	g_assert_true(lattice_account_manager_set_secret_store(manager, secrets, &error));
+	th_use_daemon(th, manager);
+	(void)lattice_app_get_dashboard(app);
+	lattice_account_manager_load_async(manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(manager, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	TH_WAIT_UNTIL(lattice_dashboard_get_synced(lattice_app_get_dashboard(app)));
+	return app;
+}
+
+/* lattice quits right after an edit: the next start sends it, unless
+ * another device wrote meanwhile */
+static void
+test_unsaved_at_quit(void)
+{
+	gboolean through_daemon = g_getenv("LATTICE_TEST_DAEMON") != NULL;
+	guint round;
+
+	for (round = 0; round < 2; round++)
+	{
+		ThServer *th = th_server_new(FALSE);
+		g_autoptr(LatticeConfig) config = th_config_new();
+		g_autoptr(LatticeApp) app = lattice_app_new(config);
+		g_autoptr(MatrixSecretStoreMemory) secrets = matrix_secret_store_memory_new();
+		g_autofree gchar *dir = th_fresh_dir();
+		g_autofree gchar *body = NULL;
+		LatticeAccountManager *manager = lattice_app_get_accounts(app);
+		LatticeDashboard *dashboard;
+		LatticeAccount *account;
+		ThSyncQueue *queue;
+		guint before;
+		guint requests;
+
+		lattice_account_manager_set_data_dir(manager, dir);
+		g_assert_true(lattice_account_manager_set_secret_store(manager, G_OBJECT(secrets), NULL));
+		dashboard = lattice_app_get_dashboard(app);
+		account = th_login(th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+		g_object_unref(account);
+		TH_WAIT_UNTIL(lattice_dashboard_get_synced(dashboard));
+		push_layout(th, "q1", "{\"version\":1,\"active\":\"old\",\"dashboards\":[{\"id\":\"old\",\"name\":"
+		            "\"Old\",\"widgets\":[]}]}");
+		TH_WAIT_UNTIL(has_board(dashboard, "old"));
+
+		/* half a second is not waited for; what is sent now is refused */
+		th->fail_account_data = 100;
+		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "could not store the dashboards*");
+		g_assert_nonnull(lattice_dashboard_add_board(dashboard, "Kept", NULL));
+		th_spin(1000);
+		g_test_assert_expected_messages();
+		g_assert_nonnull(lattice_dashboard_add_board(dashboard, "Last", NULL));
+		th_spin(200);
+		lattice_account_manager_stop_all(manager);
+		g_clear_object(&app);
+		th_leave_daemon(th);
+		th_spin(200);
+		lattice_io_flush();
+
+		th->fail_account_data = 0;
+		before = th_count_prefix(th, "PUT", LAYOUT_PATH);
+		/* the mock still holds the poll of the lattice that quit: the
+		 * next start's are told apart by their number.  A daemon does
+		 * not quit with its client: its poll goes on. */
+		queue = th_queue(th, TH_ALICE_TOKEN);
+		requests = queue->requests;
+		if (round == 1)
+		{
+			const gchar *batch = "{\"next_batch\":\"q2\",\"account_data\":{\"events\":[{\"type\":\""
+			             LATTICE_DASHBOARD_EVENT "\",\"content\":{\"version\":1,\"active\":\"tv\",\"dashboards\":["
+			             "{\"id\":\"tv\",\"name\":\"TV\",\"widgets\":[]}]}}]}}";
+
+			if (through_daemon)
+			{
+				/* the daemon has it before anybody connects again */
+				th_push_sync(th, TH_ALICE_TOKEN, batch);
+				TH_WAIT_UNTIL(th_sync_idle(th, TH_ALICE_TOKEN));
+			}
+			else
+				g_queue_push_tail(&queue->bodies, g_strdup(batch));
+		}
+		app = start_again(th, config, dir, G_OBJECT(secrets));
+		/* a client of the same daemon, not a second lattice on its store */
+		g_assert_true(!through_daemon || lattice_app_get_daemon_client(app) != NULL);
+		dashboard = lattice_app_get_dashboard(app);
+		if (round == 0)
+		{
+			TH_WAIT_UNTIL(has_board(dashboard, "last"));
+			g_assert_true(has_board(dashboard, "kept"));
+			/* sent once a sync brought nothing of another device's */
+			g_assert_cmpuint(th_count_prefix(th, "PUT", LAYOUT_PATH), ==, before);
+			TH_WAIT_UNTIL((through_daemon || queue->requests > requests) && th_sync_idle(th, TH_ALICE_TOKEN));
+			th_push_sync(th, TH_ALICE_TOKEN, "{\"next_batch\":\"q3\"}");
+			TH_WAIT_UNTIL(th_count_prefix(th, "PUT", LAYOUT_PATH) > before);
+			TH_WAIT_UNTIL(!lattice_dashboard_get_dirty(dashboard));
+			body = last_layout(th);
+			g_assert_nonnull(strstr(body, "\"Last\""));
+		}
+		else
+		{
+			TH_WAIT_UNTIL(has_board(dashboard, "tv"));
+			g_assert_false(has_board(dashboard, "last"));
+			th_spin(700);
+			g_assert_false(lattice_dashboard_get_dirty(dashboard));
+			g_assert_cmpuint(th_count_prefix(th, "PUT", LAYOUT_PATH), ==, before);
+		}
+		lattice_account_manager_stop_all(lattice_app_get_accounts(app));
+		g_clear_object(&app);
+		th_spin(100);
+		th_server_free(th);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -765,5 +1045,8 @@ main(
 	g_test_add_func("/dashboard/reload-keeps-widgets", test_reload_keeps_widgets);
 	g_test_add_func("/dashboard/room-widgets", test_room_widgets);
 	g_test_add_func("/dashboard/account-sync", test_account_sync);
+	g_test_add_func("/dashboard/late-echo", test_late_echo);
+	g_test_add_func("/dashboard/save-retry", test_save_retry);
+	g_test_add_func("/dashboard/unsaved-at-quit", test_unsaved_at_quit);
 	return g_test_run();
 }

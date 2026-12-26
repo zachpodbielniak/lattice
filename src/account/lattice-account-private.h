@@ -22,6 +22,8 @@ G_BEGIN_DECLS
 /* The secret names lattice adds next to matrix-glib's own ("session",
  * "media-cache-key"), all keyed by the account's user id. */
 #define LATTICE_SECRET_STORE_KEY "lattice.store-key"
+/* the base URL of the homeserver the account's store came from */
+#define LATTICE_SECRET_HOMESERVER "lattice.homeserver"
 
 /* ── LatticeHomeserver ───────────────────────────────────────────────── */
 
@@ -122,6 +124,29 @@ lattice_account_manager_get_secret_prompt_internal(
 G_GNUC_INTERNAL LatticePluginManager *
 lattice_account_manager_get_plugins_internal(
 	LatticeAccountManager *self
+);
+
+/* the app's drafts, which go with an account deleted here */
+G_GNUC_INTERNAL void
+lattice_account_manager_set_drafts_internal(
+	LatticeAccountManager *self,
+	LatticeDraftStore     *drafts
+);
+
+/* Deletes the drafts of @rooms, but for those another account is in too;
+ * without another account, every draft. */
+G_GNUC_INTERNAL void
+lattice_account_manager_forget_drafts_internal(
+	LatticeAccountManager *self,
+	LatticeAccount        *account,
+	const gchar * const   *rooms
+);
+
+/* the rooms with messages of an earlier run (LatticeHeldRoom), counted */
+G_GNUC_INTERNAL void
+lattice_account_set_held_internal(
+	LatticeAccount *self,
+	GPtrArray      *rooms
 );
 
 G_GNUC_INTERNAL void

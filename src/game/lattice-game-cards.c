@@ -1303,6 +1303,8 @@ cards_status_text(
 		if (s->to_act < 0)
 			return g_strdup_printf("Hand %u", s->hand_no);
 		who = lattice_game_seat_name_internal(game, (guint)s->to_act);
+		if (s->to_act == lattice_game_get_own_seat(game) && lattice_deck_is_elsewhere(game, &s->deck))
+			return g_strdup_printf("Hand %u: %s to play, with cards another session of yours holds", s->hand_no, who);
 		if (s->kind == LATTICE_GAME_KIND_POKER)
 		{
 			guint pot;

@@ -388,6 +388,82 @@ strings_of(
 }
 
 /*
+ * terms_fit:
+ *
+ * Whether the index can hold @items for @target so that it answers what
+ * LQL would: it keeps one MIME type only, an event type and a message
+ * type both have to match (so "sticker", an event type, cannot be asked
+ * for beside the kinds that are message types), and it refuses an empty,
+ * over-long or invalid value or one too many.  A value it refuses would
+ * drop out of the query and every message match; LQL decides instead.
+ * Tried on a query of its own.
+ */
+static gboolean
+terms_fit(
+	LatticeQueryContext *context,
+	Target               target,
+	GPtrArray           *items
+){
+	g_autoptr(MatrixEventQuery) trial = matrix_event_query_new();
+	guint stickers = 0;
+	guint i;
+	guint r;
+
+	for (i = 0; i < items->len; i++)
+	{
+		const gchar *value = g_ptr_array_index(items, i);
+
+		switch (target)
+		{
+		case TARGET_ROOM:
+		{
+			GPtrArray *rooms = context != NULL ? lattice_query_context_get_rooms_internal(context) : NULL;
+
+			/* a name can stand for many rooms: all of them have to fit */
+			for (r = 0; rooms != NULL && r < rooms->len; r++)
+			{
+				LatticeQueryRoom *room = g_ptr_array_index(rooms, r);
+
+				if (g_strcmp0(room->name, value) == 0 && !matrix_event_query_add_room(trial, room->room_id))
+					return FALSE;
+			}
+			break;
+		}
+		case TARGET_SENDER:
+			if (!matrix_event_query_add_sender(trial, value))
+				return FALSE;
+			break;
+		case TARGET_TYPE:
+			if (!matrix_event_query_add_event_type(trial, value))
+				return FALSE;
+			break;
+		case TARGET_MSGTYPE:
+			if (!matrix_event_query_add_msgtype(trial, value))
+				return FALSE;
+			break;
+		case TARGET_MIMETYPE:
+			if ((i > 0 && strcmp(value, g_ptr_array_index(items, 0)) != 0) ||
+			    !matrix_event_query_set_mimetype(trial, value, FALSE))
+				return FALSE;
+			break;
+		case TARGET_MIME_PREFIX:
+			if (!matrix_event_query_set_mimetype(trial, value, TRUE))
+				return FALSE;
+			break;
+		case TARGET_KIND:
+			if (strcmp(value, "sticker") == 0)
+				stickers++;
+			if (stickers != 0 && stickers != i + 1)
+				return FALSE;
+			break;
+		default:
+			break;   /* a room id no room can have matches nothing (NO_ROOM) */
+		}
+	}
+	return TRUE;
+}
+
+/*
  * plan:
  *
  * Classifies one conjunct: what it asks of the index and how exactly.
@@ -396,8 +472,9 @@ strings_of(
  */
 static Plan
 plan(
-	LqlFetchRequest *request,
-	LqlNode         *predicate
+	LatticeQueryContext *context,
+	LqlFetchRequest     *request,
+	LqlNode             *predicate
 ){
 	Plan p;
 	LqlNodeKind kind;
@@ -445,6 +522,10 @@ plan(
 		if (op == LQL_OP_EQ && list_target(field) != TARGET_NONE &&
 		    lql_value_get_value_type(value) == LQL_VALUE_TYPE_STRING)
 		{
+			g_autoptr(GPtrArray) items = strings_of(value);
+
+			if (!terms_fit(context, list_target(field), items))
+				return p;
 			p.target = list_target(field);
 			p.operand = other;
 			p.pushdown = LQL_PUSHDOWN_EXACT;
@@ -474,7 +555,8 @@ plan(
 		if (value == NULL || lql_value_get_value_type(value) != LQL_VALUE_TYPE_ARRAY)
 			return p;
 		items = strings_of(value);
-		if (items->len == 0 || g_ptr_array_index(items, 0) == NULL || items->len > MATRIX_EVENT_QUERY_MAX_TERMS)
+		if (items->len == 0 || g_ptr_array_index(items, 0) == NULL || items->len > MATRIX_EVENT_QUERY_MAX_TERMS ||
+		    !terms_fit(context, list_target(field), items))
 			return p;
 		p.target = list_target(field);
 		p.operand = lql_node_get_child(predicate, 1);
@@ -508,9 +590,12 @@ plan(
 		    g_strcmp0(field_name(lql_node_get_child(predicate, 0)), "mimetype") == 0)
 		{
 			value = constant(request, lql_node_get_child(predicate, 1));
-			if (value != NULL && lql_value_get_value_type(value) == LQL_VALUE_TYPE_STRING &&
-			    *lql_value_get_string(value) != '\0')
+			if (value != NULL && lql_value_get_value_type(value) == LQL_VALUE_TYPE_STRING)
 			{
+				g_autoptr(GPtrArray) items = strings_of(value);
+
+				if (!terms_fit(context, TARGET_MIME_PREFIX, items))
+					return p;
 				p.target = TARGET_MIME_PREFIX;
 				p.operand = lql_node_get_child(predicate, 1);
 				p.pushdown = LQL_PUSHDOWN_EXACT;
@@ -545,14 +630,15 @@ plan(
  */
 static Plan
 classify_in_request(
-	LqlFetchRequest *request,
-	LqlNode         *predicate
+	LatticeQueryContext *context,
+	LqlFetchRequest     *request,
+	LqlNode             *predicate
 ){
 	Plan mine;
 	guint n;
 	guint i;
 
-	mine = plan(request, predicate);
+	mine = plan(context, request, predicate);
 	if (mine.pushdown == LQL_PUSHDOWN_NONE || !target_is_exclusive(mine.target))
 		return mine;
 	n = lql_fetch_request_get_n_predicates(request);
@@ -563,7 +649,7 @@ classify_in_request(
 
 		if (earlier == predicate)
 			break;
-		other = plan(request, earlier);
+		other = plan(context, request, earlier);
 		if (other.pushdown != LQL_PUSHDOWN_NONE && target_is_exclusive(other.target) &&
 		    target_slot(other.target) == target_slot(mine.target))
 		{
@@ -607,7 +693,7 @@ narrow_until(
 		matrix_event_query_set_until(query, until);
 }
 
-/* Adds one list value of @target to @query. */
+/* Adds one list value of @target to @query (terms_fit() said it can). */
 static void
 add_term(
 	LatticeQueryContext *context,
@@ -809,7 +895,8 @@ messages_classify(
 	LqlFetchRequest *request,
 	LqlNode         *predicate
 ){
-	LqlPushdown pushdown = classify_in_request(request, predicate).pushdown;
+	LqlPushdown pushdown = classify_in_request(
+	    lattice_query_run_get_context_internal(LATTICE_MESSAGES_SOURCE(source)->run), request, predicate).pushdown;
 
 	/* the server's matching is its own: every condition is checked again
 	 * on what it sends */
@@ -860,7 +947,7 @@ build_query(
 
 		if (lql_fetch_request_get_pushdown(request, i) == LQL_PUSHDOWN_NONE)
 			continue;
-		p = classify_in_request(request, predicate);
+		p = classify_in_request(context, request, predicate);
 		if (p.pushdown != LQL_PUSHDOWN_NONE)
 			apply_plan(request, context, query, &p);
 	}
@@ -915,7 +1002,7 @@ message_row(
 	lql_record_take(row, "encrypted", lql_value_new_boolean(matrix_indexed_event_get_encrypted(e)));
 	lql_record_take(row, "edited", lql_value_new_boolean(matrix_indexed_event_get_edited(e)));
 	lql_record_take(row, "mine",
-	                lql_value_new_boolean(g_strcmp0(matrix_indexed_event_get_sender(e), hit->account) == 0));
+	                lql_value_new_boolean(lattice_query_context_is_own_internal(context, matrix_indexed_event_get_sender(e))));
 	lql_record_take(row, "thread", str_value(matrix_indexed_event_get_thread_root(e)));
 	lql_record_take(row, "reply_to", str_value(matrix_indexed_event_get_reply_to(e)));
 	lql_record_take(row, "account", str_value(hit->account));
@@ -1118,7 +1205,8 @@ rooms_classify(
 
 	if (!LATTICE_ROOMS_SOURCE(source)->members)
 		return LQL_PUSHDOWN_NONE;
-	p = classify_in_request(request, predicate);
+	p = classify_in_request(lattice_query_run_get_context_internal(LATTICE_ROOMS_SOURCE(source)->run), request,
+	                        predicate);
 	return (p.target == TARGET_ROOM || p.target == TARGET_ROOM_ID) ? p.pushdown : LQL_PUSHDOWN_NONE;
 }
 
@@ -1158,7 +1246,7 @@ member_rooms(
 
 		if (lql_fetch_request_get_pushdown(request, i) == LQL_PUSHDOWN_NONE)
 			continue;
-		p = classify_in_request(request, lql_fetch_request_get_predicate(request, i));
+		p = classify_in_request(context, request, lql_fetch_request_get_predicate(request, i));
 		if (p.target == TARGET_ROOM || p.target == TARGET_ROOM_ID)
 			apply_plan(request, context, query, &p);
 	}

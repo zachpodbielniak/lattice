@@ -41,6 +41,7 @@ typedef struct
 	LatticeAiConfirmation *confirm;
 	LatticeAiRequest      *current;   /* the request whose pieces ::ai-delta passes on */
 	gboolean               listening; /* connected to LatticeAi::delta */
+	guint                  run;       /* counts the runs: which one is the latest */
 } AiState;
 
 static void
@@ -107,6 +108,7 @@ typedef struct
 {
 	LatticeCommands  *self;
 	LatticeAiRequest *request;
+	guint             run;       /* AiState:run when it started */
 } Running;
 
 static void
@@ -148,9 +150,15 @@ on_request_done(
 	g_autoptr(GError) error = NULL;
 	g_autoptr(LatticeAiResult) answer = lattice_ai_run_finish(LATTICE_AI(source), result, &error);
 
+	/* another request took this one's place (and cancelled it): what runs
+	 * now, and what the frontend shows of it, is that one's */
+	if (r->run != state->run)
+	{
+		running_free(r);
+		return;
+	}
 	g_clear_object(&state->running);
-	if (state->current == r->request)
-		g_clear_pointer(&state->current, lattice_ai_request_unref);
+	g_clear_pointer(&state->current, lattice_ai_request_unref);
 	if (answer == NULL)
 	{
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
@@ -256,6 +264,7 @@ run_request(
 	r = g_new0(Running, 1);
 	r->self = g_object_ref(self);
 	r->request = lattice_ai_request_ref(request);
+	r->run = ++state->run;
 
 	/* the answer's pieces, for this window, of this request only */
 	if (!state->listening)

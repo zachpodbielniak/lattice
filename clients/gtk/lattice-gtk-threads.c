@@ -428,6 +428,18 @@ lattice_gtk_threads_show_list(
 	gtk_stack_set_visible_child_name(GTK_STACK(threads->stack), "list");
 }
 
+/* /threads: the pane, with the list. */
+void
+lattice_gtk_threads_open_list(
+	LatticeGtkBackend *self
+){
+	if (self->threads == NULL)
+		return;
+	lattice_app_refresh_threads(self->app, self->threads->room_id);
+	lattice_gtk_threads_show_list(self);
+	adw_overlay_split_view_set_show_sidebar(self->threads->split, TRUE);
+}
+
 /* The header's threads button: show the list, or hide the pane. */
 void
 lattice_gtk_threads_toggle(
@@ -442,11 +454,9 @@ lattice_gtk_threads_toggle(
 	show = !adw_overlay_split_view_get_show_sidebar(threads->split) ||
 	       g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(threads->stack)), "info") == 0;
 	if (show)
-	{
-		lattice_app_refresh_threads(self->app, threads->room_id);
-		lattice_gtk_threads_show_list(self);
-	}
-	adw_overlay_split_view_set_show_sidebar(threads->split, show);
+		lattice_gtk_threads_open_list(self);
+	else
+		adw_overlay_split_view_set_show_sidebar(threads->split, FALSE);
 }
 
 /*
@@ -466,6 +476,37 @@ lattice_gtk_threads_get_chat(
 	    threads->thread_chat->thread_root == NULL)
 		return NULL;
 	return threads->thread_chat;
+}
+
+/**
+ * lattice_gtk_threads_get_pane:
+ * @self: the backend
+ *
+ * Returns: (transfer none) (nullable): the pane threads open in, whatever
+ *   it shows now
+ */
+LatticeGtkChat *
+lattice_gtk_threads_get_pane(
+	LatticeGtkBackend *self
+){
+	return self->threads != NULL ? self->threads->thread_chat : NULL;
+}
+
+/**
+ * lattice_gtk_threads_reset:
+ * @self: the backend
+ *
+ * The rooms are another account's: the thread closes, and the list and the
+ * room info let go of the room.
+ */
+void
+lattice_gtk_threads_reset(
+	LatticeGtkBackend *self
+){
+	if (self->threads == NULL)
+		return;
+	lattice_gtk_chat_close_room(self->threads->thread_chat);
+	lattice_gtk_threads_room_changed(self, NULL);
 }
 
 void

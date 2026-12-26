@@ -61,10 +61,22 @@ When the active account changes, the dashboards follow it: its stored layout, or
 
 - An edit (add, remove, move, resize, rename, settings, title, refresh interval, the active dashboard) is written *half a second after the last edit*, so dragging a widget is one write.
 - The default layout is never written by itself: only an edit stores it.
-- A layout that arrives from another device replaces this one, unless an edit of ours is still waiting to be written: then ours is written over it (the last writer wins).
+- A layout that arrives from another device replaces this one, unless an edit of ours is still waiting to be written (see /Storing an edit/): then ours is written over it (the last writer wins).
 - Our own write, coming back from the homeserver, is recognised and not read again: it is compared as JSON (=json_node_equal()=), so members the server or the store gave back in another order are still ours.
 - Widgets that stay across a reload (same id, same type) are the same objects: their data stays on screen while they refresh.
 - A layout too large to store (over 60 KiB, mostly long queries) is not written; =LatticeDashboard::save-failed= says so and frontends show it.
+
+** Storing an edit
+
+One write is on its way at a time. An edit made meanwhile waits for its answer, so an older layout never lands after a newer one; and what comes back of an earlier write, however late, is recognised like the last one and does not take the newer edit away.
+
+Until the homeserver has it, an edit counts as unsaved (=lattice_dashboard_get_dirty()=) and a copy waits in the account's encrypted local store (key =lattice.unsaved.org.lattice.dashboard=), with what the server had when it was made:
+
+- a write that fails is said once (=::save-failed=, and =LatticeAccount::action-failed=, which every frontend shows) and tried again after 2 seconds, then twice as long each time up to 10 minutes, and sooner when a sync shows that the server can be reached;
+- quitting or changing the account sends a waiting edit at once. If it does not get there, the next start shows it and sends it after the first sync (after 30 seconds without one). If another device stored a layout meanwhile, that one stays and the unsent edit is dropped, with a message in the log;
+- a layout a newer lattice stored is never written over, not even by a waiting edit.
+
+This is =LatticeAccountSaver= (=src/account/lattice-account-saver.c=, internal), which stores the [[file:../search/smart-folders.org][smart folders]] too.
 
 ** Format
 
@@ -198,4 +210,4 @@ Commands for every profile: =dashboard=, =widget-add=, =widget-refresh=, =dashbo
 
 * Tests
 
-=tests/test-dashboard.c=: the default layout and an exact JSON round trip; dashboards (names, ids, caps, the last one, the active one); the grid (first free place, moves and resizes pushing others, never an overlap, narrowing, neighbours, caps, refused widgets); stored layouts from strangers (every refusal leaves the layout unchanged, junk skipped, unknown types kept and written back); reloading keeps widget objects and their data and is not an edit; room sidebar widgets (every room, one room, an edit seen in every room, removing, caps, bad input); and, against the mock homeserver, the layout following the account, one write after quick edits, nothing written for the default, a layout from another device replacing ours, our own echo ignored, and a newer format never written over.
+=tests/test-dashboard.c=: the default layout and an exact JSON round trip; dashboards (names, ids, caps, the last one, the active one); the grid (first free place, moves and resizes pushing others, never an overlap, narrowing, neighbours, caps, refused widgets); stored layouts from strangers (every refusal leaves the layout unchanged, junk skipped, unknown types kept and written back); reloading keeps widget objects and their data and is not an edit; room sidebar widgets (every room, one room, an edit seen in every room, removing, caps, bad input); and, against the mock homeserver, the layout following the account, one write after quick edits, nothing written for the default, a layout from another device replacing ours, our own echo ignored, and a newer format never written over. =/dashboard/late-echo= holds a write back: the next edit waits for it, and both coming back late change nothing; =/dashboard/save-retry= refuses one: said once, tried again, never over a newer format; =/dashboard/unsaved-at-quit= quits with an edit unsent: the next start shows and sends it, unless another device wrote meanwhile.

@@ -18,8 +18,12 @@
  * Account-wide switches set the *actions* of the server-default rules,
  * as Element and FluffyChat do: disabling the direct-chat underride would
  * only let the next underride (group messages) notify instead, whereas
- * empty actions make the rule match and stay silent.  Turning a switch on
- * also re-enables a rule a previous client disabled.
+ * empty actions make the rule match and stay silent.  The mention rules
+ * are the other way round: they come first, so a silent one would hide a
+ * message that notifies as any message of its chat does.  Mentions off
+ * disables them (as Element does, and as the keywords are) and leaves the
+ * message to the rules after them.  Turning a switch on also re-enables a
+ * disabled rule.
  *
  * A local instance (lattice_notification_settings_new_local(), used by
  * the offline demo) keeps the same state in memory and changes at once.
@@ -991,6 +995,11 @@ lattice_notification_settings_set_enabled_async(
 		rule = matrix_push_rules_lookup(self->rules, spec->kind, spec->rule_id);
 		if (rule == NULL)
 			continue;
+		if (!enabled && toggle == LATTICE_NOTIFICATION_TOGGLE_MENTIONS)
+		{
+			add_step(task, step_new(STEP_ENABLED, spec->kind, spec->rule_id, NULL, FALSE));
+			continue;
+		}
 		add_step(task, step_new(STEP_ACTIONS, spec->kind, spec->rule_id,
 		                        enabled ? notify_actions(spec->sound, spec->highlight) : json_array_new(), FALSE));
 		if (enabled && !matrix_push_rule_is_enabled(rule))
@@ -1182,21 +1191,6 @@ lattice_notification_settings_remove_keyword_async(
 	run_next(task);
 }
 
-/* A plausible room id: `!`, printable ASCII, bounded. */
-static gboolean
-valid_room_id(
-	const gchar *room_id
-){
-	const gchar *p;
-
-	if (room_id == NULL || room_id[0] != '!' || strlen(room_id) > 255 || strchr(room_id, ':') == NULL)
-		return FALSE;
-	for (p = room_id; *p != '\0'; p++)
-		if ((guchar)*p <= 0x20 || (guchar)*p >= 0x7f)
-			return FALSE;
-	return TRUE;
-}
-
 /**
  * lattice_notification_settings_set_room_level_async: (finish-func finish)
  * @self: a #LatticeNotificationSettings
@@ -1235,7 +1229,7 @@ lattice_notification_settings_set_room_level_async(
 	                                "level", 's', lattice_room_notification_level_to_string(level), NULL))
 		return;
 	task = edit_task(self, cancellable, callback, user_data, lattice_notification_settings_set_room_level_async);
-	if (!valid_room_id(room_id) || (guint)level > LATTICE_ROOM_NOTIFICATION_MUTE)
+	if (!matrix_id_is_valid_room_id(room_id) || (guint)level > LATTICE_ROOM_NOTIFICATION_MUTE)
 	{
 		fail_task(task, LATTICE_ERROR_INVALID, "invalid room or level");
 		return;

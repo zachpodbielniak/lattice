@@ -11,6 +11,14 @@
  * An uploaded file is played from memory (giostreamsrc over a
  * GMemoryInputStream, seekable), never from a file on disk.
  *
+ * What a pipeline fetches is what it was given.  An uploaded file is played
+ * only when it is a sound or a film itself (lattice_media_check_playable()),
+ * and nothing in its pipeline may open an address or read a manifest.  With
+ * matrix.proxy set every request goes through it, or the video is not played:
+ * an http(s) proxy is GStreamer's source's own, a socks5 one is reached by
+ * LatticeVideoStream, and HLS, DASH and Smooth Streaming, whose elements
+ * fetch the pieces by themselves without a proxy, are refused.
+ *
  * Nothing waits on the main loop: building the pipeline, every state
  * change, seek, volume change and position query, and the teardown run
  * on one control thread (in order); the bus is watched on the main loop;
@@ -24,6 +32,7 @@
 #ifdef LATTICE_HAVE_GST
 
 #include <gst/app/gstappsink.h>
+#include <gst/app/gstappsrc.h>
 #include <gst/video/video.h>
 
 #define POLL_MS (250)
@@ -400,7 +409,9 @@ chunked_setup(
 	c->stream = lattice_video_stream_new(uri, (const gchar * const *)pb->headers, pb->proxy);
 	if (c->stream == NULL)
 	{
+		/* build() has checked the proxy: only an address nobody can ask */
 		g_free(c);
+		GST_ELEMENT_ERROR(source, RESOURCE, OPEN_READ, ("the video's address cannot be opened"), (NULL));
 		return;
 	}
 	g_mutex_init(&c->lock);
@@ -434,6 +445,111 @@ chunked_setup(
 		gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_FLUSH | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
 		                  GST_PAD_PROBE_TYPE_EVENT_UPSTREAM, chunked_on_flush, c, NULL);
 	c->cancel_id = g_cancellable_connect(c->cancel, G_CALLBACK(chunked_on_stop), c, NULL);
+}
+
+/* ── what a pipeline may fetch ───────────────────────────────────────── */
+
+/* GstAutoplugSelectResult, which GStreamer has in no header */
+#define AUTOPLUG_TRY  (0)
+#define AUTOPLUG_SKIP (2)
+
+/* Any thread: @element cannot go on, and why. */
+static void
+guard_refuse(
+	GstElement        *element,
+	LatticeVideoGuard  guard
+){
+	GST_ELEMENT_ERROR(element, RESOURCE, NOT_AUTHORIZED,
+	                  ("%s", guard == LATTICE_VIDEO_GUARD_FILE
+	                             ? "the file points to other addresses, which are not opened"
+	                             : "it comes in pieces that cannot be fetched through matrix.proxy (choose another "
+	                               "quality)"), (NULL));
+}
+
+/*
+ * on_autoplug_select (streaming thread):
+ *
+ * No element that fetches by itself: the adaptive demuxers (HLS, DASH,
+ * Smooth Streaming, by what they are and by what they are for), SDP and
+ * lists of addresses, and anything that opens a URI.
+ */
+static gint
+on_autoplug_select(
+	GstElement        *decoder,
+	GstPad            *pad,
+	GstCaps           *caps,
+	GstElementFactory *factory,
+	gpointer           user_data
+){
+	static const gchar *const lists[] = {
+		"application/x-hls", "application/dash+xml", "application/vnd.ms-sstr+xml", "application/sdp",
+		"application/x-rtsp", "text/uri-list"
+	};
+	const gchar *klass = gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS);
+	const gchar *name = caps != NULL && gst_caps_get_size(caps) > 0 && !gst_caps_is_any(caps)
+	                    ? gst_structure_get_name(gst_caps_get_structure(caps, 0)) : NULL;
+	gboolean refuse;
+	guint i;
+
+	(void)pad;
+	refuse = gst_element_factory_get_uri_type(factory) != GST_URI_UNKNOWN ||
+	         (klass != NULL && (strstr(klass, "Adaptive") != NULL || strstr(klass, "Network") != NULL));
+	for (i = 0; !refuse && i < G_N_ELEMENTS(lists); i++)
+		refuse = g_strcmp0(name, lists[i]) == 0;
+	if (!refuse)
+		return AUTOPLUG_TRY;
+	guard_refuse(decoder, (LatticeVideoGuard)GPOINTER_TO_INT(user_data));
+	return AUTOPLUG_SKIP;
+}
+
+/* a source of a file's pipeline that is only given bytes */
+static gboolean
+source_is_local(
+	GstElement *element
+){
+	GstElementFactory *factory = gst_element_get_factory(element);
+	const gchar *name = factory != NULL ? gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)) : NULL;
+
+	return g_strcmp0(name, "filesrc") == 0 || g_strcmp0(name, "giostreamsrc") == 0 || g_strcmp0(name, "appsrc") == 0;
+}
+
+/* any thread: an element came into the pipeline, or into a bin in it */
+static void
+on_deep_element_added(
+	GstBin     *bin,
+	GstBin     *sub_bin,
+	GstElement *element,
+	gpointer    user_data
+){
+	LatticeVideoGuard guard = (LatticeVideoGuard)GPOINTER_TO_INT(user_data);
+
+	(void)bin;
+	(void)sub_bin;
+	if (g_signal_lookup("autoplug-select", G_OBJECT_TYPE(element)) != 0)
+		g_signal_connect(element, "autoplug-select", G_CALLBACK(on_autoplug_select), user_data);
+	/* a link's one source is checked where it is set up (on_source_setup) */
+	if (guard == LATTICE_VIDEO_GUARD_FILE && GST_IS_URI_HANDLER(element) &&
+	    gst_uri_handler_get_uri_type(GST_URI_HANDLER(element)) == GST_URI_SRC && !source_is_local(element))
+	{
+		/* never started */
+		gst_element_set_locked_state(element, TRUE);
+		guard_refuse(element, guard);
+	}
+}
+
+/*
+ * lattice_video_guard_pipeline:
+ *
+ * From now on nothing that is added to @pipeline (a bin, still empty or not
+ * started) fetches anything by itself.  It fails with an error message
+ * instead that a person can read.
+ */
+void
+lattice_video_guard_pipeline(
+	GstElement        *pipeline,
+	LatticeVideoGuard  guard
+){
+	g_signal_connect(pipeline, "deep-element-added", G_CALLBACK(on_deep_element_added), GINT_TO_POINTER((gint)guard));
 }
 
 /* a pad of a decoder: into the video or the audio branch, else nowhere */
@@ -513,9 +629,53 @@ on_source_setup(
 		g_object_set(source, "extra-headers", headers, NULL);
 		gst_structure_free(headers);
 	}
-	if (pb->proxy != NULL && g_object_class_find_property(klass, "proxy") != NULL &&
-	    (g_str_has_prefix(pb->proxy, "http://") || g_str_has_prefix(pb->proxy, "https://")))
+	if (pb->proxy == NULL)
+		return;
+	if (g_object_class_find_property(klass, "proxy") != NULL)
 		g_object_set(source, "proxy", pb->proxy, NULL);
+	else
+	{
+		/* not one we know the proxy of: never started */
+		gst_element_set_locked_state(source, TRUE);
+		guard_refuse(source, LATTICE_VIDEO_GUARD_PROXY);
+	}
+}
+
+/*
+ * proxy_carries:
+ *
+ * Whether every request for @uri can go through pb->proxy; @why not, else.
+ */
+static gboolean
+proxy_carries(
+	LatticeVideoPlayback  *pb,
+	const gchar           *uri,
+	gchar                **why
+){
+	GstElement *source;
+	gboolean takes;
+
+	if (pb->proxy == NULL || uri == NULL || g_str_has_prefix(uri, LATTICE_VIDEO_TEST_SCHEME "://"))
+		return TRUE;
+	if (!g_str_has_prefix(uri, "https://") && !g_str_has_prefix(uri, "http://"))
+	{
+		*why = g_strdup("this video cannot be fetched through matrix.proxy");
+		return FALSE;
+	}
+	if (g_str_has_prefix(pb->proxy, "socks5://"))
+		return TRUE;    /* LatticeVideoStream takes it */
+	if (!g_str_has_prefix(pb->proxy, "http://") && !g_str_has_prefix(pb->proxy, "https://"))
+	{
+		*why = g_strdup("matrix.proxy is not one a video can be fetched through (http://, https:// or socks5://)");
+		return FALSE;
+	}
+	source = gst_element_make_from_uri(GST_URI_SRC, uri, NULL, NULL);
+	takes = source != NULL && g_object_class_find_property(G_OBJECT_GET_CLASS(source), "proxy") != NULL;
+	if (source != NULL)
+		gst_object_unref(gst_object_ref_sink(source));
+	if (!takes)
+		*why = g_strdup("GStreamer's source for the web takes no proxy here (gstreamer1-plugins-good has one that does)");
+	return takes;
 }
 
 /* a test source (the demo): a pattern or a tone, never the network */
@@ -572,7 +732,8 @@ source_for(
 	dec = gst_element_factory_make("uridecodebin", NULL);
 	if (dec == NULL)
 		return NULL;
-	if (lattice_video_uri_wants_chunks(uri))
+	/* GStreamer's own source knows no socks5 */
+	if (lattice_video_uri_wants_chunks(uri) || (pb->proxy != NULL && g_str_has_prefix(pb->proxy, "socks5://")))
 	{
 		/* uridecodebin makes an appsrc, chunked_setup() feeds it */
 		g_object_set_data_full(G_OBJECT(dec), "lattice-uri", g_strdup(uri), g_free);
@@ -698,7 +859,23 @@ build(
 
 	if (!gst_is_initialized())
 		gst_init(NULL, NULL);
+	if (pb->bytes != NULL)
+	{
+		g_autoptr(GError) error = NULL;
+
+		if (!lattice_media_check_playable(pb->bytes, &error))
+		{
+			*why = g_strdup(error->message);
+			return FALSE;
+		}
+	}
+	if (!proxy_carries(pb, pb->video_uri, why) || !proxy_carries(pb, pb->audio_uri, why))
+		return FALSE;
 	pb->pipeline = gst_pipeline_new("lattice-video");
+	if (pb->bytes != NULL)
+		lattice_video_guard_pipeline(pb->pipeline, LATTICE_VIDEO_GUARD_FILE);
+	else if (pb->proxy != NULL)
+		lattice_video_guard_pipeline(pb->pipeline, LATTICE_VIDEO_GUARD_PROXY);
 	if (pb->video_uri != NULL || pb->bytes != NULL)
 	{
 		pb->video_in = gst_element_factory_make("queue", NULL);
@@ -1038,6 +1215,24 @@ on_poll(
 	return G_SOURCE_CONTINUE;
 }
 
+/*
+ * without_addresses:
+ *
+ * @text with every address in it left out: a stream's holds what is watched
+ * and often a signature and the user's own IP, which no log is to keep.
+ */
+static gchar *
+without_addresses(
+	const gchar *text
+){
+	g_autoptr(GRegex) regex = g_regex_new("[A-Za-z][A-Za-z0-9+.-]*://\\S+", G_REGEX_DEFAULT, G_REGEX_MATCH_DEFAULT, NULL);
+	gchar *clean = NULL;
+
+	if (regex != NULL)
+		clean = g_regex_replace_literal(regex, text, -1, 0, "(address)", G_REGEX_MATCH_DEFAULT, NULL);
+	return clean != NULL ? clean : g_strdup("error");
+}
+
 static void
 playback_fail(
 	LatticeVideoPlayback    *pb,
@@ -1066,19 +1261,23 @@ on_bus(
 	case GST_MESSAGE_ERROR:
 	{
 		g_autoptr(GError) error = NULL;
-
-		g_autofree gchar *debug = NULL;
+		g_autofree gchar *said = NULL;
 		g_autofree gchar *why = NULL;
 
-		gst_message_parse_error(message, &error, &debug);
-		g_warning("video: %s (%s)", error != NULL ? error->message : "error", debug != NULL ? debug : "");
+		/* the first one is the reason, those after it are what came of it */
+		if (pb->error != NULL)
+			break;
+		gst_message_parse_error(message, &error, NULL);
+		/* never the debug text: it names the address */
+		said = without_addresses(error != NULL ? error->message : "GStreamer stopped");
+		g_warning("video: %s (%s, %d)", said, error != NULL ? g_quark_to_string(error->domain) : "no domain",
+		          error != NULL ? error->code : 0);
 		if (error != NULL && error->domain == GST_STREAM_ERROR &&
 		    (error->code == GST_STREAM_ERROR_CODEC_NOT_FOUND || error->code == GST_STREAM_ERROR_TYPE_NOT_FOUND))
 			why = g_strdup("this video's format cannot be decoded here (install gstreamer1-plugin-libav, or "
 			               "pick another quality)");
 		else
-			why = g_strdup_printf("the video could not be played: %s",
-			                      error != NULL ? error->message : "GStreamer stopped");
+			why = g_strdup_printf("the video could not be played: %s", said);
 		playback_fail(pb, why);
 		break;
 	}
@@ -1195,7 +1394,7 @@ lattice_video_playback_new(
 		pb->headers = lattice_video_format_get_headers(format);
 	}
 	pb->bytes = bytes != NULL ? g_bytes_ref(bytes) : NULL;
-	pb->proxy = g_strdup(proxy);
+	pb->proxy = proxy != NULL && *proxy != '\0' ? g_strdup(proxy) : NULL;
 	pb->volume = volume;
 	pb->muted = muted;
 	pb->pending_seek = start > 0 ? start : -1;

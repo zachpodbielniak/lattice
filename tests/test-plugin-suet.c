@@ -462,6 +462,105 @@ test_settings(void)
 	g_assert_cmpstr(out, ==, "moin");
 }
 
+/*
+ * What the Tallow standard library's own C can do to its process, tried by
+ * a plugin with no permission but its commands.  Each in the wanted
+ * outcome: the call ends with an error that names the reason, or the
+ * plugin gets the refusal as a value.  None may end lattice, stop it, or
+ * leave an alarm or a filter on it.
+ */
+static const struct
+{
+	const gchar *id;
+	const gchar *import;
+	const gchar *body;     /* on_command(); n is 0, not known when compiling */
+	const gchar *says;     /* in the error (or in the answer, @answers) */
+	gboolean     answers;
+} hostile[] = {
+	{ "div-floor", "import tallow.math;\n", "return some \"${div_floor(1, n)}\";", NULL, FALSE },
+	{ "isqrt", "import tallow.math;\n", "return some \"${isqrt(n - 1)}\";", NULL, FALSE },
+	{ "divide", "", "return some \"${1 / n}\";", NULL, FALSE },
+	{ "alarm", "import tallow.fuzz;\n", "fuzz_alarm(1);\n\treturn none;", "denied", FALSE },
+	{ "repeat", "", "return some str_repeat(\"x\", n + 1099511627776);", "memory", FALSE },
+	{ "repeat-most", "", "return some \"${str_repeat(\"x\", n + 9223372036854775807).len()}\";", "memory", FALSE },
+	{ "stdin", "", "return some match read_stdin() {\n\t\tok s => \"ESCAPED\".dup(),\n"
+	               "\t\terr e => e.message.dup(),\n\t};", "denied", TRUE },
+	{ "filter", "", "let b = sandbox_apply();\n\treturn some \"${b}\";", "false", TRUE },
+	/* what they are for still works */
+	{ "fine", "import tallow.math;\n", "return some \"${div_floor(-7, 2)} ${isqrt(81)} ${1.5:.3f}\";", "-4 9 1.500", TRUE }
+};
+
+static void
+test_process_child(void)
+{
+	g_autofree gchar *root = test_plugin_root("suet-process");
+	g_autoptr(GPtrArray) grants = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	const gchar *path[] = { root, NULL };
+	LatticePlugin *plugin;
+	guint i;
+
+	alarm(100);
+	for (i = 0; i < G_N_ELEMENTS(hostile); i++)
+	{
+		g_autofree gchar *source = g_strdup_printf(
+			"import lattice;\n%s"
+			"fn plugin_register() {\n\tregister_command(\"%s\", \"x\");\n}\n"
+			"fn on_command(ev: Event) -> own ?str {\n\tlet n = ev.args.len();\n\t%s\n}\n",
+			hostile[i].import, hostile[i].id, hostile[i].body);
+
+		g_free(write_plugin(root, hostile[i].id, "tallow", "[\"commands\"]", "[\"command\"]", source));
+		g_ptr_array_add(grants, g_strdup_printf("%s:commands", hostile[i].id));
+	}
+	g_ptr_array_add(grants, NULL);
+	/* a precision that would write a gigabyte does not even compile */
+	g_free(write_plugin(root, "precision", "tallow", "[]", "[]",
+	                    "import lattice;\nfn plugin_register() {\n\tlog(\"${1.5:.999999999f}\");\n}\n"));
+	g_assert_true(lattice_config_set_string_list(config, "plugins.grants", (const gchar * const *)grants->pdata, NULL));
+	g_assert_true(lattice_config_set_int(config, "plugins.tallow_max_memory_mb", 8, NULL));
+	manager = lattice_plugin_manager_new(config);
+	lattice_plugin_manager_set_search_path(manager, path);
+	test_turn_on_all(manager);
+	plugin = expect_state(manager, "precision", LATTICE_PLUGIN_STATE_FAILED);
+	g_assert_nonnull(strstr(lattice_plugin_get_state_reason(plugin), "4096"));
+	for (i = 0; i < G_N_ELEMENTS(hostile); i++)
+	{
+		g_autofree gchar *line = g_strdup_printf("/%s", hostile[i].id);
+		g_autofree gchar *out = NULL;
+		g_autoptr(GError) error = NULL;
+		const gchar *text;
+
+		g_printerr("process: %s\n", hostile[i].id);
+		expect_state(manager, hostile[i].id, LATTICE_PLUGIN_STATE_LOADED);
+		out = run_command(manager, line, &error);
+		if (hostile[i].answers)
+			g_assert_no_error(error);
+		else
+			g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN);
+		text = hostile[i].answers ? out : error->message;
+		if (hostile[i].says != NULL && strstr(text, hostile[i].says) == NULL)
+			g_error("%s: %s", hostile[i].id, text);
+		expect_state(manager, hostile[i].id, hostile[i].answers ? LATTICE_PLUGIN_STATE_LOADED
+		                                                        : LATTICE_PLUGIN_STATE_FAILED);
+	}
+	/* the alarm is still this test's own */
+	g_assert_cmpuint(alarm(0), >, 1);
+	/* and the process may still do what a filter would have taken */
+	g_assert_true(g_spawn_command_line_sync("true", NULL, NULL, NULL, NULL));
+}
+
+static void
+test_process(void)
+{
+	if (!have_suet())
+		return;
+	g_test_trap_subprocess("/plugin/suet/process/child/subprocess", 60 * G_USEC_PER_SEC,
+	                       G_TEST_SUBPROCESS_INHERIT_STDERR);
+	g_assert_false(g_test_trap_reached_timeout());
+	g_test_trap_assert_passed();
+}
+
 int
 main(
 	int   argc,
@@ -472,6 +571,8 @@ main(
 	g_test_add_func("/plugin/suet/no-gir", test_no_gir);
 	g_test_add_func("/plugin/suet/step-limit", test_step_limit);
 	g_test_add_func("/plugin/suet/memory-limit", test_memory_limit);
+	g_test_add_func("/plugin/suet/process", test_process);
+	g_test_add_func("/plugin/suet/process/child/subprocess", test_process_child);
 	g_test_add_func("/plugin/suet/host-functions", test_host_functions);
 	g_test_add_func("/plugin/suet/settings", test_settings);
 	g_test_add_func("/plugin/suet/load-checks", test_load_checks);

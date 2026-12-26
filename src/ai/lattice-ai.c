@@ -884,7 +884,25 @@ call_for(
 
 	lattice_ai_call_set_max_tokens(call, (gint)lattice_config_get_int(self->config, "ai.max_output_tokens"));
 	lattice_ai_call_set_timeout(call, (guint)lattice_config_get_int(self->config, "ai.timeout"));
+	if (!lattice_ai_profile_is_local(profile))
+	{
+		g_autofree gchar *proxy = lattice_config_get_string(self->config, "matrix.proxy");
+
+		lattice_ai_call_set_proxy(call, proxy);
+	}
 	return call;
+}
+
+/* whether @profile keeps to matrix.proxy, as the rest of lattice does */
+static gboolean
+check_proxy(
+	LatticeAi               *self,
+	const LatticeAiProfile  *profile,
+	GError                 **error
+){
+	g_autofree gchar *proxy = lattice_config_get_string(self->config, "matrix.proxy");
+
+	return lattice_ai_profile_check_proxy(profile, proxy, error);
 }
 
 /* whether @profile is local: the policy's reading of the URL, and the
@@ -1006,6 +1024,7 @@ check_kind(
 	GError           **error
 ){
 	g_autoptr(LatticeAiConfirmation) pending = NULL;
+	g_autoptr(LatticeAiProfile) profile = NULL;
 
 	if (self->backend == NULL)
 	{
@@ -1027,6 +1046,10 @@ check_kind(
 		            lattice_ai_feature_get_key(feature), encrypted ? "encrypted" : "unencrypted");
 		return FALSE;
 	}
+	/* before the question: agreeing would not help */
+	profile = lattice_ai_profile_resolve(self->config, feature, encrypted);
+	if (!check_proxy(self, profile, error))
+		return FALSE;
 	pending = lattice_ai_policy_confirmation(self->config, feature, encrypted);
 	if (pending != NULL)
 	{
@@ -1338,6 +1361,7 @@ lattice_ai_list_choices_async(
 	g_autoptr(GTask) task = NULL;
 	g_autoptr(LatticeAiProfile) profile = NULL;
 	g_autoptr(LatticeAiCall) call = NULL;
+	g_autoptr(GError) refused = NULL;
 	ChoicesData *d;
 	ModelCache *cache;
 
@@ -1396,6 +1420,12 @@ lattice_ai_list_choices_async(
 	if (cache != NULL && g_get_monotonic_time() - cache->when < MODEL_CACHE_USEC)
 	{
 		g_task_return_pointer(task, g_strdupv(cache->names), (GDestroyNotify)g_strfreev);
+		return;
+	}
+	/* a list is asked of the provider, too */
+	if (!check_proxy(self, profile, &refused))
+	{
+		g_task_return_error(task, g_steal_pointer(&refused));
 		return;
 	}
 	if (lattice_ai_provider_needs_key(profile->provider))
@@ -2621,7 +2651,8 @@ ask_backend(
 		                                   "sent (ask again for the encrypted rules)"));
 		return;
 	}
-	if (!lattice_ai_backend_can_use(backend, run->call, &error))
+	/* the settings may have changed while the material was gathered */
+	if (!check_proxy(run->ai, run->profile, &error) || !lattice_ai_backend_can_use(backend, run->call, &error))
 	{
 		run_fail(task, g_steal_pointer(&error));
 		return;
@@ -2760,6 +2791,8 @@ on_answer(
 		return;
 	}
 	text = lattice_ai_output_clean(raw);
+	if (lattice_ai_call_get_cut_off(run->call) != NULL)
+		add_notice(run, lattice_ai_call_get_cut_off(run->call));
 
 	if (run->request->feature == LATTICE_AI_FEATURE_CATCH_UP)
 	{

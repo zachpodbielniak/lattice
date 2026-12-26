@@ -28,6 +28,7 @@ typedef struct
 	SoupServer *server;
 	gchar      *base;      /* http://127.0.0.1:PORT */
 	GPtrArray  *log;       /* "METHOD path | auth" per request */
+	gchar      *query;     /* the last request's, NULL for none */
 	GHashTable *answers;   /* "METHOD path" -> "STATUS\nbody" */
 } Mock;
 
@@ -51,6 +52,8 @@ on_request(
 	(void)path;
 	(void)query;
 	g_ptr_array_add(m->log, g_strdup_printf("%s | %s", key, auth != NULL ? auth : "-"));
+	g_free(m->query);
+	m->query = g_strdup(g_uri_get_query(soup_server_message_get_uri(msg)));
 	answer = g_hash_table_lookup(m->answers, key);
 	if (answer == NULL)
 		answer = "404\n{\"message\":\"404 Not Found\"}";
@@ -84,6 +87,7 @@ mock_free(
 	soup_server_disconnect(m->server);
 	g_object_unref(m->server);
 	g_free(m->base);
+	g_free(m->query);
 	g_ptr_array_unref(m->log);
 	g_hash_table_unref(m->answers);
 	g_free(m);
@@ -415,6 +419,80 @@ test_token_store_locked(void)
 	fixture_teardown(&f);
 }
 
+/*
+ * The answer is decoded, not matched: a label and a milestone, which have
+ * a title and a state too, come before the issue's own (as Forgejo sends
+ * them), and the title's escapes are read.
+ */
+static void
+test_decoded(void)
+{
+	static const gchar issue[] =
+	        "200\n{\"id\":1,\"labels\":[{\"name\":\"a \\\"b\\\"\",\"state\":\"labelled\"}],"
+	        "\"milestone\":{\"title\":\"Milestone\",\"state\":\"open\",\"html_url\":\"m\",\"web_url\":\"m\"},"
+	        "\"title\":\"Fix \\\"foo\\\" \\u0026 bar\",\"state\":\"closed\",\"html_url\":\"i\",\"web_url\":\"i\"}";
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (!fixture_setup(&f))
+		return;
+	for (i = 0; i < G_N_ELEMENTS(FORGES); i++)
+	{
+		g_assert_true(lattice_plugin_manager_set_setting(f.plugins, FORGES[i].plugin, "labels", "true", &error));
+		g_assert_no_error(error);
+		g_assert_true(lattice_plugin_manager_set_setting(f.plugins, FORGES[i].plugin, "detail",
+		                                                 "title, state and link", &error));
+		g_assert_no_error(error);
+	}
+	lattice_plugin_manager_load_all(f.plugins);
+	for (i = 0; i < G_N_ELEMENTS(FORGES); i++)
+	{
+		mock_answer(f.mock, FORGES[i].route, issue);
+		assert_says(run_and_wait(&f, FORGES[i].command), ": Fix \"foo\" & bar [closed] i (a \"b\")");
+		/* an answer that is no JSON is said to be so */
+		mock_answer(f.mock, FORGES[i].route, "200\n{\"title\":\"cut");
+		assert_says(run_and_wait(&f, FORGES[i].command), "too long to read");
+	}
+	fixture_teardown(&f);
+}
+
+/* the GitHub issues widget asks for issues only: a list would hold pull
+ * requests, which left out make it short or empty */
+static void
+test_github_issues_only(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GHashTable) config = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeWidgetInstance) w = NULL;
+	LatticeWidgetData *data = NULL;
+	gint64 until;
+
+	if (!fixture_setup(&f))
+		return;
+	mock_answer(f.mock, "GET /api/v3/search/issues",
+	            "200\n{\"total_count\":1,\"items\":[{\"number\":7,\"title\":\"An issue\",\"state\":\"open\"}]}");
+	g_hash_table_insert(config, (gpointer)"repository", (gpointer)"owner/app");
+	g_hash_table_insert(config, (gpointer)"limit", (gpointer)"5");
+	w = lattice_widget_registry_create_instance(lattice_app_get_widget_registry(f.app), "plugin.gh-issue.issues",
+	                                            NULL, config, &error);
+	g_assert_no_error(error);
+	lattice_widget_instance_refresh(w);
+	until = g_get_monotonic_time() + WAIT_US;
+	do
+	{
+		g_main_context_iteration(NULL, FALSE);
+		data = lattice_widget_instance_get_data(w);
+	} while ((data == NULL || lattice_widget_data_get_n_items(data) == 0) && g_get_monotonic_time() < until);
+	g_assert_nonnull(data);
+	g_assert_cmpuint(lattice_widget_data_get_n_items(data), ==, 1);
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v3/search/issues"));
+	g_assert_nonnull(strstr(f.mock->query, "repo:owner/app%20is:issue%20state:open"));
+	g_assert_nonnull(strstr(f.mock->query, "per_page=5"));
+	fixture_teardown(&f);
+}
+
 /* a widget's requests carry the token too */
 static void
 test_widget_token(void)
@@ -501,6 +579,8 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/forge/without-token", test_without_token);
 	g_test_add_func("/forge/token-header", test_token_header);
+	g_test_add_func("/forge/decoded", test_decoded);
+	g_test_add_func("/forge/github-issues-only", test_github_issues_only);
 	g_test_add_func("/forge/widget-token", test_widget_token);
 	g_test_add_func("/forge/token-bound-to-host", test_token_bound_to_host);
 	g_test_add_func("/forge/token-store-locked", test_token_store_locked);

@@ -154,6 +154,7 @@ typedef struct
 	gchar *client_secret;
 	gchar *sid;
 	guint  attempt;
+	guint  serial;    /* tells the answer for another address apart */
 } PendingEmail;
 
 static void
@@ -517,9 +518,14 @@ on_email_token(
 	error = NULL;
 	sid = matrix_client_request_email_token_finish(MATRIX_CLIENT(source), result, &error);
 	pending = g_object_get_data(G_OBJECT(self), PENDING_EMAIL_KEY);
+	/* another address was asked for meanwhile: this answer is not its */
+	if (pending != NULL && pending->serial != GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(task), PENDING_EMAIL_KEY)))
+		pending = NULL;
 	if (sid == NULL || pending == NULL)
 	{
-		g_object_set_data(G_OBJECT(self), PENDING_EMAIL_KEY, NULL);
+		/* a resend that failed leaves the link of the first mail good */
+		if (pending != NULL && pending->sid == NULL)
+			g_object_set_data(G_OBJECT(self), PENDING_EMAIL_KEY, NULL);
 		g_free(sid);
 		g_task_return_error(task, error != NULL ? error
 		                                        : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled"));
@@ -542,7 +548,8 @@ on_email_token(
  * First step of adding an email address: the homeserver mails a
  * validation link.  Once the user clicked it, call
  * lattice_account_confirm_email_async().  Asking again for the same
- * address resends the mail.
+ * address resends the mail; when that fails the address keeps waiting,
+ * and the link of the first mail still counts.
  */
 void
 lattice_account_request_email_async(
@@ -552,6 +559,7 @@ lattice_account_request_email_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
+	static gint serials = 0;
 	GTask *task;
 	PendingEmail *pending;
 	GError *error;
@@ -577,6 +585,7 @@ lattice_account_request_email_async(
 		error = NULL;
 		pending = g_new0(PendingEmail, 1);
 		pending->email = g_strdup(email);
+		pending->serial = g_atomic_int_add(&serials, 1) + 1;
 		pending->client_secret = matrix_client_generate_client_secret(&error);
 		if (pending->client_secret == NULL)
 		{
@@ -588,6 +597,7 @@ lattice_account_request_email_async(
 		g_object_set_data_full(G_OBJECT(self), PENDING_EMAIL_KEY, pending, pending_email_free);
 	}
 	pending->attempt++;
+	g_object_set_data(G_OBJECT(task), PENDING_EMAIL_KEY, GUINT_TO_POINTER(pending->serial));
 	matrix_client_request_email_token_async(lattice_account_get_client_internal(self), pending->email,
 	                                        pending->client_secret, pending->attempt, NULL, cancellable,
 	                                        on_email_token, task);

@@ -262,6 +262,21 @@ lattice_tui_save_config(
 }
 
 /*
+ * paste_mode:
+ *
+ * Bracketed paste: the terminal says where a paste begins and ends
+ * (paste_key()), so pasted text is never taken for keys.  Only while
+ * curses has the terminal.
+ */
+static void
+paste_mode(
+	gboolean on
+){
+	(void)putp(on ? "\033[?2004h" : "\033[?2004l");
+	(void)fflush(stdout);
+}
+
+/*
  * lattice_tui_lend_terminal:
  *
  * Hands the terminal to a child (the external editor): curses steps
@@ -276,6 +291,7 @@ lattice_tui_lend_terminal(
 		return;
 	self->terminal_lent = TRUE;
 	g_clear_handle_id(&self->stdin_id, g_source_remove);
+	paste_mode(FALSE);
 	def_prog_mode();
 	endwin();
 }
@@ -290,6 +306,7 @@ lattice_tui_reclaim_terminal(
 	reset_prog_mode();
 	clearok(curscr, TRUE);
 	refresh();
+	paste_mode(TRUE);
 	self->stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
 	lattice_tui_queue_redraw(self);
 	lattice_tui_content_shown(self);
@@ -333,6 +350,8 @@ lattice_tui_content_shown(
 		return;
 	apply_start_page(self);
 	lattice_tui_mark_seen(self);
+	/* a ring or a request that came meanwhile */
+	lattice_tui_poll_waiting(self);
 }
 
 void
@@ -450,7 +469,9 @@ apply_start_page(
  * lattice_tui_rebind_rooms:
  *
  * LatticeApp::rooms-changed: another account (or none) is active; follow
- * its room list, close a room that is not in it and open the first.
+ * its room list and close a room that is not in it.  A room both accounts
+ * are in is closed too: its timeline and its composer are the account's
+ * before, and what is written there would go out as that one.
  */
 void
 lattice_tui_rebind_rooms(
@@ -459,9 +480,14 @@ lattice_tui_rebind_rooms(
 	LatticeRoomListModel *rooms;
 
 	lattice_tui_security_follow(self);
+	lattice_tui_held_follow(self);
 	rooms = lattice_app_get_rooms(self->app);
 	if (rooms != self->rooms)
 	{
+		if (self->room_id != NULL && lattice_app_get_timeline(self->app, self->room_id) != self->timeline &&
+		    (self->thread_root == NULL ||
+		     lattice_app_get_thread_timeline(self->app, self->room_id, self->thread_root) != self->timeline))
+			lattice_tui_open_room(self, NULL);
 		lattice_tui_images_forget(self);
 		if (self->rooms != NULL && self->rooms_changed_id != 0)
 			g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
@@ -549,6 +575,12 @@ open_view(
 
 	if (g_strcmp0(room_id, self->room_id) == 0 && g_strcmp0(root_id, self->thread_root) == 0)
 		return;
+	/* a question about a message is about the room it was written in */
+	if (self->overlay == TUI_OVERLAY_SEND_CONFIRM && self->send_controller == self->controller)
+	{
+		lattice_tui_send_confirm_drop(self);
+		lattice_tui_overlay_close(self);
+	}
 	if (self->room_id != NULL)
 		lattice_app_set_typing(self->app, self->room_id, FALSE);
 	lattice_tui_composer_save_draft(self);
@@ -568,6 +600,7 @@ open_view(
 	/* a selection is the transcript's: another one starts with none */
 	g_clear_pointer(&self->cursor_id, g_free);
 	g_clear_pointer(&self->cursor_start, g_free);
+	g_clear_pointer(&self->anchor_id, g_free);
 	self->cursor_reveal = FALSE;
 	self->jump_scrolled = FALSE;
 	g_clear_pointer(&self->thread_root, g_free);
@@ -684,7 +717,7 @@ static const gchar *const help_vi[] = {
 	"  R / X               retry / discard the last message that failed",
 	"  Esc                 cancel reply or edit",
 	"  y / n               accept / decline the open invitation",
-	"  I                   room info and members",
+	"  I                   room info, members (v verify, i identity)",
 	"  A                   accounts (switch, add, sign out)",
 	"  S                   settings (every option)",
 	"  E                   security & privacy (sessions, recovery, backup)",
@@ -702,7 +735,7 @@ static const gchar *const help_vi[] = {
 	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
 	"  /call /videocall /hangup /mute [on|off] /camera [on|off] /answer /decline  (calls: audio here)",
 	"Insert mode (Esc returns to normal)",
-	"  Enter send, Alt+Enter new line, Tab complete",
+	"  Enter send, Alt+Enter new line, Tab complete; a paste never sends",
 	"  Left Right Home End Backspace Del ^W ^U ^K",
 	"  Up / Down: history (Up on an empty line edits)",
 	NULL
@@ -710,7 +743,7 @@ static const gchar *const help_vi[] = {
 
 static const gchar *const help_emacs[] = {
 	"Keys (emacs keymap: always typing)",
-	"  Enter send, Alt+Enter new line, Tab complete",
+	"  Enter send, Alt+Enter new line, Tab complete; a paste never sends",
 	"  ^A ^E ^B ^F ^D ^K ^U ^W, Home End Backspace Del",
 	"  Up / Down, ^P / ^N   history (Up on an empty line edits)",
 	"  Alt+n / Alt+p        next / previous room",
@@ -718,7 +751,8 @@ static const gchar *const help_emacs[] = {
 	"  PgUp / PgDn          scroll the timeline; Alt+> newest",
 	"  Alt+r reply   Alt+R retry failed   Alt+d discard failed",
 	"  Alt+y / Alt+k        accept / decline the open invitation",
-	"  Alt+i room info   Alt+a accounts   Alt+s settings   Alt+t theme",
+	"  Alt+i room info, members (v verify, i identity)",
+	"  Alt+a accounts   Alt+s settings   Alt+t theme",
 	"  Alt+E security & privacy   Alt+V verification request",
 	"  Alt+N notification rules (switches, keywords, this room)",
 	"  Alt+T threads of this room (Enter opens; Esc in a thread: back)",
@@ -775,6 +809,7 @@ draw_frame(
 	gint composer_h;
 	gint cursor_col;
 	gint row;
+	gboolean said;
 	g_autofree gchar *account = NULL;
 	g_autofree gchar *left = NULL;
 	g_autofree gchar *right = NULL;
@@ -889,10 +924,18 @@ draw_frame(
 	                       room != NULL ? lattice_room_list_item_get_name(room) : "no room",
 	                       self->thread_root != NULL ? " \xe2\x96\xb8 thread" : "",
 	                       lattice_theme_get_label(theme));
-	/* a voice recording's state wins over the transient status */
+	/* a voice recording's state wins over the transient status, and both
+	 * over the account and the room: on a narrow terminal, or a long
+	 * message, the left part makes way (an error is never dropped) */
 	right = lattice_tui_voice_status(self);
+	said = right != NULL || self->status != NULL;
 	if (right == NULL && self->status != NULL)
-		right = g_strdup_printf("%s ", self->status);
+	{
+		g_autofree gchar *one_line = g_strdelimit(g_strdup(self->status), "\r\n\t", ' ');
+		g_autofree gchar *cut = lattice_tui_ellipsize(one_line, MAX(self->cols - 2, 4));
+
+		right = g_strdup_printf("%s ", cut);
+	}
 	else if (right == NULL)
 		right = g_strdup_printf("%s%s \xc2\xb7 %s ", self->vi ? (self->mode == TUI_MODE_NORMAL ? "NORMAL" :
 		                                                         self->mode == TUI_MODE_FILTER ? "FILTER"
@@ -901,15 +944,21 @@ draw_frame(
 		                        self->gfx != TUI_GFX_NONE ? " \xc2\xb7 images" : "",
 		                        self->vi ? "? help" : "F1 help");
 	lattice_tui_fill(self->rows - 1, 0, 1, self->cols, PAIR_STATUS);
-	lattice_tui_draw_text(self->rows - 1, 0, self->cols, left, A_NORMAL, PAIR_STATUS);
 	{
 		gint rw = lattice_tui_text_width(right);
 		gint lw = lattice_tui_text_width(left);
+		gboolean fits = lw + rw + 1 < self->cols;
+		gint room_left = (fits || !said) ? self->cols : MAX(0, self->cols - rw - 2);
 
-		if (lw + rw + 1 < self->cols)
-			lattice_tui_draw_text(self->rows - 1, self->cols - rw, rw, right,
-			                      (self->status != NULL || self->voice_recorder != NULL) ? A_BOLD : A_NORMAL,
-			                      PAIR_STATUS);
+		if (room_left >= 8)
+		{
+			g_autofree gchar *cut = lattice_tui_ellipsize(left, room_left);
+
+			lattice_tui_draw_text(self->rows - 1, 0, room_left, cut, A_NORMAL, PAIR_STATUS);
+		}
+		if (fits || said)
+			lattice_tui_draw_text(self->rows - 1, MAX(0, self->cols - rw), MIN(rw, self->cols), right,
+			                      said ? A_BOLD : A_NORMAL, PAIR_STATUS);
 	}
 
 	if (self->overlay != TUI_OVERLAY_NONE)
@@ -973,6 +1022,19 @@ next_theme(
 
 /* ── actions shared by both keymaps ──────────────────────────────────── */
 
+/* "Send anyway" (TuiSendAgain): the failed message that was asked about. */
+static void
+retry_again(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	gpointer               data
+){
+	g_autoptr(GError) error = NULL;
+
+	lattice_tui_set_status(self, lattice_chat_controller_retry(controller, data, &error) ? "sending again"
+	                                                                                     : error->message);
+}
+
 static void
 retry_failed(
 	LatticeTuiBackend *self
@@ -989,7 +1051,13 @@ retry_failed(
 		return;
 	}
 	if (!lattice_chat_controller_retry(self->controller, lattice_timeline_item_get_txn_id(failed), &error))
-		lattice_tui_set_status(self, error->message);
+	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			lattice_tui_send_confirm_ask(self, self->controller, error->message, FALSE, retry_again,
+			                             g_strdup(lattice_timeline_item_get_txn_id(failed)), g_free);
+		else
+			lattice_tui_set_status(self, error->message);
+	}
 	else
 		lattice_tui_set_status(self, "sending again");
 }
@@ -1112,7 +1180,7 @@ lattice_tui_edit_last(
 
 	if (self->controller != NULL && lattice_chat_controller_start_edit_last(self->controller, &text))
 	{
-		lattice_tui_composer_set_text(self, text);
+		lattice_tui_composer_begin_edit(self, text);
 		self->mode = TUI_MODE_INSERT;
 	}
 	else
@@ -1143,7 +1211,7 @@ lattice_tui_cancel_mode(
 	}
 	lattice_chat_controller_cancel(self->controller);
 	if (editing)
-		lattice_tui_composer_set_text(self, "");
+		lattice_tui_composer_end_edit(self);
 	return TRUE;
 }
 
@@ -1220,10 +1288,16 @@ handle_key(
 	 * all, and the mouse does nothing (no click reaches the room list) */
 	if (function_key && ch == KEY_MOUSE && lattice_tui_lock_mouse(self))
 		return TRUE;
+	/* Ctrl+C quits a locked lattice, whatever the keymap makes of it: the
+	 * lock page says so, and it needs no secret */
+	if (!function_key && ch == 3 && lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app)))
+		return FALSE;
 	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_lock_key(self, ch, function_key))
 		return TRUE;
-	/* a voice message being recorded or previewed has the keys */
-	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_voice_key(self, ch, function_key))
+	/* a voice message being recorded or previewed has the keys, but for a
+	 * question about sending it */
+	if (!(function_key && ch == KEY_MOUSE) && self->overlay != TUI_OVERLAY_SEND_CONFIRM &&
+	    self->overlay != TUI_OVERLAY_PASSPHRASE && lattice_tui_voice_key(self, ch, function_key))
 		return TRUE;
 	/* the room info column while it has the keys, then the dashboard's
 	 * own keys (lattice-tui-dashboard.c) */
@@ -1419,6 +1493,138 @@ handle_key(
 	return TRUE;
 }
 
+/* ── pasting ─────────────────────────────────────────────────────────── */
+
+/* The remains of a paste: keys this soon after its end were not typed. */
+#define PASTE_TAIL_USEC (50 * G_TIME_SPAN_MILLISECOND)
+
+/* Whether the keys go into a line of text: pasted text may only go there,
+ * never where a letter is a command. */
+static gboolean
+field_has_keys(
+	LatticeTuiBackend *self
+){
+	if (lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app)))
+		return !self->lock_busy;
+	if (self->lock_setting)
+		return TRUE;
+	switch (self->overlay)
+	{
+	case TUI_OVERLAY_PASSPHRASE:
+		return TRUE;
+	case TUI_OVERLAY_LOGIN:
+		return self->login_step == TUI_LOGIN_SERVER || self->login_step == TUI_LOGIN_PASSWORD;
+	case TUI_OVERLAY_QR_LOGIN:
+	case TUI_OVERLAY_ACCOUNT_ADMIN:
+		return lattice_tui_qr_login_editing(self);
+	case TUI_OVERLAY_MODERATION:
+		return self->mod_edit != 0;
+	case TUI_OVERLAY_STICKERS:
+		return self->ov_finding;
+	case TUI_OVERLAY_QUERY:
+		return !self->query_prefix;
+	case TUI_OVERLAY_NONE:
+		return self->mode == TUI_MODE_FILTER;
+	default:
+		return self->ov_editing || self->ov_finding;
+	}
+}
+
+/*
+ * paste_done:
+ *
+ * The pasted text, whole: into the minibuffer's prompt, into the field
+ * that has the keys (one line of it), or into the composer, line breaks
+ * and all.  Anywhere else it is dropped, for there it would be commands.
+ */
+static void
+paste_done(
+	LatticeTuiBackend *self
+){
+	g_autofree gchar *text = g_string_free(g_steal_pointer(&self->paste), FALSE);
+	g_autofree gchar *line = lattice_tui_paste_line(text);
+	gboolean locked = lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app)) || self->lock_setting;
+	const gchar *p;
+
+	if (*text == '\0' || (self->help && !locked))
+		goto out;
+	if (!locked && self->overlay == TUI_OVERLAY_NONE && self->voice_recorder == NULL && self->minibuffer != NULL &&
+	    lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		lattice_minibuffer_insert(self->minibuffer, line);
+	else if (field_has_keys(self))
+	{
+		/* one line has no key in it but its characters */
+		for (p = line; *p != '\0' && field_has_keys(self); p = g_utf8_next_char(p))
+			(void)handle_key(self, (wint_t)g_utf8_get_char(p), FALSE, FALSE);
+	}
+	else if (self->overlay == TUI_OVERLAY_NONE && self->voice_recorder == NULL &&
+	         (self->controller != NULL || self->mode == TUI_MODE_INSERT))
+	{
+		if (self->keymap != NULL)
+			lattice_keymap_reset(self->keymap);
+		self->info_focus = FALSE;
+		self->mode = TUI_MODE_INSERT;
+		lattice_tui_composer_paste(self, text);
+		if (self->room_id != NULL)
+			lattice_app_set_typing(self->app, self->room_id, self->line->len > 0);
+		if (self->paste_cut)
+			lattice_tui_set_status(self, "The paste was too long: its end is missing");
+	}
+	else
+		lattice_tui_set_status(self, "There is nothing to paste into here");
+out:
+	/* it may have been a passphrase */
+	lattice_secret_free(g_steal_pointer(&text));
+	lattice_secret_free(g_steal_pointer(&line));
+}
+
+/*
+ * paste_key:
+ *
+ * Takes what belongs to a paste: everything between the terminal's two
+ * marks (paste_mode()), however many reads it takes, and what follows the
+ * end mark at once, which a text with an end mark of its own would
+ * otherwise have typed.  Returns FALSE for a key.
+ */
+static gboolean
+paste_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	gint64 now = g_get_monotonic_time();
+
+	if (function_key && (ch == TUI_KEY_PASTE_BEGIN || ch == TUI_KEY_PASTE_END))
+	{
+		if (ch == TUI_KEY_PASTE_BEGIN && !self->paste_open)
+		{
+			self->paste_open = TRUE;
+			self->paste_cr = FALSE;
+			self->paste_cut = FALSE;
+			if (self->paste == NULL)
+				self->paste = g_string_new(NULL);
+		}
+		else if (ch == TUI_KEY_PASTE_END && self->paste_open)
+		{
+			self->paste_open = FALSE;
+			self->paste_ended_at = now;
+		}
+		return TRUE;
+	}
+	if (!self->paste_open)
+	{
+		if (self->paste_ended_at == 0 || now - self->paste_ended_at > PASTE_TAIL_USEC)
+			return FALSE;
+		self->paste_ended_at = now;
+		if (self->paste == NULL)
+			self->paste = g_string_new(NULL);
+	}
+	/* an escape sequence in the text came as a key: no text */
+	if (!function_key && !self->paste_cut)
+		self->paste_cut = !lattice_tui_paste_add(self->paste, &self->paste_cr, (gunichar)ch);
+	return TRUE;
+}
+
 /*
  * on_stdin:
  *
@@ -1442,6 +1648,11 @@ on_stdin(
 	{
 		gboolean alt = FALSE;
 
+		if (paste_key(self, ch, kind == KEY_CODE_YES))
+		{
+			g_clear_pointer(&self->status, g_free);
+			continue;
+		}
 		if (kind == OK && ch == 27)
 		{
 			wint_t next;
@@ -1462,9 +1673,12 @@ on_stdin(
 			return G_SOURCE_REMOVE;
 		}
 	}
-	/* a verification request that waited for the user to finish */
+	/* everything there is of a paste has come */
+	if (self->paste != NULL && !self->paste_open)
+		paste_done(self);
+	/* a verification request, a ring that waited for the user to finish */
 	lattice_tui_verify_demo_hook(self);
-	lattice_tui_verify_poll(self);
+	lattice_tui_poll_waiting(self);
 	draw(self);
 	return G_SOURCE_CONTINUE;
 }
@@ -1687,6 +1901,7 @@ tui_run(
 	g_signal_connect_swapped(lattice_app_get_stickers(app), "loaded", G_CALLBACK(lattice_tui_queue_redraw), self);
 	self->rooms = g_object_ref(lattice_app_get_rooms(app));
 	self->rooms_changed_id = g_signal_connect_after(self->rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
+	lattice_tui_held_follow(self);
 
 	setlocale(LC_ALL, "");
 	set_escdelay(25);
@@ -1714,6 +1929,10 @@ tui_run(
 	noecho();
 	nonl();
 	keypad(stdscr, TRUE);
+	/* the marks around a paste, as keys of their own */
+	(void)define_key("\033[200~", TUI_KEY_PASTE_BEGIN);
+	(void)define_key("\033[201~", TUI_KEY_PASTE_END);
+	paste_mode(TRUE);
 	nodelay(stdscr, TRUE);
 	curs_set(0);
 	if (has_colors())
@@ -1770,6 +1989,7 @@ tui_run(
 	lattice_tui_voice_shutdown(self);
 	lattice_tui_dashboard_free(self);
 	lattice_tui_keys_free(self);
+	paste_mode(FALSE);
 	endwin();
 	if (saved_stderr >= 0)
 	{
@@ -1804,6 +2024,9 @@ tui_run(
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->controller);
 	g_clear_object(&self->rooms);
+	if (self->held != NULL)
+		g_signal_handlers_disconnect_by_data(self->held, self);
+	g_clear_object(&self->held);
 	g_clear_object(&self->dir_rooms);
 	g_clear_object(&self->dir_cancel);
 	g_clear_object(&self->login_cancel);
@@ -1856,6 +2079,9 @@ lattice_tui_backend_finalize(
 	lattice_tui_ai_free(self);
 	g_free(self->cursor_id);
 	g_free(self->cursor_start);
+	g_free(self->anchor_id);
+	if (self->paste != NULL)
+		g_string_free(self->paste, TRUE);
 	g_free(self->ov_status);
 	g_free(self->ov_confirm);
 	g_free(self->ov_pending_key);
@@ -1863,6 +2089,7 @@ lattice_tui_backend_finalize(
 	g_free(self->login_error);
 	g_free(self->login_uri);
 	g_free(self->pass_title);
+	g_free(self->pass_description);
 	g_free(self->pass_error);
 	g_free(self->pending_room);
 	g_ptr_array_unref(self->history);

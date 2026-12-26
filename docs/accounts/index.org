@@ -88,9 +88,9 @@ libregnum: =M-x accounts= ([[file:../frontends/lrg/pages.org::*Accounts][pages]]
 
 =lattice_account_restore_async()= opens the store with the stored key and restores the session from the secret store (matrix-glib validates it); rooms come back from the store before the first network answer. An account whose session is gone stays listed, signed out, with =LatticeAccount:error= set, so the user can sign in again.
 
-=lattice_account_logout_async(delete_local_data)= stops sync, logs the device out on the server (=POST /logout=), clears the session from the secret store and removes the account from the list. With =delete_local_data= the store key, the media cache key, the account directory and the media cache are deleted too; otherwise a later sign-in of the same user reuses the store. If the server cannot be reached, the local sign-out still happens.
+=lattice_account_logout_async(delete_local_data)= stops sync, logs the device out on the server (=POST /logout=), clears the session from the secret store and removes the account from the list. With =delete_local_data= the store key, the media cache key, the account directory and the media cache are deleted too, and the drafts of the account's rooms (a room another listed account is in keeps its draft; with no other account left every draft goes; an account that was signed out already since the start knows no rooms, so beside another account its drafts stay); otherwise a later sign-in of the same user at the same homeserver reuses the store. If the server cannot be reached, the local sign-out still happens.
 
-A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) moves the account to =SIGNED_OUT= with an error asking to sign in again.
+A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) moves the account to =SIGNED_OUT= with an error asking to sign in again. When the server said it was a soft logout, a password, SSO or OAuth sign-in of that listed account asks for its old device id, so the session goes on with its keys and its verification instead of becoming a new, unverified one.
 
 * Secret backends
 
@@ -99,7 +99,7 @@ A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) m
 | Value | Store | Notes |
 |-------+-------+-------|
 | =libsecret= (default) | the desktop keyring (Secret Service), schema =org.lattice.Matrix= | nothing is asked; a locked keyring prompts on first use |
-| =passphrase= | matrix-glib's passphrase files in =$XDG_DATA_HOME/lattice/secrets/= (0700, one 0600 file per secret, scrypt + AES-256-GCM, file names hashed) | the frontend's =LatticeSecretPrompt= asks at start-up (twice when the store is new); a wrong passphrase fails with =LATTICE_ERROR_DENIED= and may be retried |
+| =passphrase= | matrix-glib's passphrase files in =$XDG_DATA_HOME/lattice/secrets/= (0700, one 0600 file per secret, scrypt + AES-256-GCM, file names hashed) | the frontend's =LatticeSecretPrompt= asks at start-up (twice when the store is new); a wrong passphrase fails with =LATTICE_ERROR_DENIED= and may be retried. It is tried on a secret kept for that (=lattice= / =lattice.passphrase-check=), so it is noticed without a listed account too; a store from before that has none until the passphrase opened a listed account, and without one the prompt asks twice |
 
 On macOS there is no Secret Service, so both values mean =passphrase= there ([[file:../development/macos.org][macos.org]]).
 
@@ -111,6 +111,7 @@ Secrets per account (all keyed by the user id):
 |------+---------+-----------|
 | =session= | the serialised =MatrixSession= (access and refresh tokens, device id, OIDC issuer and client id) | lattice at sign-in, matrix-glib on refresh |
 | =lattice.store-key= | the 32-byte SQLCipher key of the account's store | lattice at the first sign-in |
+| =lattice.homeserver= | the base URL of the homeserver the store is from; data kept after a sign-out is opened again only for that one, and a sign-in through another server that names the same user id is refused (=LATTICE_ERROR_CONFLICT=). Without the record (data of an older version) the server the user id names decides, found by discovery | lattice at sign-in and restore |
 | =media-cache-key= | the 32-byte key of the encrypted media cache | matrix-glib |
 | =e2ee-pickle-key= | the 32-byte key of the device's encrypted crypto state | matrix-glib's crypto machine |
 | =e2ee-cross-signing-master=, =-self-signing=, =-user-signing= | the cross-signing seeds this session holds | matrix-glib's crypto machine |
@@ -122,7 +123,7 @@ Signing out with "delete local data" wipes the =e2ee-*= secrets with the store; 
 
 | Path | Mode | Content |
 |------+------+---------|
-| =$XDG_DATA_HOME/lattice/accounts.yaml= | 0600 (directory 0700), written atomically | the active user id, and per account the user id and homeserver base URL; never a token |
+| =$XDG_DATA_HOME/lattice/accounts.yaml= | 0600 (directory 0700), written atomically | the active user id, and per account the user id and homeserver base URL; never a token. One that could not be read, or had entries that were skipped, is renamed to =accounts.yaml.damaged-<time>= before the next save; when that fails nothing is saved |
 | =$XDG_DATA_HOME/lattice/accounts/<hash>/store.db= | 0600 in a 0700 directory | matrix-glib's SQLCipher store: sync token, rooms, state, timelines, crypto pickles (encrypted again under the pickle key) |
 | =$XDG_CACHE_HOME/lattice/media/<hash>/= | 0700 / 0600 | matrix-glib's encrypted media cache (AES-GCM entries, HMAC-named) |
 | =$XDG_DATA_HOME/lattice/secrets/= | 0700 / 0600 | the passphrase secret store (only with =passphrase=) |
@@ -166,7 +167,7 @@ Applied at sign-in and again whenever the option changes:
 | =security.send_typing= | typing notifications sent or not |
 | =security.url_previews= | =MatrixMediaManager:allow-url-previews= (never for encrypted rooms) |
 | =media.cache_max_mb= | the encrypted media cache's bound |
-| =media.strip_metadata= | EXIF/GPS, XMP, IPTC, comments and PNG text chunks removed before upload (default on) |
+| =media.strip_metadata= | EXIF/GPS, XMP, IPTC, comments and PNG text chunks removed before upload, all but which way up the picture is (default on) |
 | =media.compress_images= | images over 2560 pixels downscaled and re-encoded (needs gdk-pixbuf) |
 | =media.auto_download_max_mb= | read by the frontends before calling =lattice_account_download_media_async()= |
 | =ui.show_hidden_events= | which state events become rows (the timeline is rebuilt) |
@@ -213,11 +214,11 @@ Marking a room read (opening it, reading to the end, "Mark all as read") sends t
 
 =LatticeRoom= (=lattice_app_get_room()=) exposes the details a settings page shows and every action (pinned messages too: =lattice_room_get_pinned_events()=, =_is_pinned()=, =_set_pinned_async()=): name, topic, avatar (uploaded with metadata stripped), encryption (irreversible: the frontend warns first), join rule, history visibility, guest access, power levels, invite, kick, ban, unban, leave, forget, accept and decline invitations. =lattice_room_can()= answers from the power levels. The account creates rooms and direct chats, joins by id or alias and browses the public directory; the profile is set with =lattice_account_set_display_name_async()= and =_set_avatar_async()=.
 
-The same operations are slash commands in every composer (=LatticeChatController::room-command=): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/createspace=, =/dm= run through the bridge; =/directory [search]= opens the frontend's directory.
+The same operations are slash commands in every composer (=LatticeChatController::room-command=): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/createspace=, =/dm= run through the bridge; =/directory [search]= opens the frontend's directory, and =/threads= its list of the room's threads.
 
 * Spaces
 
-A space is a room of type =m.space= whose =m.space.child= events name its rooms. The bridge files every room under the spaces that list it and the spaces it names as parents (=LatticeRoomData.spaces=); =LatticeRoomListModel= follows sub-spaces when it filters (=lattice_room_list_model_set_space()=, =_room_in_space()=, at most 8 levels, cycles stop, only spaces the list holds count, so a stranger's space cannot pull rooms in). =_list_spaces()= gives the joined spaces for a sidebar or switcher, =_get_space_unread()= the unread total of a space's rooms (sub-spaces included), =_list_in_space(direct)= and =_list_rooms()= snapshots for pickers.
+A space is a room of type =m.space= whose =m.space.child= events name its rooms. The bridge files every room under the spaces that list it and the spaces it names as parents (=LatticeRoomData.spaces=); =LatticeRoomListModel= follows sub-spaces when it filters (=lattice_room_list_model_set_space()=, =_room_in_space()=, at most 8 levels, each space visited once however they are nested, and only through spaces the account has joined: an invited space may show in the space it names, but nothing is filed through it, so a stranger's space cannot pull rooms in or give the filter work to do). =_list_spaces()= gives the joined spaces for a sidebar or switcher, =_get_space_unread()= the unread total of a space's rooms (sub-spaces included), =_list_in_space(direct)= and =_list_rooms()= snapshots for pickers.
 
 =lattice-space.h=:
 
@@ -258,7 +259,7 @@ A pusher asks the homeserver to forward notifications to a push gateway (=lattic
 
 =lattice_account_download_media_async(mxc, width, height)= fetches through matrix-glib's authenticated media API and encrypted cache: encrypted attachments the account has seen are decrypted (hash checked first), a server thumbnail is asked for when a size is given. The result is the encoded file and its sniffed type; frontends decode it at display size. Nothing is ever fetched from an =http(s)://= URL found in content.
 
-Uploads (attachments, stickers, avatars) are read, size-capped (100 MiB), type-sniffed from magic bytes, stripped of metadata and maybe compressed on a worker thread (=lattice-media.h=); images get their dimensions and a BlurHash. A local sticker image is uploaded once per session. In an encrypted room attachments are uploaded as encrypted files (the server sees ciphertext only). =lattice_app_download_media_async()= is the frontends' entry point (the active account, or the demo's generated images); =lattice_media_decode_image()= decodes for display, bounded.
+Uploads (attachments, stickers, avatars) are read, size-capped (100 MiB), type-sniffed from magic bytes, stripped of metadata and maybe compressed on a worker thread (=lattice-media.h=). Which way up a photo is (the EXIF orientation, one number from 1 to 8) is the one thing kept, in an EXIF block of its own, or turned into the pixels when the image is compressed: a phone's portrait photo arrives upright. Images get their dimensions and a BlurHash. A local sticker image is uploaded once per session. In an encrypted room attachments are uploaded as encrypted files (the server sees ciphertext only). =lattice_app_download_media_async()= is the frontends' entry point (the active account, or the demo's generated images); =lattice_media_decode_image()= decodes for display, bounded.
 
 * Tests
 

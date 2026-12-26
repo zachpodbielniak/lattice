@@ -141,6 +141,35 @@ history_add(
 		g_ptr_array_remove_index(self->history, 0);
 }
 
+/**
+ * lattice_tui_composer_paste:
+ * @self: the backend
+ * @text: pasted text (lattice_tui_paste_add() cleaned it)
+ *
+ * Puts @text at the cursor as text: its line breaks stay line breaks, and
+ * nothing in it is a key, so a paste never sends, never runs a command
+ * and never takes a completion.  The popup stays closed until the next
+ * key, so Enter after a paste sends what is written.
+ */
+void
+lattice_tui_composer_paste(
+	LatticeTuiBackend *self,
+	const gchar       *text
+){
+	g_autofree gchar *clean = g_strdup(text);
+	gsize len = strlen(clean);
+
+	/* a line copied with its end is that line */
+	while (len > 0 && clean[len - 1] == '\n')
+		clean[--len] = '\0';
+	if (len == 0)
+		return;
+	g_clear_pointer(&self->spell_suggest, g_strfreev);
+	insert_text(self, clean);
+	self->history_pos = -1;
+	g_clear_object(&self->completion_items);
+}
+
 /* ── completion ──────────────────────────────────────────────────────── */
 
 static gint
@@ -190,6 +219,54 @@ completion_accept(
 	self->cursor = (gsize)(g_utf8_offset_to_pointer(self->line->str, new_cursor) - self->line->str);
 }
 
+/* ── editing a message ───────────────────────────────────────────────── */
+
+/* A room's controller outlives the view of the room, and so does the edit
+ * it is in.  Beside it, on the controller: what was in the composer before
+ * the edit, and the edit's own text while another room is open. */
+#define BEFORE_EDIT "lattice-tui-before-edit"
+#define EDIT_TEXT   "lattice-tui-edit-text"
+
+/**
+ * lattice_tui_composer_begin_edit:
+ * @self: the backend
+ * @text: (nullable): the message's text
+ *
+ * The controller began an edit: @text goes into the composer, what was
+ * there comes back after it (lattice_tui_composer_end_edit()).
+ */
+void
+lattice_tui_composer_begin_edit(
+	LatticeTuiBackend *self,
+	const gchar       *text
+){
+	GObject *controller = G_OBJECT(self->controller);
+
+	/* one edit after another: the first one's is the user's own text */
+	if (g_object_get_data(controller, BEFORE_EDIT) == NULL)
+		g_object_set_data_full(controller, BEFORE_EDIT, g_strdup(self->line->str), g_free);
+	g_object_set_data(controller, EDIT_TEXT, NULL);
+	lattice_tui_composer_set_text(self, text);
+}
+
+/**
+ * lattice_tui_composer_end_edit:
+ * @self: the backend
+ *
+ * The edit was sent or cancelled: the composer has again what it held
+ * before it.
+ */
+void
+lattice_tui_composer_end_edit(
+	LatticeTuiBackend *self
+){
+	g_autofree gchar *before = NULL;
+
+	before = g_object_steal_data(G_OBJECT(self->controller), BEFORE_EDIT);
+	g_object_set_data(G_OBJECT(self->controller), EDIT_TEXT, NULL);
+	lattice_tui_composer_set_text(self, before);
+}
+
 /* ── drafts ──────────────────────────────────────────────────────────── */
 
 void
@@ -197,17 +274,25 @@ lattice_tui_composer_save_draft(
 	LatticeTuiBackend *self
 ){
 	LatticeDraftStore *drafts;
+	const gchar *text;
 	g_autoptr(GError) error = NULL;
 
+	if (self->room_id == NULL || self->controller == NULL)
+		return;
+	text = self->line->str;
+	/* an edit is no draft: its text waits on the controller, and what was
+	 * written before it is the room's draft */
+	if (lattice_chat_controller_get_editing(self->controller) != NULL)
+	{
+		g_object_set_data_full(G_OBJECT(self->controller), EDIT_TEXT, g_strdup(text), g_free);
+		text = g_object_get_data(G_OBJECT(self->controller), BEFORE_EDIT);
+	}
 	/* drafts are per room; a thread composer keeps none */
-	if (self->room_id == NULL || self->controller == NULL || self->thread_root != NULL)
+	if (self->thread_root != NULL)
 		return;
 	drafts = lattice_app_get_drafts(self->app);
 	/* kept in memory now, written on the I/O thread */
-	if (!lattice_draft_store_set(drafts, self->room_id,
-	                             lattice_chat_controller_get_editing(self->controller) != NULL ? NULL
-	                                                                                           : self->line->str,
-	                             &error))
+	if (!lattice_draft_store_set(drafts, self->room_id, text, &error))
 		lattice_tui_set_status(self, error->message);
 	lattice_draft_store_save_in_background(drafts);
 }
@@ -224,7 +309,8 @@ on_drafts_loaded(
 	(void)pspec;
 	g_signal_handler_disconnect(drafts, self->drafts_loaded_id);
 	self->drafts_loaded_id = 0;
-	if (self->thread_root != NULL || self->room_id == NULL || self->line->len != 0)
+	if (self->thread_root != NULL || self->room_id == NULL || self->line->len != 0 || self->controller == NULL ||
+	    lattice_chat_controller_get_editing(self->controller) != NULL)
 		return;
 	lattice_tui_composer_set_text(self, lattice_draft_store_get(LATTICE_DRAFT_STORE(drafts), self->room_id));
 	lattice_tui_queue_redraw(self);
@@ -235,9 +321,26 @@ lattice_tui_composer_load_draft(
 	LatticeTuiBackend *self
 ){
 	LatticeDraftStore *drafts = lattice_app_get_drafts(self->app);
+	const gchar *draft = self->thread_root != NULL ? "" : lattice_draft_store_get(drafts, self->room_id);
+	GObject *controller = G_OBJECT(self->controller);
 
-	lattice_tui_composer_set_text(self, self->thread_root != NULL ? ""
-	                                    : lattice_draft_store_get(drafts, self->room_id));
+	/* an edit was left by going to another room: it is still an edit, with
+	 * the text it had.  Without the text it is dropped: an edit in an empty
+	 * composer would replace the message with whatever is typed next */
+	if (lattice_chat_controller_get_editing(self->controller) != NULL && g_object_get_data(controller, EDIT_TEXT) != NULL)
+	{
+		if (self->thread_root == NULL)
+			g_object_set_data_full(controller, BEFORE_EDIT, g_strdup(draft != NULL ? draft : ""), g_free);
+		draft = g_object_get_data(controller, EDIT_TEXT);
+	}
+	else
+	{
+		if (lattice_chat_controller_get_editing(self->controller) != NULL)
+			lattice_chat_controller_cancel(self->controller);
+		g_object_set_data(controller, BEFORE_EDIT, NULL);
+	}
+	lattice_tui_composer_set_text(self, draft);
+	g_object_set_data(controller, EDIT_TEXT, NULL);
 	g_clear_object(&self->completion_items);
 	/* still being read off the UI thread: the draft comes in when it is */
 	if (!lattice_draft_store_get_loaded(drafts) && self->drafts_loaded_id == 0)
@@ -294,13 +397,42 @@ send_line_no_room(
 	lattice_app_run_account_command_async(self->app, text, NULL, on_account_command, g_object_ref(self));
 }
 
+static void send_line(LatticeTuiBackend *self);
+
+/* "Send anyway" (TuiSendAgain): the very text the question was about, in
+ * the room it was refused in; anything else is not sent. */
+static void
+send_text_again(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	gpointer               data
+){
+	if (self->controller != controller || g_strcmp0(self->line->str, data) != 0)
+	{
+		lattice_tui_set_status(self, "The message is another one now: nothing was sent");
+		return;
+	}
+	send_line(self);
+}
+
+/*
+ * send_line:
+ *
+ * Enter.  The line is taken out of the composer before the controller
+ * gets it: a command may open another room or a thread right away, and
+ * the line would become this room's draft there.  It comes back when it
+ * was refused.
+ */
 static void
 send_line(
 	LatticeTuiBackend *self
 ){
+	g_autoptr(LatticeChatController) controller = NULL;
 	g_autofree gchar *feedback = NULL;
 	g_autofree gchar *text = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean editing;
+	gsize cursor;
 
 	if (self->line->len == 0)
 		return;
@@ -309,20 +441,37 @@ send_line(
 		send_line_no_room(self);
 		return;
 	}
+	controller = g_object_ref(self->controller);
+	editing = lattice_chat_controller_get_editing(controller) != NULL;
 	text = g_strdup(self->line->str);
-	if (!lattice_chat_controller_send_text(self->controller, text, &feedback, &error))
+	cursor = self->cursor;
+	lattice_tui_composer_set_text(self, "");
+	lattice_tui_set_status(self, NULL);
+	if (!lattice_chat_controller_send_text(controller, text, &feedback, &error))
 	{
+		if (self->controller == controller && self->line->len == 0)
+		{
+			lattice_tui_composer_set_text(self, text);
+			self->cursor = cursor;
+			g_clear_object(&self->completion_items);
+		}
 		/* unverified sessions: ask; the text stays for "send anyway" */
-		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-			lattice_tui_send_confirm_open(self, error->message);
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) && self->controller == controller)
+			lattice_tui_send_confirm_ask(self, controller, error->message, FALSE, send_text_again, g_strdup(text),
+			                             g_free);
 		else
 			lattice_tui_set_status(self, error->message);
 		return;
 	}
 	history_add(self, text);
 	self->history_pos = -1;
-	lattice_tui_composer_set_text(self, "");
-	lattice_tui_set_status(self, feedback);
+	/* an edit went out: what was being written before it comes back */
+	if (editing && self->controller == controller && lattice_chat_controller_get_editing(controller) == NULL &&
+	    self->line->len == 0)
+		lattice_tui_composer_end_edit(self);
+	/* without one, a command (/thread) may have said something itself */
+	if (feedback != NULL)
+		lattice_tui_set_status(self, feedback);
 	lattice_tui_timeline_bottom(self);
 }
 
@@ -513,7 +662,16 @@ spell_choose(
 	g_clear_pointer(&self->spell_suggest, g_strfreev);
 }
 
-/* Screen columns of line[from, to) as the composer draws it (⏎ is one). */
+/* Screen columns of @c as the composer draws it: a line break and a tab
+ * have a mark of their own, one column wide. */
+static gint
+drawn_width(
+	gunichar c
+){
+	return (c == '\n' || c == '\t') ? 1 : wcwidth((wchar_t)c);
+}
+
+/* Screen columns of line[from, to) as the composer draws it. */
 static gint
 line_cols(
 	const gchar *from,
@@ -524,8 +682,7 @@ line_cols(
 
 	for (p = from; p < to && *p != '\0'; p = g_utf8_next_char(p))
 	{
-		gunichar c = g_utf8_get_char(p);
-		gint w = (c == '\n') ? 1 : wcwidth((wchar_t)c);
+		gint w = drawn_width(g_utf8_get_char(p));
 
 		if (w > 0)
 			cols += w;
@@ -666,7 +823,7 @@ lattice_tui_composer_key(
 
 				if (lattice_chat_controller_start_edit_last(self->controller, &text))
 				{
-					lattice_tui_composer_set_text(self, text);
+					lattice_tui_composer_begin_edit(self, text);
 					return TRUE;
 				}
 			}
@@ -790,7 +947,6 @@ lattice_tui_composer_draw(
 ){
 	g_autofree gchar *mode = NULL;
 	g_autofree gchar *shown = NULL;
-	g_autofree gchar *before = NULL;
 	const gchar *prompt;
 	gint prompt_w;
 	gint avail;
@@ -836,9 +992,8 @@ lattice_tui_composer_draw(
 		return x + 1 + prompt_w;
 	}
 
-	/* line breaks typed with Alt+Enter show as ⏎ */
-	before = g_strndup(self->line->str, self->cursor);
-	cursor_col = lattice_tui_text_width(before);
+	/* line breaks (Alt+Enter, a paste) show as ⏎, tabs as ⇥ */
+	cursor_col = line_cols(self->line->str, self->line->str + self->cursor);
 	skip = MAX(0, cursor_col - avail + 1);
 	{
 		g_autoptr(GString) visible = g_string_new(NULL);
@@ -847,7 +1002,7 @@ lattice_tui_composer_draw(
 		for (p = self->line->str; *p != '\0'; p = g_utf8_next_char(p))
 		{
 			gunichar c = g_utf8_get_char(p);
-			gint w = (c == '\n') ? 1 : wcwidth((wchar_t)c);
+			gint w = drawn_width(c);
 
 			if (w < 0)
 				continue;
@@ -855,6 +1010,8 @@ lattice_tui_composer_draw(
 			{
 				if (c == '\n')
 					g_string_append(visible, "\xe2\x8f\x8e");
+				else if (c == '\t')
+					g_string_append(visible, "\xe2\x87\xa5");
 				else
 					g_string_append_unichar(visible, c);
 			}

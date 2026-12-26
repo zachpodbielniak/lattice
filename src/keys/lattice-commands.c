@@ -1426,39 +1426,81 @@ cmd_mark_all_read(
 
 typedef struct
 {
-	LatticeCommands *self;
-	gchar           *url;
+	LatticeCommands       *self;
+	gchar                 *url;
+	LatticeExternalPlayer *player;   /* while asking about the proxy */
 } OpenVideo;
 
 static void
 open_video_free(
 	OpenVideo *o
 ){
+	g_clear_object(&o->player);
 	g_object_unref(o->self);
 	g_free(o->url);
 	g_free(o);
 }
 
+/* @o's player was started, or not */
 static void
-open_video_launch(
+open_video_started(
 	OpenVideo *o,
-	GListModel *found
+	GError    *error
 ){
-	g_autoptr(GError) error = NULL;
-	g_autoptr(LatticeExternalPlayer) player = NULL;
 	g_autofree gchar *name = NULL;
 	g_autofree gchar *text = NULL;
 
-	player = lattice_external_players_choose(found, lattice_app_get_config(o->self->app), &error);
-	/* a link that says where to start (?t=90) starts there */
-	if (player == NULL || !lattice_external_player_launch_at(player, o->url, lattice_video_link_start(o->url), &error))
+	if (error != NULL)
 	{
 		say(o->self, error->message);
 		return;
 	}
-	name = lattice_external_player_describe(player);
+	name = lattice_external_player_describe(o->player);
 	text = g_strdup_printf("Opening in %s", name);
 	say(o->self, text);
+}
+
+static void
+on_open_video_direct(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	OpenVideo *o = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)candidate;
+	if (g_strcmp0(value, "yes") != 0)
+		return;
+	(void)lattice_external_player_launch_direct(o->player, o->url, lattice_video_link_start(o->url), &error);
+	open_video_started(o, error);
+}
+
+/* Starts @o's player; takes @o. */
+static void
+open_video_launch(
+	OpenVideo  *o,
+	GListModel *found
+){
+	g_autoptr(GError) error = NULL;
+
+	o->player = lattice_external_players_choose(found, lattice_app_get_config(o->self->app), &error);
+	/* a link that says where to start (?t=90) starts there */
+	if (o->player != NULL &&
+	    !lattice_external_player_launch_at(o->player, o->url, lattice_video_link_start(o->url), &error) &&
+	    g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		g_autoptr(GPtrArray) answers = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+
+		/* around matrix.proxy: only with a yes */
+		g_ptr_array_add(answers, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "no", "do not open it", "no"));
+		g_ptr_array_add(answers, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "yes", error->message, "yes"));
+		lattice_minibuffer_read(o->self->minibuffer, "Open it without your proxy?", NULL, answers, NULL, NULL, NULL,
+		                        TRUE, on_open_video_direct, o, (GDestroyNotify)open_video_free);
+		return;
+	}
+	open_video_started(o, error);
+	open_video_free(o);
 }
 
 /* the players were looked for (off the main loop): the chosen one plays */
@@ -1474,7 +1516,6 @@ on_players_for_video(
 	(void)source;
 	found = lattice_external_players_detect_finish(result, NULL);
 	open_video_launch(o, found);
-	open_video_free(o);
 }
 
 static void
@@ -2430,6 +2471,38 @@ forward_confirmed(
 	forward_to(data, TRUE);
 }
 
+typedef struct
+{
+	MsgAsk *ask;
+	gchar  *sessions;   /* the ones the question named */
+} ForwardAsk;
+
+static void
+forward_ask_free(
+	gpointer data
+){
+	ForwardAsk *f = data;
+
+	msg_ask_free(f->ask);
+	g_free(f->sessions);
+	g_free(f);
+}
+
+/* "Send anyway": the unverified sessions of the room it goes to are
+ * accepted, while they are the ones that were asked about; with others the
+ * forward asks again. */
+static void
+forward_accepted(
+	gpointer data
+){
+	ForwardAsk *f = data;
+	LatticeChatController *target = lattice_app_get_chat_controller(f->ask->self->app, f->ask->extra);
+
+	if (target != NULL && g_strcmp0(lattice_chat_controller_get_unverified(target), f->sessions) == 0)
+		lattice_chat_controller_accept_unverified(target);
+	forward_to(f->ask, FALSE);
+}
+
 static void
 forward_to(
 	MsgAsk   *a,
@@ -2448,6 +2521,18 @@ forward_to(
 	}
 	if (!lattice_chat_controller_forward(target, item, a->room_id, confirmed, &error))
 	{
+		/* two questions share the error; only an encrypted room asks
+		 * about its sessions */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) &&
+		    lattice_chat_controller_get_encrypted(target))
+		{
+			ForwardAsk *f = g_new0(ForwardAsk, 1);
+
+			f->ask = msg_ask_new(a->self, a->room_id, a->event_id, a->extra);
+			f->sessions = g_strdup(lattice_chat_controller_get_unverified(target));
+			ask_yes_no(a->self, error->message, forward_accepted, f, forward_ask_free);
+			return;
+		}
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 		{
 			ask_yes_no(a->self, "Forward an encrypted message into a room that is not encrypted?",

@@ -32,8 +32,9 @@ typedef enum
 	LATTICE_TIMELINE_OP_THREAD,       /* object: a LatticeThread */
 	LATTICE_TIMELINE_OP_POLL,         /* object: a LatticePoll */
 	LATTICE_TIMELINE_OP_PREVIEW,      /* id: the event, object: a LatticeUrlPreview */
-	LATTICE_TIMELINE_OP_GAME          /* object: a LatticeGame, state: fed from there on is
+	LATTICE_TIMELINE_OP_GAME,         /* object: a LatticeGame, state: fed from there on is
 	                                   * new, text: not NULL when its secrets are, too */
+	LATTICE_TIMELINE_OP_HELD          /* id: the transaction, state: a LatticeHeldState */
 } LatticeTimelineOp;
 
 typedef struct

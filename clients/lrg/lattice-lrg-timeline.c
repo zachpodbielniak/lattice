@@ -188,6 +188,7 @@ text_from(
 	LrgTextLayout *layout = lrg_text_layout_new(whole);
 	guint shift = (guint)strlen(before);
 	GListModel *spans = rich != NULL ? lattice_rich_text_get_spans(rich) : NULL;
+	g_autoptr(GHashTable) emotes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	guint i;
 
 	lrg_text_layout_set_fonts(layout, self->faces[LRG_FACE_REGULAR], self->faces[LRG_FACE_BOLD], NULL,
@@ -212,7 +213,8 @@ text_from(
 		 * until it came; the sanitizer let only mxc:// through */
 		if (style & LATTICE_TEXT_STYLE_EMOTE)
 		{
-			GrlTexture *texture = lattice_lrg_media_get(self, lattice_text_span_get_link(span), LATTICE_LRG_EMOTE_PIXELS);
+			GrlTexture *texture = lattice_lrg_emote_allowed(emotes, lattice_text_span_get_link(span))
+			                      ? lattice_lrg_media_get(self, lattice_text_span_get_link(span), LATTICE_LRG_EMOTE_PIXELS) : NULL;
 			gfloat w = LATTICE_LRG_EMOTE_SIZE;
 
 			if (texture == NULL)
@@ -1015,7 +1017,10 @@ paint_foot(
 		lrg_paint_list_icon(list, LRG_ICON_WARNING, at, y + 4.0f, 12.0f, 1.6f, &c);
 		lattice_lrg_paint_label(self, list, doubt, at + 18.0f, y + 3.0f, limit - at - 18.0f, 11.5f, LRG_FACE_BOLD, &c);
 		lattice_lrg_view_tip_at(view, at, y + 2.0f, w + 18.0f, 18.0f,
-		                        lattice_verification_describe(lattice_timeline_item_get_verification(row->item)));
+		                        lattice_timeline_item_get_cleartext_warning(row->item) &&
+		                        lattice_timeline_item_get_verification_detail(row->item) != NULL
+		                        ? lattice_timeline_item_get_verification_detail(row->item)
+		                        : lattice_verification_describe(lattice_timeline_item_get_verification(row->item)));
 		y += 20.0f;
 	}
 	if (thread != NULL)
@@ -1037,15 +1042,15 @@ paint_foot(
 	if (lattice_timeline_item_get_send_state(row->item) == LATTICE_SEND_STATE_FAILED)
 	{
 		GrlColor bad = lattice_lrg_color(p->error, 1.0);
-		const gchar *why = lattice_timeline_item_get_send_error(row->item);
+		gboolean held = lattice_timeline_item_get_held(row->item) != LATTICE_HELD_STATE_NONE;
 
-		lattice_lrg_paint_button(view, list, LRG_ICON_REFRESH, "Retry", limit - 180.0f, y + 3.0f, 84.0f, 25.0f, FALSE,
+		lattice_lrg_paint_button(view, list, LRG_ICON_REFRESH, held ? "Send" : "Retry", limit - 180.0f, y + 3.0f, 84.0f, 25.0f, FALSE,
 		                         HIT_RETRY);
 		lattice_lrg_paint_button(view, list, LRG_ICON_CLOSE, "Discard", limit - 92.0f, y + 3.0f, 92.0f, 25.0f, FALSE,
 		                         HIT_DISCARD);
 		{
 			gfloat max = MAX(60.0f, limit - 190.0f - (x + SIDE_PADDING));
-			const gchar *text = why != NULL && *why != '\0' ? why : "Not sent";
+			const gchar *text = lattice_lrg_row_unsent(row->item);
 			gfloat w = MIN(max, lattice_lrg_label_width(self, text, 12.0f, LRG_FACE_REGULAR));
 
 			lattice_lrg_paint_label(self, list, text, limit - 190.0f - w, y + 8.0f, max, 12.0f, LRG_FACE_REGULAR, &bad);
@@ -1391,6 +1396,42 @@ to_text(
 		*y -= 46.0f;
 }
 
+typedef struct
+{
+	LatticeChatController *controller;
+	gchar                 *txn;
+} RetryAsk;
+
+static void
+retry_ask_free(
+	gpointer data
+){
+	RetryAsk *ask = data;
+
+	g_object_unref(ask->controller);
+	g_free(ask->txn);
+	g_free(ask);
+}
+
+/* "Send anyway" for a message that failed. */
+static void
+on_retry_anyway(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	RetryAsk *ask = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (yes && !lattice_lrg_is_locked(self))
+	{
+		lattice_chat_controller_accept_unverified(ask->controller);
+		if (!lattice_chat_controller_retry(ask->controller, ask->txn, &error))
+			lattice_lrg_set_status(self, error->message);
+	}
+	retry_ask_free(ask);
+}
+
 static void
 act(
 	LatticeLrgPane      *pane,
@@ -1410,7 +1451,17 @@ act(
 		(void)lattice_chat_controller_toggle_reaction(pane->controller, id, hit->data, &error);
 		break;
 	case HIT_RETRY:
-		(void)lattice_chat_controller_retry(pane->controller, txn, &error);
+		if (!lattice_chat_controller_retry(pane->controller, txn, &error) &&
+		    g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			RetryAsk *ask = g_new0(RetryAsk, 1);
+
+			ask->controller = g_object_ref(pane->controller);
+			ask->txn = g_strdup(txn);
+			lattice_lrg_ask_text(self, "Send to unverified devices?", error->message, "Send anyway", on_retry_anyway, ask,
+			                     retry_ask_free);
+			g_clear_error(&error);
+		}
 		break;
 	case HIT_DISCARD:
 		(void)lattice_chat_controller_discard(pane->controller, txn, &error);

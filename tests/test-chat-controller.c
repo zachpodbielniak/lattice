@@ -537,6 +537,18 @@ test_room_commands(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
 	g_clear_error(&error);
 	g_assert_cmpuint(seen->len, ==, 3);
+
+	/* the threads are the frontend's to show: no "working on it" */
+	g_clear_pointer(&feedback, g_free);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/threads", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_null(feedback);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/thread", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_null(feedback);
+	g_assert_cmpuint(seen->len, ==, 5);
+	g_assert_cmpstr(seen->pdata[3], ==, "threads|");
+	g_assert_cmpstr(seen->pdata[4], ==, "thread|");
 	g_assert_cmpuint(f.sent->len, ==, 0);
 	fixture_clear(&f);
 }
@@ -848,6 +860,109 @@ test_retry(void)
 	g_assert_cmpuint(f.sent->len, ==, 2);
 	g_assert_cmpstr(last_sent(&f)->txn_id, ==, txn);
 	g_assert_cmpstr(last_sent(&f)->body, ==, "flaky network");
+
+	/* a session came since: asked about, then once more */
+	lattice_timeline_model_set_send_state(f.timeline, txn, LATTICE_SEND_STATE_FAILED);
+	lattice_chat_controller_set_unverified(f.controller, "@bob|PHONE", "1 session is not verified");
+	g_assert_false(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_cmpint(lattice_timeline_item_get_send_state(item), ==, LATTICE_SEND_STATE_FAILED);
+	g_assert_cmpuint(f.sent->len, ==, 2);
+	lattice_chat_controller_accept_unverified(f.controller);
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(f.sent->len, ==, 3);
+	fixture_clear(&f);
+}
+
+/*
+ * What the row does not know goes out again all the same: the file and its
+ * name, a voice message's length, whom a text mentions, what is forwarded.
+ * A discarded message is not kept.
+ */
+static void
+test_retry_whole(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "trip.ogg", NULL);
+	g_autofree gchar *txn = NULL;
+	const guint16 waveform[] = { 1, 2, 3 };
+
+	fixture_init(&f, NULL);
+	g_assert_true(g_file_set_contents(path, "OggS\0\2pages", 11, NULL));
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(f.controller, path, "listen", &error));
+	g_assert_no_error(error);
+	txn = g_strdup(last_sent(&f)->txn_id);
+	lattice_timeline_model_set_send_failed(f.timeline, txn, "no network");
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_cmpstr(last_sent(&f)->txn_id, ==, txn);
+	g_assert_cmpstr(last_sent(&f)->media_filename, ==, "trip.ogg");
+	g_assert_cmpstr(g_ptr_array_index(f.paths, f.paths->len - 1), ==, path);
+
+	/* a voice message, failing twice */
+	g_assert_true(lattice_chat_controller_send_voice(f.controller, path, 4000, waveform, 3, &error));
+	g_assert_no_error(error);
+	g_free(txn);
+	txn = g_strdup(last_sent(&f)->txn_id);
+	lattice_timeline_model_set_send_failed(f.timeline, txn, "no network");
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	lattice_timeline_model_set_send_failed(f.timeline, txn, "still none");
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_true(last_sent(&f)->voice);
+	g_assert_cmpint(last_sent(&f)->audio_duration_ms, ==, 4000);
+	g_assert_cmpuint(last_sent(&f)->n_waveform, ==, 3);
+	g_assert_cmpstr(g_ptr_array_index(f.paths, f.paths->len - 1), ==, path);
+
+	/* mentions */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "hey @bob:test", NULL, &error));
+	g_free(txn);
+	txn = g_strdup(last_sent(&f)->txn_id);
+	lattice_timeline_model_set_send_failed(f.timeline, txn, "no network");
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_nonnull(last_sent(&f)->mentions);
+	g_assert_cmpstr(last_sent(&f)->mentions[0], ==, "@bob:test");
+
+	/* a forward */
+	remote(&f, "$orig", "@bob:test", "pass this on");
+	g_assert_true(lattice_chat_controller_forward(f.controller, last_item(&f), ROOM, FALSE, &error));
+	g_assert_no_error(error);
+	g_free(txn);
+	txn = g_strdup(last_sent(&f)->txn_id);
+	lattice_timeline_model_set_send_failed(f.timeline, txn, "no network");
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_cmpstr(last_sent(&f)->forward_event_id, ==, "$orig");
+	g_assert_cmpstr(last_sent(&f)->forward_room_id, ==, ROOM);
+
+	/* discarded: there is nothing to try again */
+	lattice_timeline_model_set_send_failed(f.timeline, txn, "no network");
+	g_assert_true(lattice_chat_controller_discard(f.controller, txn, &error));
+	g_assert_false(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_unlink(path);
+	fixture_clear(&f);
+}
+
+/* An edit mentions people as a message does. */
+static void
+test_edit_mentions(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+
+	fixture_init(&f, NULL);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "@alice:test lok at this", NULL, &error));
+	echo(&f, "$mine");
+	g_assert_true(lattice_chat_controller_edit(f.controller, "$mine", "@alice:test look at this, @bob:test", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(last_sent(&f)->relation, ==, LATTICE_EVENT_RELATION_REPLACE);
+	g_assert_nonnull(last_sent(&f)->formatted_body);
+	g_assert_nonnull(strstr(last_sent(&f)->formatted_body, "https://matrix.to/#/@alice:test"));
+	g_assert_nonnull(last_sent(&f)->mentions);
+	g_assert_cmpuint(g_strv_length(last_sent(&f)->mentions), ==, 2);
+	g_assert_cmpstr(last_sent(&f)->mentions[0], ==, "@alice:test");
+	g_assert_cmpstr(last_sent(&f)->mentions[1], ==, "@bob:test");
 	fixture_clear(&f);
 }
 
@@ -1117,6 +1232,8 @@ main(
 	g_test_add_func("/chat-controller/reactions-and-redaction", test_reactions_and_redaction);
 	g_test_add_func("/chat-controller/react-command", test_react_command);
 	g_test_add_func("/chat-controller/retry", test_retry);
+	g_test_add_func("/chat-controller/retry-whole", test_retry_whole);
+	g_test_add_func("/chat-controller/edit-mentions", test_edit_mentions);
 	g_test_add_func("/chat-controller/forward", test_forward);
 	g_test_add_func("/chat-controller/attachment", test_attachment);
 	g_test_add_func("/chat-controller/attachment-async", test_attachment_async);

@@ -54,7 +54,7 @@ struct _ThreadEntry
 	LatticeThread        *thread;        /* ref */
 	gulong                notify_id;
 	LatticeTimelineModel *view;          /* NULL until asked for */
-	GHashTable           *fed_reactions; /* target id -> (reaction id -> "key\nsender") */
+	GHashTable           *fed_reactions; /* target id -> (reaction id -> "sender\nkey") */
 	gulong                items_id;
 	gchar                *last_read;     /* the reply our last receipt went to */
 };
@@ -215,7 +215,8 @@ view_sync_reactions(
 
 				rid = matrix_reaction_summary_get_reaction_event_id(summary, keys[i], senders[j]);
 				id = (rid != NULL) ? g_strdup(rid) : g_strdup_printf("~pending\n%s\n%s", keys[i], senders[j]);
-				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", keys[i], senders[j]));
+				/* the sender first: a user id has no newline, a key may */
+				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", senders[j], keys[i]));
 			}
 		}
 	}
@@ -253,9 +254,9 @@ view_sync_reactions(
 		parts = g_strsplit(value, "\n", 2);
 		if (parts[0] == NULL || parts[1] == NULL)
 			continue;
-		data = lattice_event_data_new(key, parts[1], matrix_event_get_origin_server_ts(event),
+		data = lattice_event_data_new(key, parts[0], matrix_event_get_origin_server_ts(event),
 		                              LATTICE_TIMELINE_ITEM_KIND_TEXT);
-		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[0]);
+		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[1]);
 		lattice_timeline_model_append_event(e->view, data);
 		g_hash_table_insert(fed, g_strdup(key), g_strdup(value));
 	}
@@ -281,6 +282,10 @@ view_feed(
 	                             lattice_matrix_bridge_config_bool_internal(self->bridge, "ui.show_hidden_events"));
 	if (data == NULL)
 		return;
+	/* an older reply is in no timeline but this one */
+	lattice_matrix_bridge_register_media_internal(self->bridge, event);
+	if (lattice_matrix_bridge_is_cleartext_internal(self->bridge, self->room_id, matrix_event_get_event_id(event)))
+		lattice_convert_warn_cleartext(data);
 	txn = lattice_matrix_bridge_txn_for_internal(self->bridge, event);
 	if (txn != NULL)
 		lattice_event_data_set_txn_id(data, txn);
@@ -497,6 +502,36 @@ lattice_bridge_threads_attach_main(
 }
 
 /*
+ * Replies of an earlier run that were not sent: no controller put their
+ * echoes into this view, so they come from the send queue.
+ */
+static void
+add_held(
+	ThreadEntry *e
+){
+	LatticeBridgeThreads *self = e->owner;
+	g_autoptr(GPtrArray) echoes = lattice_matrix_bridge_get_held_internal(self->bridge, self->room_id);
+	guint i;
+
+	for (i = 0; i < echoes->len; i++)
+	{
+		MatrixEvent *echo = echoes->pdata[i];
+		const gchar *txn = lattice_matrix_bridge_txn_for_internal(self->bridge, echo);
+		g_autoptr(LatticeEventData) data = NULL;
+
+		if (txn == NULL || g_strcmp0(lattice_bridge_thread_root_of(echo), e->root_id) != 0)
+			continue;
+		data = lattice_convert_event(self->room, echo, TRUE);
+		if (data == NULL)
+			continue;
+		g_clear_pointer(&data->event_id, g_free);
+		lattice_event_data_set_txn_id(data, txn);
+		lattice_timeline_model_add_local_echo(e->view, data);
+		lattice_bridge_threads_apply_echo(self, echo, txn);
+	}
+}
+
+/*
  * lattice_bridge_threads_get_timeline:
  *
  * The thread view of @root_id, made on first use (matrix-glib makes the
@@ -528,6 +563,7 @@ lattice_bridge_threads_get_timeline(
 		e->view = lattice_timeline_model_new(lattice_matrix_bridge_own_user_id_internal(self->bridge));
 		e->items_id = g_signal_connect(e->mthread, "items-changed", G_CALLBACK(on_mthread_items_changed), e);
 		view_fill(e);
+		add_held(e);
 	}
 	return e->view;
 }
@@ -589,6 +625,7 @@ lattice_bridge_threads_apply_echo(
 		g_autofree gchar *reason = lattice_matrix_bridge_describe_send_error(matrix_event_get_send_error(echo));
 
 		lattice_timeline_model_set_send_failed(e->view, txn, reason);
+		lattice_timeline_model_set_held(e->view, txn, lattice_matrix_bridge_held_state_internal(self->bridge, echo));
 		break;
 	}
 	case MATRIX_SEND_STATE_CANCELLED:

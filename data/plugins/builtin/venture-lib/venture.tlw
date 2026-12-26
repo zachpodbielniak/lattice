@@ -223,15 +223,50 @@ fn money(body: str, path: str) -> own str {
 	}
 }
 
-/* @text cut or padded to @width bytes (a table column) */
-fn pad(text: str, width: i64) -> own str {
-	if text.len() > width {
-		if width > 1 {
-			return "${text[0..width - 1]}~".dup();
+/* the byte offset in @text after its first @max characters (its length when it has fewer) */
+fn offset_of(text: str, max: i64) -> i64 {
+	let b = text.bytes();
+	var end = 0;
+	var seen = 0;
+
+	while end < text.len() {
+		/* a byte that starts a character: not a continuation (10xxxxxx) */
+		if b[end] < 128 || b[end] >= 192 {
+			if seen == max {
+				break;
+			}
+			seen = seen + 1;
 		}
-		return text[0..width];
+		end = end + 1;
 	}
-	let spaces = " ".repeat(width - text.len());
+	return end;
+}
+
+/* how many characters @text has */
+fn characters(text: str) -> i64 {
+	let b = text.bytes();
+	var n = 0;
+
+	for i in 0..text.len() {
+		if b[i] < 128 || b[i] >= 192 {
+			n = n + 1;
+		}
+	}
+	return n;
+}
+
+/* @text cut or padded to @width characters (a table column), never cut inside one:
+ * lattice refuses text that is not UTF-8 */
+fn pad(text: str, width: i64) -> own str {
+	let n = characters(text);
+
+	if n > width {
+		if width > 1 {
+			return "${text[0..offset_of(text, width - 1)]}~".dup();
+		}
+		return text[0..offset_of(text, width)];
+	}
+	let spaces = " ".repeat(width - n);
 	return "${text}${spaces}".dup();
 }
 
@@ -286,32 +321,37 @@ fn lookup_org(command: str, args: str) -> own str {
  *
  * From a list answer ({records: [...]}), the record named @name: the one
  * whose @field is @name (any case), else the only one; "" with @why set
- * when there is none or more than one.  The id as text.
+ * when there is none or more than one (two people can have one name, and
+ * a write must not go to whichever is listed first).  The id as text.
  */
 fn pick(body: str, field: str, name: str, what: str) -> own str {
 	let n = json_count(body, "records");
 	var found = "".dup();
 	var listed: [str] = [];
+	var same: [str] = [];
 
 	for i in 0..n {
 		let candidate = s(body, "records.${i}.${field}");
 		let id = s(body, "records.${i}.id");
 		if candidate.lower() == name.lower() {
-			return id;
-		}
-		if i == 0 {
+			found = id.dup();
+			same.push("${id} ${candidate}".dup());
+		} else if i == 0 {
 			found = id.dup();
 		}
 		listed.push("${id} ${candidate}".dup());
 	}
-	if n == 1 {
+	if n == 1 || same.len() == 1 {
 		return found;
 	}
 	if n <= 0 {
 		storage_set("why", "No ${what} called \"${name}\"");
 		return "".dup();
 	}
-	let names = listed.join(", ");
+	var names = listed.join(", ");
+	if same.len() > 1 {
+		names = same.join(", ");
+	}
 	storage_set("why", "\"${name}\" could be more than one ${what}: ${names}. Use the ID");
 	return "".dup();
 }

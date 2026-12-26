@@ -25,7 +25,7 @@ Chips are play money. Nothing here is gambling, and lattice never connects a gam
 | Event type | What | Row |
 |------------+------+-----|
 | =org.lattice.game.start= | one game: =game= (=chess=, =battleship=, =blackjack=, =poker=), =version= (1), =players= (user ids in seat order; the sender is seat 0), a fallback =body= | a =GAME= row (=LATTICE_TIMELINE_ITEM_KIND_GAME=), titled with the game and the players' room names |
-| =org.lattice.game.action= | one action: =action= (the verb), its fields, an =m.reference= relation to the start event, a fallback =body= ("1. e4", "Fired at B4.") | none (with =ui.show_hidden_events=: "[game move]") |
+| =org.lattice.game.action= | one action: =action= (the verb), its fields, =session= (which of the sender's sessions sent it), an =m.reference= relation to the start event, a fallback =body= ("1. e4", "Fired at B4.") | none (with =ui.show_hidden_events=: "[game move]") |
 
 The =m.reference= relation is kept in the clear on encrypted events (matrix-glib's send queue, as the spec asks), so the bridge finds an action's game before or without decrypting it; the action's content is read after decryption. Clients without games see the start event's body, if they show unknown events at all.
 
@@ -48,6 +48,17 @@ Core actions, before any engine:
 ** Duties
 
 Some actions are not the user's decisions but what this client owes the game: answering a shot at its board, revealing its board at the end, shuffling and locking the deck, releasing card keys, showing every key after a hand. =LatticeGame= runs the engine's duties after each replay (from an idle) and sends them by itself. A duty is claimed once per state (=lattice_game_claim_duty_internal()=), so it is sent once, and again only if the state moved on and its earlier send no longer fits.
+
+*** One player, several sessions
+
+A user may have a game open in two sessions (the desktop and a laptop). Both replay it and both hold the seat, but keys live in the session that made them. So actions and starts say which session sent them: =session=, 16 hexadecimal digits of a digest of the user id and the device id (=lattice_game_dup_session_internal()=). It decides nothing about the game, only which session does what the player owes:
+
+- the next shuffle is made where the player last did something (started or joined the game, bet, called, folded); whoever plays on in another session has the next hand dealt there;
+- the session that shuffled does the rest of that hand: its lock, its keys, the audit. Another session of the player has no keys and does not say they are lost; it shows the table, and "with cards another session of yours holds" when it is the player's turn;
+- a session that shuffled and lost its keys (restarted) voids the hand, as before;
+- a session that does not shuffle within 30 seconds is taken to be gone, and another one shuffles in its place.
+
+An action without =session= is an older lattice's, and is judged as before.
 
 ** Automatic steps and computations
 
@@ -91,7 +102,7 @@ The deck of each hand is shared by the players dealt in (=lattice-game-deck.c=):
 3. *Deal*: the game marks positions face up (every participant releases its key for them), dealt to one seat (everyone else releases; the owner reads it privately with its own key), or face down (nobody yet). Keys travel as ={"hand", "keys": {"<pos>": "<secret>", ...}}=, all or nothing: every key must be owed.
 4. *Audit*, after the hand: each participant shows its deck key and all 52 position keys: ={"hand", "deck_key", "keys": [52]}=. Every client re-checks that participant's shuffle (the output is the input encrypted with the deck key, in some order), its lock (each output is the position key over the input without the deck key) and that every key it released during the hand was the one it locked with. The verdict is shown per seat (=lattice_game_cards_get_audit()=).
 
-Every element from another player is checked before this client's key touches it (length, range, membership of the card group). A deck this client cannot use, or keys it lost by restarting mid-hand, make it send =void= ={"hand"}=: the hand is abandoned and every bet goes back.
+Every element from another player is checked before this client's key touches it (length, range, membership of the card group). A deck this client cannot use, or keys it lost by restarting mid-hand (never the keys another session of the player has), make it send =void= ={"hand"}=: the hand is abandoned and every bet goes back.
 
 ** Blackjack
 
@@ -145,6 +156,7 @@ Frontends start a game with =lattice_chat_controller_start_game()= or =/game KIN
 - The audit shows every key of a finished hand, so everybody sees every card dealt that hand, folded and mucked hands included.
 - =void= can be sent by any participant of a hand being dealt, so a player can abandon a hand they do not like before the showdown. With play money this is a nuisance, not a theft; the hand's bets go back.
 - A homeserver could backdate an event's =origin_server_ts= and so reorder a game's history; every client would see the same reordering, and the actions must still be valid where they land.
+- Unverified sessions in the room are not asked about for a game: neither the invitation nor a move ([[file:../e2ee-ux/index.org][e2ee-ux]]). Many of them the protocol sends by itself, and a question would stop the game for everybody.
 - No game action is a notification: actions are not rows.
 
 * Tests

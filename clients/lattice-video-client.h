@@ -28,6 +28,15 @@ typedef void (*LatticeVideoFrame)(GBytes *pixels, guint width, guint height, gui
 
 #ifdef LATTICE_HAVE_GST
 
+/* What a pipeline may fetch: see lattice_video_guard_pipeline(). */
+typedef enum
+{
+	LATTICE_VIDEO_GUARD_FILE,    /* somebody's file: nothing at all beyond it */
+	LATTICE_VIDEO_GUARD_PROXY    /* a link through a proxy: only what we connect ourselves */
+} LatticeVideoGuard;
+
+void lattice_video_guard_pipeline(GstElement *pipeline, LatticeVideoGuard guard);
+
 /*
  * LatticeVideoPlayback:
  * One pipeline playing one format.  The control thread owns the pipeline

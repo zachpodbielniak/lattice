@@ -789,6 +789,19 @@ lattice_tui_qr_login_draw(
 }
 
 /**
+ * lattice_tui_qr_login_editing:
+ * @self: the backend
+ *
+ * Returns: whether one of the two overlays has a line of text open
+ */
+gboolean
+lattice_tui_qr_login_editing(
+	LatticeTuiBackend *self
+){
+	return tui_qr(self)->edit != EDIT_NONE;
+}
+
+/**
  * lattice_tui_qr_login_key:
  * @self: the backend
  * @ch: the key

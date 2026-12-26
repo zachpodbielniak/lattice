@@ -25,7 +25,8 @@ G_BEGIN_DECLS
 /**
  * LatticeNotificationToggle:
  * @LATTICE_NOTIFICATION_TOGGLE_MENTIONS: messages that mention the user
- *   (`m.mentions`, the user's display name or user name, `@room`)
+ *   (`m.mentions`, the user's display name or user name, `@room`); off,
+ *   they notify as any other message of their chat does
  * @LATTICE_NOTIFICATION_TOGGLE_DIRECT: messages in direct chats
  *   (plain and encrypted)
  * @LATTICE_NOTIFICATION_TOGGLE_GROUP: messages in group rooms (plain and

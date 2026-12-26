@@ -167,24 +167,86 @@ lattice_tui_media_picker_draw(
 	                      A_NORMAL, PAIR_POPUP_DIM);
 }
 
+/* The picture being sent, kept for "send anyway". */
+typedef struct
+{
+	LatticeTuiBackend      *self;     /* ref while sending, else NULL */
+	LatticeMediaPicker     *picker;   /* ref */
+	LatticeMediaPickerItem *item;     /* ref */
+} Choice;
+
+static void
+choice_free(
+	gpointer data
+){
+	Choice *choice = data;
+
+	g_clear_object(&choice->self);
+	g_object_unref(choice->picker);
+	g_object_unref(choice->item);
+	g_free(choice);
+}
+
+static void on_chosen(GObject *source, GAsyncResult *result, gpointer user_data);
+
+static void
+choose(
+	LatticeTuiBackend      *self,
+	LatticeMediaPicker     *picker,
+	LatticeMediaPickerItem *item
+){
+	Choice *choice = g_new0(Choice, 1);
+
+	choice->self = g_object_ref(self);
+	choice->picker = g_object_ref(picker);
+	choice->item = g_object_ref(item);
+	lattice_tui_set_status(self, "Sending\xe2\x80\xa6");
+	lattice_media_picker_choose_async(picker, item, NULL, on_chosen, choice);
+}
+
+/* "Send anyway" (TuiSendAgain): the same picture; the library fetches,
+ * checks and sends it to the picker's own room. */
+static void
+choose_again(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	gpointer               data
+){
+	Choice *choice = data;
+
+	(void)controller;
+	choose(self, choice->picker, choice->item);
+}
+
 static void
 on_chosen(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	LatticeTuiBackend *self = user_data;
+	Choice *choice = user_data;
+	g_autoptr(LatticeTuiBackend) self = g_steal_pointer(&choice->self);
 	g_autoptr(GError) error = NULL;
 
 	if (lattice_media_picker_choose_finish(LATTICE_MEDIA_PICKER(source), result, &error))
 		lattice_tui_set_status(self, "Sent.");
+	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) && self->app != NULL &&
+	         self->room_id != NULL && g_strcmp0(self->room_id, lattice_media_picker_get_room_id(choice->picker)) == 0)
+	{
+		/* the question takes the picker's place; the picture goes to the
+		 * room, also from a thread */
+		lattice_tui_overlay_dismiss(self, TUI_OVERLAY_MEDIA_PICKER);
+		lattice_tui_send_confirm_ask(self, lattice_app_get_chat_controller(self->app, self->room_id), error->message,
+		                             TRUE, choose_again, choice, choice_free);
+		return;
+	}
 	else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 	{
 		g_autofree gchar *text = g_strdup_printf("Could not send it: %s", error->message);
 
 		lattice_tui_set_status(self, text);
 	}
-	g_object_unref(self);
+	choice_free(choice);
 }
 
 gboolean
@@ -243,10 +305,7 @@ lattice_tui_media_picker_key(
 		LatticeMediaPickerItem *item = lattice_media_picker_lookup(self->media_picker, group, (guint)self->ov_sel);
 
 		if (item != NULL)
-		{
-			lattice_tui_set_status(self, "Sending\xe2\x80\xa6");
-			lattice_media_picker_choose_async(self->media_picker, item, NULL, on_chosen, g_object_ref(self));
-		}
+			choose(self, self->media_picker, item);
 	}
 	lattice_tui_queue_redraw(self);
 	return TRUE;

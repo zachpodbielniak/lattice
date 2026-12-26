@@ -89,7 +89,9 @@ lattice_tui_lock_mouse(
 	if (!lattice_app_lock_get_locked(lock) && !self->lock_setting)
 	{
 		lattice_app_lock_report_activity(lock);
-		return FALSE;
+		/* the first event after a suspend may have closed the lock */
+		if (!lattice_app_lock_get_locked(lock))
+			return FALSE;
 	}
 	(void)getmouse(&ignored);
 	return TRUE;
@@ -269,7 +271,8 @@ lattice_tui_lock_key(
 		if (!self->lock_setting)
 		{
 			lattice_app_lock_report_activity(lock);
-			return FALSE;
+			/* closed by the first key after a suspend: the key goes nowhere */
+			return lattice_app_lock_get_locked(lock);
 		}
 		if (!function_key && ch == 27)
 		{

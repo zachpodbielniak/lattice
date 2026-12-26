@@ -25,6 +25,7 @@
 enum
 {
 	HIT_SECURITY,
+	HIT_HELD,
 	HIT_MOVED,
 	HIT_PIN,
 	HIT_PINS,
@@ -362,7 +363,8 @@ banner_measure(
 ){
 	LatticeLrgPane *pane = view->pane;
 	g_autoptr(GPtrArray) live = running(pane);
-	guint lines = live->len + (n_pinned(pane) > 0 ? 1 : 0) +
+	g_autofree gchar *held = lattice_lrg_held_hint(view->lattice);
+	guint lines = live->len + (held != NULL ? 1 : 0) + (n_pinned(pane) > 0 ? 1 : 0) +
 	              (lattice_lrg_security_hint(view->lattice) != NULL ? 1 : 0) + (moved(pane, NULL) != NULL ? 1 : 0);
 
 	(void)width;
@@ -389,6 +391,7 @@ banner_paint(
 	GrlColor bg = lattice_lrg_color(p->highlight, 0.10);
 	gfloat left = x + 14.0f;
 	gfloat w = width - 28.0f;
+	g_autofree gchar *held = lattice_lrg_held_hint(self);
 	guint i;
 
 	(void)height;
@@ -404,6 +407,19 @@ banner_paint(
 		lrg_paint_list_icon(list, LRG_ICON_LOCK, left + 10.0f, y + 8.0f, 14.0f, 1.7f, &warn);
 		lattice_lrg_paint_label(self, list, lattice_lrg_security_hint(self), left + 32.0f, y + 6.5f, w - 44.0f, 13.0f,
 		                        LRG_FACE_REGULAR, &fg);
+		y += LINE_HEIGHT;
+	}
+	/* what an earlier run did not send waits for the user */
+	if (held != NULL)
+	{
+		GrlColor warn = lattice_lrg_color(p->warning, 1.0);
+		GrlColor ground = lattice_lrg_color(p->warning, 0.14);
+
+		lrg_paint_list_rect(list, left, y, w, LINE_HEIGHT - 4.0f, 9.0f, &ground);
+		if (lattice_lrg_view_hit(view, left, y, w, LINE_HEIGHT - 4.0f, HIT_HELD, NULL))
+			lattice_lrg_paint_selection(self, list, left, y, w, LINE_HEIGHT - 4.0f, 0.4);
+		lrg_paint_list_icon(list, LRG_ICON_WARNING, left + 10.0f, y + 8.0f, 14.0f, 1.7f, &warn);
+		lattice_lrg_paint_label(self, list, held, left + 32.0f, y + 6.5f, w - 44.0f, 13.0f, LRG_FACE_REGULAR, &fg);
 		y += LINE_HEIGHT;
 	}
 	if (moved(pane, NULL) != NULL)
@@ -496,6 +512,9 @@ banner_event(
 	{
 	case HIT_SECURITY:
 		lattice_lrg_open_security(self);
+		break;
+	case HIT_HELD:
+		lattice_lrg_open_held(self);
 		break;
 	case HIT_MOVED:
 	{

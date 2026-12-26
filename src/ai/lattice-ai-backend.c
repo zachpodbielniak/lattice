@@ -33,6 +33,8 @@ struct _LatticeAiCall
 	gchar           *image_mimetype;
 	gint             max_tokens;
 	guint            timeout;
+	gchar           *proxy;
+	gchar           *cut_off;
 };
 
 G_DEFINE_BOXED_TYPE(LatticeAiCall, lattice_ai_call, lattice_ai_call_ref, lattice_ai_call_unref)
@@ -111,6 +113,8 @@ lattice_ai_call_unref(
 	g_free(self->prompt);
 	g_clear_pointer(&self->image, g_bytes_unref);
 	g_free(self->image_mimetype);
+	free_secret(&self->proxy);   /* it may hold a password */
+	g_free(self->cut_off);
 	g_free(self);
 }
 
@@ -349,6 +353,75 @@ lattice_ai_call_set_timeout(
 ){
 	g_return_if_fail(self != NULL);
 	self->timeout = seconds;
+}
+
+/**
+ * lattice_ai_call_get_proxy:
+ * @self: a #LatticeAiCall
+ *
+ * The proxy the call has to go through (`matrix.proxy`): an http, https or
+ * socks5 URI.  A backend that cannot use it fails the call; it never
+ * connects without it.  A call to a model on this computer has none.
+ *
+ * Returns: (transfer none) (nullable): the proxy, or %NULL for none
+ */
+const gchar *
+lattice_ai_call_get_proxy(
+	LatticeAiCall *self
+){
+	g_return_val_if_fail(self != NULL, NULL);
+	return self->proxy;
+}
+
+/**
+ * lattice_ai_call_set_proxy:
+ * @self: a #LatticeAiCall
+ * @proxy: (nullable): the proxy to go through, %NULL or "" for none
+ */
+void
+lattice_ai_call_set_proxy(
+	LatticeAiCall *self,
+	const gchar   *proxy
+){
+	g_return_if_fail(self != NULL);
+	free_secret(&self->proxy);
+	self->proxy = (proxy != NULL && *proxy != '\0') ? g_strdup(proxy) : NULL;
+}
+
+/**
+ * lattice_ai_call_get_cut_off:
+ * @self: a #LatticeAiCall
+ *
+ * Why the answer is not whole, once it came: one sentence for the user.
+ *
+ * Returns: (transfer none) (nullable): the reason, or %NULL for a whole
+ *   answer
+ */
+const gchar *
+lattice_ai_call_get_cut_off(
+	LatticeAiCall *self
+){
+	g_return_val_if_fail(self != NULL, NULL);
+	return self->cut_off;
+}
+
+/**
+ * lattice_ai_call_set_cut_off:
+ * @self: a #LatticeAiCall
+ * @why: (nullable): why the answer is not whole, one sentence
+ *
+ * For a backend, before it gives an answer the model did not finish (the
+ * token limit, a filter): the result says so beside the text
+ * (lattice_ai_result_get_notice()).
+ */
+void
+lattice_ai_call_set_cut_off(
+	LatticeAiCall *self,
+	const gchar   *why
+){
+	g_return_if_fail(self != NULL);
+	g_free(self->cut_off);
+	self->cut_off = g_strdup(why);
 }
 
 /* ── LatticeAiBackend ────────────────────────────────────────────────── */

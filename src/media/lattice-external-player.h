@@ -95,6 +95,14 @@ lattice_external_player_launch_at(
 	GError                **error
 );
 
+gboolean
+lattice_external_player_launch_direct(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	guint                   start,
+	GError                **error
+);
+
 void
 lattice_external_player_launch_async(
 	LatticeExternalPlayer *self,

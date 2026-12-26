@@ -475,7 +475,7 @@ on_room_action_done(
 	else
 		response = lattice_web_html(lattice_web_render_chat(job->self, job->room_id, NULL, NULL,
 		                                                    error != NULL ? error->message : job->done));
-	htmx_response_complete(job->deferred, response);
+	lattice_web_complete(job->self, job->deferred, response);
 	action_job_free(job);
 }
 
@@ -642,7 +642,8 @@ handle_pins(
  *
  * The rooms to forward the message into (every room of the account but
  * this one), one button each; @notice and, when the library asked for
- * it, the agreement button for @asked_to.
+ * it, the agreement button for @asked_to.  @asks: the question about
+ * unverified sessions (lattice_web_confirm_ask()).
  */
 static gchar *
 render_forward(
@@ -650,7 +651,8 @@ render_forward(
 	const gchar         *room_id,
 	LatticeTimelineItem *item,
 	const gchar         *notice,
-	const gchar         *asked_to
+	const gchar         *asked_to,
+	const gchar         *asks
 ){
 	const gchar *event_id = lattice_timeline_item_get_event_id(item);
 	HtmxDiv *part = htmx_div_new();
@@ -662,6 +664,13 @@ render_forward(
 	adopt(part, quote(item));
 	if (notice != NULL)
 		adopt(part, dress(htmx_p_new(), asked_to != NULL ? "warning" : "composer-notice", notice));
+	if (asks != NULL)
+	{
+		HtmxDiv *holder = htmx_div_new();
+
+		htmx_node_set_html_content(HTMX_NODE(holder), asks);
+		adopt(part, holder);
+	}
 	if (asked_to != NULL)
 	{
 		g_autofree gchar *vals = lattice_web_vals("room", room_id, "event", event_id, "key", asked_to, "confirmed",
@@ -709,7 +718,78 @@ handle_forward_page(
 	item = request_item(self, request, &room_id);
 	if (item == NULL)
 		return lattice_web_not_found();
-	return lattice_web_html(render_forward(self, room_id, item, NULL, NULL));
+	return lattice_web_html(render_forward(self, room_id, item, NULL, NULL, NULL));
+}
+
+/* The message "Send anyway" would forward. */
+typedef struct
+{
+	gchar   *room_id;
+	gchar   *event_id;
+	gboolean confirmed;
+} ForwardDraft;
+
+static void
+forward_draft_free(
+	gpointer data
+){
+	ForwardDraft *draft = data;
+
+	g_free(draft->room_id);
+	g_free(draft->event_id);
+	g_free(draft);
+}
+
+/*
+ * forward_into:
+ *
+ * Forwards the message @data (a ForwardDraft) into @to, for POST /forward
+ * and for its "Send anyway" (LatticeWebSendAgain).  Two questions share the
+ * library's error: an encrypted room asks about its unverified sessions,
+ * one that is not about being readable by its server.
+ */
+static HtmxResponse *
+forward_into(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *to,
+	const gchar       *thread,
+	const gchar       *sid,
+	gboolean           agreed,
+	gpointer           data
+){
+	const ForwardDraft *draft = data;
+	LatticeChatController *target = lattice_app_get_chat_controller(self->app, to);
+	LatticeTimelineItem *item = lattice_web_lookup_item(self, draft->room_id, draft->event_id);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *asks = NULL;
+	g_autofree gchar *done = NULL;
+	ForwardDraft *kept;
+
+	(void)request;
+	(void)thread;
+	if (item == NULL || target == NULL)
+		return lattice_web_not_found();
+	if (agreed)
+		lattice_web_confirm_agree(self, to, NULL);
+	if (lattice_chat_controller_forward(target, item, draft->room_id, draft->confirmed, &error))
+	{
+		done = g_strdup_printf("Forwarded to %s.", room_name(self, to));
+		return lattice_web_html(lattice_web_render_chat(self, draft->room_id, NULL, NULL, done));
+	}
+	if (lattice_chat_controller_get_encrypted(target))
+	{
+		kept = g_new0(ForwardDraft, 1);
+		kept->room_id = g_strdup(draft->room_id);
+		kept->event_id = g_strdup(draft->event_id);
+		kept->confirmed = draft->confirmed;
+		asks = lattice_web_confirm_ask(self, sid, to, NULL, "page", error, forward_into, kept, forward_draft_free);
+		return lattice_web_html(render_forward(self, draft->room_id, item, asks == NULL ? error->message : NULL, NULL,
+		                                       asks));
+	}
+	return lattice_web_html(render_forward(self, draft->room_id, item, error->message,
+	                                       g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION)
+	                                       ? to : NULL, NULL));
 }
 
 /*
@@ -730,10 +810,10 @@ handle_forward(
 	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
 	HtmxResponse *gate;
 	LatticeTimelineItem *item;
-	LatticeChatController *target;
+	ForwardDraft draft;
 	const gchar *room_id;
 	const gchar *to;
-	g_autoptr(GError) error = NULL;
+	g_autofree gchar *sid = NULL;
 
 	(void)params;
 	if ((gate = lattice_web_gated(self)) != NULL)
@@ -743,19 +823,11 @@ handle_forward(
 	if (item == NULL || to == NULL || self->rooms == NULL || lattice_room_list_model_lookup(self->rooms, to) == NULL ||
 	    g_strcmp0(to, room_id) == 0)
 		return lattice_web_not_found();
-	target = lattice_app_get_chat_controller(self->app, to);
-	if (target == NULL)
-		return lattice_web_not_found();
-	if (!lattice_chat_controller_forward(target, item, room_id, g_strcmp0(lattice_web_param(request, "confirmed"),
-	                                                                      "1") == 0, &error))
-		return lattice_web_html(render_forward(self, room_id, item, error->message,
-		                                       g_error_matches(error, LATTICE_ERROR,
-		                                                       LATTICE_ERROR_NEEDS_CONFIRMATION) ? to : NULL));
-	{
-		g_autofree gchar *done = g_strdup_printf("Forwarded to %s.", room_name(self, to));
-
-		return lattice_web_html(lattice_web_render_chat(self, room_id, NULL, NULL, done));
-	}
+	draft.room_id = (gchar *)room_id;
+	draft.event_id = (gchar *)lattice_timeline_item_get_event_id(item);
+	draft.confirmed = g_strcmp0(lattice_web_param(request, "confirmed"), "1") == 0;
+	sid = lattice_web_request_sid(self, request);
+	return forward_into(self, request, to, NULL, sid, FALSE, &draft);
 }
 
 /* ── copy as, source ─────────────────────────────────────────────────── */
@@ -947,12 +1019,29 @@ typedef struct
 	GBytes            *bytes;      /* the file */
 	gchar             *dir;        /* written: the private directory */
 	gchar             *path;       /* and the file in it */
+	gchar             *sid;        /* the browser session that sent it */
+	gboolean           asking;     /* waits for "Send anyway"; not agreed: wiped */
 } UploadJob;
+
+/* The file will not be sent: its directory is wiped now. */
+static void
+wipe_upload(
+	UploadJob *job
+){
+	guint at;
+
+	if (g_ptr_array_find_with_equal_func(job->self->upload_dirs, job->dir, g_str_equal, &at))
+		g_ptr_array_remove_index(job->self->upload_dirs, at);
+	lattice_file_wipe_dir_async(job->dir, NULL, NULL, NULL);
+}
 
 static void
 upload_job_free(
 	UploadJob *job
 ){
+	if (job->asking)
+		wipe_upload(job);
+	g_free(job->sid);
 	g_clear_object(&job->deferred);
 	g_clear_object(&job->self);
 	g_free(job->room_id);
@@ -965,16 +1054,15 @@ upload_job_free(
 	g_free(job);
 }
 
-/* The composer (with @notice) and the timeline, as an upload's answer. */
+/* The line under the form (with @notice) and the timeline. */
 static void
 upload_answer(
 	UploadJob   *job,
 	const gchar *notice
 ){
-	g_autoptr(HtmxResponse) response = lattice_web_composer_and_timeline(job->self, job->room_id, job->thread, NULL,
-	                                                                     notice);
+	g_autoptr(HtmxResponse) response = lattice_web_upload_answer(job->self, job->room_id, job->thread, notice, NULL);
 
-	htmx_response_complete(job->deferred, response);
+	lattice_web_complete(job->self, job->deferred, response);
 	upload_job_free(job);
 }
 
@@ -1011,6 +1099,9 @@ write_upload(
 	g_task_return_boolean(task, TRUE);
 }
 
+static HtmxResponse *send_upload_again(LatticeWebBackend *self, HtmxRequest *request, const gchar *room_id,
+                                       const gchar *thread, const gchar *sid, gboolean agreed, gpointer data);
+
 static void
 on_upload_sent(
 	GObject      *source,
@@ -1019,19 +1110,70 @@ on_upload_sent(
 ){
 	UploadJob *job = user_data;
 	g_autoptr(GError) error = NULL;
+	g_autoptr(HtmxResponse) response = NULL;
+	g_autoptr(HtmxResponse) deferred = NULL;
+	g_autoptr(LatticeWebBackend) self = NULL;
+	g_autofree gchar *room_id = NULL;
+	g_autofree gchar *thread = NULL;
+	g_autofree gchar *asks = NULL;
 
-	if (!lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error))
+	if (lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error))
+	{
+		upload_answer(job, NULL);
+		return;
+	}
+	if (job->self->app == NULL || lattice_web_needs_gate(job->self) ||
+	    !g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 	{
 		/* refused (an image that cannot be parsed, too large): wipe it now */
-		guint at;
-
-		if (g_ptr_array_find_with_equal_func(job->self->upload_dirs, job->dir, g_str_equal, &at))
-			g_ptr_array_remove_index(job->self->upload_dirs, at);
-		lattice_file_wipe_dir_async(job->dir, NULL, NULL, NULL);
+		wipe_upload(job);
 		upload_answer(job, error->message);
 		return;
 	}
-	upload_answer(job, NULL);
+	/* somebody's session is not verified: the file waits with the question,
+	 * which owns the job from here on (and wipes the file if nobody agrees) */
+	self = g_object_ref(job->self);
+	deferred = g_steal_pointer(&job->deferred);
+	room_id = g_strdup(job->room_id);
+	thread = g_strdup(job->thread);
+	job->asking = TRUE;
+	asks = lattice_web_confirm_ask(self, job->sid, room_id, thread, "upload", error, send_upload_again, job,
+	                               (GDestroyNotify)upload_job_free);
+	response = lattice_web_upload_answer(self, room_id, thread, asks == NULL ? error->message : NULL, asks);
+	lattice_web_complete(self, deferred, response);
+}
+
+/* "Send anyway" for a file: the copy that waited (@data, an UploadJob). */
+static HtmxResponse *
+send_upload_again(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *sid,
+	gboolean           agreed,
+	gpointer           data
+){
+	UploadJob *asked = data;
+	UploadJob *job = g_new0(UploadJob, 1);
+
+	(void)request;
+	if (agreed)
+		lattice_web_confirm_agree(self, room_id, thread);
+	/* the question lets go of the file: it is this job's now */
+	asked->asking = FALSE;
+	job->deferred = htmx_response_new_deferred();
+	job->self = g_object_ref(self);
+	job->room_id = g_strdup(room_id);
+	job->thread = g_strdup(thread);
+	job->sid = g_strdup(sid);
+	job->caption = g_steal_pointer(&asked->caption);
+	job->name = g_steal_pointer(&asked->name);
+	job->dir = g_steal_pointer(&asked->dir);
+	job->path = g_steal_pointer(&asked->path);
+	lattice_chat_controller_send_attachment_async(lattice_web_controller_for(self, room_id, thread), job->path,
+	                                              job->caption, NULL, on_upload_sent, job);
+	return g_object_ref(job->deferred);
 }
 
 static void
@@ -1070,8 +1212,8 @@ on_upload_written(
  * POST /upload (multipart: room, thread, caption, file): the server's
  * upload limit first, then the file goes to a private file on a worker
  * thread and to the library, which strips metadata and refuses what it
- * cannot parse.  Answers with the composer (the refusal as its notice)
- * and the timeline.
+ * cannot parse.  Answers with the line under the form (the refusal) and
+ * the timeline, never with the composer: lattice_web_upload_answer().
  */
 static HtmxResponse *
 handle_upload(
@@ -1121,21 +1263,24 @@ handle_upload(
 			file = f;
 	}
 	if (file == NULL || htmx_uploaded_file_get_size(file) == 0)
-		return lattice_web_composer_and_timeline(self, room_id, thread, NULL, "Choose a file to send.");
+		return lattice_web_upload_answer(self, room_id, thread, "Choose a file to send.", NULL);
 	size = htmx_uploaded_file_get_size(file);
 	/* the server's limit first: nothing is written for a file it refuses */
 	if (!lattice_media_check_upload_size(size, lattice_app_get_upload_limit(self->app), &error) ||
 	    !lattice_media_check_upload_size(size, self->max_upload, &error))
-		return lattice_web_composer_and_timeline(self, room_id, thread, NULL, error->message);
+		return lattice_web_upload_answer(self, room_id, thread, error->message, NULL);
 
 	job = g_new0(UploadJob, 1);
+	job->sid = lattice_web_request_sid(self, request);
 	job->deferred = htmx_response_new_deferred();
 	job->self = g_object_ref(self);
 	job->room_id = g_strdup(room_id);
 	job->thread = g_strdup(thread);
 	job->caption = (caption != NULL && *caption != '\0') ? g_strdup(caption) : NULL;
 	job->name = safe_name(htmx_uploaded_file_get_filename(file));
-	job->bytes = g_bytes_new(htmx_uploaded_file_get_data(file), size);
+	/* a GBytes, not a pointer to the content: g_bytes_new() would take it
+	 * without a warning and copy the memory behind the object instead */
+	job->bytes = g_bytes_ref(htmx_uploaded_file_get_data(file));
 	{
 		g_autoptr(GTask) task = g_task_new(NULL, NULL, on_upload_written, job);
 
@@ -1147,12 +1292,55 @@ handle_upload(
 
 /* ── polls ───────────────────────────────────────────────────────────── */
 
-/* The poll form for @room_id, with @notice. */
+/* What somebody filled the poll form with. */
+typedef struct
+{
+	gchar *question;
+	gchar *answers;       /* one per line */
+	gchar *max;           /* as typed */
+	gboolean undisclosed;
+} PollDraft;
+
+static void
+poll_draft_free(
+	PollDraft *draft
+){
+	g_free(draft->question);
+	g_free(draft->answers);
+	g_free(draft->max);
+	g_free(draft);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(PollDraft, poll_draft_free)
+
+/* A copy of @draft. */
+static PollDraft *
+poll_draft_copy(
+	const PollDraft *draft
+){
+	PollDraft *copy = g_new0(PollDraft, 1);
+
+	copy->question = g_strdup(draft->question);
+	copy->answers = g_strdup(draft->answers);
+	copy->max = g_strdup(draft->max);
+	copy->undisclosed = draft->undisclosed;
+	return copy;
+}
+
+/*
+ * render_poll_form:
+ *
+ * The poll form for @room_id, with @notice or the question @asks (HTML
+ * from lattice_web_confirm_ask()).  @draft: what was typed before, so a
+ * refused poll is corrected, not written again.
+ */
 static gchar *
 render_poll_form(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
-	const gchar       *notice
+	const PollDraft   *draft,
+	const gchar       *notice,
+	const gchar       *asks
 ){
 	HtmxForm *form = hx_form("/poll/create", "#chat", room_id, NULL);
 	HtmxDiv *part = htmx_div_new();
@@ -1165,9 +1353,19 @@ render_poll_form(
 	dress(part, "poll-page", NULL);
 	if (notice != NULL)
 		adopt(part, dress(htmx_p_new(), "composer-notice", notice));
+	if (asks != NULL)
+	{
+		HtmxDiv *holder = htmx_div_new();
+
+		/* our own markup, built through htmx-glib */
+		htmx_node_set_html_content(HTMX_NODE(holder), asks);
+		adopt(part, holder);
+	}
 	dress(form, "poll-form", NULL);
 	htmx_input_set_name(question, "question");
 	htmx_input_set_required(question, TRUE);
+	if (draft != NULL)
+		htmx_input_set_value(question, draft->question);
 	htmx_element_set_attribute(HTMX_ELEMENT(question), "maxlength", "1000");
 	wrap = htmx_label_new();
 	adopt(wrap, span("field-label", "Question"));
@@ -1176,18 +1374,26 @@ render_poll_form(
 	htmx_textarea_set_rows(answers, 5);
 	htmx_element_set_attribute(HTMX_ELEMENT(answers), "maxlength", "8000");
 	htmx_textarea_set_placeholder(answers, "One answer per line");
+	if (draft != NULL)
+		dress(answers, NULL, draft->answers);
 	wrap = htmx_label_new();
 	adopt(wrap, span("field-label", "Answers"));
 	adopt(wrap, answers);
 	adopt(form, wrap);
 	adopt(kind, htmx_option_new_with_value("disclosed", "Everyone sees the results while voting"));
-	adopt(kind, htmx_option_new_with_value("undisclosed", "Results when the poll ends"));
+	{
+		HtmxOption *later = htmx_option_new_with_value("undisclosed", "Results when the poll ends");
+
+		if (draft != NULL && draft->undisclosed)
+			htmx_element_set_attribute(HTMX_ELEMENT(later), "selected", "selected");
+		adopt(kind, later);
+	}
 	wrap = htmx_label_new();
 	adopt(wrap, span("field-label", "Results"));
 	adopt(wrap, kind);
 	adopt(form, wrap);
 	htmx_input_set_name(max, "max");
-	htmx_input_set_value(max, "1");
+	htmx_input_set_value(max, draft != NULL && draft->max != NULL ? draft->max : "1");
 	htmx_element_set_attribute(HTMX_ELEMENT(max), "min", "1");
 	htmx_element_set_attribute(HTMX_ELEMENT(max), "max", "20");
 	wrap = htmx_label_new();
@@ -1216,7 +1422,56 @@ handle_poll_new(
 	room_id = lattice_web_request_room(self, request);
 	if (room_id == NULL)
 		return lattice_web_not_found();
-	return lattice_web_html(render_poll_form(self, room_id, NULL));
+	return lattice_web_html(render_poll_form(self, room_id, NULL, NULL, NULL));
+}
+
+/*
+ * create_poll:
+ *
+ * Sends the poll @data (a PollDraft) into @room_id, for POST /poll/create
+ * and for its "Send anyway" (LatticeWebSendAgain); refused, the form
+ * comes back as it was filled in.
+ */
+static HtmxResponse *
+create_poll(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *sid,
+	gboolean           agreed,
+	gpointer           data
+){
+	const PollDraft *draft = data;
+	LatticeChatController *controller = lattice_app_get_chat_controller(self->app, room_id);
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(GPtrArray) kept = g_ptr_array_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *asks = NULL;
+	guint64 max = 1;
+	guint i;
+
+	(void)request;
+	(void)thread;
+	if (draft->max != NULL && !g_ascii_string_to_unsigned(draft->max, 10, 1, MAX_POLL_ANSWERS, &max, NULL))
+		return lattice_web_html(render_poll_form(self, room_id, draft, "Pick between 1 and 20 answers each.", NULL));
+	lines = g_strsplit(draft->answers, "\n", MAX_POLL_ANSWERS + 1);
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		g_strstrip(lines[i]);
+		if (*lines[i] != '\0')
+			g_ptr_array_add(kept, lines[i]);
+	}
+	g_ptr_array_add(kept, NULL);
+	if (agreed)
+		lattice_web_confirm_agree(self, room_id, NULL);
+	if (lattice_chat_controller_send_poll(controller, draft->question, (const gchar * const *)kept->pdata,
+	                                      draft->undisclosed ? LATTICE_POLL_KIND_UNDISCLOSED : LATTICE_POLL_KIND_DISCLOSED,
+	                                      (guint)max, &error))
+		return lattice_web_html(lattice_web_render_chat(self, room_id, NULL, NULL, "Poll created."));
+	asks = lattice_web_confirm_ask(self, sid, room_id, NULL, "page", error, create_poll, poll_draft_copy(draft),
+	                               (GDestroyNotify)poll_draft_free);
+	return lattice_web_html(render_poll_form(self, room_id, draft, asks == NULL ? error->message : NULL, asks));
 }
 
 /*
@@ -1237,11 +1492,9 @@ handle_poll_create(
 	const gchar *room_id;
 	const gchar *question;
 	const gchar *answers;
-	g_auto(GStrv) lines = NULL;
-	g_autoptr(GPtrArray) kept = g_ptr_array_new();
-	g_autoptr(GError) error = NULL;
-	guint64 max = 1;
-	guint i;
+	const gchar *max;
+	g_autoptr(PollDraft) draft = NULL;
+	g_autofree gchar *sid = NULL;
 
 	(void)params;
 	if ((gate = lattice_web_gated(self)) != NULL)
@@ -1253,23 +1506,15 @@ handle_poll_create(
 	if (controller == NULL || question == NULL || answers == NULL || strlen(question) > MAX_REASON ||
 	    strlen(answers) > 8000 || !g_utf8_validate(question, -1, NULL) || !g_utf8_validate(answers, -1, NULL))
 		return lattice_web_not_found();
-	if (lattice_web_param(request, "max") != NULL &&
-	    !g_ascii_string_to_unsigned(lattice_web_param(request, "max"), 10, 1, MAX_POLL_ANSWERS, &max, NULL))
-		return lattice_web_html(render_poll_form(self, room_id, "Pick between 1 and 20 answers each."));
-	lines = g_strsplit(answers, "\n", MAX_POLL_ANSWERS + 1);
-	for (i = 0; lines[i] != NULL; i++)
-	{
-		g_strstrip(lines[i]);
-		if (*lines[i] != '\0')
-			g_ptr_array_add(kept, lines[i]);
-	}
-	g_ptr_array_add(kept, NULL);
-	if (!lattice_chat_controller_send_poll(controller, question, (const gchar * const *)kept->pdata,
-	                                       g_strcmp0(lattice_web_param(request, "kind"), "undisclosed") == 0
-	                                       ? LATTICE_POLL_KIND_UNDISCLOSED : LATTICE_POLL_KIND_DISCLOSED,
-	                                       (guint)max, &error))
-		return lattice_web_html(render_poll_form(self, room_id, error->message));
-	return lattice_web_html(lattice_web_render_chat(self, room_id, NULL, NULL, "Poll created."));
+	max = lattice_web_param(request, "max");
+	draft = g_new0(PollDraft, 1);
+	draft->question = g_strdup(question);
+	draft->answers = g_strdup(answers);
+	/* shown again in the form: a short text, or none */
+	draft->max = (max != NULL && strlen(max) <= 16 && g_utf8_validate(max, -1, NULL)) ? g_strdup(max) : NULL;
+	draft->undisclosed = g_strcmp0(lattice_web_param(request, "kind"), "undisclosed") == 0;
+	sid = lattice_web_request_sid(self, request);
+	return create_poll(self, request, room_id, NULL, sid, FALSE, draft);
 }
 
 /* ── export ──────────────────────────────────────────────────────────── */
@@ -1428,7 +1673,7 @@ on_export_dir(
 		g_autoptr(HtmxResponse) response = lattice_web_html(render_export(job->self, job->room_id, error->message,
 		                                                                  NULL, NULL));
 
-		htmx_response_complete(job->deferred, response);
+		lattice_web_complete(job->self, job->deferred, response);
 		export_job_free(job);
 		return;
 	}
@@ -1458,7 +1703,7 @@ on_exported(
 		response = lattice_web_html(render_export(job->self, job->room_id, done, id, filename));
 		htmx_secret_free(id);
 	}
-	htmx_response_complete(job->deferred, response);
+	lattice_web_complete(job->self, job->deferred, response);
 	export_job_free(job);
 }
 

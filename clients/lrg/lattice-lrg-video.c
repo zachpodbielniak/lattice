@@ -251,6 +251,39 @@ on_players(
 	film_unref(f);
 }
 
+/* A link for the external player, while the user is asked about the proxy. */
+typedef struct
+{
+	LatticeExternalPlayer *player;
+	gchar                 *uri;
+	guint                  start;
+} Direct;
+
+static void
+direct_free(
+	gpointer data
+){
+	Direct *d = data;
+
+	g_object_unref(d->player);
+	g_free(d->uri);
+	g_free(d);
+}
+
+static void
+on_direct(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	Direct *d = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (yes && !lattice_external_player_launch_direct(d->player, d->uri, d->start, &error))
+		lattice_lrg_set_status(self, error->message);
+	direct_free(d);
+}
+
 /* The player that media.video.external_player names, with what it can open. */
 static void
 open_outside(
@@ -315,8 +348,20 @@ open_outside(
 		start = (guint)MIN(f->playback->position / NS, LATTICE_VIDEO_MAX_START_S);
 	else
 		start = f->info != NULL ? lattice_video_info_get_start(f->info) : lattice_video_link_start(f->url);
-	if (!lattice_external_player_launch_at(player, uri, start, &error))
-		lattice_lrg_set_status(self, error->message);
+	if (lattice_external_player_launch_at(player, uri, start, &error))
+		return;
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		Direct *d = g_new0(Direct, 1);
+
+		d->player = g_object_ref(player);
+		d->uri = g_strdup(uri);
+		d->start = start;
+		lattice_lrg_set_status(self, NULL);
+		lattice_lrg_ask_text(self, "Open without your proxy?", error->message, "Open anyway", on_direct, d, direct_free);
+		return;
+	}
+	lattice_lrg_set_status(self, error->message);
 }
 
 /* An audio file for the player of the desktop. */

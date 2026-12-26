@@ -22,6 +22,7 @@
 #include "ipc/lattice-daemon-private.h"
 #include "model/lattice-room-list-item-private.h"
 #include "model/lattice-scheduled-private.h"
+#include "model/lattice-held-private.h"
 
 /* how much goes into one message */
 #define ROOMS_PER_MESSAGE   (200)
@@ -953,6 +954,8 @@ lattice_watch_describe(
 		json_object_set_object_member(state, "data", lattice_account_data_to_json(self->data));
 	if (self->scheduled != NULL)
 		json_object_set_array_member(state, "scheduled", describe_scheduled(self->scheduled));
+	json_object_set_array_member(state, "held",
+	                             lattice_held_rooms_to_json_internal(lattice_account_get_held_rooms(self->account)));
 	json_object_set_array_member(state, "verifications", lattice_security_watch_describe_sessions(self->security));
 	return state;
 }
@@ -1005,7 +1008,7 @@ flush_state(
 		/* rarely new, and long: only when they are */
 		if (!self->rules)
 		{
-			static const gchar *const rare[] = { "notifications", "data", "scheduled" };
+			static const gchar *const rare[] = { "notifications", "data", "scheduled", "held" };
 			guint i;
 
 			for (i = 0; i < G_N_ELEMENTS(rare); i++)
@@ -1428,6 +1431,7 @@ lattice_watch_new(
 	g_signal_connect(account, "action-failed", G_CALLBACK(on_action_failed), self);
 	g_signal_connect(account, "room-joined", G_CALLBACK(on_room_joined), self);
 	lattice_account_set_rooms_known_func_internal(account, on_rooms_known, self);
+	g_signal_connect(lattice_account_get_held_rooms(account), "items-changed", G_CALLBACK(on_scheduled), self);
 	return self;
 }
 
@@ -1440,6 +1444,7 @@ lattice_watch_free(
 
 	g_clear_handle_id(&self->flush_id, g_source_remove);
 	g_signal_handlers_disconnect_by_data(self->account, self);
+	g_signal_handlers_disconnect_by_data(lattice_account_get_held_rooms(self->account), self);
 	lattice_account_set_rooms_known_func_internal(self->account, NULL, NULL);
 	lattice_security_watch_free(self->security, self);
 	lattice_calls_watch_free(self->calls);

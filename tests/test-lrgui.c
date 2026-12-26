@@ -167,6 +167,81 @@ test_drafts(void)
 	client_down(&c);
 }
 
+/* A text too long for the drafts: said, and back with its room. */
+static void
+test_long_text_kept(void)
+{
+	Client c;
+	g_autofree gchar *lengthy = g_strnfill(LATTICE_DRAFT_MAX_BYTES + 10, 'x');
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lrg_text_area_set_text(c.self->pane->entry, lengthy);
+	lattice_lrg_open_room(c.self, ALICE);
+	g_assert_nonnull(c.self->status);
+	g_assert_nonnull(strstr(c.self->status, "stays in its room"));
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), !=, lengthy);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, lengthy);
+	/* short again: an ordinary draft, and the long one is forgotten */
+	lrg_text_area_set_text(c.self->pane->entry, "short");
+	lattice_lrg_open_room(c.self, ALICE);
+	lattice_lrg_open_room(c.self, PLAIN);
+	g_assert_cmpstr(lrg_text_area_get_text(c.self->pane->entry), ==, "short");
+	client_down(&c);
+}
+
+/* A window in the tray shows no room, whatever had the keyboard: else the
+ * notification of a call that goes on is not sent. */
+static void
+test_hidden_shows_nothing(void)
+{
+	Client c;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	lattice_lrg_set_focused(c.self, TRUE);
+	g_assert_true(lattice_lrg_shows_room(c.self->pane, PLAIN));
+	c.self->hidden = TRUE;
+	g_assert_false(lattice_lrg_shows_room(c.self->pane, PLAIN));
+	c.self->hidden = FALSE;
+	client_down(&c);
+}
+
+/* More custom emoji than the pictures' limit: each is asked for once, and
+ * reading them again in the same order asks for nothing. */
+static void
+test_many_emotes(void)
+{
+	Client c;
+	guint before;
+	guint pass;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	before = g_hash_table_size(c.self->textures);
+	for (pass = 0; pass < 2; pass++)
+	{
+		for (i = 0; i < 600; i++)
+		{
+			g_autofree gchar *mxc = g_strdup_printf("mxc://many.test/%u", i);
+
+			(void)lattice_lrg_media_get(c.self, mxc, LATTICE_LRG_EMOTE_PIXELS);
+		}
+		g_assert_cmpuint(g_hash_table_size(c.self->textures), ==, before + 600);
+		lattice_lrg_media_trim(c.self);
+		frames(&c, 1280, 800, 5);
+	}
+	g_assert_cmpuint(g_hash_table_size(c.self->textures), >=, before + 600);
+	client_down(&c);
+}
+
 static void
 test_completion(void)
 {
@@ -1775,6 +1850,21 @@ test_preferences(void)
 	client_down(&c);
 }
 
+/* Waits for a question. */
+static void
+until_confirm(
+	Client *c
+){
+	guint spins;
+
+	for (spins = 0; c->self->page != LRG_PAGE_CONFIRM && spins < 3000; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpint(c->self->page, ==, LRG_PAGE_CONFIRM);
+}
+
 /* A change shows at once, is gone when it is not saved, and saved is a
  * scene of one's own. */
 static void
@@ -1840,7 +1930,7 @@ test_scene_editor(void)
 	form_type(&c, "panel.gap", "5");
 	(void)form_row(&c, "save");
 	press(&c, "RET");
-	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	until_confirm(&c);
 	press(&c, "y");
 	for (spins = 0; spins < 1500; spins++)
 	{
@@ -1851,6 +1941,25 @@ test_scene_editor(void)
 	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.gap"), 5.0, 1e-6);
 	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.radius"), 3.0, 1e-6);
 	(void)g_unlink(path);
+
+	/* a file with a mistake in it is not among the scenes; it is asked about
+	 * all the same, and "no" leaves it alone */
+	{
+		static const gchar mine[] = "extends: aurora\npanel: [ my own work\n";
+		g_autofree gchar *said = NULL;
+
+		g_assert_true(g_file_set_contents(path, mine, -1, NULL));
+		lattice_lrg_open_scene_editor(c.self);
+		form_type(&c, "name", "Very calm");
+		(void)form_row(&c, "save");
+		press(&c, "RET");
+		until_confirm(&c);
+		press(&c, "ESC");
+		g_assert_true(g_file_get_contents(path, &said, NULL, NULL));
+		g_assert_cmpstr(said, ==, mine);
+		press(&c, "ESC");
+		(void)g_unlink(path);
+	}
 	client_down(&c);
 }
 
@@ -1966,8 +2075,11 @@ test_recovery_key(void)
 	press(&c, "ESC");
 
 	c.self->recovery_key = g_strdup(secret);
+	c.self->recovery_warning = g_strdup("The key backup could not be made");
 	until_row(&c, "saved");
 	form = lattice_lrg_form_top(c.self);
+	/* what did not work is said with it */
+	g_assert_cmpstr(lattice_lrg_form_find(form->rows, "key-warning")->title, ==, c.self->recovery_warning);
 	frames(&c, 1280, 800, 3);
 	press(&c, "ESC q");
 	g_assert_true(lattice_lrg_form_top(c.self) == form);
@@ -1989,6 +2101,7 @@ test_recovery_key(void)
 	(void)form_row(&c, "saved");
 	press(&c, "RET");
 	g_assert_null(c.self->recovery_key);
+	g_assert_null(c.self->recovery_warning);
 	g_assert_false(lattice_lrg_form_is_open(c.self));
 	client_down(&c);
 }
@@ -5648,6 +5761,9 @@ main(
 	g_test_add_func("/lrgui/send", test_send);
 	g_test_add_func("/lrgui/unverified", test_unverified);
 	g_test_add_func("/lrgui/drafts", test_drafts);
+	g_test_add_func("/lrgui/long-text-kept", test_long_text_kept);
+	g_test_add_func("/lrgui/hidden-shows-nothing", test_hidden_shows_nothing);
+	g_test_add_func("/lrgui/many-emotes", test_many_emotes);
 	g_test_add_func("/lrgui/completion", test_completion);
 	g_test_add_func("/lrgui/minibuffer", test_minibuffer);
 	g_test_add_func("/lrgui/modes", test_modes);

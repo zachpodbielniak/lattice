@@ -123,6 +123,10 @@ on_ai_delta(
 	if (request != self->ai_current || text == NULL || !g_utf8_validate(text, -1, NULL))
 		return;
 	g_string_append(self->ai_text, text);
+	/* behind the gate the answer is kept, not sent: the pane shows all of
+	 * it once the lock is open */
+	if (lattice_web_needs_gate(self))
+		return;
 	/* a CR would end an event line early: pieces carry LF only */
 	piece = g_strdup(text);
 	for (p = piece; *p != '\0'; p++)

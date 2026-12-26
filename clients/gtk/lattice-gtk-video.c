@@ -211,6 +211,7 @@ struct _VideoSession
 	gchar              *filename;
 	GBytes             *bytes;            /* the file, downloaded and decrypted (memory only) */
 	gdouble             aspect;           /* width / height, as the event says (16:9 unknown) */
+	guint               away_id;          /* nothing shows it: let go of in a while */
 	guint               click_id;         /* a click on the picture, waiting to see if a second comes */
 };
 
@@ -233,7 +234,12 @@ typedef struct
  * alone (a drag is not fought by the position updates) */
 #define SLIDER_HANDS_OFF_US (G_USEC_PER_SEC / 2)
 
+/* how long a video nothing shows is kept, paused (as the libregnum
+ * frontend does) */
+#define AWAY_STOP_S (60)
+
 static void card_fill(VideoSession *s);
+static void session_stop(VideoSession *s);
 
 static VideoSession *
 session_ref(
@@ -251,6 +257,7 @@ session_unref(
 
 	if (--s->ref > 0)
 		return;
+	g_clear_handle_id(&s->away_id, g_source_remove);
 #ifdef LATTICE_HAVE_GST
 	if (s->playback != NULL)
 	{
@@ -389,6 +396,82 @@ lattice_gtk_video_player(
 	return lattice_external_players_choose(self->video_players, lattice_app_get_config(self->app), error);
 }
 
+/* A link for the external player, while the user is asked about the proxy. */
+typedef struct
+{
+	LatticeGtkBackend     *backend;
+	LatticeExternalPlayer *player;
+	gchar                 *uri;
+	guint                  start;
+} Direct;
+
+static void
+direct_free(
+	gpointer  data,
+	GClosure *closure
+){
+	Direct *d = data;
+
+	(void)closure;
+	g_object_unref(d->backend);
+	g_object_unref(d->player);
+	g_free(d->uri);
+	g_free(d);
+}
+
+/* what became of starting @player */
+static void
+say_opened(
+	LatticeGtkBackend     *backend,
+	LatticeExternalPlayer *player,
+	const GError          *error
+){
+	g_autofree gchar *name = lattice_external_player_describe(player);
+	g_autofree gchar *text = error != NULL ? g_strdup(error->message) : g_strdup_printf("Opening in %s", name);
+
+	lattice_gtk_toast(backend, text);
+}
+
+static void
+on_direct_answer(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	Direct *d = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)dialog;
+	if (strcmp(response, "open") != 0)
+		return;
+	(void)lattice_external_player_launch_direct(d->player, d->uri, d->start, &error);
+	say_opened(d->backend, d->player, error);
+}
+
+/* The player would go around matrix.proxy: only with a yes. */
+static void
+ask_direct(
+	LatticeGtkBackend     *backend,
+	LatticeExternalPlayer *player,
+	const gchar           *uri,
+	guint                  start,
+	const gchar           *why
+){
+	AdwDialog *dialog = adw_alert_dialog_new("Open without your proxy?", why);
+	Direct *d = g_new0(Direct, 1);
+
+	d->backend = g_object_ref(backend);
+	d->player = g_object_ref(player);
+	d->uri = g_strdup(uri);
+	d->start = start;
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "open", "_Open Anyway", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "open", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_signal_connect_data(dialog, "response", G_CALLBACK(on_direct_answer), d, direct_free, 0);
+	adw_dialog_present(dialog, backend->window);
+}
+
 /* the external player on a link: a page or the stream it resolved */
 static void
 open_external(
@@ -439,15 +522,11 @@ open_external(
 		start = lattice_video_info_get_start(s->info);
 	else
 		start = lattice_video_link_start(s->url);
-	if (!lattice_external_player_launch_at(player, uri, start, &error))
-		lattice_gtk_toast(s->backend, error->message);
+	if (!lattice_external_player_launch_at(player, uri, start, &error) &&
+	    g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		ask_direct(s->backend, player, uri, start, error->message);
 	else
-	{
-		g_autofree gchar *name = lattice_external_player_describe(player);
-		g_autofree gchar *text = g_strdup_printf("Opening in %s", name);
-
-		lattice_gtk_toast(s->backend, text);
-	}
+		say_opened(s->backend, player, error);
 }
 
 /* ── where it plays ──────────────────────────────────────────────────── */
@@ -1147,7 +1226,6 @@ typedef struct
 	Where         where;
 } Later;
 
-static void session_stop(VideoSession *s);
 static void leave_fullscreen(VideoSession *s);
 
 static void
@@ -1656,6 +1734,40 @@ video_bin(
 	return lattice_gtk_size_bin_new(child, MIN(LATTICE_GTK_MEDIA_MIN_W, width), width, 1.0 / s->aspect);
 }
 
+/* a minute without a card or a window: it stops, and an uploaded file goes */
+static gboolean
+on_away(
+	gpointer user_data
+){
+	VideoSession *s = user_data;
+
+	s->away_id = 0;
+	session_stop(s);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * session_away:
+ *
+ * No card shows the video now (scrolled away, or its room is not open).  In
+ * a window of its own it plays on; else it pauses, and after a minute the
+ * pipeline and a decrypted file are let go of: a file is as large as its
+ * sender liked, and every one played used to stay until lattice quit.
+ */
+static void
+session_away(
+	VideoSession *s
+){
+	if (s->popout != NULL || s->fullscreen != NULL)
+		return;
+#ifdef LATTICE_HAVE_GST
+	if (s->playback != NULL && s->playback->playing)
+		lattice_video_playback_set_playing(s->playback, FALSE);
+#endif
+	if ((s->playback != NULL || s->bytes != NULL) && s->away_id == 0)
+		s->away_id = g_timeout_add_seconds(AWAY_STOP_S, on_away, s);
+}
+
 static void
 card_fill(
 	VideoSession *s
@@ -1666,7 +1778,11 @@ card_fill(
 	g_autoptr(LatticeExternalPlayer) player = NULL;
 
 	if (card == NULL)
+	{
+		session_away(s);
 		return;
+	}
+	g_clear_handle_id(&s->away_id, g_source_remove);
 	while ((child = gtk_widget_get_first_child(card)) != NULL)
 		gtk_box_remove(GTK_BOX(card), child);
 	gtk_box_append(GTK_BOX(card), card_heading(s));
@@ -1762,11 +1878,7 @@ on_card_gone(
 	if (s->card == (GtkWidget *)where_the_card_was)
 	{
 		s->card = NULL;
-#ifdef LATTICE_HAVE_GST
-		/* scrolled away: a video playing in the chat pauses */
-		if (s->where == WHERE_INLINE && s->playback != NULL && s->playback->playing)
-			lattice_video_playback_set_playing(s->playback, FALSE);
-#endif
+		session_away(s);
 	}
 	session_unref(s);
 }

@@ -100,6 +100,70 @@ open_picker_later(
 	return G_SOURCE_REMOVE;
 }
 
+/* "Send anyway" (TuiSendAgain): the same sticker. */
+static void
+send_sticker_again(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	gpointer               data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_chat_controller_send_sticker(controller, data, &error))
+		lattice_tui_set_status(self, error->message);
+}
+
+/* Asks about @sticker, refused because of unverified sessions. */
+typedef struct
+{
+	LatticeTuiBackend     *self;
+	LatticeChatController *controller;
+	LatticeSticker        *sticker;
+	gchar                 *message;
+} StickerAsk;
+
+static gboolean
+ask_sticker_later(
+	gpointer data
+){
+	StickerAsk *ask = data;
+
+	if (ask->self->controller == ask->controller)
+		lattice_tui_send_confirm_ask(ask->self, ask->controller, ask->message, FALSE, send_sticker_again,
+		                             g_object_ref(ask->sticker), g_object_unref);
+	g_object_unref(ask->self);
+	g_object_unref(ask->controller);
+	g_object_unref(ask->sticker);
+	g_free(ask->message);
+	g_free(ask);
+	return G_SOURCE_REMOVE;
+}
+
+/* The answer to a refused send: the question once the composer and the
+ * picker are done, or the reason. */
+static void
+sticker_refused(
+	LatticeTuiBackend *self,
+	LatticeSticker    *sticker,
+	const GError      *error
+){
+	StickerAsk *ask;
+
+	if (!g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		g_autofree gchar *text = g_strdup_printf("/sticker: %s", error->message);
+
+		say(self, text);
+		return;
+	}
+	ask = g_new0(StickerAsk, 1);
+	ask->self = g_object_ref(self);
+	ask->controller = g_object_ref(self->controller);
+	ask->sticker = g_object_ref(sticker);
+	ask->message = g_strdup(error->message);
+	g_idle_add(ask_sticker_later, ask);
+}
+
 void
 lattice_tui_stickers_draw(
 	LatticeTuiBackend *self
@@ -217,9 +281,9 @@ lattice_tui_stickers_key(
 		{
 			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(found, (guint)CLAMP(self->ov_sel, 0, last));
 
-			if (!lattice_chat_controller_send_sticker(self->controller, sticker, &error))
-				lattice_tui_set_status(self, error->message);
 			lattice_tui_overlay_close(self);
+			if (!lattice_chat_controller_send_sticker(self->controller, sticker, &error))
+				sticker_refused(self, sticker, error);
 			return TRUE;
 		}
 		break;
@@ -274,10 +338,6 @@ lattice_tui_sticker_command(
 		if (self->controller == NULL)
 			return;
 		if (!lattice_chat_controller_send_sticker(self->controller, sticker, &error))
-		{
-			g_autofree gchar *text = g_strdup_printf("/sticker: %s", error->message);
-
-			say(self, text);
-		}
+			sticker_refused(self, sticker, error);
 	}
 }

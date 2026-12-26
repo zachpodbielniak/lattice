@@ -981,12 +981,15 @@ m_chat_react(
 ){
 	LatticeChatController *controller = controller_of(watch, call, params);
 	GError *error = NULL;
+	gboolean ok;
 
 	(void)peer;
 	if (controller == NULL)
 		return;
-	answer(call, lattice_chat_controller_toggle_reaction(controller, lattice_ipc_get_string(params, "event_id"),
-	                                                     lattice_ipc_get_string(params, "key"), &error), error);
+	/* before answer(), whose arguments are read in no given order */
+	ok = lattice_chat_controller_toggle_reaction(controller, lattice_ipc_get_string(params, "event_id"),
+	                                             lattice_ipc_get_string(params, "key"), &error);
+	answer(call, ok, error);
 }
 
 static void
@@ -1726,6 +1729,8 @@ static const struct
 	{ "search.index_room", lattice_daemon_search_run, TRUE },
 	{ "scheduled.send_now", lattice_daemon_search_run, TRUE },
 	{ "scheduled.cancel", lattice_daemon_search_run, TRUE },
+	{ "held.send", lattice_daemon_search_run, TRUE },
+	{ "held.discard", lattice_daemon_search_run, TRUE },
 	{ "live.open", lattice_daemon_search_run, TRUE },
 	{ "account.data_set", lattice_daemon_search_run, TRUE },
 	{ "account.store_get", lattice_daemon_search_run, TRUE },

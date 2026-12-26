@@ -117,7 +117,9 @@ lattice_video_link_find(
 	const gchar * const *sites
 ){
 	g_autoptr(GListModel) links = NULL;
+	guint ticks = 0;
 	guint i;
+	guint j = 0;
 
 	if (text == NULL || sites == NULL || sites[0] == NULL)
 		return NULL;
@@ -126,10 +128,9 @@ lattice_video_link_find(
 	{
 		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(links, i);
 		const gchar *url = lattice_text_span_get_link(span);
-		guint ticks = 0;
-		guint j;
 
-		for (j = 0; j < lattice_text_span_get_start(span) && text[j] != '\0'; j++)
+		/* the backticks so far: counted on from the last link */
+		for (; j < lattice_text_span_get_start(span) && text[j] != '\0'; j++)
 			if (text[j] == '`')
 				ticks++;
 		if (ticks % 2 == 1)
@@ -1729,7 +1730,9 @@ thumbnail_session(
 	g_clear_object(&thumb_session);
 	g_free(thumb_proxy);
 	thumb_proxy = g_strdup(proxy);
-	thumb_session = soup_session_new_with_options("timeout", 20, "user-agent", "lattice", NULL);
+	/* idle-timeout 0: libsoup's idle timer can fire just as a request takes
+	 * the pooled connection, which then hangs or aborts (as matrix-glib) */
+	thumb_session = soup_session_new_with_options("timeout", 20, "idle-timeout", 0, "user-agent", "lattice", NULL);
 	if (proxy != NULL && *proxy != '\0')
 	{
 		g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(proxy, NULL);
@@ -2162,7 +2165,8 @@ length_from_uri(
  * @proxy: (nullable): an http(s) or socks5 proxy (matrix.proxy)
  *
  * Returns: (transfer full) (nullable): the stream, or %NULL when @uri is
- *   not http(s)
+ *   not http(s), or @proxy is one no request can go through (never a direct
+ *   connection instead)
  */
 LatticeVideoStream *
 lattice_video_stream_new(
@@ -2175,11 +2179,13 @@ lattice_video_stream_new(
 	g_return_val_if_fail(uri != NULL, NULL);
 	if (!g_str_has_prefix(uri, "https://") && !g_str_has_prefix(uri, "http://"))
 		return NULL;
+	if (proxy != NULL && *proxy != '\0' && !g_str_has_prefix(proxy, "http://") && !g_str_has_prefix(proxy, "https://") &&
+	    !g_str_has_prefix(proxy, "socks5://"))
+		return NULL;
 	self = g_object_new(LATTICE_TYPE_VIDEO_STREAM, NULL);
 	self->uri = g_strdup(uri);
 	self->headers = g_strdupv((gchar **)headers);
-	if (proxy != NULL && (g_str_has_prefix(proxy, "http://") || g_str_has_prefix(proxy, "https://") ||
-	                      g_str_has_prefix(proxy, "socks5://")))
+	if (proxy != NULL && *proxy != '\0')
 		self->proxy = g_strdup(proxy);
 	self->size = length_from_uri(uri);
 	return self;
@@ -2241,7 +2247,7 @@ open_range(
 	g_clear_object(&self->body);
 	if (self->session == NULL)
 	{
-		self->session = soup_session_new_with_options("timeout", 20, NULL);
+		self->session = soup_session_new_with_options("timeout", 20, "idle-timeout", 0, NULL);
 		if (self->proxy != NULL)
 		{
 			g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(self->proxy, NULL);

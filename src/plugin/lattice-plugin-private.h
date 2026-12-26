@@ -25,6 +25,13 @@ G_BEGIN_DECLS
 #define LATTICE_PLUGIN_COMMAND_NAME_MAX (32)
 #define LATTICE_PLUGIN_DESCRIPTION_MAX  (256)
 #define LATTICE_PLUGIN_ROOM_ID_MAX      (255)
+/* what one plugin may register */
+#define LATTICE_PLUGIN_MAX_COMMANDS     (64)
+/* what one call may queue besides messages: lattice.show, notify,
+ * widget_update and media_picker_open.  Enough for every widget of a full
+ * board; the copies wait in lattice's memory until the call returns */
+#define LATTICE_PLUGIN_MAX_EFFECTS_PER_CALL      (128)
+#define LATTICE_PLUGIN_MAX_EFFECT_BYTES_PER_CALL (4 * 1024 * 1024)
 
 /* ── LatticePlugin internals (lattice-plugin.c) ─────────────────────── */
 
@@ -102,6 +109,11 @@ lattice_plugin_add_command(
 	const gchar   *name
 );
 
+G_GNUC_INTERNAL guint
+lattice_plugin_get_n_commands(
+	LatticePlugin *self
+);
+
 G_GNUC_INTERNAL void
 lattice_plugin_clear_commands(
 	LatticePlugin *self
@@ -143,6 +155,12 @@ lattice_plugin_get_call_hook(
 G_GNUC_INTERNAL gboolean
 lattice_plugin_count_send(
 	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_count_effect(
+	LatticePlugin *self,
+	gsize          bytes
 );
 
 G_GNUC_INTERNAL void
@@ -503,12 +521,13 @@ lattice_plugin_manager_fetch_media_finish_internal(
 );
 
 /* lattice.widget_update(): a widget's data later, emitted after the call */
-G_GNUC_INTERNAL void
+G_GNUC_INTERNAL gboolean
 lattice_plugin_manager_emit_widget_update_internal(
-	LatticePluginManager *self,
-	LatticePlugin        *plugin,
-	const gchar          *instance_id,
-	const gchar          *json
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *instance_id,
+	const gchar           *json,
+	GError               **error
 );
 
 G_GNUC_INTERNAL gchar *
@@ -579,12 +598,13 @@ lattice_plugin_manager_emit_send_message(
 	const gchar          *text
 );
 
-G_GNUC_INTERNAL void
+G_GNUC_INTERNAL gboolean
 lattice_plugin_manager_emit_notify(
-	LatticePluginManager *self,
-	LatticePlugin        *plugin,
-	const gchar          *title,
-	const gchar          *body
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *title,
+	const gchar           *body,
+	GError               **error
 );
 
 /* ── shared helpers ─────────────────────────────────────────────────── */
@@ -632,12 +652,13 @@ lattice_plugin_get_secrets_for_internal(
 	const gchar   *origin_key
 );
 
-void
+gboolean
 lattice_plugin_manager_emit_show(
-	LatticePluginManager *self,
-	LatticePlugin        *plugin,
-	const gchar          *title,
-	const gchar          *text
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *title,
+	const gchar           *text,
+	GError               **error
 );
 
 const gchar * const *

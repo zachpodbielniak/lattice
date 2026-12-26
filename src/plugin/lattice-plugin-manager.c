@@ -128,6 +128,7 @@ typedef struct
 	gchar      *text;      /* the whole store as this process has it */
 	gsize       len;
 	GHashTable *changes;   /* key -> value or NULL (deleted), since the last write */
+	gboolean    failed;    /* its write failed: it waits, with no job queued for it */
 } StorageText;
 
 typedef enum
@@ -329,6 +330,72 @@ storage_lock_file(
 }
 
 /*
+ * storage_keep_failed:
+ *
+ * Puts @text (taken), whose write failed, back to wait for the next write
+ * of @path or the next flush.  When something changed meanwhile, that
+ * newer text already holds the whole store: only the keys it has to write
+ * are added to, a newer change of a key winning over the one that failed.
+ */
+static void
+storage_keep_failed(
+	StorageWriter *writer,
+	const gchar   *path,
+	StorageText   *text
+){
+	StorageText *newer;
+	GHashTableIter it;
+	gpointer key;
+	gpointer value;
+
+	g_mutex_lock(&writer->lock);
+	newer = g_hash_table_lookup(writer->pending, path);
+	if (newer == NULL)
+	{
+		text->failed = TRUE;
+		g_hash_table_insert(writer->pending, g_strdup(path), text);
+		g_mutex_unlock(&writer->lock);
+		return;
+	}
+	g_hash_table_iter_init(&it, text->changes);
+	while (g_hash_table_iter_next(&it, &key, &value))
+		if (!g_hash_table_contains(newer->changes, key))
+			g_hash_table_insert(newer->changes, g_strdup(key), g_strdup(value));
+	g_mutex_unlock(&writer->lock);
+	storage_text_free(text);
+}
+
+/*
+ * storage_retry_failed:
+ *
+ * Queues a write of every file whose last one failed (before a flush).
+ * Called with writer->lock held.
+ */
+static void
+storage_retry_failed(
+	StorageWriter *writer
+){
+	GHashTableIter it;
+	gpointer path;
+	gpointer value;
+
+	g_hash_table_iter_init(&it, writer->pending);
+	while (g_hash_table_iter_next(&it, &path, &value))
+	{
+		StorageText *text = value;
+		StorageJob *job;
+
+		if (!text->failed)
+			continue;
+		job = g_new0(StorageJob, 1);
+		job->kind = STORAGE_JOB_WRITE;
+		job->path = g_strdup(path);
+		if (storage_push(writer, job))
+			text->failed = FALSE;
+	}
+}
+
+/*
  * storage_write_one:
  *
  * The storage thread's part of one WRITE: take the latest text of @path
@@ -336,7 +403,8 @@ storage_lock_file(
  * lattice process may have written the file since this one read it, so
  * what changed here goes on top of what is in it.  A failure is logged
  * with the file and the reason; the plugin's store in memory keeps the
- * change, and the next write tries again.
+ * change, and the next write or flush tries again
+ * (storage_keep_failed()).
  */
 static void
 storage_write_one(
@@ -346,6 +414,7 @@ storage_write_one(
 	StorageText *text = NULL;
 	gpointer key = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean written = FALSE;
 	guint serial;
 
 	g_mutex_lock(&writer->io);
@@ -378,7 +447,9 @@ storage_write_one(
 		else if (!lattice_file_write_atomic(path, merged != NULL ? merged : text->text,
 		                                    merged != NULL ? (gssize)strlen(merged) : (gssize)text->len, 0600, &error))
 			g_warning("plugin storage %s was not written: %s", path, error->message);
-		else if (merged != NULL)
+		else
+			written = TRUE;
+		if (written && merged != NULL)
 		{
 			g_autoptr(JsonObject) ours = storage_parse(text->text, text->len);
 			g_autoptr(JsonNode) a = json_node_new(JSON_NODE_OBJECT);
@@ -391,10 +462,12 @@ storage_write_one(
 		}
 		if (lock >= 0)
 			close(lock);
+		if (written)
+			storage_text_free(text);
+		else
+			storage_keep_failed(writer, path, text);
 	}
 	g_mutex_unlock(&writer->io);
-	if (text != NULL)
-		storage_text_free(text);
 }
 
 /* The storage thread's part of one READ. */
@@ -514,6 +587,7 @@ struct _LatticePluginManager
 	GHashTable     *timers;       /* "plugin\ntimer" -> PluginTimer */
 	GHashTable     *requests;     /* request id -> PluginRequest (network) */
 	SoupSession    *http;         /* plugins' network capability, lazy */
+	gchar          *http_proxy;   /* the matrix.proxy @http was made with */
 	guint           next_request;
 	GHashTable     *pickers;      /* picker id -> LatticeMediaPicker (open ones) */
 	guint           next_picker;
@@ -668,6 +742,7 @@ lattice_plugin_manager_dispose(
 	if (self->http != NULL)
 		soup_session_abort(self->http);
 	g_clear_object(&self->http);
+	g_clear_pointer(&self->http_proxy, g_free);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->config);
 
@@ -1020,6 +1095,29 @@ flush_effects(
 	}
 }
 
+/*
+ * count_effect:
+ *
+ * An effect of @bytes that waits for the end of @plugin's call, against
+ * what one call may queue: the copies are lattice's memory, not the
+ * plugin's, so its own memory limit does not count them.  FALSE with
+ * LATTICE_ERROR_DENIED past it, as for messages.
+ */
+static gboolean
+count_effect(
+	LatticePlugin  *plugin,
+	const gchar    *function,
+	gsize           bytes,
+	GError        **error
+){
+	if (lattice_plugin_count_effect(plugin, bytes))
+		return TRUE;
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+	            "lattice.%s: one call shows, notifies and updates at most %d times and %d bytes", function,
+	            LATTICE_PLUGIN_MAX_EFFECTS_PER_CALL, LATTICE_PLUGIN_MAX_EFFECT_BYTES_PER_CALL);
+	return FALSE;
+}
+
 static void
 queue_effect(
 	LatticePluginManager *self,
@@ -1039,22 +1137,18 @@ queue_effect(
 	flush_effects(self);
 }
 
-void
+gboolean
 lattice_plugin_manager_emit_widget_update_internal(
-	LatticePluginManager *self,
-	LatticePlugin        *plugin,
-	const gchar          *instance_id,
-	const gchar          *json
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *instance_id,
+	const gchar           *json,
+	GError               **error
 ){
-	PendingEffect *effect;
-
-	effect = g_new0(PendingEffect, 1);
-	effect->kind = EFFECT_WIDGET;
-	effect->plugin_id = g_strdup(lattice_plugin_get_id(plugin));
-	effect->a = g_strdup(instance_id);
-	effect->b = g_strdup(json);
-	g_ptr_array_add(self->pending, effect);
-	flush_effects(self);
+	if (!count_effect(plugin, "widget_update", strlen(instance_id) + strlen(json), error))
+		return FALSE;
+	queue_effect(self, EFFECT_WIDGET, plugin, instance_id, json);
+	return TRUE;
 }
 
 void
@@ -1067,24 +1161,32 @@ lattice_plugin_manager_emit_send_message(
 	queue_effect(self, EFFECT_SEND, plugin, room_id, text);
 }
 
-void
+gboolean
 lattice_plugin_manager_emit_notify(
-	LatticePluginManager *self,
-	LatticePlugin        *plugin,
-	const gchar          *title,
-	const gchar          *body
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *title,
+	const gchar           *body,
+	GError               **error
 ){
+	if (!count_effect(plugin, "notify", strlen(title) + strlen(body), error))
+		return FALSE;
 	queue_effect(self, EFFECT_NOTIFY, plugin, title, body);
+	return TRUE;
 }
 
-void
+gboolean
 lattice_plugin_manager_emit_show(
-	LatticePluginManager *self,
-	LatticePlugin        *plugin,
-	const gchar          *title,
-	const gchar          *text
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *title,
+	const gchar           *text,
+	GError               **error
 ){
+	if (!count_effect(plugin, "show", strlen(title) + strlen(text), error))
+		return FALSE;
 	queue_effect(self, EFFECT_SHOW, plugin, title, text);
+	return TRUE;
 }
 
 /* ── commands ────────────────────────────────────────────────────────── */
@@ -1104,6 +1206,12 @@ lattice_plugin_manager_add_command(
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "/%s is already registered by %s", name,
 		            lattice_plugin_get_id(entry->plugin));
+		return FALSE;
+	}
+	if (lattice_plugin_get_n_commands(plugin) >= LATTICE_PLUGIN_MAX_COMMANDS)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.register_command: at most %d commands",
+		            LATTICE_PLUGIN_MAX_COMMANDS);
 		return FALSE;
 	}
 	entry = g_new0(CommandEntry, 1);
@@ -1452,7 +1560,7 @@ lattice_plugin_manager_storage_write_internal(
 	entry->changes = earlier != NULL ? g_hash_table_ref(earlier->changes)
 	                                 : g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	g_hash_table_replace(entry->changes, g_strdup(key), g_strdup(value));
-	queued = earlier != NULL;
+	queued = earlier != NULL && !earlier->failed;
 	g_hash_table_replace(self->storage->serials, g_strdup(path), GUINT_TO_POINTER(
 		GPOINTER_TO_UINT(g_hash_table_lookup(self->storage->serials, path)) + 1));
 	g_hash_table_replace(self->storage->pending, g_strdup(path), entry);
@@ -1528,6 +1636,7 @@ storage_barrier_wait(
 	job->kind = STORAGE_JOB_BARRIER;
 	job->barrier = &barrier;
 	g_mutex_lock(&writer->lock);
+	storage_retry_failed(writer);
 	queued = writer->thread != NULL && storage_push(writer, job);
 	if (!queued && writer->thread == NULL)
 		g_free(job);
@@ -1547,8 +1656,8 @@ storage_barrier_wait(
  * lattice_plugin_manager_flush_storage:
  * @self: a #LatticePluginManager
  *
- * Waits until every plugin storage write queued so far is on disk.  This
- * blocks: it is for command-line tools, tests and a host's exit path after
+ * Waits until every plugin storage write queued so far is on disk (one
+ * that failed before is tried once more).  This blocks: it is for command-line tools, tests and a host's exit path after
  * its main loop ended, never for a UI thread (use
  * lattice_plugin_manager_flush_storage_async()).
  */
@@ -1589,6 +1698,7 @@ lattice_plugin_manager_flush_storage_async(
 	job->kind = STORAGE_JOB_BARRIER;
 	job->task = g_object_ref(task);
 	g_mutex_lock(&self->storage->lock);
+	storage_retry_failed(self->storage);
 	queued = self->storage->thread != NULL && storage_push(self->storage, job);
 	if (!queued && self->storage->thread == NULL)
 	{
@@ -3717,6 +3827,8 @@ fetch_free(
 	g_free(f);
 }
 
+static SoupSession *plugin_session(LatticePluginManager *self, GError **error);
+
 /* Hands the answer to the plugin: ev.name = the id, ev.args = the status, ev.body = the text. */
 static void
 fetch_deliver(
@@ -3865,12 +3977,27 @@ fetch_fail_later(
 	return G_SOURCE_REMOVE;
 }
 
+/*
+ * fetch_send:
+ *
+ * Sends @f through the session of now: reading a credential can take a
+ * while (a store being unlocked), and matrix.proxy may have changed since.
+ */
 static void
 fetch_send(
 	Fetch          *f,
 	PluginRequest  *r
 ){
-	soup_session_send_async(f->self->http, f->message, G_PRIORITY_DEFAULT, r->cancellable, on_fetch_sent, f);
+	g_autoptr(GError) error = NULL;
+	SoupSession *session = plugin_session(f->self, &error);
+
+	if (session == NULL)
+	{
+		f->error = g_strdup(error->message);
+		g_idle_add(fetch_fail_later, f);
+		return;
+	}
+	soup_session_send_async(session, f->message, G_PRIORITY_DEFAULT, r->cancellable, on_fetch_sent, f);
 }
 
 static void
@@ -3951,7 +4078,24 @@ fetch_start(
 	matrix_secret_store_lookup_async(store, SECRET_ACCOUNT, f->secret, r->cancellable, on_secret_read, f);
 }
 
-/* The plugins' session: matrix.proxy (fail closed), no redirects, a timeout. */
+/* Ends what still runs in a session that is no longer used. */
+static gboolean
+abort_session(
+	gpointer data
+){
+	soup_session_abort(SOUP_SESSION(data));
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * plugin_session:
+ *
+ * The plugins' session: matrix.proxy (fail closed), no redirects, a
+ * timeout.  Made again when matrix.proxy is not the one it was made with,
+ * so a proxy set later holds for the next request at once; requests still
+ * running through the old one are ended (from an idle: this may be called
+ * inside a plugin's call, which their answers must not re-enter).
+ */
 static SoupSession *
 plugin_session(
 	LatticePluginManager  *self,
@@ -3959,9 +4103,14 @@ plugin_session(
 ){
 	g_autofree gchar *proxy = NULL;
 
-	if (self->http != NULL)
-		return self->http;
 	proxy = (self->config != NULL) ? lattice_config_get_string(self->config, "matrix.proxy") : NULL;
+	if (self->http != NULL)
+	{
+		if (g_strcmp0(proxy, self->http_proxy) == 0)
+			return self->http;
+		g_idle_add_full(G_PRIORITY_DEFAULT, abort_session, g_steal_pointer(&self->http), g_object_unref);
+		g_clear_pointer(&self->http_proxy, g_free);
+	}
 	if (proxy != NULL && *proxy != '\0' && !g_str_has_prefix(proxy, "http://") &&
 	    !g_str_has_prefix(proxy, "https://") && !g_str_has_prefix(proxy, "socks5://"))
 	{
@@ -3969,8 +4118,11 @@ plugin_session(
 		                    "matrix.proxy cannot be used: plugins get no network");
 		return NULL;
 	}
-	self->http = soup_session_new_with_options("timeout", 20, "idle-timeout", 30, "max-conns", 8,
+	/* idle-timeout 0, as matrix-glib and ai-glib: in libsoup 3 a request that
+	 * takes a pooled connection just as its idle timer fires can hang or abort */
+	self->http = soup_session_new_with_options("timeout", 20, "idle-timeout", 0, "max-conns", 8,
 	                                           "user-agent", "lattice-plugin", NULL);
+	self->http_proxy = g_strdup(proxy);
 	if (proxy != NULL && *proxy != '\0')
 	{
 		/* a server on this computer is reached directly, never through the proxy */
@@ -4297,6 +4449,9 @@ lattice_plugin_manager_picker_open_internal(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.media_picker_open: a title of text");
 		return NULL;
 	}
+	/* a closed picker stays in memory until the call's effects went out */
+	if (!count_effect(plugin, "media_picker_open", strlen(title), error))
+		return NULL;
 	clean = picker_clean(title, 120);
 	close_pickers(self, lattice_plugin_get_id(plugin));
 	id = g_strdup_printf("pick-%u", ++self->next_picker);

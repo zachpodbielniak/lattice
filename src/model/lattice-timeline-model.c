@@ -1061,6 +1061,40 @@ lattice_timeline_model_set_send_failed(
 }
 
 /**
+ * lattice_timeline_model_set_held:
+ * @self: a #LatticeTimelineModel
+ * @txn_id: the transaction id of a local echo in state
+ *   %LATTICE_SEND_STATE_FAILED
+ * @held: whether it waits for the user since an earlier run
+ *
+ * Sets #LatticeTimelineItem:held.  Any other send state clears it.
+ *
+ * Returns: %FALSE if no failed echo has @txn_id
+ */
+gboolean
+lattice_timeline_model_set_held(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id,
+	LatticeHeldState      held
+){
+	LatticeTimelineItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), FALSE);
+	if (txn_id == NULL)
+		return FALSE;
+	item = g_hash_table_lookup(self->by_txn, txn_id);
+	if (item == NULL || lattice_timeline_item_get_send_state(item) != LATTICE_SEND_STATE_FAILED)
+		return FALSE;
+	if (lattice_timeline_item_set_held(item, held))
+	{
+		journal(self, LATTICE_TIMELINE_OP_HELD, NULL, txn_id, NULL, (gint)held, NULL);
+		mark_dirty(self, item);
+		rebuild(self);
+	}
+	return TRUE;
+}
+
+/**
  * lattice_timeline_model_remove_local_echo:
  * @self: a #LatticeTimelineModel
  * @txn_id: a local echo's transaction id

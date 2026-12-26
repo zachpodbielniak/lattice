@@ -101,6 +101,12 @@ lattice_timeline_item_set_send_error(
 );
 
 gboolean
+lattice_timeline_item_set_held(
+	LatticeTimelineItem *self,
+	LatticeHeldState     held
+);
+
+gboolean
 lattice_timeline_item_set_reply_preview(
 	LatticeTimelineItem *self,
 	const gchar         *preview

@@ -202,6 +202,10 @@ on_voice_bytes(
 	}
 	card->loading = FALSE;
 	gtk_widget_set_sensitive(button, TRUE);
+	/* a "voice message" that is a list of addresses would make the player
+	 * fetch them */
+	if (bytes != NULL && !lattice_media_check_playable(bytes, &error))
+		g_clear_pointer(&bytes, g_bytes_unref);
 	if (bytes == NULL)
 	{
 		lattice_gtk_toast(card->backend, error->message);
@@ -311,9 +315,13 @@ lattice_gtk_voice_card(
 
 #ifdef LATTICE_HAVE_GST
 
+/* One recording, from the microphone's click to Send or Discard.  It is for
+ * the room it was started in (@target): in another room the bar is away, the
+ * microphone is closed, and it waits for its room to be open again. */
 typedef struct
 {
 	LatticeGtkChat       *chat;
+	LatticeGtkTarget     *target;     /* with @recorder */
 	LatticeVoiceRecorder *recorder;
 	GtkWidget            *revealer;
 	GtkWidget            *stack;      /* "recording" | "preview" */
@@ -341,6 +349,7 @@ recording_close(
 	}
 	g_clear_object(&rec->preview);
 	g_clear_pointer(&rec->recorder, lattice_voice_recorder_free);
+	g_clear_pointer(&rec->target, lattice_gtk_target_free);
 	gtk_revealer_set_reveal_child(GTK_REVEALER(rec->revealer), FALSE);
 }
 
@@ -356,6 +365,7 @@ recording_free(
 		g_signal_handlers_disconnect_by_data(rec->preview, rec);
 	g_clear_object(&rec->preview);
 	g_clear_pointer(&rec->recorder, lattice_voice_recorder_free);
+	g_clear_pointer(&rec->target, lattice_gtk_target_free);
 	g_free(rec);
 }
 
@@ -470,13 +480,20 @@ on_mic_clicked(
 	LatticeGtkChat *chat = user_data;
 	Recording *rec = g_object_get_data(G_OBJECT(button), "lattice-recording");
 
-	if (rec == NULL || rec->recorder != NULL || chat->controller == NULL)
+	if (rec == NULL || chat->controller == NULL)
 		return;
+	if (rec->recorder != NULL)
+	{
+		if (rec->target->controller != chat->controller)
+			lattice_gtk_toast(chat->backend, "A voice message waits in another room: send or discard it there first");
+		return;
+	}
 	if (chat->thread_root != NULL)
 	{
 		lattice_gtk_toast(chat->backend, "Send voice messages from the room, not from a thread");
 		return;
 	}
+	rec->target = lattice_gtk_target_new(chat);
 	/* the microphone opens here, on the user's click, and nowhere else */
 	rec->recorder = lattice_voice_recorder_start(NULL, on_recorder_event, rec);
 	gtk_label_set_text(GTK_LABEL(rec->time), "0:00");
@@ -549,12 +566,12 @@ on_send_clicked(
 ){
 	Recording *rec = user_data;
 
-	if (rec->recorder == NULL || rec->chat->controller == NULL)
+	if (rec->recorder == NULL || !lattice_gtk_target_check(rec->target))
 		return;
 	if (rec->preview != NULL)
 		gtk_media_stream_pause(rec->preview);
 	/* the file is checked on a worker thread */
-	lattice_voice_recorder_send_async(rec->recorder, rec->chat->controller, on_sent, rec);
+	lattice_voice_recorder_send_async(rec->recorder, rec->target->controller, on_sent, rec);
 }
 
 static GtkWidget *
@@ -671,8 +688,9 @@ lattice_gtk_voice_composer_button(
 /*
  * lattice_gtk_voice_stop_recording:
  *
- * The window is being hidden: the microphone closes, and what was
- * recorded so far waits in the preview (listen, send, discard).
+ * The window is being hidden, the app locks or another room opens: the
+ * microphone closes, and what was recorded so far waits in the preview
+ * (listen, send, discard).
  */
 void
 lattice_gtk_voice_stop_recording(
@@ -690,6 +708,39 @@ lattice_gtk_voice_stop_recording(
 		gtk_media_stream_pause(rec->preview);
 	else if (rec->recorder != NULL)
 		show_preview(rec);
+#else
+	(void)chat;
+#endif
+}
+
+/**
+ * lattice_gtk_voice_room_changed:
+ * @chat: a pane
+ *
+ * The pane opened or left a room.  A recording is for the room it was
+ * started in: leaving it closes the microphone, and the bar shows only while
+ * that room is open here.
+ */
+void
+lattice_gtk_voice_room_changed(
+	LatticeGtkChat *chat
+){
+#ifdef LATTICE_HAVE_GST
+	Recording *rec;
+	gboolean here;
+
+	if (chat->widgets_gone || chat->voice_button == NULL)
+		return;
+	rec = g_object_get_data(G_OBJECT(chat->voice_button), "lattice-recording");
+	if (rec == NULL || rec->recorder == NULL)
+		return;
+	here = chat->composer_bound && rec->target->controller == chat->controller;
+	if (!here && gtk_revealer_get_reveal_child(GTK_REVEALER(rec->revealer)))
+	{
+		lattice_gtk_voice_stop_recording(chat);
+		lattice_gtk_target_toast(rec->target, "The voice message is not sent: it waits in its room");
+	}
+	gtk_revealer_set_reveal_child(GTK_REVEALER(rec->revealer), here);
 #else
 	(void)chat;
 #endif

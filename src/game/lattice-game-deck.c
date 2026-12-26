@@ -247,6 +247,7 @@ lattice_deck_clear(
 	{
 		g_free(deck->audit_deck_key[j]);
 		g_strfreev(deck->audit_keys[j]);
+		g_free(deck->session[j]);
 	}
 	memset(deck, 0, sizeof(*deck));
 }
@@ -498,6 +499,9 @@ lattice_deck_apply(
 		cards = read_deck(content, "deck");
 		if (cards == NULL)
 			return LATTICE_GAME_APPLY_REJECT;
+		if (shuffling)
+			deck->session[deck->stage] = g_strdup(lattice_game_json_string(content, "session",
+			                                                               LATTICE_GAME_MAX_SESSION));
 		deck->decks[deck->stage++] = cards;
 		return LATTICE_GAME_APPLY_ACCEPT;
 	}
@@ -896,6 +900,17 @@ deck_done(
 /* ── Duties ──────────────────────────────────────────────────────────── */
 
 gboolean
+lattice_deck_is_elsewhere(
+	LatticeGame       *game,
+	const LatticeDeck *deck
+){
+	gint own = lattice_game_get_own_seat(game);
+	gint me = own >= 0 ? lattice_deck_participant(deck, (guint)own) : -1;
+
+	return me >= 0 && deck->stage > (guint)me && !lattice_game_is_session_internal(game, deck->session[me]);
+}
+
+gboolean
 lattice_deck_keys_lost(
 	LatticeGame *game,
 	LatticeDeck *deck
@@ -911,6 +926,9 @@ lattice_deck_keys_lost(
 	/* past our shuffle we need the deck key; past our lock, the
 	 * position keys */
 	if (deck->stage <= (guint)me)
+		return FALSE;
+	/* not lost: the user's other session has them */
+	if (lattice_deck_is_elsewhere(game, deck))
 		return FALSE;
 	h = hand_secrets(game, deck->hand, FALSE);
 	if (h == NULL || h->deck_key == NULL)
@@ -933,6 +951,9 @@ lattice_deck_duties(
 	me = own >= 0 ? lattice_deck_participant(deck, (guint)own) : -1;
 	if (me < 0 || deck->void_ || deck->n == 0)
 		return;
+	/* one session shuffles, and the hand is that one's to the end */
+	if (lattice_deck_is_elsewhere(game, deck))
+		return;
 
 	/* our shuffle or our lock */
 	if (!lattice_deck_ready(deck) && deck->seats[deck->stage % deck->n] == (guint)own)
@@ -941,6 +962,8 @@ lattice_deck_duties(
 		gboolean lock;
 
 		lock = deck->stage >= deck->n;
+		if (!lock && !lattice_game_plays_here_internal(game))
+			return;
 		h = hand_secrets(game, deck->hand, !lock);
 		if (lock && (h == NULL || h->deck_key == NULL))
 			return;   /* keys lost: lattice_deck_keys_lost() says so */

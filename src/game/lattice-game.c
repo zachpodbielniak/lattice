@@ -90,6 +90,14 @@ struct _LatticeGame
 	guint                    duties_idle;
 	guint                    n_running;
 
+	/* the user's sessions (lattice_game_set_session_internal()) */
+	gchar                   *session;        /* this one, or NULL */
+	gchar                   *seat_session;   /* where the player last acted; derived by the replay */
+	guint                    takeover_ms;
+	guint                    takeover_timer;
+	guint                    takeover_at;    /* the duty_version waited in */
+	gboolean                 takeover_due;   /* and it was long enough */
+
 	/* the daemon and its clients */
 	gchar                   *start;          /* the start event's content */
 	GPtrArray               *fed;            /* LogEntry (the log's), as they came */
@@ -100,6 +108,9 @@ struct _LatticeGame
 };
 
 G_DEFINE_FINAL_TYPE(LatticeGame, lattice_game, G_TYPE_OBJECT)
+
+/* a session that is there shuffles within seconds */
+#define LATTICE_GAME_TAKEOVER_MS (30 * 1000)
 
 static void tell_observer(LatticeGame *self, guint from);
 
@@ -517,6 +528,7 @@ lattice_game_dispose(
 
 	self = LATTICE_GAME(object);
 	g_clear_handle_id(&self->duties_idle, g_source_remove);
+	g_clear_handle_id(&self->takeover_timer, g_source_remove);
 	G_OBJECT_CLASS(lattice_game_parent_class)->dispose(object);
 }
 
@@ -548,6 +560,8 @@ lattice_game_finalize(
 	}
 	g_free(self->event_id);
 	g_free(self->own_user_id);
+	g_free(self->session);
+	g_free(self->seat_session);
 	g_free(self->result);
 	g_hash_table_unref(self->duty_claims);
 	G_OBJECT_CLASS(lattice_game_parent_class)->finalize(object);
@@ -598,6 +612,7 @@ lattice_game_init(
 	self->computing = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->duty_claims = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->own_seat = -1;
+	self->takeover_ms = LATTICE_GAME_TAKEOVER_MS;
 }
 
 static const LatticeGameEngine *
@@ -753,6 +768,14 @@ reset(
 	self->accepted = 0;
 	self->applied = 0;
 	self->waiting = FALSE;
+	g_clear_pointer(&self->seat_session, g_free);
+	if (self->own_seat == 0)
+	{
+		g_autoptr(JsonObject) start = lattice_game_json_parse(self->start);
+
+		/* starting it was the inviter's join */
+		self->seat_session = g_strdup(lattice_game_json_string(start, "session", LATTICE_GAME_MAX_SESSION));
+	}
 
 	/* a one-seat game (solo blackjack) starts at once */
 	if (self->n_players == 1)
@@ -819,6 +842,26 @@ apply_one(
 	return self->engine->apply(self, self->state, (guint)seat, action, entry->content);
 }
 
+/*
+ * note_session:
+ *
+ * Follows the player from one session to another: where they last did
+ * something themselves.  A duty is done by a session, not by the player.
+ */
+static void
+note_session(
+	LatticeGame *self,
+	LogEntry    *entry
+){
+	static const gchar *const duties[] = { "shuffle", "lock", "keys", "audit", "void", "answer", "reveal", NULL };
+	const gchar *action = lattice_game_json_string(entry->content, "action", 32);
+
+	if (self->own_seat < 0 || seat_of(self, entry->sender) != self->own_seat || g_strv_contains(duties, action))
+		return;
+	g_free(self->seat_session);
+	self->seat_session = g_strdup(lattice_game_json_string(entry->content, "session", LATTICE_GAME_MAX_SESSION));
+}
+
 static gboolean
 run_duties(
 	gpointer user_data
@@ -862,6 +905,7 @@ replay(
 		{
 			self->accepted++;
 			self->duty_version++;
+			note_session(self, g_ptr_array_index(self->log, self->applied));
 		}
 		self->applied++;
 	}
@@ -1064,6 +1108,8 @@ lattice_game_emit_action_internal(
 	}
 	json_object_set_string_member(content, "action", action);
 	json_object_set_string_member(content, "body", body != NULL ? body : "Made a move in a game.");
+	if (self->session != NULL)
+		json_object_set_string_member(content, "session", self->session);
 	relates = json_object_new();
 	json_object_set_string_member(relates, "rel_type", "m.reference");
 	json_object_set_string_member(relates, "event_id", self->event_id);
@@ -1091,6 +1137,79 @@ lattice_game_claim_duty_internal(
 		return FALSE;
 	g_hash_table_add(self->duty_claims, g_strdup(name));
 	return TRUE;
+}
+
+/* ── One player, several sessions ────────────────────────────────────── */
+
+gchar *
+lattice_game_dup_session_internal(
+	const gchar *user_id,
+	const gchar *device_id
+){
+	g_autofree gchar *text = NULL;
+	gchar *digest;
+
+	if (user_id == NULL || device_id == NULL || *device_id == '\0')
+		return NULL;
+	text = g_strdup_printf("org.lattice.game.session\n%s\n%s", user_id, device_id);
+	digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
+	digest[16] = '\0';
+	return digest;
+}
+
+void
+lattice_game_set_session_internal(
+	LatticeGame *self,
+	const gchar *session
+){
+	g_free(self->session);
+	self->session = g_strdup(session);
+}
+
+void
+lattice_game_set_takeover_internal(
+	LatticeGame *self,
+	guint        ms
+){
+	self->takeover_ms = ms;
+}
+
+gboolean
+lattice_game_is_session_internal(
+	LatticeGame *self,
+	const gchar *session
+){
+	/* an older lattice does not say */
+	return self->session == NULL || session == NULL || strcmp(self->session, session) == 0;
+}
+
+static gboolean
+on_takeover(
+	gpointer user_data
+){
+	LatticeGame *self = user_data;
+
+	self->takeover_timer = 0;
+	self->takeover_due = TRUE;
+	if (self->duties_idle == 0)
+		self->duties_idle = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, run_duties, self, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+gboolean
+lattice_game_plays_here_internal(
+	LatticeGame *self
+){
+	if (lattice_game_is_session_internal(self, self->seat_session))
+		return TRUE;
+	if (self->takeover_at != self->duty_version || (self->takeover_timer == 0 && !self->takeover_due))
+	{
+		g_clear_handle_id(&self->takeover_timer, g_source_remove);
+		self->takeover_at = self->duty_version;
+		self->takeover_due = FALSE;
+		self->takeover_timer = g_timeout_add(self->takeover_ms, on_takeover, self);
+	}
+	return self->takeover_due;
 }
 
 /* ── Computations ────────────────────────────────────────────────────── */
@@ -1819,7 +1938,17 @@ lattice_game_send_for_internal(
 	/* a fleet is placed by the user; the keys of a deal are made here */
 	if (self->kind == LATTICE_GAME_KIND_BATTLESHIP)
 		take_secrets(self, secrets);
-	g_signal_emit(self, signals[SIGNAL_SEND], 0, json);
+	if (self->session != NULL)
+	{
+		g_autofree gchar *named = NULL;
+
+		/* the client is this session's */
+		json_object_set_string_member(content, "session", self->session);
+		named = lattice_game_json_print(content);
+		g_signal_emit(self, signals[SIGNAL_SEND], 0, named);
+	}
+	else
+		g_signal_emit(self, signals[SIGNAL_SEND], 0, json);
 	tell_observer(self, self->fed->len);
 	return TRUE;
 }

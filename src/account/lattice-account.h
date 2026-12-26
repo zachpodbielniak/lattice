@@ -338,6 +338,25 @@ lattice_account_cancel_scheduled(
 	GError        **error
 );
 
+GListModel *
+lattice_account_get_held_rooms(
+	LatticeAccount *self
+);
+
+gboolean
+lattice_account_send_held(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	GError        **error
+);
+
+gboolean
+lattice_account_discard_held(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	GError        **error
+);
+
 gboolean
 lattice_account_retry_decryption(
 	LatticeAccount *self,

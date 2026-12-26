@@ -45,7 +45,7 @@ typedef struct
 	LatticeApp          *app;
 	LatticeDaemon       *daemon;
 	LatticeDaemonClient *client;
-	gpointer             manager;   /* whose client it is */
+	gpointer             manager;   /* whose client it is: weak, another manager may get its address */
 } ThDaemon;
 
 typedef struct
@@ -68,12 +68,17 @@ typedef struct
 	GBytes         *last_upload;   /* the raw body of the last upload */
 	gchar          *versions_body; /* /versions answer, or NULL for the default */
 	guint           uploads;
+	guint           fail_uploads;  /* answer this many uploads with 403 */
 	gchar          *expired_token; /* sync with this token answers a soft logout */
 	gboolean        hold_sends;    /* keep the next send's answer back (th_release_send()) */
 	SoupServerMessage *held_send;  /* that send, paused */
 	gboolean        hold_posts;    /* keep the next POST /rooms/... back, then refuse it (th_release_post()) */
 	SoupServerMessage *held_post;  /* that request, paused, answered 403 */
+	guint           fail_account_data; /* answer this many account data writes with 403 */
+	gboolean        hold_account_data; /* keep the next one's answer back (th_release_account_data()) */
+	SoupServerMessage *held_account_data; /* that write, paused */
 	GPtrArray      *delayed;       /* MSC4140: delay ids the server holds */
+	gboolean                    delayed_down;    /* MSC4140: cancel and send now are answered 500 */
 	GPtrArray      *daemons;       /* LATTICE_TEST_DAEMON: ThDaemon, one per account store */
 } ThServer;
 
@@ -459,6 +464,11 @@ th_delayed_handler(
 		g_string_free(out, TRUE);
 		return;
 	}
+	if (th->delayed_down)
+	{
+		th_respond(msg, 500, "{\"errcode\":\"M_UNKNOWN\",\"error\":\"not now\"}");
+		return;
+	}
 	if (g_str_has_prefix(request->path, prefix))
 		for (i = 0; i < th->delayed->len; i++)
 			if (strcmp(th->delayed->pdata[i], request->path + strlen(prefix)) == 0)
@@ -490,6 +500,44 @@ th_release_post(
 		return;
 	soup_server_message_unpause(th->held_post);
 	g_clear_object(&th->held_post);
+}
+
+/* Lets the held account data write answer. */
+static G_GNUC_UNUSED void
+th_release_account_data(
+	ThServer *th
+){
+	if (th->held_account_data == NULL)
+		return;
+	soup_server_message_unpause(th->held_account_data);
+	g_clear_object(&th->held_account_data);
+}
+
+/* PUT /user/...: tags and account data. */
+static void
+th_user_put_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th = user_data;
+	gboolean ours = strstr(request->path, "/account_data/org.lattice.") != NULL;
+
+	(void)mock;
+	if (ours && th->fail_account_data > 0)
+	{
+		th->fail_account_data--;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"not now\"}");
+		return;
+	}
+	th_respond(msg, 200, "{}");
+	if (ours && th->hold_account_data)
+	{
+		th->hold_account_data = FALSE;
+		soup_server_message_pause(msg);
+		th->held_account_data = g_object_ref(msg);
+	}
 }
 
 /* POST /rooms/...: read markers, leave, invite, kick, ban, receipts. */
@@ -628,6 +676,12 @@ th_upload_handler(
 	(void)mock;
 	(void)request;
 	th = user_data;
+	if (th->fail_uploads > 0)
+	{
+		th->fail_uploads--;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no uploads now\"}");
+		return;
+	}
 	g_clear_pointer(&th->last_upload, g_bytes_unref);
 	th->last_upload = soup_message_body_flatten(soup_server_message_get_request_body(msg));
 	th->uploads++;
@@ -717,7 +771,7 @@ th_server_new(
 	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/logout", 200, "{}", NULL, NULL);
 	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/user/*", 200, "{\"filter_id\":\"f1\"}",
 	                             NULL, NULL);
-	mock_homeserver_add_response(th->mock, "PUT", "/_matrix/client/v3/user/*", 200, "{}", NULL, NULL);
+	mock_homeserver_add_handler(th->mock, "PUT", "/_matrix/client/v3/user/*", th_user_put_handler, th);
 	mock_homeserver_add_response(th->mock, "DELETE", "/_matrix/client/v3/user/*", 200, "{}", NULL, NULL);
 	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/profile/*", 200,
 	                             "{\"displayname\":\"Alice Liddell\"}", NULL, NULL);
@@ -850,7 +904,8 @@ th_attach(
 	GAsyncResult *result = NULL;
 
 	g_clear_object(&d->client);
-	d->manager = manager;
+	g_clear_weak_pointer(&d->manager);
+	g_set_weak_pointer(&d->manager, G_OBJECT(manager));
 	d->client = lattice_daemon_client_attach_accounts(manager, "test", LATTICE_DAEMON_CLIENT_WINDOW, NULL, &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(d->client);
@@ -867,6 +922,7 @@ th_daemon_free(
 ){
 	ThDaemon *d = data;
 
+	g_clear_weak_pointer(&d->manager);
 	lattice_daemon_shutdown(d->daemon);
 	g_clear_object(&d->client);
 	g_clear_object(&d->daemon);
@@ -922,6 +978,23 @@ th_use_daemon(
 	g_assert_true(lattice_daemon_start(d->daemon, &error));
 	g_assert_no_error(error);
 	th_attach(d, manager);
+}
+
+/* The daemons' clients whose lattice is gone hang up, as a program that
+ * quits does; the daemons stay.  Without a daemon this does nothing. */
+G_GNUC_UNUSED static void
+th_leave_daemon(
+	ThServer *th
+){
+	guint i;
+
+	for (i = 0; th->daemons != NULL && i < th->daemons->len; i++)
+	{
+		ThDaemon *d = th->daemons->pdata[i];
+
+		if (d->manager == NULL)
+			g_clear_object(&d->client);
+	}
 }
 
 /* Signs @user in with a password and waits for the first sync. */

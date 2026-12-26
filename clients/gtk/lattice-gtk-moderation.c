@@ -98,6 +98,23 @@ open_when_ready(
 	}
 }
 
+/* The account (and the room) a question is about: a notification can bring
+ * another account to the front under it. */
+static void
+dialog_keep_account(
+	AdwDialog         *dialog,
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+){
+	LatticeAccount *account = lattice_app_get_active_account(self->app);
+	LatticeRoom *room = room_id != NULL ? lattice_app_get_room(self->app, room_id) : NULL;
+
+	if (account != NULL)
+		g_object_set_data_full(G_OBJECT(dialog), "lattice-account", g_object_ref(account), g_object_unref);
+	if (room != NULL)
+		g_object_set_data_full(G_OBJECT(dialog), "lattice-room", g_object_ref(room), g_object_unref);
+}
+
 /* ── reports ─────────────────────────────────────────────────────────── */
 
 static void
@@ -107,7 +124,6 @@ on_report_response(
 	gpointer        user_data
 ){
 	LatticeGtkBackend *self;
-	const gchar *room_id;
 	const gchar *event_id;
 	const gchar *user_id;
 	const gchar *reason;
@@ -116,7 +132,6 @@ on_report_response(
 	self = user_data;
 	if (g_strcmp0(response, "report") != 0)
 		return;
-	room_id = g_object_get_data(G_OBJECT(dialog), "lattice-room");
 	event_id = g_object_get_data(G_OBJECT(dialog), "lattice-event");
 	user_id = g_object_get_data(G_OBJECT(dialog), "lattice-user");
 	reason = alert_entry_text(dialog);
@@ -124,7 +139,7 @@ on_report_response(
 		reason = NULL;
 	if (user_id != NULL)
 	{
-		LatticeAccount *account = lattice_app_get_active_account(self->app);
+		LatticeAccount *account = g_object_get_data(G_OBJECT(dialog), "lattice-account");
 
 		if (account == NULL)
 		{
@@ -134,7 +149,7 @@ on_report_response(
 		lattice_account_report_user_async(account, user_id, reason, NULL, on_account_action_done, self);
 		return;
 	}
-	room = lattice_app_get_room(self->app, room_id);
+	room = g_object_get_data(G_OBJECT(dialog), "lattice-room");
 	if (room == NULL)
 		return;
 	g_object_set_data(G_OBJECT(room), "lattice-done-toast", (gpointer)"Reported to the server's administrators");
@@ -173,7 +188,7 @@ lattice_gtk_report_show(
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "report");
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	alert_with_entry(dialog, "Reason (optional)");
-	g_object_set_data_full(G_OBJECT(dialog), "lattice-room", g_strdup(room_id), g_free);
+	dialog_keep_account(dialog, self, room_id);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-event", g_strdup(event_id), g_free);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-user", g_strdup(user_id), g_free);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_report_response), self);
@@ -323,7 +338,7 @@ on_preview_response(
 	const gchar *target;
 
 	self = user_data;
-	account = lattice_app_get_active_account(self->app);
+	account = g_object_get_data(G_OBJECT(dialog), "lattice-account");
 	target = g_object_get_data(G_OBJECT(dialog), "lattice-target");
 	if (account == NULL || target == NULL)
 		return;
@@ -341,6 +356,7 @@ on_preview_response(
 typedef struct
 {
 	LatticeGtkBackend *self;
+	LatticeAccount    *account;  /* ref (nullable): who asked, and would join */
 	gchar             *target;
 } PreviewWait;
 
@@ -398,8 +414,11 @@ on_preview(
 	}
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-target", g_strdup(w->target), g_free);
+	if (w->account != NULL)
+		g_object_set_data_full(G_OBJECT(dialog), "lattice-account", g_object_ref(w->account), g_object_unref);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_preview_response), w->self);
 	adw_dialog_present(dialog, w->self->window);
+	g_clear_object(&w->account);
 	g_free(w->target);
 	g_free(w);
 }
@@ -422,6 +441,7 @@ lattice_gtk_room_preview_show(
 	w = g_new0(PreviewWait, 1);
 	w->self = self;
 	w->target = g_strdup(target);
+	g_set_object(&w->account, lattice_app_get_active_account(self->app));
 	lattice_app_preview_room_async(self->app, target, NULL, on_preview, w);
 }
 

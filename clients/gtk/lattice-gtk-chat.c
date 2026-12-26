@@ -511,6 +511,11 @@ on_room_command(
 		lattice_gtk_export_show(self, lattice_chat_controller_get_room_id(controller));
 		return TRUE;
 	}
+	if (g_strcmp0(command, "threads") == 0)
+	{
+		lattice_gtk_threads_open_list(self);
+		return TRUE;
+	}
 	if (g_strcmp0(command, "space") == 0)
 	{
 		lattice_gtk_spaces_command(self, argument);
@@ -684,15 +689,15 @@ on_emoji_picked(
 	const gchar     *text,
 	gpointer         user_data
 ){
-	LatticeGtkChat *chat;
+	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(chooser), "lattice-target");
 	g_autoptr(GError) error = NULL;
 	const gchar *event_id;
 
-	chat = user_data;
+	(void)user_data;
 	event_id = g_object_get_data(G_OBJECT(chooser), "lattice-event");
-	if (chat->controller != NULL &&
-	    !lattice_chat_controller_toggle_reaction(chat->controller, event_id, text, &error))
-		lattice_gtk_toast(chat->backend, error->message);
+	if (lattice_gtk_target_check(target) &&
+	    !lattice_chat_controller_toggle_reaction(target->controller, event_id, text, &error))
+		lattice_gtk_target_toast(target, error->message);
 }
 
 /*
@@ -730,7 +735,9 @@ lattice_gtk_chat_react_picker(
 	rect.width = 1;
 	rect.height = 1;
 	gtk_popover_set_pointing_to(GTK_POPOVER(chooser), &rect);
-	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_picked), chat);
+	g_object_set_data_full(G_OBJECT(chooser), "lattice-target", lattice_gtk_target_new(chat),
+	                       (GDestroyNotify)lattice_gtk_target_free);
+	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_picked), NULL);
 	g_signal_connect(chooser, "closed", G_CALLBACK(on_popover_closed), NULL);
 	gtk_popover_popup(GTK_POPOVER(chooser));
 }
@@ -851,8 +858,9 @@ close_room(
 		g_clear_object(&chat->presence_item);
 	}
 	chat->toolbar_menus = 0;
-	/* the sticker picker is this room's */
+	/* the sticker picker is this room's, and so is a sticker asked about */
 	lattice_gtk_stickers_close(chat);
+	g_clear_object(&chat->sticker_pending);
 	/* a page still loading for this room must not reach the next one */
 	if (chat->older_cancel != NULL)
 		g_cancellable_cancel(chat->older_cancel);
@@ -893,6 +901,22 @@ close_room(
 	}
 }
 
+/**
+ * lattice_gtk_chat_close_room:
+ * @chat: a pane
+ *
+ * Lets go of the open room (or thread): what was written is kept with it,
+ * and the pane is empty.
+ */
+void
+lattice_gtk_chat_close_room(
+	LatticeGtkChat *chat
+){
+	close_room(chat);
+	if (!chat->widgets_gone)
+		gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");
+}
+
 /* The header shield follows the room's trust (liblattice decides it). */
 static void
 on_room_flags(
@@ -923,11 +947,18 @@ lattice_gtk_chat_open_room(
 	LatticeRoomListItem *room;
 	LatticeTimelineModel *timeline;
 	g_autoptr(GtkSelectionModel) selection = NULL;
+	g_autofree gchar *wanted = NULL;
 	const gchar *topic;
 
-	if (room_id != NULL && g_strcmp0(room_id, chat->room_id) == 0)
-		return;
 	app = chat->backend->app;
+	/* the same room of the same account: two accounts can both be in it, and
+	 * each has a controller of its own */
+	if (room_id != NULL && g_strcmp0(room_id, chat->room_id) == 0 &&
+	    lattice_app_get_chat_controller(app, room_id) == chat->controller)
+		return;
+	/* the caller's may be the one that is let go of here */
+	wanted = g_strdup(room_id);
+	room_id = wanted;
 	close_room(chat);
 	timeline = lattice_app_get_timeline(app, room_id);
 	room = lattice_room_list_model_lookup(lattice_app_get_rooms(app), room_id);
@@ -1029,10 +1060,16 @@ lattice_gtk_chat_open_thread(
 	LatticeThread *thread;
 	g_autoptr(GtkSelectionModel) selection = NULL;
 	g_autofree gchar *subtitle = NULL;
+	g_autofree gchar *wanted_room = g_strdup(room_id);
+	g_autofree gchar *wanted_root = g_strdup(root_id);
 
-	if (g_strcmp0(room_id, chat->room_id) == 0 && g_strcmp0(root_id, chat->thread_root) == 0)
-		return;
 	app = chat->backend->app;
+	/* as lattice_gtk_chat_open_room(): the same thread of the same account */
+	if (g_strcmp0(room_id, chat->room_id) == 0 && g_strcmp0(root_id, chat->thread_root) == 0 &&
+	    lattice_app_get_thread_controller(app, room_id, root_id) == chat->controller)
+		return;
+	room_id = wanted_room;
+	root_id = wanted_root;
 	close_room(chat);
 	timeline = lattice_app_get_thread_timeline(app, room_id, root_id);
 	controller = lattice_app_get_thread_controller(app, room_id, root_id);
@@ -1301,11 +1338,7 @@ chat_build(
 
 	chat = g_new0(LatticeGtkChat, 1);
 	chat->backend = self;
-	/* the chat's liveness, for callbacks that may outlive it */
-	chat->alive = g_object_new(G_TYPE_OBJECT, NULL);
-	g_object_set_data(chat->alive, "lattice-gtk-chat", chat);
 	chat->attachments = g_ptr_array_new_with_free_func(g_free);
-	chat->attachment_sizes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	chat->completion = lattice_composer_completion_new();
 	chat->completion_active = -1;
 
@@ -1374,6 +1407,7 @@ chat_build(
 	if (!thread)
 	{
 		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_security_banner_new(self));
+		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_held_banner_new(self));
 		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_tombstone_banner_new(chat));
 	}
 
@@ -1538,44 +1572,150 @@ lattice_gtk_chat_free(
 	g_clear_object(&chat->spelling);
 	g_clear_object(&chat->buffer);
 	g_ptr_array_unref(chat->attachments);
-	g_hash_table_unref(chat->attachment_sizes);
 	g_free(chat->room_placeholder);
-	/* every GWeakRef to the chat reads NULL from here on */
-	g_clear_object(&chat->alive);
 	g_free(chat);
 }
 
+/* ── what an action was started for ──────────────────────────────────── */
+
 /**
- * lattice_gtk_chat_weak_init:
- * @chat: the conversation
- * @ref: (out caller-allocates): an uninitialised #GWeakRef
+ * lattice_gtk_pane_showing:
+ * @self: the backend
+ * @controller: (nullable): a conversation
  *
- * A weak reference to @chat for a callback that may run after the pane
- * closed (an editor exiting, a clipboard read finishing): it points at
- * an object only the chat holds, cleared in lattice_gtk_chat_free(), so
- * unlike a widget it cannot be kept alive by anything else.  Read it
- * with lattice_gtk_chat_weak_get(); clear it with g_weak_ref_clear().
+ * Returns: (transfer none) (nullable): the pane (the threads pane too) that
+ *   shows @controller's conversation now, its widgets still there
  */
-void
-lattice_gtk_chat_weak_init(
-	LatticeGtkChat *chat,
-	GWeakRef       *ref
+LatticeGtkChat *
+lattice_gtk_pane_showing(
+	LatticeGtkBackend     *self,
+	LatticeChatController *controller
 ){
-	g_weak_ref_init(ref, chat->alive);
+	LatticeGtkChat *chat;
+	guint i;
+
+	if (controller == NULL || self->closing)
+		return NULL;
+	for (i = 0; self->panes != NULL && i < self->panes->len; i++)
+	{
+		chat = g_ptr_array_index(self->panes, i);
+		if (chat->controller == controller && !chat->widgets_gone)
+			return chat;
+	}
+	chat = lattice_gtk_threads_get_pane(self);
+	return chat != NULL && chat->controller == controller && !chat->widgets_gone ? chat : NULL;
 }
 
 /**
- * lattice_gtk_chat_weak_get:
- * @ref: a reference from lattice_gtk_chat_weak_init()
+ * lattice_gtk_target_new: (skip)
+ * @chat: a pane with a room open
  *
- * Returns: (transfer none) (nullable): the chat, or %NULL once it was
- *   freed.  Main thread only.
+ * What a dialog, a chooser or anything else that is answered later keeps
+ * instead of @chat: the conversation @chat shows now.
+ *
+ * Returns: (transfer full): free with lattice_gtk_target_free()
+ */
+LatticeGtkTarget *
+lattice_gtk_target_new(
+	LatticeGtkChat *chat
+){
+	LatticeGtkTarget *target = g_new0(LatticeGtkTarget, 1);
+	LatticeApp *app = chat->backend->app;
+
+	target->backend = g_object_ref(chat->backend);
+	target->controller = chat->controller != NULL ? g_object_ref(chat->controller) : NULL;
+	target->demo = lattice_app_get_demo(app);
+	g_weak_ref_init(&target->account, target->demo ? NULL : lattice_app_get_active_account(app));
+	return target;
+}
+
+/**
+ * lattice_gtk_target_copy: (skip)
+ * @target: a target
+ *
+ * Returns: (transfer full): another one for the same conversation
+ */
+LatticeGtkTarget *
+lattice_gtk_target_copy(
+	LatticeGtkTarget *target
+){
+	LatticeGtkTarget *copy = g_new0(LatticeGtkTarget, 1);
+	g_autoptr(GObject) account = g_weak_ref_get(&target->account);
+
+	copy->backend = g_object_ref(target->backend);
+	copy->controller = target->controller != NULL ? g_object_ref(target->controller) : NULL;
+	copy->demo = target->demo;
+	g_weak_ref_init(&copy->account, account);
+	return copy;
+}
+
+void
+lattice_gtk_target_free(
+	LatticeGtkTarget *target
+){
+	if (target == NULL)
+		return;
+	g_weak_ref_clear(&target->account);
+	g_clear_object(&target->controller);
+	g_object_unref(target->backend);
+	g_free(target);
+}
+
+/**
+ * lattice_gtk_target_toast: (skip)
+ * @target: a target
+ * @text: what to say
+ *
+ * A toast, while there is a window to show it.
+ */
+void
+lattice_gtk_target_toast(
+	LatticeGtkTarget *target,
+	const gchar      *text
+){
+	if (target->backend->window != NULL && !target->backend->closing)
+		lattice_gtk_toast(target->backend, text);
+}
+
+/**
+ * lattice_gtk_target_check: (skip)
+ * @target: a target
+ *
+ * Whether the conversation can still be acted on.  Its account may have
+ * been signed out meanwhile: what would be sent then goes nowhere, so the
+ * user is told instead.
+ *
+ * Returns: %TRUE when target->controller may be used
+ */
+gboolean
+lattice_gtk_target_check(
+	LatticeGtkTarget *target
+){
+	LatticeApp *app = target->backend->app;
+	g_autoptr(LatticeAccount) account = NULL;
+
+	if (app == NULL || target->backend->closing || target->controller == NULL)
+		return FALSE;
+	if (target->demo)
+		return lattice_app_get_demo(app);
+	account = g_weak_ref_get(&target->account);
+	if (account != NULL && lattice_account_get_user_id(account) != NULL &&
+	    lattice_account_manager_lookup(lattice_app_get_accounts(app), lattice_account_get_user_id(account)) == account)
+		return TRUE;
+	lattice_gtk_target_toast(target, "Not done: the account it was for is signed out");
+	return FALSE;
+}
+
+/**
+ * lattice_gtk_target_get_pane: (skip)
+ * @target: a target
+ *
+ * Returns: (transfer none) (nullable): the pane that shows the conversation
+ *   now, if one does
  */
 LatticeGtkChat *
-lattice_gtk_chat_weak_get(
-	GWeakRef *ref
+lattice_gtk_target_get_pane(
+	LatticeGtkTarget *target
 ){
-	g_autoptr(GObject) alive = g_weak_ref_get(ref);
-
-	return alive != NULL ? g_object_get_data(alive, "lattice-gtk-chat") : NULL;
+	return target->backend->app != NULL ? lattice_gtk_pane_showing(target->backend, target->controller) : NULL;
 }

@@ -36,10 +36,11 @@ shown_item(
 
 static void
 jump_to(
-	LatticeGtkChat      *chat,
+	LatticeGtkBackend   *self,
+	const gchar         *room_id,
 	LatticeTimelineItem *item
 ){
-	lattice_gtk_query_jump(chat->backend, chat->room_id, lattice_timeline_item_get_event_id(item),
+	lattice_gtk_query_jump(self, room_id, lattice_timeline_item_get_event_id(item),
 	                       lattice_timeline_item_get_timestamp(item));
 }
 
@@ -91,7 +92,7 @@ on_bar_clicked(
 	(void)button;
 	if (item == NULL)
 		return;
-	jump_to(chat, item);
+	jump_to(chat->backend, chat->room_id, item);
 	chat->pinned_index = n > 0 ? (chat->pinned_index + 1) % n : 0;
 	bar_update(chat);
 }
@@ -100,10 +101,12 @@ on_bar_clicked(
 
 typedef struct
 {
-	LatticeGtkChat *chat;
-	GtkWidget      *list;    /* weak */
-	AdwDialog      *dialog;  /* weak */
-	gulong          changed_id;
+	LatticeGtkTarget *target;  /* the room it lists; its pane may close */
+	GtkWidget        *list;    /* weak */
+	AdwDialog        *dialog;  /* weak */
+	gulong            changed_id;
+	LatticeTimeFormat time_format;
+	LatticeRoom      *room;    /* ref (nullable): of the account it was opened with */
 	LatticePinnedMessages *pinned;  /* ref */
 } PinList;
 
@@ -116,6 +119,8 @@ pin_list_free(
 	if (l->changed_id != 0)
 		g_signal_handler_disconnect(l->pinned, l->changed_id);
 	g_object_unref(l->pinned);
+	g_clear_object(&l->room);
+	lattice_gtk_target_free(l->target);
 	g_free(l);
 }
 
@@ -144,11 +149,10 @@ on_unpin_clicked(
 	gpointer   user_data
 ){
 	PinList *l = user_data;
-	LatticeRoom *room = lattice_app_get_room(l->chat->backend->app, lattice_pinned_messages_get_room_id(l->pinned));
 
-	if (room != NULL)
-		lattice_room_set_pinned_async(room, g_object_get_data(G_OBJECT(button), "lattice-event"), FALSE, NULL,
-		                              on_unpinned, g_object_ref(l->chat->backend));
+	if (l->room != NULL && lattice_gtk_target_check(l->target))
+		lattice_room_set_pinned_async(l->room, g_object_get_data(G_OBJECT(button), "lattice-event"), FALSE, NULL,
+		                              on_unpinned, g_object_ref(l->target->backend));
 }
 
 static void
@@ -163,7 +167,7 @@ on_pin_row(
 	(void)box;
 	if (item == NULL)
 		return;
-	jump_to(l->chat, item);
+	jump_to(l->target->backend, lattice_pinned_messages_get_room_id(l->pinned), item);
 	if (l->dialog != NULL)
 		adw_dialog_close(l->dialog);
 }
@@ -174,8 +178,7 @@ pin_list_fill(
 	PinList *l
 ){
 	GListModel *items = lattice_pinned_messages_get_items(l->pinned);
-	LatticeRoom *room = lattice_app_get_room(l->chat->backend->app, lattice_pinned_messages_get_room_id(l->pinned));
-	gboolean can_unpin = room != NULL && lattice_room_can(room, LATTICE_ROOM_PERMISSION_PIN);
+	gboolean can_unpin = l->room != NULL && lattice_room_can(l->room, LATTICE_ROOM_PERMISSION_PIN);
 	GtkWidget *child;
 	guint n;
 	guint i;
@@ -190,7 +193,7 @@ pin_list_fill(
 		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(items, i);
 		g_autofree gchar *line = lattice_pinned_messages_describe(item);
 		g_autofree gchar *when = lattice_text_time_label(lattice_timeline_item_get_timestamp(item),
-		                                                 l->chat->time_format);
+		                                                 l->time_format);
 		const gchar *sender = lattice_timeline_item_get_sender_name(item);
 		const gchar *text = strstr(line, ": ");
 		GtkWidget *row = adw_action_row_new();
@@ -273,7 +276,11 @@ lattice_gtk_pinned_list_show(
 	if (chat->pinned == NULL)
 		return NULL;
 	l = g_new0(PinList, 1);
-	l->chat = chat;
+	l->target = lattice_gtk_target_new(chat);
+	l->time_format = chat->time_format;
+	l->room = lattice_app_get_room(chat->backend->app, chat->room_id);
+	if (l->room != NULL)
+		g_object_ref(l->room);
 	l->pinned = g_object_ref(chat->pinned);
 	l->list = gtk_list_box_new();
 	gtk_list_box_set_selection_mode(GTK_LIST_BOX(l->list), GTK_SELECTION_NONE);

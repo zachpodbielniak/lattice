@@ -64,7 +64,9 @@ A shared screen has its own frame slot on the participant, filled and checked th
 
 ** Toggles and devices
 
-=lattice_call_set_microphone_muted()=, =lattice_call_set_camera_enabled()= (a video call only; a voice call has no camera track at all).  =lattice_call_get_microphones()= / =_get_cameras()= list devices through a =GstDeviceMonitor= on first use (listing probes, it opens nothing); =lattice_call_select_device()= switches a joined call's track at once (matrix-glib swaps the source in the running pipeline) and is used from the join otherwise and frontends store the choice in =calls.audio_device= / =calls.video_device= (the device's name).
+=lattice_call_set_microphone_muted()=, =lattice_call_set_camera_enabled()= (a video call only; a voice call has no camera track at all).  =lattice_call_get_microphones()= / =_get_cameras()= list devices through a =GstDeviceMonitor= on first use (listing probes, it opens nothing); =lattice_call_select_device()= switches a joined call's track at once (matrix-glib swaps the source in the running pipeline) and is used from the join otherwise and frontends store the choice in =calls.audio_device= / =calls.video_device= (the device's name).  A join looks the configured names up first (on the worker thread, whether or not anyone opened the device lists); a device that is not there gives the system's default, and the log says so.  What the user picks for one call goes before the options until that call ends.  In a call the lists mark the device in use.
+
+The toggles say how it is, not what was asked for: when the call server mutes us, switches our camera off or ends our screen share (it can do no more than that), =LatticeCall:microphone-muted=, =:camera-enabled= and =:screen-sharing= follow matrix-glib's, our tile changes, and the desktop's capture ends with the share.
 
 ** Screen sharing
 
@@ -91,23 +93,29 @@ Stopping (the button, =/screenshare off=, leaving, the call failing, the account
 
 | Function | What |
 |----------+------|
-| =lattice_call_check_join(error)= | whether a join may start; =NOT_SUPPORTED=, =CONFLICT=, =DENIED=, =NEEDS_CONFIRMATION= (one question at a time: another server's call service, then Encryption) |
-| =lattice_call_get_foreign_call_server()= | the host of the other call service while that question is open (=NULL= otherwise: none proposed, it is ours, or answered for this call); tells the two questions apart |
+| =lattice_call_check_join(error)= | whether a join may start; =NOT_SUPPORTED=, =CONFLICT=, =DENIED=, =NEEDS_CONFIRMATION= (one question at a time: another server's call service, then the proxy, then Encryption) |
+| =lattice_call_get_foreign_call_server()= | the host of the other call service while that question is open (=NULL= otherwise: none proposed, it is ours, or answered for this call); tells that question from the others |
 | =lattice_call_confirm_call_server()= | join through that service (this call only: forgotten when it ends, left or failed) |
 | =lattice_call_use_own_call_server()= | join on this account's own service instead (this call only) |
+| =lattice_call_get_asks_direct_media()= | the question is whether media may go around =matrix.proxy= (see "Calls and the proxy"); look at it after =lattice_call_get_foreign_call_server()= |
+| =lattice_call_confirm_direct_media()= | the user agreed (this call only) |
 | =lattice_call_confirm_unencrypted()= | join without end-to-end encryption (this call only; see Encryption) |
 | =lattice_call_join_async(intent)= / =_finish()= | joins or starts the call; a video join turns the camera on (the user asked for video) |
 | =lattice_call_accept_async()= / =_finish()= | answers the ringing call with its intent; the camera only with =calls.default_camera_on= |
-| =lattice_call_leave_async()= / =_finish()=, =lattice_call_hang_up()= | leaves: signalling closed, capture stopped, media keys wiped, membership withdrawn |
+| =lattice_call_leave_async()= / =_finish()=, =lattice_call_hang_up()= | leaves: signalling closed, capture stopped, media keys wiped, membership withdrawn; a join still under way ends with =G_IO_ERROR_CANCELLED= |
 | =lattice_call_decline(error)= | MSC4310 decline of the ring, the ringing stops |
 
 Starting a call: when nobody else is in it after the join, a direct chat rings the other members (MSC4075 =ring=, mentioning them) and a group room gets a =notification= (Element Call's behaviour).  A decline of our ring with nobody else in the call ends it ("Alice declined the call").
 
 Incoming: a live =ring= that names our user id, from someone else, in a room whose call we are not in, sets =LatticeCall:ringing= (=caller-id=, =caller-name=, =ring-intent=) and makes the account emit =::incoming-call=; =LatticeApp::incoming-call= relays it for the active account.  It rings for at most =calls.ring_timeout= seconds and never past the ring's own lifetime (at most 120 s, matrix-glib), then counts as missed; it also stops when the caller leaves, when we join, or on a decline.  Group =notification=s only show the banner.
 
+Hanging up wins over every step of a join that is still pending: looking our call server up, starting GStreamer, finding the configured devices, connecting.  Each step remembers which join it belongs to (=join_epoch=, moved on by leaving, declining and shutting down) and, when that one is over, ends the join with =G_IO_ERROR_CANCELLED= without opening, publishing or changing anything; frontends say nothing about that error.  A screen share and a recording that were still being prepared stop the same way.  =/hangup= works while the join is still waiting and the state is =IDLE=.  A daemon does the same when the last client that shows the call goes.
+
+A ring also ends when it is answered or declined on another device of ours: that device's membership appears (one that was in the call before it rang is no answer: a crashed client leaves its membership behind), or its MSC4310 decline of this ring comes down the timeline.
+
 ** Commands
 
-=lattice_call_run_command(call, command, argument, feedback, error)= is what =/call=, =/videocall=, =/hangup=, =/mute [on|off]=, =/camera [on|off]=, =/screenshare [on|off]=, =/answer= and =/decline= do, for both frontends (=lattice_call_is_command()=).  They are =LatticeChatController= builtins of the room kind, which the frontends handle (the sync bridge leaves them alone); =/call= and =/videocall= check first, so a =NEEDS_CONFIRMATION= error tells the frontend to ask (the call-server question while =lattice_call_get_foreign_call_server()= is non-=NULL=, else the unencrypted-call one), record the answer and run the command again.
+=lattice_call_run_command(call, command, argument, feedback, error)= is what =/call=, =/videocall=, =/hangup=, =/mute [on|off]=, =/camera [on|off]=, =/screenshare [on|off]=, =/answer= and =/decline= do, for both frontends (=lattice_call_is_command()=).  They are =LatticeChatController= builtins of the room kind, which the frontends handle (the sync bridge leaves them alone); =/call= and =/videocall= check first, so a =NEEDS_CONFIRMATION= error tells the frontend to ask (the call-server question while =lattice_call_get_foreign_call_server()= is non-=NULL=, the proxy one while =lattice_call_get_asks_direct_media()= is =TRUE=, else the unencrypted-call one), record the answer and run the command again.
 
 ** Another server's call service
 
@@ -119,6 +127,18 @@ Older-style calls (Element Call's legacy =org.matrix.msc3401.call.member= state 
 4. Both answers are for this call only: forgotten when it ends (left or failed), like the unencrypted-call consent, and the trust goes with the join's session. A call that moves to yet another service before the join asks again. A service change while joined is left to matrix-glib (it does not move a running call).
 
 Frontends: GTK asks with an =AdwAlertDialog= ("Join Through <host>" / "Use My Server" / "Cancel"); the terminal's call box asks the same (=y= join through it, =o= use my server, =Esc= cancel). The web frontend has no calls.
+
+** Calls and the proxy
+
+=matrix.proxy= carries the requests to the homeserver, to the call server's token service and its signalling.  Sound and pictures are UDP and cannot go through it: the call server, and the STUN and TURN servers it names, see this computer's own IP address.  matrix-glib refuses such a call (=matrix_rtc_call_needs_direct_media()=), and lattice asks first:
+
+1. =lattice_call_check_join()= fails with =LATTICE_ERROR_NEEDS_CONFIRMATION= while =lattice_call_get_asks_direct_media()= is =TRUE=; the message is the question.  Nothing is opened or sent, and the call stays =IDLE=.  A proxy set between that check and the join makes the join itself fail the same way.
+2. The user agrees: =lattice_call_confirm_direct_media()=, then the frontend checks again (the encryption question may follow) and joins.  The user does not agree: do nothing.
+3. The answer is for this call only, forgotten when it ends (left or failed), and there is no option that gives it for good.
+
+GTK, libregnum and the terminal ask "Connect without your proxy?" with the library's message under it, from the buttons, from =/call= and when a call is answered; Cancel is the default (=/lrgui-live/call-around-proxy=).
+
+A call without media (=lattice_call_set_media_enabled(call, FALSE)=) asks nothing.  With a daemon the client asks, and tells the daemon with the join.
 
 ** Text for the frontends
 
@@ -149,7 +169,7 @@ This session can encrypt a call only when its end-to-end encryption is fully up 
 
 - The camera never starts by itself.  A voice call has no camera track at all; a video call turns the camera on because the user pressed "video" (or typed =/videocall=); answering a ring starts it only with =calls.default_camera_on= (off by default).  Turning the camera on shows a notice ("everyone in the call can see you").  Limitation: in a video call the camera device stays open while the camera is "off" (matrix-glib mutes the track with a valve, without renegotiating); join a voice call to keep it closed.
 - UPnP is off: matrix-glib switches off libnice's UPnP IGD port mapping on every webrtcbin before candidates are gathered (=matrix_rtc_media_harden_webrtcbin()=), so joining a call never asks the router to open ports.
-- Device lists are probed only when a frontend asks for them; nothing captures until a join with media.
+- Devices are probed only when a frontend asks for the lists, or a join has to find the ones the options name; nothing captures until a join with media.
 - Tokens (the OpenID token, the SFU JWT) and media keys are matrix-glib's: never logged, wiped after use.
 - Remote participants' names come from the room, never from the SFU.
 - The screen is never captured without asking: only the user's own action (the share button, =/screenshare=) starts a share, and it always goes through the desktop's ScreenCast portal, which shows its picker every time (=persist_mode= 0, no restore token; =test-screen-cast= pins both). Starting a share shows a notice ("everyone in the call can see it"); the desktop's own sharing indicator stays up while it runs. Tests, the demo and screenshots never ask a portal or capture a screen: tests run a fake portal on a private D-Bus, the demo and screenshots share =videotestsrc= patterns.
@@ -195,6 +215,12 @@ Screenshots: [[file:../screenshots/gtk-call-video.png][gtk-call-video.png]] (Car
 | =/calls/rtc/call-server-consent= | Bob's legacy membership, the oldest, names =https://calls.elsewhere.example/livekit/jwt=: a join before our service is known fails with =NEEDS_CONFIRMATION= (still =IDLE=), then =check_join= and =/call= ask naming the host, no OpenID token, no lookup of that host and no membership before an answer; "use my server" joins on the mock SFU with nothing sent there; the answer is forgotten after hanging up; agreeing requests the OpenID token and sends the SFU request to that host (a test resolver refuses every name and counts it, so the join fails there and nothing leaves the machine), not to ours; the failed call forgets the answer too. A successful join through another service is not run: it needs a trusted =https= service, which a hermetic test cannot serve |
 | =/calls/rtc/call-server-join= | the same membership naming a service the test really serves (TLS on 127.0.0.1 as =calls.elsewhere.example=, its certificate from the test CA in =tests/fixtures/tls=, the only CA trusted while it runs): after "join through it" the OpenID token goes to that JWT service, its token reaches its SFU, the call connects, our own JWT service is never asked, and the consent is gone after hanging up |
 | =/calls/rtc/unencrypted-refusal= | an encrypted room whose session never published its keys: refused with nothing published, then =NEEDS_CONFIRMATION= with the option on, then an unencrypted call after confirming, forgotten after it |
+| =/calls/rtc/hangup-while-looking-up= | hanging up (and =/hangup=) while the join waits for our call server's lookup: cancelled, no connection, no membership |
+| =/calls/rtc/hangup-while-starting= | hanging up while the devices are looked for: cancelled, no microphone or camera is ever made; joined again at once, only the second join opens one (every device in the process is a counting fake) |
+| =/calls/rtc/configured-devices= | =calls.audio_device= and =calls.video_device= are opened without anyone listing devices; one that is gone gives the default; the list marks the one in use |
+| =/calls/rtc/server-mute= | what matrix-glib does for the server (mute, camera off, share ended) shows in the call and on our tile, and no late picture comes back; unmuting works |
+| =/calls/rtc/direct-media= | with a proxy: asked, nothing sent before the answer, not asked without media, the join goes on after it, and it is forgotten |
+| =/calls/rtc/answered-elsewhere= | a ring stops when another device of ours joins or declines it, not for one that was in the call before; a ring that comes with its answer does not ring |
 | =/calls/rtc/disabled= | =calls.enabled= off: unavailable, refused |
 | =/calls/demo/screen-share= | not before joining; Carol presents (her screen as screen frames, never camera frames); =/screenshare on= shares the demo pattern, the presenter stays Carol, the notices, =/screenshare= toggles off and drops our picture, a bad argument, leaving ends a share |
 | =/calls/rtc/screen-share= | a ParticipantUpdate with Bob's =SCREEN_SHARE= track: =has-screen-share= (not =has-video=), the presenter, the notice and status line; his share ends; ours is refused with media off (=NOT_SUPPORTED=) before any portal is asked |

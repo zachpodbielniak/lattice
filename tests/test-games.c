@@ -21,6 +21,11 @@
 
 #define TIMEOUT_S (60)
 
+/* src/game/lattice-game-private.h */
+gchar *lattice_game_dup_session_internal(const gchar *user_id, const gchar *device_id);
+void   lattice_game_set_session_internal(LatticeGame *self, const gchar *session);
+void   lattice_game_set_takeover_internal(LatticeGame *self, guint ms);
+
 typedef struct
 {
 	gchar *sender;
@@ -37,6 +42,8 @@ typedef struct
 	guint        delivered;
 	GPtrArray   *log;         /* every delivered event, as JSON strings */
 	gboolean     hold[LATTICE_GAME_MAX_PLAYERS];   /* drop this seat's sends */
+	guint        sent[LATTICE_GAME_MAX_PLAYERS];   /* how many it sent */
+	guint        voids;                            /* "void" among all of them */
 } Table;
 
 static void
@@ -77,6 +84,9 @@ on_send(
 	ctx = user_data;
 	if (ctx->table->hold[ctx->seat])
 		return;
+	ctx->table->sent[ctx->seat]++;
+	if (strstr(content, "\"void\"") != NULL)
+		ctx->table->voids++;
 	p = g_new0(Pending, 1);
 	p->sender = g_strdup(ctx->table->users[ctx->seat]);
 	p->content = g_strdup(content);
@@ -974,6 +984,129 @@ test_poker_heads_up(void)
 	table_free(t);
 }
 
+/* Bob's second session at @t: a game of its own, fed the same events. */
+static void
+second_session(
+	Table *t
+){
+	const gchar *players[] = { "@alice:test", "@bob:test", NULL };
+	g_autofree gchar *start = lattice_game_build_start(LATTICE_GAME_KIND_POKER, players, NULL);
+	g_autofree gchar *desktop = lattice_game_dup_session_internal("@bob:test", "DESKTOP");
+	g_autofree gchar *laptop = lattice_game_dup_session_internal("@bob:test", "LAPTOP");
+	SendCtx *ctx = g_new0(SendCtx, 1);
+
+	g_assert_cmpstr(desktop, !=, laptop);
+	g_assert_null(lattice_game_dup_session_internal("@bob:test", NULL));
+	t->games[2] = lattice_game_new_from_start("$start", "@alice:test", start, "@bob:test", NULL);
+	t->users[2] = g_strdup("@bob:test");
+	ctx->table = t;
+	ctx->seat = 2;
+	g_signal_connect_data(t->games[2], "send", G_CALLBACK(on_send), ctx, send_ctx_free, 0);
+	t->n = 3;
+	lattice_game_set_session_internal(t->games[1], desktop);
+	lattice_game_set_session_internal(t->games[2], laptop);
+}
+
+/* what @g's player would do to go on: check, or call */
+static void
+stay_in(
+	Table       *t,
+	LatticeGame *g
+){
+	LatticeCardAction acts = lattice_game_cards_get_actions(g);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(lattice_game_cards_act(g, (acts & LATTICE_CARD_ACTION_CHECK) ? LATTICE_CARD_ACTION_CHECK
+	                                                                          : LATTICE_CARD_ACTION_CALL, 0, &error));
+	g_assert_no_error(error);
+	pump_until(t, NULL, NULL);
+}
+
+/*
+ * test_poker_two_sessions:
+ *
+ * Bob has the game open twice.  Only the session he joined from shuffles
+ * and deals, and the other one, which has no keys, does not void the hand.
+ * When he goes on playing in the other one, the next hand is dealt there.
+ */
+static void
+test_poker_two_sessions(void)
+{
+	Table *t = table_new(LATTICE_GAME_KIND_POKER, 2);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *status = NULL;
+	guint guard;
+
+	second_session(t);
+	g_assert_true(lattice_game_join(t->games[1], &error));
+	g_assert_no_error(error);
+	pump_until(t, NULL, NULL);
+	g_assert_true(pump_until(t, can_act, GUINT_TO_POINTER(0)));
+	g_assert_cmpuint(t->sent[2], ==, 0);
+	g_assert_cmpint(lattice_game_cards_get_card(t->games[1], 1, 0), >=, 0);
+	g_assert_cmpint(lattice_game_cards_get_card(t->games[2], 1, 0), ==, LATTICE_CARD_NONE);
+
+	/* alice calls; bob checks from the laptop, blind, once */
+	stay_in(t, t->games[0]);
+	g_assert_cmpint(lattice_game_get_turn(t->games[2]), ==, 1);
+	status = lattice_game_dup_status_text(t->games[2]);
+	g_assert_nonnull(strstr(status, "another session"));
+	stay_in(t, t->games[2]);
+	g_assert_cmpuint(t->sent[2], ==, 1);
+
+	/* the hand goes on with the desktop's keys to its end */
+	for (guard = 0; guard < 20 && lattice_game_cards_get_hand_number(t->games[0]) == 1; guard++)
+	{
+		gint turn = lattice_game_get_turn(t->games[0]);
+
+		if (turn < 0)
+			pump_until(t, hand_at_least, GUINT_TO_POINTER(2));
+		else
+			stay_in(t, turn == 1 ? t->games[2] : t->games[0]);
+	}
+	g_assert_cmpuint(lattice_game_cards_get_hand_number(t->games[0]), ==, 2);
+
+	/* and the next one is the laptop's */
+	g_assert_true(pump_until(t, can_act, GUINT_TO_POINTER(1)));
+	g_assert_cmpint(lattice_game_cards_get_card(t->games[2], 1, 0), >=, 0);
+	g_assert_cmpint(lattice_game_cards_get_card(t->games[1], 1, 0), ==, LATTICE_CARD_NONE);
+	g_assert_cmpuint(t->voids, ==, 0);
+	table_free(t);
+}
+
+static gboolean
+laptop_has_cards(
+	Table    *t,
+	gpointer  data
+){
+	return lattice_game_cards_get_card(t->games[2], 1, 0) != LATTICE_CARD_NONE;
+}
+
+/* The session he joined from is gone: the other one takes over the
+ * shuffle after a while, so the table does not wait for ever. */
+static void
+test_poker_session_gone(void)
+{
+	Table *t = table_new(LATTICE_GAME_KIND_POKER, 2);
+	g_autoptr(GError) error = NULL;
+	gint64 deadline = g_get_monotonic_time() + TIMEOUT_S * G_USEC_PER_SEC;
+
+	second_session(t);
+	lattice_game_set_takeover_internal(t->games[2], 50);
+	g_assert_true(lattice_game_join(t->games[1], &error));
+	g_assert_no_error(error);
+	t->hold[1] = TRUE;
+	/* quiet for a moment while the laptop waits */
+	while (!laptop_has_cards(t, NULL) && g_get_monotonic_time() < deadline)
+	{
+		pump_until(t, NULL, NULL);
+		g_usleep(1000);
+	}
+	g_assert_true(laptop_has_cards(t, NULL));
+	g_assert_cmpuint(t->voids, ==, 0);
+	table_free(t);
+}
+
 static void
 test_poker_fold_and_allin(void)
 {
@@ -1173,6 +1306,8 @@ main(
 	g_test_add_func("/games/blackjack/solo", test_blackjack_solo);
 	g_test_add_func("/games/blackjack/table", test_blackjack_table);
 	g_test_add_func("/games/poker/heads-up", test_poker_heads_up);
+	g_test_add_func("/games/poker/two-sessions", test_poker_two_sessions);
+	g_test_add_func("/games/poker/session-gone", test_poker_session_gone);
 	g_test_add_func("/games/poker/fold-and-allin", test_poker_fold_and_allin);
 	g_test_add_func("/games/deck/hostile", test_deck_hostile);
 	g_test_add_func("/games/demo", test_demo);

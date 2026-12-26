@@ -139,6 +139,20 @@ lattice_rich_strip_controls(
 	gssize       len
 );
 
+/* lattice_text_find_links(), counting the characters it looks at (tests
+ * bound the work a message can cause; adds to @steps). */
+GListModel *
+lattice_text_find_links_internal(
+	const gchar *text,
+	guint64     *steps
+);
+
+/* How many steps finding this text's code tokens and quote blocks took. */
+guint64
+lattice_rich_text_get_steps_internal(
+	LatticeRichText *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_RICH_TEXT_PRIVATE_H */

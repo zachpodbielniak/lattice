@@ -67,7 +67,30 @@ struct _LatticeChatController
 	LatticeChatCommandHook command_hook;       /* /group, /ungroup, /groups: the app's (lattice-app-groups.c) */
 	gpointer              command_hook_data;
 	GDestroyNotify        command_hook_destroy;
+	GHashTable           *unsent;              /* transaction id -> Unsent: what went out and is not sent */
 };
+
+/*
+ * A message as it left (::outgoing), kept until the server has it.  Its row
+ * knows neither the file nor the forward, the voice message or whom it
+ * mentions, so a second try needs this.
+ */
+typedef struct
+{
+	LatticeEventData *data;
+	gchar            *path;   /* the file to upload, or NULL */
+} Unsent;
+
+static void
+unsent_free(
+	gpointer data
+){
+	Unsent *unsent = data;
+
+	lattice_event_data_free(unsent->data);
+	g_free(unsent->path);
+	g_free(unsent);
+}
 
 G_DEFINE_FINAL_TYPE(LatticeChatController, lattice_chat_controller, G_TYPE_OBJECT)
 
@@ -163,6 +186,8 @@ static const struct
 	{ "space", BUILTIN_ROOM_ARG, "Show one space's rooms: /space name|all (terminal)" },
 	{ "sticker", BUILTIN_ROOM, "Send a sticker: /sticker name (no name: the picker, or the list)" },
 	{ "delpack", BUILTIN_ROOM, "Delete this room's image pack: /delpack [state key] (needs the power to change it)" },
+	{ "threads", BUILTIN_ROOM, "This room's threads" },
+	{ "thread", BUILTIN_ROOM, "Reply in a thread on the newest message (terminal; elsewhere: the message's own menu)" },
 	{ "voice", BUILTIN_ROOM, "Record a voice message (terminal; GTK: the microphone button)" },
 	{ "play", BUILTIN_ROOM, "Play the newest voice message, or stop (terminal)" },
 	{ "acl", BUILTIN_ROOM, "Edit the room's server ACL (terminal; GTK: Room settings)" },
@@ -198,6 +223,56 @@ static const struct
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
 
+/*
+ * lattice_chat_controller_real_outgoing:
+ *
+ * The first handler of ::outgoing: a message is kept as it is, for
+ * lattice_chat_controller_retry().  The first form stays: a client that
+ * was started since makes a later one from the row, and knows less.  What
+ * the server has, or was discarded, is let go here.
+ */
+static void
+lattice_chat_controller_real_outgoing(
+	LatticeChatController *self,
+	LatticeEventData      *data,
+	const gchar           *local_path
+){
+	GHashTableIter iter;
+	gpointer key;
+	Unsent *unsent;
+
+	if (self->timeline == NULL)
+		return;
+	g_hash_table_iter_init(&iter, self->unsent);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+	{
+		LatticeTimelineItem *item = lattice_timeline_model_lookup_txn(self->timeline, key);
+
+		if (item == NULL || lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT)
+			g_hash_table_iter_remove(&iter);
+	}
+	if (data->relation != LATTICE_EVENT_RELATION_NONE || data->txn_id == NULL ||
+	    g_hash_table_contains(self->unsent, data->txn_id))
+		return;
+	unsent = g_new0(Unsent, 1);
+	unsent->data = lattice_event_data_copy(data);
+	unsent->path = g_strdup(local_path);
+	g_hash_table_insert(self->unsent, g_strdup(data->txn_id), unsent);
+}
+
+/* (lattice-chat-actions-private.h) */
+const LatticeEventData *
+lattice_chat_controller_get_unsent_internal(
+	LatticeChatController  *self,
+	const gchar            *txn_id,
+	const gchar           **local_path
+){
+	Unsent *unsent = txn_id != NULL ? g_hash_table_lookup(self->unsent, txn_id) : NULL;
+
+	*local_path = unsent != NULL ? unsent->path : NULL;
+	return unsent != NULL ? unsent->data : NULL;
+}
+
 static void
 lattice_chat_controller_dispose(
 	GObject *object
@@ -228,6 +303,7 @@ lattice_chat_controller_finalize(
 	g_free(self->unverified_text);
 	g_free(self->accepted_key);
 	g_free(self->thread_root);
+	g_hash_table_unref(self->unsent);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->finalize(object);
 }
 
@@ -398,10 +474,11 @@ lattice_chat_controller_class_init(
 	 * marks the transaction %LATTICE_SEND_STATE_FAILED); offline, the demo
 	 * account acknowledges it.  With no handler nothing is sent.
 	 */
-	signals[SIGNAL_OUTGOING] = g_signal_new("outgoing", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
-	                                        NULL, NULL, NULL, G_TYPE_NONE, 2,
-	                                        LATTICE_TYPE_EVENT_DATA | G_SIGNAL_TYPE_STATIC_SCOPE,
-	                                        G_TYPE_STRING);
+	signals[SIGNAL_OUTGOING] = g_signal_new_class_handler("outgoing", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_FIRST,
+	                                                      G_CALLBACK(lattice_chat_controller_real_outgoing),
+	                                                      NULL, NULL, NULL, G_TYPE_NONE, 2,
+	                                                      LATTICE_TYPE_EVENT_DATA | G_SIGNAL_TYPE_STATIC_SCOPE,
+	                                                      G_TYPE_STRING);
 
 	/**
 	 * LatticeChatController::schedule:
@@ -544,6 +621,7 @@ lattice_chat_controller_init(
 	LatticeChatController *self
 ){
 	self->markdown = TRUE;
+	self->unsent = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, unsent_free);
 }
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
@@ -643,39 +721,11 @@ trimmed(
 }
 
 /*
- * render:
- *
- * Plain body and, when formatting is on and the text has formatting,
- * the formatted body, read as @syntax.
- */
-static void
-render(
-	const gchar            *text,
-	gboolean                markdown,
-	LatticeComposerSyntax   syntax,
-	gchar                 **body,
-	gchar                 **formatted
-){
-	gboolean rendered;
-
-	*formatted = NULL;
-	rendered = FALSE;
-	if (markdown)
-		rendered = (syntax == LATTICE_COMPOSER_SYNTAX_ORG) ? lattice_org_render(text, body, formatted)
-		                                                   : lattice_markdown_render(text, body, formatted);
-	if (!rendered)
-	{
-		g_clear_pointer(formatted, g_free);
-		if (*body == NULL)
-			*body = g_strdup(text);
-	}
-}
-
-/*
  * render_mentions:
  *
- * render() with pills: the room's members' ids become links with their
- * display names as text, and every mentioned user id is returned for
+ * Plain body and, when formatting is on and the text has formatting, the
+ * formatted body, with pills: the room's members' ids become links with
+ * their display names as text, and every mentioned user id is returned for
  * m.mentions.  Without formatting the body goes out as typed; the ids
  * it names are still mentions.  Formatted text is read as the room's
  * syntax.
@@ -919,13 +969,16 @@ run_react(
 }
 
 /*
- * trust_gate:
+ * lattice_chat_controller_check_trust_internal:
  *
  * The unverified-session gate: asks the bridge for the room's state, then
  * refuses while the room holds sessions the user has not accepted.
+ * Everything with content of the user's passes it: messages of every kind,
+ * edits, new polls and places.  Reactions, removals, votes, the end of a
+ * poll and games do not (docs/e2ee-ux/index.org).
  */
-static gboolean
-trust_gate(
+gboolean
+lattice_chat_controller_check_trust_internal(
 	LatticeChatController  *self,
 	GError                **error
 ){
@@ -952,7 +1005,7 @@ queue_message(
 	const gchar            *local_path,
 	GError                **error
 ){
-	if (!trust_gate(self, error))
+	if (!lattice_chat_controller_check_trust_internal(self, error))
 		return FALSE;
 	if (self->reply_to != NULL && data->reply_to == NULL)
 		lattice_event_data_set_reply(data, self->reply_to, NULL);
@@ -1613,6 +1666,7 @@ lattice_chat_controller_send_text(
 		case BUILTIN_ROOM_ARG:
 		case BUILTIN_ROOM:
 		{
+			static const gchar *const views[] = { "directory", "export", "sticker", "thread", "threads", NULL };
 			gboolean handled;
 
 			if (lookup_builtin(name) == BUILTIN_ROOM_ARG && *args == '\0')
@@ -1630,14 +1684,14 @@ lattice_chat_controller_send_text(
 			if (!handled)
 			{
 				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
-				            "/%s needs a signed-in account", name);
+				            g_strv_contains(views, name) ? "/%s is not available here" : "/%s needs a signed-in account",
+				            name);
 				return FALSE;
 			}
-			/* the frontend draws the directory, the sticker picker, runs
+			/* the frontend draws the directory, the threads, the sticker picker, runs
 			 * exports and the call commands (lattice_call_run_command())
 			 * itself; the rest wait on the server */
-			if (feedback != NULL && g_strcmp0(name, "directory") != 0 && g_strcmp0(name, "export") != 0 &&
-			    g_strcmp0(name, "sticker") != 0 && !lattice_call_is_command(name))
+			if (feedback != NULL && !g_strv_contains(views, name) && !lattice_call_is_command(name))
 				*feedback = g_strdup_printf("/%s: working on it", name);
 			return TRUE;
 		}
@@ -1763,7 +1817,7 @@ lattice_chat_controller_send_notice(
  * lattice_chat_controller_edit:
  * @self: a #LatticeChatController
  * @event_id: an own message
- * @text: its new text (Markdown as for sending)
+ * @text: its new text (Markdown and mentions as for sending)
  * @error: return location for a #GError
  *
  * Emits an edit (`m.replace`) of @event_id through
@@ -1783,6 +1837,7 @@ lattice_chat_controller_edit(
 	g_autofree gchar *line = NULL;
 	g_autofree gchar *body = NULL;
 	g_autofree gchar *formatted = NULL;
+	g_auto(GStrv) mentions = NULL;
 	LatticeTimelineItem *item;
 
 	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
@@ -1795,14 +1850,15 @@ lattice_chat_controller_edit(
 	}
 	if (!check_body(text, error))
 		return FALSE;
-	if (!trust_gate(self, error))
+	if (!lattice_chat_controller_check_trust_internal(self, error))
 		return FALSE;
 	line = trimmed(text);
-	render(line, self->markdown, self->syntax, &body, &formatted);
+	render_mentions(self, line, self->markdown, &body, &formatted, &mentions);
 	apply_custom_emoji(self, body, &formatted);
 
 	data = own_event(self, lattice_timeline_item_get_kind(item));
 	lattice_event_data_set_body(data, body, formatted);
+	lattice_event_data_set_mentions(data, (const gchar * const *)mentions);
 	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_REPLACE, event_id, NULL);
 	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, NULL);
 	return TRUE;
@@ -1917,7 +1973,11 @@ lattice_chat_controller_redact(
  *
  * Sends a failed message again: back to %LATTICE_SEND_STATE_SENDING and
  * out through #LatticeChatController::outgoing with the same transaction
- * id, so the server cannot store it twice.
+ * id, so the server cannot store it twice.  It passes the
+ * unverified-session gate again (%LATTICE_ERROR_NEEDS_CONFIRMATION): a
+ * session may have come since the user was asked.  An attachment, a voice
+ * message or a forward goes out as what it was: the file is read again
+ * where it is.
  *
  * Returns: %TRUE if the message was queued again
  */
@@ -1937,9 +1997,28 @@ lattice_chat_controller_retry(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no failed message to retry");
 		return FALSE;
 	}
+	/* the room may have other sessions since it was written */
+	if (!lattice_chat_controller_check_trust_internal(self, error))
+		return FALSE;
+	{
+		const gchar *kept_path = NULL;
+		const LatticeEventData *kept = lattice_chat_controller_get_unsent_internal(self, txn_id, &kept_path);
+
+		if (kept != NULL)
+		{
+			g_autofree gchar *path = g_strdup(kept_path);
+
+			/* copies: a handler may discard the message */
+			data = lattice_event_data_copy(kept);
+			lattice_timeline_model_set_send_state(self->timeline, txn_id, LATTICE_SEND_STATE_SENDING);
+			g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, path);
+			return TRUE;
+		}
+	}
 	lattice_timeline_model_set_send_state(self->timeline, txn_id, LATTICE_SEND_STATE_SENDING);
 
-	/* rebuilt from the echo: what the server should receive */
+	/* not sent by this controller: rebuilt from the echo (the sync layer
+	 * still has the event itself, or refuses what the row cannot say) */
 	data = lattice_event_data_new(NULL, lattice_timeline_item_get_sender_id(item),
 	                              lattice_timeline_item_get_timestamp(item), lattice_timeline_item_get_kind(item));
 	lattice_event_data_set_txn_id(data, txn_id);
@@ -1986,6 +2065,7 @@ lattice_chat_controller_discard(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no unsent message to discard");
 		return FALSE;
 	}
+	g_hash_table_remove(self->unsent, txn_id);
 	g_signal_emit(self, signals[SIGNAL_DISCARD], 0, txn_id);
 	lattice_timeline_model_remove_local_echo(self->timeline, txn_id);
 	return TRUE;

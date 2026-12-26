@@ -43,16 +43,57 @@ typedef struct
 	LatticeRoomPreview *preview;
 	gchar              *target;     /* what the preview is of */
 	gboolean            knocking;   /* typing a knock reason */
-	GCancellable       *cancel;
+	GCancellable       *loading;    /* the request whose answer is shown next, or NULL */
 } Spaces;
+
+/* One request: its answer counts only while it is @loading. */
+typedef struct
+{
+	LatticeTuiBackend *self;     /* ref */
+	GCancellable      *cancel;   /* ref */
+	gchar             *from;     /* the page asked for, or NULL: the first */
+} Load;
+
+/* The answer on its way is not wanted any more. */
+static void
+loading_stop(
+	Spaces *sp
+){
+	if (sp->loading != NULL)
+		g_cancellable_cancel(sp->loading);
+	g_clear_object(&sp->loading);
+}
+
+/* A new request, in place of the one before. */
+static Load *
+load_new(
+	LatticeTuiBackend *self,
+	Spaces            *sp
+){
+	Load *load = g_new0(Load, 1);
+
+	loading_stop(sp);
+	sp->loading = g_cancellable_new();
+	load->self = g_object_ref(self);
+	load->cancel = g_object_ref(sp->loading);
+	return load;
+}
+
+static void
+load_free(
+	Load *load
+){
+	g_object_unref(load->self);
+	g_object_unref(load->cancel);
+	g_free(load->from);
+	g_free(load);
+}
 
 static void
 spaces_reset(
 	Spaces *sp
 ){
-	if (sp->cancel != NULL)
-		g_cancellable_cancel(sp->cancel);
-	g_clear_object(&sp->cancel);
+	loading_stop(sp);
 	g_clear_object(&sp->spaces);
 	g_clear_object(&sp->children);
 	g_clear_object(&sp->preview);
@@ -122,7 +163,6 @@ lattice_tui_spaces_open(
 	sp = spaces_of(self);
 	spaces_reset(sp);
 	sp->view = VIEW_SPACES;
-	sp->cancel = g_cancellable_new();
 	sp->spaces = lattice_room_list_model_list_spaces(self->rooms);
 	lattice_tui_overlay_open(self, TUI_OVERLAY_SPACES);
 	/* start on the current space */
@@ -143,6 +183,7 @@ on_hierarchy(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	Load *load = user_data;
 	LatticeTuiBackend *self;
 	Spaces *sp;
 	g_autoptr(GListModel) page = NULL;
@@ -150,15 +191,23 @@ on_hierarchy(
 	g_autofree gchar *next = NULL;
 
 	page = lattice_app_get_space_hierarchy_finish(LATTICE_APP(source), result, &next, &error);
-	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	self = load->self;
+	sp = spaces_of(self);
+	/* the answer to what is shown now: another space, the list or another
+	 * preview has a request of its own, or none */
+	if (sp->loading != load->cancel || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 	{
-		g_object_unref(user_data);
+		load_free(load);
 		return;
 	}
-	self = LATTICE_TUI_BACKEND(user_data);
-	sp = spaces_of(self);
+	g_clear_object(&sp->loading);
 	if (page == NULL)
+	{
+		/* m asks for the same page again */
+		if (sp->next == NULL && load->from != NULL)
+			sp->next = g_steal_pointer(&load->from);
 		set_status(self, error->message);
+	}
 	else
 	{
 		GListStore *all = g_list_store_new(LATTICE_TYPE_SPACE_CHILD);
@@ -184,7 +233,20 @@ on_hierarchy(
 		set_status(self, sp->next != NULL ? "m loads more" : NULL);
 	}
 	lattice_tui_queue_redraw(self);
-	g_object_unref(self);
+	load_free(load);
+}
+
+/* Asks for the next page of @sp's space (@from), one request at a time. */
+static void
+load_page(
+	LatticeTuiBackend *self,
+	Spaces            *sp,
+	const gchar       *from
+){
+	Load *load = load_new(self, sp);
+
+	load->from = g_strdup(from);
+	lattice_app_get_space_hierarchy_async(self->app, sp->browsing, from, 50, load->cancel, on_hierarchy, load);
 }
 
 static void
@@ -193,15 +255,16 @@ browse(
 	Spaces            *sp,
 	const gchar       *space_id
 ){
+	loading_stop(sp);
 	g_clear_object(&sp->children);
 	g_free(sp->browsing);
 	sp->browsing = g_strdup(space_id);
 	g_clear_pointer(&sp->next, g_free);
 	sp->view = VIEW_BROWSE;
 	self->ov_sel = 0;
+	self->ov_top = 0;
 	set_status(self, "Loading\xe2\x80\xa6");
-	lattice_app_get_space_hierarchy_async(self->app, space_id, NULL, 50, sp->cancel, on_hierarchy,
-	                                      g_object_ref(self));
+	load_page(self, sp, NULL);
 }
 
 /* ── drawing ─────────────────────────────────────────────────────────── */
@@ -242,16 +305,21 @@ draw_spaces(
 	gint n;
 	gint row;
 	gint i;
+	gint visible;
 
 	current = lattice_room_list_model_get_space(self->rooms);
 	n = 1 + (gint)g_list_model_get_n_items(sp->spaces);
 	self->ov_sel = CLAMP(self->ov_sel, 0, n - 1);
+	/* the selection stays in view */
+	visible = MAX(1, h - 7);
+	self->ov_top = CLAMP(self->ov_top, MAX(0, self->ov_sel - visible + 1), self->ov_sel);
 	lattice_tui_draw_text(y + 2, x + 2, w - 4, "Show the rooms of one space (sub-spaces included)", A_NORMAL,
 	                      PAIR_POPUP_DIM);
 	row = y + 4;
 	all = g_strdup_printf("%u unread", lattice_room_list_model_get_total_unread(self->rooms));
-	draw_row(self, row++, x, w, self->ov_sel == 0, current == NULL ? "\xe2\x97\x8f" : " ", "All rooms", all);
-	for (i = 1; i < n && row < y + h - 3; i++, row++)
+	if (self->ov_top == 0)
+		draw_row(self, row++, x, w, self->ov_sel == 0, current == NULL ? "\xe2\x97\x8f" : " ", "All rooms", all);
+	for (i = MAX(1, self->ov_top); i < n && row < y + h - 3; i++, row++)
 	{
 		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(sp->spaces, (guint)(i - 1));
 		const gchar *id = lattice_room_list_item_get_room_id(item);
@@ -482,12 +550,12 @@ preview_key(
 	{
 		if (!function_key && ch == 27)
 		{
-			sp->knocking = FALSE;
+			sp->knocking = self->ov_editing = FALSE;
 			g_string_truncate(self->ov_edit, 0);
 		}
 		else if (is_enter(ch, function_key))
 		{
-			sp->knocking = FALSE;
+			sp->knocking = self->ov_editing = FALSE;
 			if (account != NULL)
 				lattice_account_knock_room_async(account, sp->target, self->ov_edit->len > 0 ? self->ov_edit->str
 				                                                                               : NULL,
@@ -512,7 +580,8 @@ preview_key(
 	         lattice_room_preview_get_can_knock(sp->preview))
 	{
 		g_string_truncate(self->ov_edit, 0);
-		sp->knocking = TRUE;
+		/* ov_editing: a paste may go there */
+		sp->knocking = self->ov_editing = TRUE;
 	}
 	else if (!function_key && (ch == 'j' || ch == 'k') && account == NULL)
 		set_status(self, "The offline demo cannot join rooms");
@@ -544,8 +613,10 @@ lattice_tui_spaces_key(
 	{
 		if (sp->view == VIEW_BROWSE)
 		{
+			loading_stop(sp);
 			sp->view = VIEW_SPACES;
 			self->ov_sel = 0;
+			self->ov_top = 0;
 			g_clear_pointer(&self->ov_status, g_free);
 			lattice_tui_queue_redraw(self);
 		}
@@ -586,10 +657,11 @@ lattice_tui_spaces_key(
 	}
 	else if (sp->view == VIEW_BROWSE && !function_key && ch == 'm' && sp->next != NULL)
 	{
-		g_autofree gchar *from = g_strdup(sp->next);
+		g_autofree gchar *from = g_steal_pointer(&sp->next);
 
-		lattice_app_get_space_hierarchy_async(self->app, sp->browsing, from, 50, sp->cancel, on_hierarchy,
-		                                      g_object_ref(self));
+		/* taken: a second m does not ask for the same page again */
+		set_status(self, "Loading\xe2\x80\xa6");
+		load_page(self, sp, from);
 	}
 	lattice_tui_queue_redraw(self);
 	return TRUE;
@@ -603,19 +675,23 @@ on_preview(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	Load *load = user_data;
 	LatticeTuiBackend *self;
 	Spaces *sp;
 	g_autoptr(GError) error = NULL;
 	LatticeRoomPreview *preview;
 
 	preview = lattice_app_preview_room_finish(LATTICE_APP(source), result, &error);
-	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	self = load->self;
+	sp = spaces_of(self);
+	/* only of the room asked about last */
+	if (sp->loading != load->cancel || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 	{
-		g_object_unref(user_data);
+		g_clear_object(&preview);
+		load_free(load);
 		return;
 	}
-	self = LATTICE_TUI_BACKEND(user_data);
-	sp = spaces_of(self);
+	g_clear_object(&sp->loading);
 	g_clear_object(&sp->preview);
 	sp->preview = preview;
 	if (preview == NULL)
@@ -623,7 +699,7 @@ on_preview(
 	else
 		g_clear_pointer(&self->ov_status, g_free);
 	lattice_tui_queue_redraw(self);
-	g_object_unref(self);
+	load_free(load);
 }
 
 /* /space name|id|all: the room list's space filter. */
@@ -677,6 +753,7 @@ lattice_tui_spaces_command(
 	const gchar       *argument
 ){
 	Spaces *sp;
+	Load *load;
 
 	if (g_strcmp0(command, "space") == 0)
 	{
@@ -688,10 +765,10 @@ lattice_tui_spaces_command(
 	sp = spaces_of(self);
 	spaces_reset(sp);
 	sp->view = VIEW_PREVIEW;
-	sp->cancel = g_cancellable_new();
 	sp->target = g_strstrip(g_strdup(argument != NULL ? argument : ""));
 	lattice_tui_overlay_open(self, TUI_OVERLAY_SPACES);
 	set_status(self, "Loading\xe2\x80\xa6");
-	lattice_app_preview_room_async(self->app, sp->target, sp->cancel, on_preview, g_object_ref(self));
+	load = load_new(self, sp);
+	lattice_app_preview_room_async(self->app, sp->target, load->cancel, on_preview, load);
 	return TRUE;
 }

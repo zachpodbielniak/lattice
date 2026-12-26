@@ -303,6 +303,10 @@ lattice_daemon_search_run(
 			ok = lattice_watch_open_live(watch, peer, room_id, &error);
 		else if (strcmp(method, "scheduled.send_now") == 0)
 			ok = lattice_account_send_scheduled_now(account, id, &error);
+		else if (strcmp(method, "held.send") == 0)
+			ok = lattice_account_send_held(account, room_id, &error);
+		else if (strcmp(method, "held.discard") == 0)
+			ok = lattice_account_discard_held(account, room_id, &error);
 		else
 		{
 			g_autofree gchar *body = lattice_account_cancel_scheduled(account, id, &error);

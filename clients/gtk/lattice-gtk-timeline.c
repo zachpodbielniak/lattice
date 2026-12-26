@@ -1061,18 +1061,72 @@ thread_bar(
 	return button;
 }
 
+typedef struct
+{
+	LatticeGtkTarget *target;
+	gchar            *txn_id;
+} Retry;
+
+static void
+retry_free(
+	gpointer data
+){
+	Retry *r = data;
+
+	lattice_gtk_target_free(r->target);
+	g_free(r->txn_id);
+	g_free(r);
+}
+
+static void
+retry_run(
+	gpointer data
+){
+	Retry *r = data;
+	g_autoptr(GError) error = NULL;
+	Retry *again;
+
+	if (lattice_chat_controller_retry(r->target->controller, r->txn_id, &error))
+		return;
+	if (!g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		lattice_gtk_target_toast(r->target, error->message);
+		return;
+	}
+	again = g_new0(Retry, 1);
+	again->target = lattice_gtk_target_copy(r->target);
+	again->txn_id = g_strdup(r->txn_id);
+	lattice_gtk_unverified_ask(r->target, error->message, retry_run, again, retry_free);
+}
+
+/*
+ * lattice_gtk_retry_message:
+ *
+ * Sends the failed message @txn_id of @chat's conversation again, asking
+ * about unverified sessions first.
+ */
+void
+lattice_gtk_retry_message(
+	LatticeGtkChat *chat,
+	const gchar    *txn_id
+){
+	Retry *r;
+
+	if (chat->controller == NULL)
+		return;
+	r = g_new0(Retry, 1);
+	r->target = lattice_gtk_target_new(chat);
+	r->txn_id = g_strdup(txn_id);
+	retry_run(r);
+	retry_free(r);
+}
+
 static void
 on_retry_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	LatticeGtkChat *chat;
-	g_autoptr(GError) error = NULL;
-
-	chat = user_data;
-	if (chat->controller != NULL &&
-	    !lattice_chat_controller_retry(chat->controller, g_object_get_data(G_OBJECT(button), "lattice-txn"), &error))
-		lattice_gtk_toast(chat->backend, error->message);
+	lattice_gtk_retry_message(user_data, g_object_get_data(G_OBJECT(button), "lattice-txn"));
 }
 
 static void
@@ -1137,6 +1191,19 @@ meta_line(
 		any = TRUE;
 	}
 
+	/* clear text in an encrypted room: anybody on the way could have written it */
+	if (lattice_timeline_item_get_cleartext_warning(item))
+	{
+		GtkWidget *badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+
+		gtk_widget_add_css_class(badge, "lattice-unverified-badge");
+		gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name("channel-insecure-symbolic"));
+		gtk_box_append(GTK_BOX(badge), gtk_label_new("Not encrypted"));
+		gtk_widget_set_tooltip_text(badge, lattice_timeline_item_get_verification_detail(item));
+		gtk_box_append(GTK_BOX(line), badge);
+		any = TRUE;
+	}
+
 	switch (lattice_timeline_item_get_send_state(item))
 	{
 	case LATTICE_SEND_STATE_SENDING:
@@ -1145,11 +1212,18 @@ meta_line(
 		break;
 	case LATTICE_SEND_STATE_FAILED:
 	{
-		GtkWidget *retry = gtk_button_new_with_label("Retry");
+		LatticeHeldState held = lattice_timeline_item_get_held(item);
+		GtkWidget *retry = gtk_button_new_with_label(held != LATTICE_HELD_STATE_NONE ? "Send" : "Retry");
 		GtkWidget *discard = gtk_button_new_with_label("Discard");
 		GtkWidget *why;
 		const gchar *reason = lattice_timeline_item_get_send_error(item);
 
+		/* an earlier run's: it waits for the user, who may have to know that
+		 * it can already be there */
+		if (held == LATTICE_HELD_STATE_MAYBE_SENT)
+			reason = "May have been sent already, before lattice closed";
+		else if (held == LATTICE_HELD_STATE_UNSENT)
+			reason = "Not sent before lattice closed";
 		/* the library's reason (plain text, no secrets); long ones ellipsize */
 		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-error-symbolic"));
 		why = caption(reason != NULL ? reason : "Not sent", "lattice-failed");

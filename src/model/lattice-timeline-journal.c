@@ -22,6 +22,7 @@ typedef struct
 {
 	LatticeSendState  state;
 	gchar            *reason;
+	LatticeHeldState  held;
 } EchoState;
 
 struct _LatticeTimelineJournal
@@ -276,6 +277,14 @@ lattice_timeline_journal_record(
 	case LATTICE_TIMELINE_OP_SEND_FAILED:
 		set_state(self, change->id, LATTICE_SEND_STATE_FAILED, change->text);
 		break;
+	case LATTICE_TIMELINE_OP_HELD:
+	{
+		EchoState *state = change->id != NULL ? g_hash_table_lookup(self->states, change->id) : NULL;
+
+		if (state != NULL)
+			state->held = (LatticeHeldState)change->state;
+		break;
+	}
 	case LATTICE_TIMELINE_OP_REMOVE_ECHO:
 		g_hash_table_remove(self->states, change->id);
 		drop_entry(self, g_hash_table_lookup(self->echoes, change->id));
@@ -407,6 +416,13 @@ lattice_timeline_journal_replay(
 			echo.text = state->reason;
 			echo.state = (gint)state->state;
 			observer(&echo, user_data);
+			if (state->held != LATTICE_HELD_STATE_NONE)
+			{
+				echo.op = LATTICE_TIMELINE_OP_HELD;
+				echo.text = NULL;
+				echo.state = (gint)state->held;
+				observer(&echo, user_data);
+			}
 		}
 	}
 	replay_objects(self->previews, LATTICE_TIMELINE_OP_PREVIEW, observer, user_data);
@@ -458,6 +474,9 @@ lattice_timeline_model_apply_change_internal(
 		break;
 	case LATTICE_TIMELINE_OP_SEND_FAILED:
 		lattice_timeline_model_set_send_failed(self, change->id, change->text);
+		break;
+	case LATTICE_TIMELINE_OP_HELD:
+		lattice_timeline_model_set_held(self, change->id, (LatticeHeldState)change->state);
 		break;
 	case LATTICE_TIMELINE_OP_REMOVE_ECHO:
 		lattice_timeline_model_remove_local_echo(self, change->id);

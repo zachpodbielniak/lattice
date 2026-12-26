@@ -24,6 +24,7 @@
  */
 
 #include "lattice-voice-client.h"
+#include "lattice-video-client.h"
 
 #include <gst/gst.h>
 
@@ -810,6 +811,19 @@ play_start_thread(
 
 	(void)source;
 	(void)cancellable;
+	/* players go by the content: a "sound" that is a list of addresses would
+	 * be opened as one */
+	{
+		g_autoptr(GMappedFile) file = g_mapped_file_new(p->path, FALSE, &error);
+		g_autoptr(GBytes) bytes = file != NULL ? g_mapped_file_get_bytes(file) : NULL;
+
+		if (bytes == NULL || !lattice_media_check_playable(bytes, &error))
+		{
+			g_prefix_error_literal(&error, "The sound cannot be played: ");
+			g_task_return_error(task, error);
+			return;
+		}
+	}
 	if (!ensure_gst(&error) || (uri = g_filename_to_uri(p->path, NULL, &error)) == NULL)
 	{
 		g_task_return_error(task, error);
@@ -822,6 +836,7 @@ play_start_thread(
 		return;
 	}
 	gst_object_ref_sink(p->element);
+	lattice_video_guard_pipeline(p->element, LATTICE_VIDEO_GUARD_FILE);
 	/* sound only: a file that claims to be audio may hold a picture track,
 	 * for which playbin would open a window (GST_PLAY_FLAG_AUDIO,
 	 * GST_PLAY_FLAG_SOFT_VOLUME) */
