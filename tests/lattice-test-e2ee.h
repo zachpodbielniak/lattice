@@ -74,6 +74,7 @@ struct _E2Server
 	guint       next_event;
 	guint       next_backup;
 	guint       next_media;
+	gboolean    lazy_members;    /* /sync says how many joined; a member without an event is only in /members */
 	JsonObject *context_event;   /* what /context answers with, or NULL */
 	guint       logins;
 	guint       uia_rounds;
@@ -1086,6 +1087,7 @@ h_rooms_get(
 		json_object_set_string_member(event, "state_key", json_array_get_string_element(members, i));
 		json_object_set_string_member(event, "sender", json_array_get_string_element(members, i));
 		json_object_set_string_member(event, "event_id", "$member");
+		json_object_set_int_member(event, "origin_server_ts", 2);
 		json_object_set_string_member(content, "membership", "join");
 		json_object_set_object_member(event, "content", content);
 		json_array_add_object_element(chunk, event);
@@ -1448,6 +1450,9 @@ e2_build(
 			json_object_set_object_member(entry, "state", state);
 		}
 		json_object_set_object_member(entry, "timeline", timeline);
+		if (server->lazy_members)
+			json_object_set_int_member(e2_child(entry, "summary"), "m.joined_member_count",
+			                           json_array_get_length(members));
 		json_object_set_object_member(join, l->data, entry);
 		any = TRUE;
 	}

@@ -1248,7 +1248,10 @@ test_backup_after_restart(void)
 	key = setup_recovery(alice);
 	g_assert_null(server->backup);
 
-	/* the next run: the storage is locked */
+	/* the next run: the storage is locked.  The batch with the account data
+	 * is applied first (the next poll is here): this server does not answer
+	 * an old token again, so a quit before that would lose it */
+	TH_WAIT_UNTIL(server->polls->len > 0);
 	party_quit(alice, config);
 	party_wait_ready(alice, E2_ROOM);
 	TH_WAIT_UNTIL(lattice_security_center_get_has_secret_storage(alice->security));
@@ -1537,6 +1540,72 @@ verify_own_session(
 }
 
 /*
+ * test_own_trust:
+ *
+ * Contacts are trusted through our own identity.  Alice verified Bob with
+ * her first session; her second shows him unverified until it is unlocked,
+ * and then verified without a restart.  When she resets her identity there,
+ * he is not verified any more, and her own reset is not reported to her as
+ * a changed identity.
+ */
+static void
+test_own_trust(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *bob_key = NULL;
+	GAsyncResult *result = NULL;
+	Party *alice;
+	Party *alice2;
+	Party *bob;
+	gboolean ok;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(bob->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	key = setup_recovery(alice);
+	bob_key = setup_recovery(bob);
+	verify_own_session(alice, bob, TH_BOB, lattice_security_center_get_device_id(bob->security));
+	TH_WAIT_UNTIL(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_VERIFIED);
+
+	alice2 = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice2, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice2->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+	TH_WAIT_UNTIL(has_device(alice2, TH_BOB, lattice_security_center_get_device_id(bob->security)));
+	g_assert_true(room_flags(alice2, E2_ROOM) & LATTICE_ROOM_FLAGS_UNVERIFIED);
+	RUN_OP(alice2->security, lattice_security_center_unlock_async(alice2->security, key, FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	TH_WAIT_UNTIL(room_flags(alice2, E2_ROOM) & LATTICE_ROOM_FLAGS_VERIFIED);
+	lattice_secret_free(g_steal_pointer(&key));
+	lattice_secret_free(g_steal_pointer(&bob_key));
+
+	lattice_security_center_setup_recovery_async(alice2->security, NULL, TRUE, NULL, op_done, &result);
+	mock_await(&result);
+	key = lattice_security_center_setup_recovery_finish(alice2->security, result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	lattice_secret_free(g_steal_pointer(&key));
+	TH_WAIT_UNTIL(room_flags(alice2, E2_ROOM) & LATTICE_ROOM_FLAGS_UNVERIFIED);
+	th_catch_up();
+	g_assert_false(room_flags(alice2, E2_ROOM) & LATTICE_ROOM_FLAGS_IDENTITY_CHANGED);
+
+	party_free(alice);
+	party_free(alice2);
+	party_free(bob);
+	e2_server_free(server);
+}
+
+/*
  * test_history_before_session:
  *
  * The bug report: a new session showed only messages from after it
@@ -1808,6 +1877,64 @@ test_send_later_gate_closed(void)
 	e2_server_free(server);
 }
 
+/*
+ * test_lazy_members:
+ *
+ * With lazy-loaded members a room whose list is not complete never shows
+ * the verified shield, and a message without a composer waits for the list
+ * before its gate decides: Bob, whom no event of the room names, is found
+ * and the message is held back for his session.
+ */
+static void
+test_lazy_members(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(LatticeScheduledMessage) message = NULL;
+	g_autoptr(GError) error = NULL;
+	GListModel *list;
+	Party *alice;
+	Party *bob;
+	gint64 later = g_get_real_time() / 1000 + 2 * 3600 * 1000;
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+	const gchar *members_path = "/_matrix/client/v3/rooms/" E2_ROOM "/members";
+
+	server = e2_server_new();
+	server->lazy_members = TRUE;
+	e2_create_room(server, E2_ROOM, only_alice);
+	json_array_add_string_element(e2_array(e2_child(server->rooms, E2_ROOM), "members"), TH_BOB);
+	config = e2_config_new(NULL);
+	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", FALSE, &error));
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(bob, NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_ENCRYPTED);
+	th_catch_up();
+	g_assert_false(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_VERIFIED);
+	g_assert_cmpuint(th_count_prefix(server->th, "GET", members_path), ==, 0);
+
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "for everybody", later, &error));
+	g_assert_no_error(error);
+	g_clear_object(&controller);
+	list = lattice_account_get_scheduled_messages(alice->account);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(list) == 1);
+	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", TRUE, &error));
+	message = g_list_model_get_item(list, 0);
+	(void)lattice_account_send_scheduled_now(alice->account, lattice_scheduled_message_get_id(message), &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_scheduled_message_get_state(message) == LATTICE_SCHEDULED_STATE_FAILED);
+	g_assert_cmpuint(th_count_prefix(server->th, "GET", members_path), >=, 1);
+	g_assert_cmpuint(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/"), ==, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 1);
+
+	party_free(bob);
+	party_free(alice);
+	e2_server_free(server);
+}
+
 /* ── send later across a restart ─────────────────────────────────────── */
 
 /*
@@ -1907,7 +2034,8 @@ test_send_later_restart(void)
 		g_assert_true(lattice_account_send_scheduled_now(account, lattice_scheduled_message_get_id(due), &error));
 		g_assert_no_error(error);
 	}
-	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 1);
+	/* once the room's members are loaded, for the gate */
+	TH_WAIT_UNTIL(g_list_model_get_n_items(list) == 1);
 	TH_WAIT_UNTIL(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/") > sends);
 	g_unsetenv("LATTICE_TEST_CLOCK_OFFSET_MS");
 	lattice_account_manager_stop_all(again);
@@ -2162,6 +2290,13 @@ test_restore_progress(void)
 	/* the unlock itself happened before the restore */
 	g_assert_cmpint(lattice_security_center_get_cross_signing(alice3->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
 	watch_clear(&watch);
+	/* and it stays cancelled: the backup key that came with the unlock does
+	 * not start the automatic restore behind it */
+	th_spin(200);
+	g_assert_false(lattice_security_center_is_restoring(alice3->security));
+	g_assert_false(lattice_security_center_get_busy(alice3->security));
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(alice3->security), ==, imported);
+	g_assert_true(g_str_has_prefix(lattice_security_center_get_status_text(alice3->security), "Restore cancelled"));
 
 	lattice_secret_free(g_steal_pointer(&key));
 	party_free(alice);
@@ -2949,6 +3084,8 @@ main(
 	g_test_add_func("/e2ee/restore-progress", test_restore_progress);
 	g_test_add_func("/e2ee/devices", test_devices);
 	g_test_add_func("/e2ee/encrypted-media", test_encrypted_media);
+	g_test_add_func("/e2ee/lazy-members", test_lazy_members);
+	g_test_add_func("/e2ee/own-trust", test_own_trust);
 	g_test_add_func("/e2ee/decode-negative", test_decode_negative);
 	g_test_add_func("/e2ee/qr", test_qr);
 	g_test_add_func("/e2ee/qr-scan", test_qr_scan);

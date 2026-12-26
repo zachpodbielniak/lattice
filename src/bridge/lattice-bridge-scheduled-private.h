@@ -70,10 +70,11 @@ lattice_matrix_bridge_scheduled_content_internal(
 	LatticeEventData    *data
 );
 
-G_GNUC_INTERNAL /* Whether @room_id is encrypted and encryption is not running yet, but on
- * its way (not failed): what goes there waits. */
+G_GNUC_INTERNAL /* Whether @room_id is encrypted and what a message there needs is not here
+ * yet but on its way (not failed): encryption running, and the list of
+ * members for the unverified-session gate.  What goes there waits. */
 gboolean
-lattice_matrix_bridge_crypto_starting_internal(
+lattice_matrix_bridge_not_ready_internal(
 	LatticeMatrixBridge *self,
 	const gchar         *room_id
 );

@@ -189,7 +189,7 @@ Verification is not reciprocal by itself: each side records its own trust. When 
 
 ** Rooms and members
 
-The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
+The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet, or the room's full member list is not here yet: members are lazy-loaded), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
 
 ** Identity resets
 
@@ -311,6 +311,8 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 | =/e2ee/late-key-rerender= | a held key makes the row undecryptable; releasing it turns the same row into the text |
 | =/e2ee/sas= | to-device SAS between two accounts: same emoji, names and numbers on both sides, nothing trusted before both confirm, done, devices, room and member shields verified, the next message badged =VERIFIED= |
 | =/e2ee/sas-mismatch= | "they don't match" cancels with a reason, nothing trusted |
+| =/e2ee/lazy-members= | a room whose member list is not complete is never shown as verified; a message sent without a composer waits for the list and the members' sessions, and is held back for one of them |
+| =/e2ee/own-trust= | contacts become verified in a second session when it is unlocked, and unverified when the own identity is reset; the own reset is no "identity changed" for oneself |
 | =/e2ee/identity-reset= | recovery setup with the password prompt, then a reset: the warning row, the red shield, acknowledging; a cancelled prompt fails cleanly |
 | =/e2ee/recovery= | set up with a passphrase (backup on), a second session is untrusted, a wrong key is refused, the recovery key restores cross-signing and the backup, uploads a signature for the session, the first session then lists it verified through cross-signing (not a local mark), and the old message decrypts as =UNTRUSTED_FORWARDED=; the passphrase works on a third session |
 | =/e2ee/recovery-key-shown= | the new recovery key is returned also when the key backup cannot be made (and it opens the account) and when the backup's key cannot be stored; =recovery-warning= and =backup-key-storage= say so, =store_backup_key= mends it |

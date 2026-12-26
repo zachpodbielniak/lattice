@@ -98,6 +98,8 @@ typedef struct
 	gboolean              page_stale;      /* the timeline was emptied under the page in flight */
 	gboolean              holed;           /* such a page landed: see ..._get_timeline_holed() */
 	gboolean              members_loading;  /* the full member list was asked for */
+	gboolean              members_complete; /* ... and is here, with the sessions of an encrypted room's */
+	gboolean              members_failed;   /* ... or did not come */
 	gulong                items_id;
 	gulong                notify_id;
 	gulong                receipts_id;
@@ -1616,12 +1618,25 @@ key_recipients(
 	return ids;
 }
 
+/* Whether key_recipients() names everybody: the full list was loaded, or
+ * is as long as the server says it is (members are lazy-loaded). */
+static gboolean
+knows_everybody(
+	RoomBridge *rb,
+	guint       n_recipients
+){
+	return rb->members_complete ||
+	       n_recipients >= (guint64)matrix_room_get_joined_member_count(rb->room) +
+	                       matrix_room_get_invited_member_count(rb->room);
+}
+
 /*
  * room_trust:
  *
  * An identity reset of anyone in the room outranks an unverified session,
  * which outranks "all verified".  A member whose sessions are not known
- * yet counts as unverified: the shield never claims more than is known.
+ * yet counts as unverified, and so does one who is not known: the shield
+ * never claims more than is known.
  */
 static LatticeTrustLevel
 room_trust(
@@ -1635,7 +1650,7 @@ room_trust(
 	    lattice_security_center_get_crypto_state(rb->bridge->security) != LATTICE_CRYPTO_STATE_READY)
 		return LATTICE_TRUST_LEVEL_NONE;
 	ids = key_recipients(rb);
-	worst = LATTICE_TRUST_LEVEL_VERIFIED;
+	worst = knows_everybody(rb, ids->len) ? LATTICE_TRUST_LEVEL_VERIFIED : LATTICE_TRUST_LEVEL_UNVERIFIED;
 	for (i = 0; i < ids->len; i++)
 	{
 		LatticeTrustLevel level = user_trust(rb->bridge, ids->pdata[i]);
@@ -2008,18 +2023,25 @@ on_trust_changed(
 	LatticeMatrixBridge *self;
 	GHashTableIter iter;
 	gpointer value;
+	gboolean own;
 	guint i;
 
 	self = LATTICE_MATRIX_BRIDGE(user_data);
 	if (self->shut_down)
 		return;
-	g_hash_table_remove(self->trust_cache, user_id);
+	/* everybody we verified is trusted through our own identity: with it,
+	 * the trust of them all changes */
+	own = g_strcmp0(user_id, own_user_id(self)) == 0;
+	if (own)
+		g_hash_table_remove_all(self->trust_cache);
+	else
+		g_hash_table_remove(self->trust_cache, user_id);
 	g_hash_table_iter_init(&iter, self->room_bridges);
 	while (g_hash_table_iter_next(&iter, NULL, &value))
 	{
 		RoomBridge *rb = value;
 
-		if (!matrix_room_is_encrypted(rb->room) || !room_has_member(rb, user_id))
+		if (!matrix_room_is_encrypted(rb->room) || (!own && !room_has_member(rb, user_id)))
 			continue;
 		refresh_member_trust(rb);
 		room_bridge_update_list(rb);
@@ -3550,7 +3572,8 @@ on_schedule(
  * For a message that goes out without a composer: the same
  * unverified-session gate the composer applies, so which room is open
  * never decides whether a new session gets the room key without the user
- * being asked.
+ * being asked.  It needs the full list of members, which is asked for
+ * when it is not here.
  */
 static gboolean
 check_sessions(
@@ -3562,6 +3585,16 @@ check_sessions(
 
 	if (!config_bool(rb->bridge, "security.warn_unverified_devices"))
 		return TRUE;
+	if (matrix_room_is_encrypted(rb->room) && !rb->members_complete)
+	{
+		gboolean failed = rb->members_failed;
+
+		load_all_members(rb);
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		                    failed ? "who is in this room could not be loaded, so nobody checked their sessions"
+		                           : "who is in this room is still being loaded; try again in a moment");
+		return FALSE;
+	}
 	unverified_sessions(rb, &key, &description);
 	if (key == NULL)
 		return TRUE;
@@ -3628,17 +3661,22 @@ lattice_matrix_bridge_send_scheduled_internal(
 }
 
 gboolean
-lattice_matrix_bridge_crypto_starting_internal(
+lattice_matrix_bridge_not_ready_internal(
 	LatticeMatrixBridge *self,
 	const gchar         *room_id
 ){
 	RoomBridge *rb = lookup_room(self, room_id);
-	LatticeCryptoState state;
 
 	if (rb == NULL || self->security == NULL || !matrix_room_is_encrypted(rb->room))
 		return FALSE;
-	state = lattice_security_center_get_crypto_state(self->security);
-	return state == LATTICE_CRYPTO_STATE_STARTING;
+	if (lattice_security_center_get_crypto_state(self->security) == LATTICE_CRYPTO_STATE_STARTING)
+		return TRUE;
+	/* the gate below needs everybody; a list that did not come is the
+	 * gate's to refuse */
+	if (!config_bool(self, "security.warn_unverified_devices") || rb->members_complete || rb->members_failed)
+		return FALSE;
+	load_all_members(rb);
+	return TRUE;
 }
 
 void
@@ -3786,6 +3824,10 @@ count_held(
 					maybe++;
 			}
 		g_ptr_array_add(rooms, lattice_held_room_new_internal(room_id, messages, maybe));
+		/* sending them asks the unverified-session gate, which needs
+		 * everybody in the room */
+		if (lookup_room(self, room_id) != NULL && matrix_room_is_encrypted(lookup_room(self, room_id)->room))
+			load_all_members(lookup_room(self, room_id));
 	}
 	lattice_account_set_held_internal(self->account, rooms);
 	return G_SOURCE_REMOVE;
@@ -3956,20 +3998,112 @@ lattice_matrix_bridge_open_room(
 	lattice_matrix_bridge_mark_read(self, room_id);
 }
 
-/* The full member list arrived (or not: lazy members stay usable). */
+/* Everybody in the room is known, or could not be loaded (lazy members stay
+ * usable). */
+static void
+members_settled(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	gboolean             complete
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+	guint i;
+
+	if (self->shut_down || rb == NULL)
+		return;
+	rb->members_loading = FALSE;
+	rb->members_complete = complete;
+	rb->members_failed = !complete;
+	if (!complete || !matrix_room_is_encrypted(rb->room))
+		return;
+	/* the shield and the open composers' gate now know them */
+	room_bridge_update_list(rb);
+	for (i = 0; i < self->controllers->len; i++)
+		if (self->controllers->pdata[i] != NULL)
+			on_check_trust(self->controllers->pdata[i], self);
+}
+
+/* The members whose sessions a query asked for. */
+typedef struct
+{
+	LatticeMatrixBridge *self;
+	gchar               *room_id;
+} MemberKeys;
+
+static void
+on_member_keys(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	MemberKeys *keys = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = matrix_crypto_machine_query_keys_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+
+	if (!ok)
+		g_debug("Could not load the members' sessions: %s", error->message);
+	members_settled(keys->self, keys->room_id, ok);
+	g_object_unref(keys->self);
+	g_free(keys->room_id);
+	g_free(keys);
+}
+
+/*
+ * on_members_loaded:
+ *
+ * The full member list arrived.  In an encrypted room the sessions of the
+ * members nobody asked about yet come next: the shield and the gate are
+ * about sessions.
+ */
 static void
 on_members_loaded(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	g_autoptr(LatticeMatrixBridge) self = LATTICE_MATRIX_BRIDGE(user_data);
 	g_autoptr(GError) error = NULL;
+	RoomBridge *rb = lookup_room(self, matrix_room_get_room_id(MATRIX_ROOM(source)));
 	gint added;
+	guint i;
 
-	(void)user_data;
 	added = matrix_room_load_members_finish(MATRIX_ROOM(source), result, &error);
 	if (added < 0)
 		g_debug("Could not load the full member list: %s", error->message);
+	if (self->shut_down || rb == NULL)
+		return;
+	if (added >= 0 && matrix_room_is_encrypted(rb->room))
+	{
+		MatrixCryptoMachine *machine = lattice_account_get_crypto_internal(self->account);
+		g_autoptr(GPtrArray) ids = key_recipients(rb);
+		g_autoptr(GPtrArray) unknown = g_ptr_array_new();
+		MemberKeys *keys;
+
+		/* encryption not running: asked again when a message needs it */
+		if (machine == NULL || !matrix_crypto_machine_is_ready(machine))
+		{
+			members_settled(self, rb->room_id, FALSE);
+			return;
+		}
+		for (i = 0; i < ids->len; i++)
+		{
+			g_autoptr(GListModel) devices = matrix_crypto_machine_get_devices(machine, ids->pdata[i]);
+
+			if (devices == NULL || g_list_model_get_n_items(devices) == 0)
+				g_ptr_array_add(unknown, ids->pdata[i]);
+		}
+		if (unknown->len > 0)
+		{
+			g_ptr_array_add(unknown, NULL);
+			keys = g_new0(MemberKeys, 1);
+			keys->self = g_object_ref(self);
+			keys->room_id = g_strdup(rb->room_id);
+			matrix_crypto_machine_query_keys_async(machine, (const gchar * const *)unknown->pdata, NULL,
+			                                       on_member_keys, keys);
+			return;
+		}
+	}
+	members_settled(self, rb->room_id, added >= 0);
 }
 
 /*
@@ -3984,10 +4118,10 @@ static void
 load_all_members(
 	RoomBridge *rb
 ){
-	if (rb->members_loading)
+	if (rb->members_loading || rb->members_complete)
 		return;
 	rb->members_loading = TRUE;
-	matrix_room_load_members_async(rb->room, NULL, on_members_loaded, NULL);
+	matrix_room_load_members_async(rb->room, NULL, on_members_loaded, g_object_ref(rb->bridge));
 }
 
 /* A read marker on its way: what to forget if the server refuses it. */

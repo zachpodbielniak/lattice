@@ -59,7 +59,7 @@ Every waiting message of the account, earliest first, as "tomorrow 09:00 · on t
 
 - *Send now*: lattice sends one it keeps; for one on the server it asks the server to send it now.
 - What the server holds is gone only when the server agrees. If it does not answer, or refuses, to cancel a message or to send it now, the message is listed again with the reason, because it will be sent at its time. The same goes for a message cancelled in the moment it was handed over.
-- A message for an encrypted room whose time comes while encryption is still starting waits for it. One that cannot be sent stays in the list with the reason.
+- A message for an encrypted room whose time comes while encryption is still starting, or while the list of its members is still loading, waits for it (the unverified-session check needs everybody in the room); "send now" shows as sending until then. One that cannot be sent stays in the list with the reason.
 - *Edit*: cancels it and puts its text back in the composer of its room, to change and schedule again.
 - *Cancel*: never send it (the server forgets it too).
 
