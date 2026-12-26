@@ -566,10 +566,17 @@ write_pre(
 		g_string_append_printf(out, "#+begin_src%s%s\n", *lang != '\0' ? " " : "", lang);
 		for (i = 0; lines[i] != NULL; i++)
 		{
-			/* org's escape inside a block: a comma before * , #+ */
-			if (lines[i][0] == '*' || lines[i][0] == ',' || g_str_has_prefix(lines[i], "#+"))
+			/* org's escape inside a block: a comma before "*", "#+" and an
+			 * escaped one, after blanks too (org ends a block at an
+			 * indented "#+end_src" as well) */
+			const gchar *p = lines[i];
+
+			while (*p == ' ' || *p == '\t')
+				p++;
+			g_string_append_len(out, lines[i], p - lines[i]);
+			if (*p == '*' || *p == ',' || g_str_has_prefix(p, "#+"))
 				g_string_append_c(out, ',');
-			g_string_append(out, lines[i]);
+			g_string_append(out, p);
 			g_string_append_c(out, '\n');
 		}
 		g_string_append(out, "#+end_src");
