@@ -29,6 +29,7 @@ struct _LatticeAiTriageNotifier
 	GObject          parent_instance;
 	LatticeAi       *ai;
 	LatticeNotifier *wrapped;
+	GPtrArray       *pending;    /* Pending, not owned: each frees itself when its answer came */
 };
 
 static void notifier_iface_init(LatticeNotifierInterface *iface);
@@ -50,6 +51,7 @@ static void
 pending_free(
 	Pending *p
 ){
+	g_ptr_array_remove(p->self->pending, p);
 	if (p->timeout != 0)
 		g_source_remove(p->timeout);
 	g_object_unref(p->self);
@@ -136,6 +138,7 @@ triage_show(
 	p->self = g_object_ref(self);
 	p->notification = g_object_ref(notification);
 	p->cancellable = g_cancellable_new();
+	g_ptr_array_add(self->pending, p);
 	p->timeout = g_timeout_add((guint)lattice_config_get_int(lattice_ai_get_config_internal(self->ai),
 	                                                         "ai.triage.timeout_ms"), on_triage_timeout, p);
 	lattice_ai_run_async(self->ai, request, p->cancellable, on_triaged, p);
@@ -149,7 +152,20 @@ triage_withdraw(
 	const gchar     *room_id
 ){
 	LatticeAiTriageNotifier *self = LATTICE_AI_TRIAGE_NOTIFIER(notifier);
+	guint i;
 
+	/* the room was read: what still waits for its verdict is not shown any
+	 * more, whatever the verdict (each goes when its request has ended) */
+	for (i = 0; i < self->pending->len; i++)
+	{
+		Pending *p = self->pending->pdata[i];
+
+		if (g_strcmp0(lattice_notification_get_account_id(p->notification), account_id) != 0 ||
+		    g_strcmp0(lattice_notification_get_room_id(p->notification), room_id) != 0)
+			continue;
+		p->shown = TRUE;
+		g_cancellable_cancel(p->cancellable);
+	}
 	lattice_notifier_withdraw(self->wrapped, account_id, room_id);
 }
 
@@ -173,17 +189,26 @@ lattice_ai_triage_notifier_dispose(
 }
 
 static void
+lattice_ai_triage_notifier_finalize(
+	GObject *object
+){
+	g_ptr_array_unref(LATTICE_AI_TRIAGE_NOTIFIER(object)->pending);
+	G_OBJECT_CLASS(lattice_ai_triage_notifier_parent_class)->finalize(object);
+}
+
+static void
 lattice_ai_triage_notifier_class_init(
 	LatticeAiTriageNotifierClass *klass
 ){
 	G_OBJECT_CLASS(klass)->dispose = lattice_ai_triage_notifier_dispose;
+	G_OBJECT_CLASS(klass)->finalize = lattice_ai_triage_notifier_finalize;
 }
 
 static void
 lattice_ai_triage_notifier_init(
 	LatticeAiTriageNotifier *self
 ){
-	(void)self;
+	self->pending = g_ptr_array_new();
 }
 
 /**

@@ -811,6 +811,32 @@ test_triage_notifications(
 		lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), DEMO_DEV)));
 	g_assert_true(g_str_has_prefix(lattice_notification_get_title(d), "\xe2\x9a\xa0 spam? "));
 
+	/* the room is read while the model is asked: that one is not shown any
+	 * more, nor is the room marked; the other account's is */
+	{
+		g_autoptr(LatticeNotification) read = notification_in(DEMO_RELEASES, "Can you send the slides?");
+		g_autoptr(LatticeNotification) other = lattice_notification_new("@other:example.org", DEMO_RELEASES, "$other", "Alice",
+		                                                                NULL, LATTICE_NOTIFICATION_REASON_MESSAGE);
+		gint64 until = g_get_monotonic_time() + G_TIME_SPAN_SECOND / 5;
+
+		lattice_notification_set_triage_text(other, "Can you send the slides?");
+		f->fake->p_reply = 0.9;
+		f->fake->p_spam = 0.02;
+		g_assert_true(lattice_notifier_show(notifier, read, &error));
+		g_assert_true(lattice_notifier_show(notifier, other, &error));
+		g_assert_cmpuint(frontend->shown->len, ==, 4);
+		lattice_notifier_withdraw(notifier, lattice_notification_get_account_id(read), DEMO_RELEASES);
+		wait_shown(frontend, 5);
+		while (g_get_monotonic_time() < until)
+		{
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+		}
+		g_assert_cmpuint(frontend->shown->len, ==, 5);
+		g_assert_true(frontend->shown->pdata[4] == (gpointer)other);
+		g_assert_null(lattice_notification_get_mark(read));
+	}
+
 	lattice_app_set_notifier(f->app, NULL);
 }
 
