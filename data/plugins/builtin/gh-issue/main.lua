@@ -8,8 +8,8 @@
 -- to show, "labels" ("true"/"false") whether to add the labels.
 -- lattice.http_get() returns a request id at once; the answer arrives in
 -- on_http_response(ev): ev.name = the id, ev.args = the HTTP status ("0"
--- when it failed), ev.body = the body (at most 64 KiB).  There is no JSON
--- library in the sandbox, so the fields are picked out by pattern.
+-- when it failed), ev.body = the body (at most 64 KiB), read with
+-- lattice.json_decode().
 
 lattice.register_command("gh", "Show a GitHub issue: /gh owner/repo#12")
 
@@ -42,6 +42,9 @@ local function http_hint(status, body)
 		return "forbidden: the token cannot read this repository, or the server is rate limiting"
 	elseif status == "404" then
 		return "not found: check the spelling; a private repository needs an access token in the plugin's settings"
+	elseif status == "422" then
+		-- a search of a repository that is not there, or not to be seen
+		return "not found, or not readable without an access token that covers it"
 	elseif status == "0" then
 		-- lattice's own reason about the token (none saved, its store
 		-- locked) is shown; a network error stays generic
@@ -60,9 +63,16 @@ local function command_response(ev)
 		lattice.notify(which, http_hint(ev.args, ev.body))
 		return
 	end
-	local title = string.match(ev.body, '"title":"(.-)","') or "?"
-	local state = string.match(ev.body, '"state":"(%a+)"') or "?"
-	local link = string.match(ev.body, '"html_url":"(.-)"') or ""
+	-- decoded, not matched by pattern: labels, a milestone and people have
+	-- a "state" and a "title" of their own, before the issue's
+	local issue = lattice.json_decode(ev.body)
+	if type(issue) ~= "table" then
+		lattice.notify(which, "the answer was too long to read (64 KiB), or not JSON")
+		return
+	end
+	local title = tostring(issue.title or "?")
+	local state = tostring(issue.state or "?")
+	local link = tostring(issue.html_url or "")
 	local detail = lattice.setting("detail") or "title and state"
 	local text = title
 	if detail ~= "title" then
@@ -71,11 +81,13 @@ local function command_response(ev)
 	if detail == "title, state and link" and link ~= "" then
 		text = text .. " " .. link
 	end
-	if lattice.setting("labels") == "true" then
+	if lattice.setting("labels") == "true" and type(issue.labels) == "table" then
 		local names = {}
-		local labels = string.match(ev.body, '"labels":%[(.-)%]') or ""
-		for name in string.gmatch(labels, '"name":"(.-)"') do
-			names[#names + 1] = name
+		for _, label in ipairs(issue.labels) do
+			if type(label) == "table" then
+				label = label.name
+			end
+			names[#names + 1] = tostring(label or "?")
 		end
 		if #names > 0 then
 			text = text .. " (" .. table.concat(names, ", ") .. ")"
@@ -193,6 +205,7 @@ function on_widget(ev)
 	if host ~= "https://api.github.com" then
 		base = host .. "/api/v3"
 	end
+	local api = base
 	base = string.format("%s/repos/%s/%s", base, owner, repo)
 	local limit = tonumber(ev.config.limit) or 5
 	local state = ev.config.state or "open"
@@ -200,17 +213,15 @@ function on_widget(ev)
 	local ask = { instance = ev.args }
 	local url
 	if ev.name == "issues" then
-		-- the issues list holds pull requests too: those are left out
-		url = string.format("%s/issues?state=%s&per_page=%d&sort=updated", base, state, limit)
-		ask.build = function(list)
-			local only = {}
-			for _, it in ipairs(list) do
-				if it.pull_request == nil then
-					table.insert(only, it)
-				end
-			end
-			return list_rows(only, "issues", project, "number")
+		-- searched, not listed: /repos/.../issues holds pull requests too, and
+		-- leaving them out of an answer of @limit entries leaves too few (asking
+		-- for many more would pass the 64 KiB a plugin reads of an answer)
+		local query = "repo:" .. project .. "%20is:issue"
+		if state ~= "all" then
+			query = query .. "%20state:" .. state
 		end
+		url = string.format("%s/search/issues?q=%s&per_page=%d&sort=updated", api, query, limit)
+		ask.build = function(answer) return list_rows(answer.items or {}, "issues", project, "number") end
 	elseif ev.name == "pull_requests" then
 		url = string.format("%s/pulls?state=%s&per_page=%d&sort=updated", base, state, limit)
 		ask.build = function(list) return list_rows(list, "pull_requests", project, "number") end

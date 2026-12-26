@@ -8,8 +8,8 @@
 -- to show, "labels" ("true"/"false") whether to add the labels.
 -- lattice.http_get() returns a request id at once; the answer arrives in
 -- on_http_response(ev): ev.name = the id, ev.args = the HTTP status ("0"
--- when it failed), ev.body = the body (at most 64 KiB).  There is no JSON
--- library in the sandbox, so the fields are picked out by pattern.
+-- when it failed), ev.body = the body (at most 64 KiB), read with
+-- lattice.json_decode().
 
 lattice.register_command("fj", "Show a Forgejo issue: /fj owner/repo#12")
 
@@ -55,9 +55,16 @@ local function command_response(ev)
 		lattice.notify(which, http_hint(ev.args, ev.body))
 		return
 	end
-	local title = string.match(ev.body, '"title":"(.-)","') or "?"
-	local state = string.match(ev.body, '"state":"(%a+)"') or "?"
-	local link = string.match(ev.body, '"html_url":"(.-)"') or ""
+	-- decoded, not matched by pattern: labels, a milestone and people have
+	-- a "state" and a "title" of their own, before the issue's
+	local issue = lattice.json_decode(ev.body)
+	if type(issue) ~= "table" then
+		lattice.notify(which, "the answer was too long to read (64 KiB), or not JSON")
+		return
+	end
+	local title = tostring(issue.title or "?")
+	local state = tostring(issue.state or "?")
+	local link = tostring(issue.html_url or "")
 	local detail = lattice.setting("detail") or "title and state"
 	local text = title
 	if detail ~= "title" then
@@ -66,11 +73,13 @@ local function command_response(ev)
 	if detail == "title, state and link" and link ~= "" then
 		text = text .. " " .. link
 	end
-	if lattice.setting("labels") == "true" then
+	if lattice.setting("labels") == "true" and type(issue.labels) == "table" then
 		local names = {}
-		local labels = string.match(ev.body, '"labels":%[(.-)%]') or ""
-		for name in string.gmatch(labels, '"name":"(.-)"') do
-			names[#names + 1] = name
+		for _, label in ipairs(issue.labels) do
+			if type(label) == "table" then
+				label = label.name
+			end
+			names[#names + 1] = tostring(label or "?")
 		end
 		if #names > 0 then
 			text = text .. " (" .. table.concat(names, ", ") .. ")"
