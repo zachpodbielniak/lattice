@@ -1172,6 +1172,24 @@ on_secret_set(
 }
 
 static void
+on_plugins_reloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError *error = NULL;
+	gboolean ok = lattice_plugin_manager_load_all_finish(LATTICE_PLUGIN_MANAGER(source), result, &error);
+
+	/* another reload came meanwhile and does what this one was asked for */
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		g_clear_error(&error);
+		ok = TRUE;
+	}
+	answer(user_data, ok, error);
+}
+
+static void
 run_plugins(
 	LatticeHost    *self,
 	const gchar    *method,
@@ -1196,8 +1214,9 @@ run_plugins(
 	}
 	if (strcmp(method, "plugins.reload") == 0)
 	{
-		lattice_plugin_manager_reload(manager);
-		lattice_ipc_call_return(call, NULL);
+		/* read and compiled on a worker; not ended with the client, which
+		 * would leave every client without plugins */
+		lattice_plugin_manager_load_all_async(manager, NULL, on_plugins_reloaded, call);
 		return;
 	}
 	plugin = id != NULL ? lattice_plugin_manager_lookup(manager, id) : NULL;
@@ -1304,18 +1323,41 @@ describe_picker(
 	return o;
 }
 
+/* The picker as it stands, to this client. */
 static void
-on_picker_changed(
+tell_picker(
+	LatticeHost        *self,
+	LatticeMediaPicker *picker
+){
+	JsonObject *params = json_object_new();
+
+	json_object_set_object_member(params, "picker", describe_picker(picker));
+	lattice_ipc_link_notify(self->peer->link, "picker.changed", params);
+}
+
+/* LatticeMediaPicker::group-changed: pictures came, or a tab is done */
+static void
+on_picker_group(
 	LatticeMediaPicker *picker,
-	gpointer            ignored,
+	const gchar        *group,
+	gpointer            user_data
+){
+	(void)group;
+	tell_picker(user_data, picker);
+}
+
+/* LatticeMediaPicker::closed: a picture was sent, or the plugin opened
+ * another or went away.  Said once more ("closed": true), then forgotten. */
+static void
+on_picker_closed(
+	LatticeMediaPicker *picker,
 	gpointer            user_data
 ){
 	LatticeHost *self = user_data;
-	JsonObject *params = json_object_new();
 
-	(void)ignored;
-	json_object_set_object_member(params, "picker", describe_picker(picker));
-	lattice_ipc_link_notify(self->peer->link, "picker.changed", params);
+	tell_picker(self, picker);
+	g_signal_handlers_disconnect_by_data(picker, self);
+	g_hash_table_remove(self->pickers, lattice_media_picker_get_id(picker));
 }
 
 /* The app's: a command somebody typed opened it.  It goes to the clients
@@ -1333,9 +1375,9 @@ on_media_picker(
 	if (!self->plugins || self->peer->locked)
 		return;
 	g_hash_table_replace(self->pickers, g_strdup(lattice_media_picker_get_id(picker)), g_object_ref(picker));
-	g_signal_connect(picker, "changed", G_CALLBACK(on_picker_changed), self);
-	g_signal_connect(picker, "closed", G_CALLBACK(on_picker_changed), self);
-	on_picker_changed(picker, NULL, self);
+	g_signal_connect(picker, "group-changed", G_CALLBACK(on_picker_group), self);
+	g_signal_connect(picker, "closed", G_CALLBACK(on_picker_closed), self);
+	tell_picker(self, picker);
 }
 
 static void

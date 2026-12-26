@@ -1835,6 +1835,107 @@ test_host_board(void)
 	th_server_free(th);
 }
 
+/* how often @what came to @raw */
+static guint
+raw_count(
+	Raw         *raw,
+	const gchar *what
+){
+	const gchar *p = raw->seen->str;
+	guint n = 0;
+
+	while ((p = strstr(p, what)) != NULL)
+	{
+		p += strlen(what);
+		n++;
+	}
+	return n;
+}
+
+/* A plugin's media picker, to a client without the library: it opens, a
+ * tab that comes later is told, one that closes says so and is gone. */
+static void
+test_host_picker(void)
+{
+	static const gchar manifest[] =
+		"id: pick-test\nname: Pick\nversion: \"1.0.0\"\ndescription: For the test\nruntime: lua\nentry: main.lua\n"
+		"capabilities:\n  - commands\n  - network\n  - media\nhooks:\n  - command\n  - http_response\n"
+		"network:\n  - https://pictures.invalid\n";
+	static const gchar script[] =
+		"lattice.register_command('pick', 'x')\n"
+		"local open\n"
+		"function on_http_response(ev) end\n"
+		"function on_command(ev)\n"
+		"  if ev.args == 'tab' then lattice.media_picker_group(open, 'Tab one') return nil end\n"
+		"  open = lattice.media_picker_open('Pictures')\n"
+		"end\n";
+	Side side;
+	Raw raw;
+	ThServer *th;
+	g_autoptr(LatticeAccount) real = NULL;
+	g_autofree gchar *plugins = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *yaml = NULL;
+	g_autofree gchar *lua = NULL;
+	const gchar *path[] = { NULL, NULL };
+	g_autoptr(GError) error = NULL;
+	LatticePluginManager *manager;
+	guint id = 1;
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("no Lua runtime");
+		return;
+	}
+	th = th_server_new(FALSE);
+	plugins = th_fresh_dir();
+	dir = g_build_filename(plugins, "pick-test", NULL);
+	yaml = g_build_filename(dir, "plugin.yaml", NULL);
+	lua = g_build_filename(dir, "main.lua", NULL);
+	path[0] = plugins;
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(yaml, manifest, -1, NULL));
+	g_assert_true(g_file_set_contents(lua, script, -1, NULL));
+	side_init(&side, th);
+	real = side_alice(&side);
+	manager = lattice_app_get_plugins(side.app);
+	lattice_plugin_manager_set_search_path(manager, path);
+	lattice_plugin_manager_reload(manager);
+	g_assert_true(lattice_plugin_manager_approve(manager, lattice_plugin_manager_lookup(manager, "pick-test"), &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_reload(manager);
+	raw_open(&raw, &side);
+	raw_says(&raw, &id, "hello", "{\"protocol\":1,\"name\":\"raw\"}", NULL);
+	raw_says(&raw, &id, "plugins.open", "{}", "pick-test");
+
+	g_assert_true(lattice_plugin_manager_run_command(manager, ROOM, "/pick", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(raw_count(&raw, "picker.changed") == 1);
+	g_assert_nonnull(strstr(raw.seen->str, "\"pick-1\""));
+	g_assert_null(strstr(raw.seen->str, "Tab one"));
+	g_assert_true(lattice_plugin_manager_run_command(manager, ROOM, "/pick tab", NULL, &error));
+	TH_WAIT_UNTIL(raw_count(&raw, "picker.changed") == 2);
+	g_assert_nonnull(strstr(raw.seen->str, "Tab one"));
+	g_assert_null(strstr(raw.seen->str, "\"closed\":true"));
+
+	/* a second one closes the first: said, and the first is no more */
+	g_assert_true(lattice_plugin_manager_run_command(manager, ROOM, "/pick", NULL, &error));
+	TH_WAIT_UNTIL(raw_count(&raw, "picker.changed") == 4);
+	g_assert_cmpuint(raw_count(&raw, "\"closed\":true"), ==, 1);
+	raw_refuses(&raw, &id, "picker.more", "{\"id\":\"pick-1\"}", "this picker is closed");
+	raw_refuses(&raw, &id, "picker.preview", "{\"id\":\"pick-2\",\"group\":\"x\"}", "no such picture");
+	/* the client closes it: no word of what it knows */
+	raw_says(&raw, &id, "picker.close", "{\"id\":\"pick-2\"}", NULL);
+	raw_refuses(&raw, &id, "picker.close", "{\"id\":\"pick-2\"}", "this picker is closed");
+	g_assert_cmpuint(raw_count(&raw, "picker.changed"), ==, 4);
+
+	raw_close(&raw);
+	th_spin(20);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
 static void
 test_host_settings(void)
 {
@@ -1945,6 +2046,24 @@ test_host_settings(void)
 	raw_refuses(&raw, &id, "plugins.set", "{\"id\":\"host-test\",\"key\":\"none\",\"value\":\"x\"}", NULL);
 	raw_refuses(&raw, &id, "plugins.enable", "{\"id\":\"org.none\",\"on\":true}", "no such plugin");
 	raw_refuses(&raw, &id, "picker.more", "{\"id\":\"none\"}", "closed");
+
+	/* a reaction that cannot be: the reason, not only that */
+	raw_refuses(&raw, &id, "chat.react", "{\"room\":\"" ROOM "\",\"event_id\":\"$none\",\"key\":\"x\"}", "cannot react to that");
+
+	/* loaded again, off the daemon's main loop: two at once are both
+	 * answered, and in between the daemon answers others */
+	{
+		gchar *line = g_strdup_printf("{\"jsonrpc\":\"2.0\",\"id\":%u,\"method\":\"plugins.reload\",\"params\":{}}\n",
+		                              ++id);
+
+		raw_write(&raw, line);
+		g_free(line);
+		raw_says(&raw, &id, "plugins.reload", "{}", NULL);
+		line = g_strdup_printf("\"id\":%u,\"result\"", id - 1);
+		g_assert_nonnull(strstr(raw.seen->str, line));
+		g_free(line);
+		g_assert_nonnull(lattice_plugin_manager_lookup(manager, "host-test"));
+	}
 
 	/* texts */
 	raw_says(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "\"modules\"");
@@ -2390,5 +2509,6 @@ main(
 	g_test_add_func("/daemon/host/games", test_host_games);
 	g_test_add_func("/daemon/host/board", test_host_board);
 	g_test_add_func("/daemon/host/settings", test_host_settings);
+	g_test_add_func("/daemon/host/picker", test_host_picker);
 	return g_test_run();
 }

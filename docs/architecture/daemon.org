@@ -124,14 +124,16 @@ A frontend that links liblattice has the game engines, the dashboard, the plugin
 | =board.act= | =id, room, action, payload= | a plugin's action; the client carries out the other kinds itself (and asks first where =confirm= is set) |
 | =board.new=, =.select=, =.rename=, =.remove=, =.reset= | =id, name= | the dashboards themselves |
 | =folders.open=, =.add=, =.change=, =.watch=, =.seen=, =.remove= | =id, name, query, enabled, quiet= | smart folders; =folders.changed= |
-| =plugins.open=, =.reload=, =.enable=, =.grant=, =.approve=, =.set= | =id, on, capability, key, value= | plugins, what they may do, their settings; =plugins.changed=, =plugins.show= (text a command wants shown). A secret is written and never read back |
-| =picker.more=, =.preview=, =.choose=, =.close= | =id, group, position= | a plugin's media picker (a GIF search); =picker.changed= opens it and says what is new |
+| =plugins.open=, =.reload=, =.enable=, =.grant=, =.approve=, =.set= | =id, on, capability, key, value= | plugins, what they may do, their settings; =plugins.changed=, =plugins.show= (text a command wants shown). =plugins.reload= is answered when they are loaded: they are read and compiled on a worker, and the daemon goes on serving. A secret is written and never read back |
+| =picker.more=, =.preview=, =.choose=, =.close= | =id, group, position= | a plugin's media picker (a GIF search); =picker.changed= opens it, says what is new (each group as its answer comes) and, with =closed=, that it is gone |
 | =config.list=, =config.set= | =key, value= (as text), =values= (a list) | the options by the schema, with their documentation |
 | =text.qr=, =text.scan= | =text=, or =payload= (base64); =data= (a picture, base64) | a QR code (=modules, width=), and what one says (=payload=, base64) |
 | =text.copy= | =text, html, format= | a message as =plain=, =markdown= or =org= |
 | =account.probe= | =homeserver= | how one can sign in there: =password, sso, oidc, qr, providers= |
 
 Giving a plugin a capability, accepting what an update of it asks for, and an option that lowers a protection are refused with =NEEDS_CONFIRMATION= and the question; the client asks its user and sends the same again with =confirmed: true=. An option that sends messages to an AI provider can ask twice: =agreed= says how many of its questions were answered with yes.
+
+No method runs a slash command: a client with the library runs them itself, with its own plugins. A picker is therefore the daemon's only when a command was run in its own process, and one opened there goes to the clients without the library that follow the plugins (=plugins.open=).
 
 A player's duties in a game (answering a shot, shuffling, handing out a card's key) are done by the daemon for every client, once. The watches of the smart folders are told of by a client with the library when one is connected, and by the daemon otherwise.
 
@@ -194,7 +196,7 @@ Everything =lattice --standalone= does works through the daemon. These run somew
 * Tests
 
 - =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why.
-- =tests/test-daemon.c=, =/daemon/host/*=: a bare client plays, edits the dashboard, sets options and plugins.
+- =tests/test-daemon.c=, =/daemon/host/*=: a bare client plays, edits the dashboard, sets options and plugins, and sees a media picker open, fill and close (=/daemon/host/picker=).
 - =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up, and a window that closes while another client shows the call (=/daemon-calls/leave-calls=).
 - =tests/test-daemon-notify.c=: a notification service on a private bus gets one of every kind, a mention among them: none is critical.
 - =tests/test-plugin-lua.c=, =storage-shared=: two processes' worth of plugins on one storage file.
