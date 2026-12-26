@@ -130,6 +130,28 @@ lattice_ai_call_set_timeout(
 	guint          seconds
 );
 
+const gchar *
+lattice_ai_call_get_proxy(
+	LatticeAiCall *self
+);
+
+void
+lattice_ai_call_set_proxy(
+	LatticeAiCall *self,
+	const gchar   *proxy
+);
+
+const gchar *
+lattice_ai_call_get_cut_off(
+	LatticeAiCall *self
+);
+
+void
+lattice_ai_call_set_cut_off(
+	LatticeAiCall *self,
+	const gchar   *why
+);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeAiCall, lattice_ai_call_unref)
 
 /**

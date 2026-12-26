@@ -60,6 +60,10 @@ The texts:
 | Notification triage | the notified message's text, to the local decision model only           | refused                     | refused                   |
 | Call notes         | the transcript of the recording                                          | refused                     | refused                   |
 
+** Through your proxy, or not at all
+
+With =matrix.proxy= set, a request to a hosted API, or to an Ollama or OpenAI-compatible server that is not on this computer, goes through that proxy, and so does the list of its models. What lattice cannot send through it is refused with a message, before any confirmation: the programs (=claude-code=, =claude-tmux=, =opencode=, =grok-build=) connect by themselves, and the local Ollama forwards a =:cloud= model's prompts by itself. A proxy address that is not =http://=, =https://= or =socks5://= stops every remote request. A model on this computer needs no proxy and is not affected.
+
 Never sent: your keys, your identity, other rooms' messages, room state, member lists, or the results of an ask-history query (the model writes the query; you run it).
 
 * Prompt injection

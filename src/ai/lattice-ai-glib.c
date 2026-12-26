@@ -73,11 +73,40 @@ provider_type(
 }
 
 /*
+ * apply_proxy:
+ *
+ * @provider's requests go through @call's proxy.  One that is no HTTP
+ * client of ai-glib's would connect around it, and is refused.
+ */
+static gboolean
+apply_proxy(
+	GObject        *provider,
+	LatticeAiCall  *call,
+	GError        **error
+){
+	const gchar *proxy = lattice_ai_call_get_proxy(call);
+	g_autoptr(GProxyResolver) resolver = NULL;
+
+	if (proxy == NULL)
+		return TRUE;
+	if (!AI_IS_CLIENT(provider))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "%s cannot go through the proxy (matrix.proxy)",
+		            lattice_ai_provider_label(lattice_ai_call_get_provider(call)));
+		return FALSE;
+	}
+	/* no exceptions: every host, the provider's own redirects included */
+	resolver = g_simple_proxy_resolver_new(proxy, NULL);
+	soup_session_set_proxy_resolver(ai_client_get_soup_session(AI_CLIENT(provider)), resolver);
+	return TRUE;
+}
+
+/*
  * make_provider:
  *
  * A new ai-glib provider for @call on its own hermetic config: the
- * server, key, timeout, model and effort set from the call, and a CLI
- * agent's tools off.
+ * server, key, timeout, model, effort and proxy set from the call, and a
+ * CLI agent's tools off.
  */
 static GObject *
 make_provider(
@@ -111,7 +140,7 @@ make_provider(
 	ai_config_set_timeout(config, lattice_ai_call_get_timeout(call));
 
 	provider = ai_provider_factory_new(type, config, error);
-	if (provider == NULL)
+	if (provider == NULL || !apply_proxy(provider, call, error))
 		return NULL;
 
 	if (AI_IS_CLIENT(provider))
@@ -139,6 +168,34 @@ make_provider(
 
 /* ── chat ────────────────────────────────────────────────────────────── */
 
+/* An answer that is not whole is no error (its text is worth having), but
+ * is not passed off as one that is. */
+static void
+note_cut_off(
+	LatticeAiCall *call,
+	AiResponse    *response
+){
+	switch (ai_response_get_stop_reason(response))
+	{
+	case AI_STOP_REASON_MAX_TOKENS:
+	{
+		g_autofree gchar *why = g_strdup_printf("The answer was cut off at %d tokens (ai.max_output_tokens).",
+		                                        lattice_ai_call_get_max_tokens(call));
+
+		lattice_ai_call_set_cut_off(call, why);
+		break;
+	}
+	case AI_STOP_REASON_CONTENT_FILTER:
+		lattice_ai_call_set_cut_off(call, "The answer was cut off by the provider's content filter.");
+		break;
+	case AI_STOP_REASON_ERROR:
+		lattice_ai_call_set_cut_off(call, "The answer was cut off by an error at the provider.");
+		break;
+	default:
+		break;
+	}
+}
+
 static void
 on_chat_done(
 	GObject      *source,
@@ -155,6 +212,7 @@ on_chat_done(
 		g_task_return_error(task, g_steal_pointer(&error));
 		return;
 	}
+	note_cut_off(g_object_get_data(G_OBJECT(task), "call"), response);
 	text = ai_response_get_text(response);
 	g_task_return_pointer(task, text != NULL ? text : g_strdup(""), g_free);
 }
@@ -181,8 +239,9 @@ backend_chat_async(
 		g_task_return_error(task, g_steal_pointer(&error));
 		return;
 	}
-	/* the provider lives as long as the request */
+	/* the provider lives as long as the request, and so does the call */
 	g_task_set_task_data(task, g_object_ref(provider), g_object_unref);
+	g_object_set_data_full(G_OBJECT(task), "call", lattice_ai_call_ref(call), (GDestroyNotify)lattice_ai_call_unref);
 
 	message = ai_message_new_user(lattice_ai_call_get_prompt(call) != NULL ? lattice_ai_call_get_prompt(call) : "");
 	image = lattice_ai_call_get_image(call, &mimetype);
@@ -200,6 +259,7 @@ backend_chat_async(
 typedef struct
 {
 	GObject            *provider;
+	LatticeAiCall      *call;
 	gulong              handler;
 	LatticeAiDeltaFunc  delta;
 	gpointer            delta_data;
@@ -214,6 +274,7 @@ stream_free(
 	if (st->handler != 0)
 		g_signal_handler_disconnect(st->provider, st->handler);
 	g_object_unref(st->provider);
+	lattice_ai_call_unref(st->call);
 	g_free(st);
 }
 
@@ -253,6 +314,7 @@ on_stream_done(
 		g_task_return_error(task, g_steal_pointer(&error));
 		return;
 	}
+	note_cut_off(st->call, response);
 	text = ai_response_get_text(response);
 	g_task_return_pointer(task, text != NULL ? text : g_strdup(""), g_free);
 }
@@ -291,6 +353,7 @@ backend_chat_stream_async(
 	}
 	st = g_new0(Stream, 1);
 	st->provider = g_object_ref(provider);
+	st->call = lattice_ai_call_ref(call);
 	st->delta = delta;
 	st->delta_data = delta_data;
 	st->handler = g_signal_connect(provider, "delta", G_CALLBACK(on_provider_delta), st);
@@ -517,7 +580,7 @@ backend_decide_async(
 	if (base_url != NULL && *base_url != '\0')
 		ai_config_set_base_url(config, AI_PROVIDER_OLLAMA, base_url);
 	decider = ai_provider_factory_new_decider("ollama", config, &error);
-	if (decider == NULL)
+	if (decider == NULL || !apply_proxy(decider, call, &error))
 	{
 		g_task_return_error(task, g_steal_pointer(&error));
 		return;

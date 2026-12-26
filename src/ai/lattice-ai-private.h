@@ -46,6 +46,7 @@ typedef struct
 LatticeAiProfile *lattice_ai_profile_resolve(LatticeConfig *config, LatticeAiFeature feature, gboolean encrypted);
 void              lattice_ai_profile_free(LatticeAiProfile *profile);
 gboolean          lattice_ai_profile_is_local(const LatticeAiProfile *profile);
+gboolean          lattice_ai_profile_check_proxy(const LatticeAiProfile *profile, const gchar *proxy, GError **error);
 gchar            *lattice_ai_profile_fingerprint(const LatticeAiProfile *profile);
 gchar            *lattice_ai_record_for(gboolean encrypted, const LatticeAiProfile *profile);
 gboolean          lattice_ai_config_has_record(LatticeConfig *config, const gchar *record);
