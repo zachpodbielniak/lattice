@@ -182,10 +182,17 @@ send_room(
 	const HeldRoom *h
 ){
 	LatticeLrgBackend *self = h->self;
+	LatticeChatController *controller = lattice_app_get_active_account(self->app) == h->account
+	                                    ? lattice_app_get_chat_controller(self->app, h->room_id) : NULL;
 	g_autoptr(GError) error = NULL;
 	HeldRoom *about;
 
-	if (lattice_account_send_held(h->account, h->room_id, &error))
+	/* a daemon would refuse with a line of text and no question: what is
+	 * known of the room here asks first */
+	if (controller != NULL && lattice_chat_controller_get_unverified(controller) != NULL)
+		g_set_error_literal(&error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+		                    lattice_chat_controller_get_unverified(controller));
+	else if (lattice_account_send_held(h->account, h->room_id, &error))
 		return;
 	if (!g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 	{
@@ -294,14 +301,32 @@ on_rooms_items(
 	lattice_lrg_shell_relayout(self);
 }
 
+/* Through a daemon a refusal comes later, as a line of text.  Those of the
+ * active account are shown already (lattice-lrg-accounts.c). */
+static void
+on_action_failed(
+	LatticeAccount *account,
+	const gchar    *message,
+	gpointer        user_data
+){
+	LatticeLrgBackend *self = user_data;
+
+	if (lattice_app_get_active_account(self->app) != account && !lattice_lrg_is_locked(self))
+		lattice_lrg_set_status(self, message);
+}
+
 static void
 unfollow(
 	LatticeLrgBackend *self
 ){
 	guint i;
 
+	/* the lists and their accounts */
 	for (i = 0; self->held_models != NULL && i < self->held_models->len; i++)
+	{
 		g_signal_handlers_disconnect_by_func(self->held_models->pdata[i], on_rooms_items, self);
+		g_signal_handlers_disconnect_by_func(self->held_models->pdata[i], on_action_failed, self);
+	}
 	g_clear_pointer(&self->held_models, g_ptr_array_unref);
 }
 
@@ -326,6 +351,8 @@ on_accounts_items(
 
 		g_ptr_array_add(self->held_models, g_object_ref(rooms));
 		g_signal_connect(rooms, "items-changed", G_CALLBACK(on_rooms_items), self);
+		g_ptr_array_add(self->held_models, g_object_ref(account));
+		g_signal_connect(account, "action-failed", G_CALLBACK(on_action_failed), self);
 	}
 	on_rooms_items(model, position, removed, added, self);
 }

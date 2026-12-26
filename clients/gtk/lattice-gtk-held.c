@@ -27,6 +27,7 @@ struct _LatticeGtkHeld
 	LatticeGtkBackend *backend;
 	GListModel        *accounts;  /* ref (nullable) */
 	GPtrArray         *models;    /* GListModel refs, one per account */
+	GPtrArray         *followed;  /* LatticeAccount refs: the accounts themselves */
 	GtkWidget         *banner;
 	guint              refresh_id;
 	AdwDialog         *dialog;    /* the open review (its own reference) */
@@ -102,10 +103,20 @@ held_send(
 	const HeldRow *row
 ){
 	LatticeGtkBackend *self = row->backend;
+	LatticeChatController *controller;
 	g_autoptr(GError) error = NULL;
 	LatticeGtkChat *chat;
 
-	if (row->account == NULL || lattice_account_send_held(row->account, row->room_id, &error))
+	if (row->account == NULL)
+		return;
+	/* a daemon would refuse with a line of text and no question: what is
+	 * known of the room here asks first */
+	controller = lattice_app_get_active_account(self->app) == row->account
+	             ? lattice_app_get_chat_controller(self->app, row->room_id) : NULL;
+	if (controller != NULL && lattice_chat_controller_get_unverified(controller) != NULL)
+		g_set_error_literal(&error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+		                    lattice_chat_controller_get_unverified(controller));
+	else if (lattice_account_send_held(row->account, row->room_id, &error))
 		return;
 	if (!g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 	{
@@ -448,6 +459,20 @@ on_rooms_items(
 	queue_refresh(user_data);
 }
 
+/* Through a daemon a refusal comes later, as a line of text.  Those of the
+ * active account are shown already (lattice-gtk-accounts.c). */
+static void
+on_action_failed(
+	LatticeAccount *account,
+	const gchar    *message,
+	gpointer        user_data
+){
+	LatticeGtkHeld *held = user_data;
+
+	if (lattice_app_get_active_account(held->backend->app) != account && !lattice_gtk_is_locked(held->backend))
+		lattice_gtk_toast(held->backend, message);
+}
+
 /* Leaves the lists followed so far. */
 static void
 unfollow(
@@ -458,6 +483,9 @@ unfollow(
 	for (i = 0; i < held->models->len; i++)
 		g_signal_handlers_disconnect_by_func(held->models->pdata[i], on_rooms_items, held);
 	g_ptr_array_set_size(held->models, 0);
+	for (i = 0; i < held->followed->len; i++)
+		g_signal_handlers_disconnect_by_func(held->followed->pdata[i], on_action_failed, held);
+	g_ptr_array_set_size(held->followed, 0);
 }
 
 /* An account signed in or out: every account's list is followed. */
@@ -483,6 +511,8 @@ on_accounts_items(
 
 		g_ptr_array_add(held->models, g_object_ref(rooms));
 		g_signal_connect(rooms, "items-changed", G_CALLBACK(on_rooms_items), held);
+		g_ptr_array_add(held->followed, g_object_ref(account));
+		g_signal_connect(account, "action-failed", G_CALLBACK(on_action_failed), held);
 	}
 	queue_refresh(held);
 }
@@ -502,6 +532,7 @@ lattice_gtk_held_banner_new(
 
 	held->backend = self;
 	held->models = g_ptr_array_new_with_free_func(g_object_unref);
+	held->followed = g_ptr_array_new_with_free_func(g_object_unref);
 	held->groups = g_ptr_array_new();
 	held->banner = adw_banner_new("");
 	g_object_add_weak_pointer(G_OBJECT(held->banner), (gpointer *)&held->banner);
@@ -549,6 +580,7 @@ lattice_gtk_held_stop(
 	if (held->banner != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(held->banner), (gpointer *)&held->banner);
 	g_ptr_array_unref(held->models);
+	g_ptr_array_unref(held->followed);
 	g_ptr_array_unref(held->groups);
 	g_free(held);
 }

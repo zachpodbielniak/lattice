@@ -487,7 +487,7 @@ struct _LatticeLrgBackend
 	LatticeTray               *tray;           /* only without a daemon */
 	gchar                     *recovery_key;   /* shown once; wiped when it was saved */
 	gchar                     *recovery_warning;  /* what its setup could not do (nullable) */
-	GPtrArray                 *held_models;    /* each account's held rooms (lattice-lrg-held.c) */
+	GPtrArray                 *held_models;    /* each account and its held rooms (lattice-lrg-held.c) */
 	GObject                   *prompt;
 	GObject                   *notifier;
 	gpointer                   parked;         /* a sign-in page under the lock or a question */
