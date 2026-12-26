@@ -364,7 +364,7 @@ Org, JSON, HTML and text exports of the offline demo's rooms with hostile events
 
 ** test-media — attachment preparation
 
-JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes and a restart marker, a comment after the scan), PNG (=tEXt=, =eXIf=, =iTXt=, =tIME=, =zTXt=, trailing bytes) and WebP (=EXIF=, =XMP=, =VP8X= flags) built in the test: metadata gone, image data and colour profile kept, idempotent; every truncation of the JPEG and PNG either fails or keeps no metadata (truncated PNGs always fail); lying lengths fail; magic bytes beat file names when sniffing; a name never makes a file an image.
+JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes and a restart marker, a comment after the scan), PNG (=tEXt=, =eXIf=, =iTXt=, =tIME=, =zTXt=, trailing bytes) and WebP (=EXIF=, =XMP=, =VP8X= flags) built in the test: metadata gone, image data and colour profile kept, idempotent; every truncation of the JPEG and PNG either fails or keeps no metadata (truncated PNGs always fail); lying lengths fail; magic bytes beat file names when sniffing; a name never makes a file an image. =/bridge/photo-orientation= (test-bridge): a photo that lies on its side keeps its orientation and nothing else of its EXIF (JPEG, PNG, WebP), has the size people see, and comes out upright when it is compressed.
 
 ** test-media-animation — animated images
 

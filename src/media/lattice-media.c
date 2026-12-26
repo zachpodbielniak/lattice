@@ -526,6 +526,215 @@ malformed:
 	return NULL;
 }
 
+/* ── orientation ─────────────────────────────────────────────────────── */
+
+/*
+ * A camera stores its pixels as the sensor saw them and says in the EXIF
+ * block how to turn them.  That one number is no secret and the picture
+ * lies on its side without it, so it is read before the metadata goes and
+ * put back on its own: a block that holds the Orientation tag and nothing
+ * else.
+ */
+#define EXIF_ORIENTATION_TAG (0x0112)
+
+/* The Orientation (2..8) of a TIFF structure, or 1: upright, none, unreadable. */
+static guint
+tiff_orientation(
+	const guint8 *d,
+	gsize         len
+){
+	gboolean little;
+	guint32 at;
+	guint n;
+	guint i;
+
+	if (len < 10)
+		return 1;
+	little = memcmp(d, "II*\0", 4) == 0;
+	if (!little && memcmp(d, "MM\0*", 4) != 0)
+		return 1;
+	at = little ? rd_le32(d + 4) : rd_be32(d + 4);
+	if (at > len - 2)
+		return 1;
+	n = little ? rd_le16(d + at) : (((guint)d[at] << 8) | d[at + 1]);
+	for (i = 0; i < n; i++)
+	{
+		gsize entry = (gsize)at + 2 + (gsize)i * 12;
+		guint tag;
+		guint value;
+
+		if (entry + 12 > len)
+			return 1;
+		tag = little ? rd_le16(d + entry) : (((guint)d[entry] << 8) | d[entry + 1]);
+		if (tag != EXIF_ORIENTATION_TAG)
+			continue;
+		value = little ? rd_le16(d + entry + 8) : (((guint)d[entry + 8] << 8) | d[entry + 9]);
+		return (value >= 2 && value <= 8) ? value : 1;
+	}
+	return 1;
+}
+
+/* How an image must be turned to be upright: 1 (as it is) to 8. */
+static guint
+read_orientation(
+	GBytes      *data,
+	const gchar *mimetype
+){
+	const guint8 *d;
+	gsize len;
+	gsize pos;
+
+	d = g_bytes_get_data(data, &len);
+	if (g_strcmp0(mimetype, "image/jpeg") == 0)
+	{
+		/* the segments before the first scan */
+		for (pos = 2; pos + 4 <= len && d[pos] == 0xFF; )
+		{
+			gsize seglen;
+
+			if (d[pos + 1] == 0xFF)
+			{
+				pos++;
+				continue;
+			}
+			if (d[pos + 1] == 0xDA || d[pos + 1] == 0xD9)
+				break;
+			seglen = ((gsize)d[pos + 2] << 8) | d[pos + 3];
+			if (seglen < 2 || seglen > len - pos - 2)
+				break;
+			if (d[pos + 1] == 0xE1 && seglen > 8 && memcmp(d + pos + 4, "Exif\0\0", 6) == 0)
+				return tiff_orientation(d + pos + 10, seglen - 8);
+			pos += 2 + seglen;
+		}
+	}
+	else if (g_strcmp0(mimetype, "image/png") == 0)
+	{
+		for (pos = 8; pos + 12 <= len; )
+		{
+			gsize clen = rd_be32(d + pos);
+
+			if (clen > len - pos - 12)
+				break;
+			if (memcmp(d + pos + 4, "eXIf", 4) == 0)
+				return tiff_orientation(d + pos + 8, clen);
+			pos += 12 + clen;
+		}
+	}
+	else if (g_strcmp0(mimetype, "image/webp") == 0)
+	{
+		for (pos = 12; pos + 8 <= len; )
+		{
+			gsize clen = rd_le32(d + pos + 4);
+
+			if (clen > len - pos - 8)
+				break;
+			if (memcmp(d + pos, "EXIF", 4) == 0)
+			{
+				gsize skip = (clen >= 6 && memcmp(d + pos + 8, "Exif\0\0", 6) == 0) ? 6 : 0;
+
+				return tiff_orientation(d + pos + 8 + skip, clen - skip);
+			}
+			pos += 8 + clen + (clen & 1);
+		}
+	}
+	return 1;
+}
+
+/* The CRC-32 of a PNG chunk (its type and its data). */
+static guint32
+png_crc(
+	const guint8 *d,
+	gsize         len
+){
+	guint32 crc = 0xFFFFFFFFu;
+	gsize i;
+	guint bit;
+
+	for (i = 0; i < len; i++)
+	{
+		crc ^= d[i];
+		for (bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ ((crc & 1) != 0 ? 0xEDB88320u : 0);
+	}
+	return crc ^ 0xFFFFFFFFu;
+}
+
+/*
+ * write_orientation:
+ *
+ * @data (an image whose metadata is gone) with an EXIF block that holds
+ * @orientation only, where its format wants it: after a JPEG's JFIF
+ * header, after a PNG's IHDR, at the end of an extended WebP.
+ *
+ * Returns: (transfer full): the image, or @data itself where there is no
+ *   place for it
+ */
+static GBytes *
+write_orientation(
+	GBytes      *data,
+	const gchar *mimetype,
+	guint        orientation
+){
+	guint8 tiff[26] = {
+		'M', 'M', 0, 42, 0, 0, 0, 8,               /* big-endian, the directory at 8 */
+		0, 1,                                      /* one entry */
+		0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0,  /* Orientation, SHORT, one value */
+		0, 0, 0, 0                                 /* no further directory */
+	};
+	GByteArray *out;
+	const guint8 *d;
+	gsize len;
+	gsize at;
+
+	d = g_bytes_get_data(data, &len);
+	tiff[19] = (guint8)orientation;
+	if (len > G_MAXUINT - 64)
+		return g_bytes_ref(data);
+	if (g_strcmp0(mimetype, "image/jpeg") == 0)
+	{
+		static const guint8 head[] = { 0xFF, 0xE1, 0, 2 + 6 + sizeof tiff, 'E', 'x', 'i', 'f', 0, 0 };
+
+		at = 2;
+		if (len >= 6 && d[2] == 0xFF && d[3] == 0xE0)
+			at = 4 + (((gsize)d[4] << 8) | d[5]);
+		if (at > len)
+			return g_bytes_ref(data);
+		out = g_byte_array_sized_new((guint)(len + sizeof head + sizeof tiff));
+		g_byte_array_append(out, d, (guint)at);
+		g_byte_array_append(out, head, sizeof head);
+		g_byte_array_append(out, tiff, sizeof tiff);
+		g_byte_array_append(out, d + at, (guint)(len - at));
+		return g_byte_array_free_to_bytes(out);
+	}
+	if (g_strcmp0(mimetype, "image/png") == 0 && len >= 33)
+	{
+		guint8 chunk[4 + 4 + sizeof tiff + 4] = { 0, 0, 0, sizeof tiff, 'e', 'X', 'I', 'f' };
+		guint32 crc;
+
+		memcpy(chunk + 8, tiff, sizeof tiff);
+		crc = GUINT32_TO_BE(png_crc(chunk + 4, 4 + sizeof tiff));
+		memcpy(chunk + 8 + sizeof tiff, &crc, 4);
+		out = g_byte_array_sized_new((guint)(len + sizeof chunk));
+		g_byte_array_append(out, d, 33);   /* the signature and IHDR */
+		g_byte_array_append(out, chunk, sizeof chunk);
+		g_byte_array_append(out, d + 33, (guint)(len - 33));
+		return g_byte_array_free_to_bytes(out);
+	}
+	if (g_strcmp0(mimetype, "image/webp") == 0 && len >= 30 && memcmp(d + 12, "VP8X", 4) == 0)
+	{
+		static const guint8 head[] = { 'E', 'X', 'I', 'F', sizeof tiff, 0, 0, 0 };
+
+		out = g_byte_array_sized_new((guint)(len + sizeof head + sizeof tiff));
+		g_byte_array_append(out, d, (guint)len);
+		g_byte_array_append(out, head, sizeof head);
+		g_byte_array_append(out, tiff, sizeof tiff);
+		out->data[20] |= 0x08;   /* the extended header announces it */
+		wr_le32(out->data + 4, out->len - 8);
+		return g_byte_array_free_to_bytes(out);
+	}
+	return g_bytes_ref(data);
+}
+
 /**
  * lattice_media_strip_metadata:
  * @data: an image file's contents
@@ -950,6 +1159,8 @@ decode_fit(
 	GdkPixbuf *pixbuf;
 	SizeHint hint;
 	const guint8 *d;
+	const gchar *type;
+	guint orientation;
 	gsize len;
 
 	hint.max = max;
@@ -970,6 +1181,15 @@ decode_fit(
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be decoded");
 		return NULL;
+	}
+	/* not every loader reads the tag (PNG, WebP): what one said stays */
+	type = magic_image_type(d, len);
+	orientation = type != NULL ? read_orientation(data, type) : 1;
+	if (orientation > 1)
+	{
+		gchar text[2] = { (gchar)('0' + orientation), '\0' };
+
+		gdk_pixbuf_set_option(pixbuf, "orientation", text);
 	}
 	return gdk_pixbuf_apply_embedded_orientation(pixbuf);
 }
@@ -1034,8 +1254,8 @@ compress_image(
  * lattice_media_prepare_sync:
  *
  * Reads @path (a regular file of at most LATTICE_MEDIA_MAX_UPLOAD_BYTES),
- * sniffs its type and, for images, probes the size, strips metadata,
- * optionally compresses, and computes a BlurHash.  Runs on a worker
+ * sniffs its type and, for images, probes the size, strips metadata (all
+ * but which way up the picture is), optionally compresses, and computes a BlurHash.  Runs on a worker
  * thread through lattice_media_prepare_async().
  */
 LatticeMediaUpload *
@@ -1053,6 +1273,7 @@ lattice_media_prepare_sync(
 	gsize length;
 	gboolean is_inline_type;
 	const gchar *magic;
+	guint orientation;
 
 	g_return_val_if_fail(path != NULL, NULL);
 
@@ -1095,6 +1316,7 @@ lattice_media_prepare_sync(
 	 * segments, a panorama past 65535 px) still carries EXIF and GPS,
 	 * and goes out stripped or not at all (fail closed) */
 	magic = magic_image_type(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data));
+	orientation = magic != NULL ? read_orientation(upload->data, magic) : 1;
 	if (strip_metadata && (is_inline_type || (magic != NULL && g_strcmp0(magic, "image/gif") != 0)))
 	{
 		GBytes *clean;
@@ -1107,6 +1329,21 @@ lattice_media_prepare_sync(
 		g_bytes_unref(upload->data);
 		upload->data = clean;
 		upload->stripped = changed;
+		/* a phone's portrait photo stays upright: that much is kept */
+		if (orientation > 1)
+		{
+			clean = write_orientation(upload->data, magic, orientation);
+			g_bytes_unref(upload->data);
+			upload->data = clean;
+		}
+	}
+	/* the size people see: 5 to 8 lie on their side */
+	if (orientation >= 5)
+	{
+		guint width = upload->width;
+
+		upload->width = upload->height;
+		upload->height = width;
 	}
 
 #ifdef LATTICE_HAVE_PIXBUF

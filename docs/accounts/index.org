@@ -166,7 +166,7 @@ Applied at sign-in and again whenever the option changes:
 | =security.send_typing= | typing notifications sent or not |
 | =security.url_previews= | =MatrixMediaManager:allow-url-previews= (never for encrypted rooms) |
 | =media.cache_max_mb= | the encrypted media cache's bound |
-| =media.strip_metadata= | EXIF/GPS, XMP, IPTC, comments and PNG text chunks removed before upload (default on) |
+| =media.strip_metadata= | EXIF/GPS, XMP, IPTC, comments and PNG text chunks removed before upload, all but which way up the picture is (default on) |
 | =media.compress_images= | images over 2560 pixels downscaled and re-encoded (needs gdk-pixbuf) |
 | =media.auto_download_max_mb= | read by the frontends before calling =lattice_account_download_media_async()= |
 | =ui.show_hidden_events= | which state events become rows (the timeline is rebuilt) |
@@ -258,7 +258,7 @@ A pusher asks the homeserver to forward notifications to a push gateway (=lattic
 
 =lattice_account_download_media_async(mxc, width, height)= fetches through matrix-glib's authenticated media API and encrypted cache: encrypted attachments the account has seen are decrypted (hash checked first), a server thumbnail is asked for when a size is given. The result is the encoded file and its sniffed type; frontends decode it at display size. Nothing is ever fetched from an =http(s)://= URL found in content.
 
-Uploads (attachments, stickers, avatars) are read, size-capped (100 MiB), type-sniffed from magic bytes, stripped of metadata and maybe compressed on a worker thread (=lattice-media.h=); images get their dimensions and a BlurHash. A local sticker image is uploaded once per session. In an encrypted room attachments are uploaded as encrypted files (the server sees ciphertext only). =lattice_app_download_media_async()= is the frontends' entry point (the active account, or the demo's generated images); =lattice_media_decode_image()= decodes for display, bounded.
+Uploads (attachments, stickers, avatars) are read, size-capped (100 MiB), type-sniffed from magic bytes, stripped of metadata and maybe compressed on a worker thread (=lattice-media.h=). Which way up a photo is (the EXIF orientation, one number from 1 to 8) is the one thing kept, in an EXIF block of its own, or turned into the pixels when the image is compressed: a phone's portrait photo arrives upright. Images get their dimensions and a BlurHash. A local sticker image is uploaded once per session. In an encrypted room attachments are uploaded as encrypted files (the server sees ciphertext only). =lattice_app_download_media_async()= is the frontends' entry point (the active account, or the demo's generated images); =lattice_media_decode_image()= decodes for display, bounded.
 
 * Tests
 
