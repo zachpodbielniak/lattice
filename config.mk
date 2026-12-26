@@ -443,6 +443,7 @@ Clone it there (git clone --recursive https://gitlab.com/copyleft-games/libregnu
     # ever.  Only clients/lrg gets these flags.
     LRG_CFLAGS   := -include stdbool.h $(LRG_HAS_DEFS) -isystem $(LRG_DIR)/src \
                     -isystem $(LRG_DIR)/deps/graylib/src -isystem $(LRG_DIR)/deps/graylib/deps/raylib/src \
+                    -isystem $(LRG_YAML_DIR)/src \
                     $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libdex-1 json-glib-1.0 2>/dev/null))
     LRG_PKG_DEPS  = zlib libpq openssl sqlite3 fribidi wayland-client wayland-cursor wayland-egl xkbcommon \
                     $(foreach p,harfbuzz libdex-1 luajit python3-embed girepository-2.0 gjs-1.0 openxr alsa,$(if \
