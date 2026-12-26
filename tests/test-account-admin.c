@@ -308,6 +308,15 @@ test_email_flow(void)
 	g_assert_cmpstr(json_object_get_string_member(req2, "client_secret"), ==, secret);
 	g_assert_cmpint(json_object_get_int_member(req2, "send_attempt"), ==, 2);
 
+	/* a resend the server refuses: the first mail's link still counts */
+	mock_homeserver_add_response(f.th->mock, "POST", "/_matrix/client/v3/account/3pid/email/requestToken", 400,
+	                             "{\"errcode\":\"M_UNKNOWN\",\"error\":\"no\"}", NULL, NULL);
+	lattice_account_request_email_async(f.account, "new@mock.test", NULL, mock_store_result, &result);
+	g_assert_false(admin_await(&f, &result, &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	g_assert_true(lattice_account_get_email_pending(f.account));
+
 	/* confirming: 401, the prompt once, then again (401, then the auth) */
 	lattice_account_confirm_email_async(f.account, NULL, mock_store_result, &result);
 	g_assert_true(admin_await(&f, &result, &error));
