@@ -211,6 +211,7 @@ struct _VideoSession
 	gchar              *filename;
 	GBytes             *bytes;            /* the file, downloaded and decrypted (memory only) */
 	gdouble             aspect;           /* width / height, as the event says (16:9 unknown) */
+	guint               away_id;          /* nothing shows it: let go of in a while */
 	guint               click_id;         /* a click on the picture, waiting to see if a second comes */
 };
 
@@ -233,7 +234,12 @@ typedef struct
  * alone (a drag is not fought by the position updates) */
 #define SLIDER_HANDS_OFF_US (G_USEC_PER_SEC / 2)
 
+/* how long a video nothing shows is kept, paused (as the libregnum
+ * frontend does) */
+#define AWAY_STOP_S (60)
+
 static void card_fill(VideoSession *s);
+static void session_stop(VideoSession *s);
 
 static VideoSession *
 session_ref(
@@ -251,6 +257,7 @@ session_unref(
 
 	if (--s->ref > 0)
 		return;
+	g_clear_handle_id(&s->away_id, g_source_remove);
 #ifdef LATTICE_HAVE_GST
 	if (s->playback != NULL)
 	{
@@ -1219,7 +1226,6 @@ typedef struct
 	Where         where;
 } Later;
 
-static void session_stop(VideoSession *s);
 static void leave_fullscreen(VideoSession *s);
 
 static void
@@ -1728,6 +1734,40 @@ video_bin(
 	return lattice_gtk_size_bin_new(child, MIN(LATTICE_GTK_MEDIA_MIN_W, width), width, 1.0 / s->aspect);
 }
 
+/* a minute without a card or a window: it stops, and an uploaded file goes */
+static gboolean
+on_away(
+	gpointer user_data
+){
+	VideoSession *s = user_data;
+
+	s->away_id = 0;
+	session_stop(s);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * session_away:
+ *
+ * No card shows the video now (scrolled away, or its room is not open).  In
+ * a window of its own it plays on; else it pauses, and after a minute the
+ * pipeline and a decrypted file are let go of: a file is as large as its
+ * sender liked, and every one played used to stay until lattice quit.
+ */
+static void
+session_away(
+	VideoSession *s
+){
+	if (s->popout != NULL || s->fullscreen != NULL)
+		return;
+#ifdef LATTICE_HAVE_GST
+	if (s->playback != NULL && s->playback->playing)
+		lattice_video_playback_set_playing(s->playback, FALSE);
+#endif
+	if ((s->playback != NULL || s->bytes != NULL) && s->away_id == 0)
+		s->away_id = g_timeout_add_seconds(AWAY_STOP_S, on_away, s);
+}
+
 static void
 card_fill(
 	VideoSession *s
@@ -1738,7 +1778,11 @@ card_fill(
 	g_autoptr(LatticeExternalPlayer) player = NULL;
 
 	if (card == NULL)
+	{
+		session_away(s);
 		return;
+	}
+	g_clear_handle_id(&s->away_id, g_source_remove);
 	while ((child = gtk_widget_get_first_child(card)) != NULL)
 		gtk_box_remove(GTK_BOX(card), child);
 	gtk_box_append(GTK_BOX(card), card_heading(s));
@@ -1834,11 +1878,7 @@ on_card_gone(
 	if (s->card == (GtkWidget *)where_the_card_was)
 	{
 		s->card = NULL;
-#ifdef LATTICE_HAVE_GST
-		/* scrolled away: a video playing in the chat pauses */
-		if (s->where == WHERE_INLINE && s->playback != NULL && s->playback->playing)
-			lattice_video_playback_set_playing(s->playback, FALSE);
-#endif
+		session_away(s);
 	}
 	session_unref(s);
 }
