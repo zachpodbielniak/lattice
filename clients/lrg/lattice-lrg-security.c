@@ -819,6 +819,9 @@ key_fill(
 	(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, NULL,
 	                           "This is the only time it is shown. With it you can read your encrypted messages and prove who you "
 	                           "are on a new session. Anyone who has it can do the same; lattice keeps no copy.", NULL);
+	/* the key is good and must be saved, but not all of it worked */
+	if (form->self->recovery_warning != NULL)
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, "key-warning", form->self->recovery_warning, NULL);
 	row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_DRAWN, NULL, "key", NULL, NULL);
 	row->height = 110.0;
 	(void)button(form, "copy", "Copy it", "Into a password manager, then clear the clipboard.", "Copy");
@@ -874,6 +877,7 @@ key_act(
 	{
 		if (self->recovery_key != NULL)
 			lattice_secret_free(g_steal_pointer(&self->recovery_key));
+		g_clear_pointer(&self->recovery_warning, g_free);
 		lattice_lrg_close_form(form);
 	}
 }
@@ -941,6 +945,8 @@ on_setup(
 		if (self->recovery_key != NULL)
 			lattice_secret_free(self->recovery_key);
 		self->recovery_key = key;
+		g_free(self->recovery_warning);
+		self->recovery_warning = g_strdup(lattice_security_center_get_recovery_warning(LATTICE_SECURITY_CENTER(source)));
 		lattice_lrg_form_say(form, NULL);
 		lattice_lrg_form_update(form);
 		/* with the lock closed it is shown after */
@@ -952,9 +958,12 @@ on_setup(
 
 static const gchar *
 backup_text(
-	LatticeKeyBackupState state
+	LatticeSecurityCenter *s
 ){
-	switch (state)
+	/* on, but only this session can open it: not what "on" promises */
+	if (lattice_security_center_get_backup_key_storage(s) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED)
+		return "On, but its key is only on this session: your recovery key does not open it.";
+	switch (lattice_security_center_get_key_backup(s))
 	{
 	case LATTICE_KEY_BACKUP_NONE:
 		return "Off: keys exist only on your sessions.";
@@ -978,6 +987,7 @@ security_fill(
 	LatticeCrossSigningState identity;
 	LatticeKeyBackupState backup;
 	LatticeDehydratedState offline;
+	gboolean not_stored;
 	g_autofree gchar *summary = NULL;
 	g_autofree gchar *print = NULL;
 	g_autofree gchar *line = NULL;
@@ -989,6 +999,7 @@ security_fill(
 	identity = lattice_security_center_get_cross_signing(s);
 	backup = lattice_security_center_get_key_backup(s);
 	offline = lattice_security_center_get_dehydrated_state(s);
+	not_stored = lattice_security_center_get_backup_key_storage(s) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED;
 	summary = lattice_security_center_dup_summary(s);
 	print = grouped(lattice_security_center_get_fingerprint(s));
 	line = g_strdup_printf("%s\nSession %s\nFingerprint %s", summary,
@@ -1007,7 +1018,16 @@ security_fill(
 	heading(form, "Recovery", "Your recovery key restores your identity and your messages if you lose your sessions.");
 	if (lattice_security_center_get_has_secret_storage(s))
 	{
-		row = button(form, "reset", "Recovery is set up", "Resetting makes a new identity and a new key. Everyone who verified you "
+		/* "set up" is said when the recovery key opens the messages too */
+		const gchar *missing = lattice_security_center_get_recovery_warning(s) != NULL
+		                       ? lattice_security_center_get_recovery_warning(s)
+		                       : not_stored ? "Your recovery key does not open your key backup yet."
+		                       : backup == LATTICE_KEY_BACKUP_NONE
+		                       ? "Your recovery key restores your identity, but key backup is off: not your messages." : NULL;
+
+		if (missing != NULL)
+			(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, "incomplete", missing, NULL);
+		row = button(form, "reset", missing != NULL ? "Recovery is not complete" : "Recovery is set up", "Resetting makes a new identity and a new key. Everyone who verified you "
 		             "has to do it again.", "Reset\xe2\x80\xa6");
 		row->danger = TRUE;
 	}
@@ -1020,12 +1040,15 @@ security_fill(
 
 	heading(form, "Key backup", NULL);
 	if (backup == LATTICE_KEY_BACKUP_NONE)
-		(void)button(form, "backup", "Message keys", backup_text(backup), "Turn on");
+		(void)button(form, "backup", "Message keys", backup_text(s), "Turn on");
 	else
 	{
-		row = button(form, "restore", "Message keys", backup_text(backup), "Restore");
+		row = button(form, "restore", "Message keys", backup_text(s), "Restore");
 		row->enabled = backup == LATTICE_KEY_BACKUP_ENABLED && !lattice_security_center_is_restoring(s);
 	}
+	/* without a secret storage there is nowhere to put it: set up, above */
+	if (not_stored && lattice_security_center_get_has_secret_storage(s))
+		(void)button(form, "store-key", "Store the backup's key", "With your recovery key: it opens the backup then.", "Store");
 	if (lattice_security_center_is_restoring(s))
 	{
 		guint total = 0;
@@ -1132,6 +1155,8 @@ security_act(
 		                     lattice_lrg_form_ref(form), (GDestroyNotify)lattice_lrg_form_unref);
 	else if (strcmp(id, "backup") == 0)
 		lattice_security_center_enable_backup_async(s, NULL, on_done, lattice_lrg_form_ref(form));
+	else if (strcmp(id, "store-key") == 0)
+		lattice_security_center_store_backup_key_async(s, NULL, on_done, lattice_lrg_form_ref(form));
 	else if (strcmp(id, "restore") == 0)
 		lattice_security_center_restore_backup_async(s, NULL, NULL, on_done, lattice_lrg_form_ref(form));
 	else if (strcmp(id, "stop-restore") == 0)
@@ -1560,6 +1585,7 @@ lattice_lrg_security_stop(
 	g_clear_object(&self->asked);
 	if (self->recovery_key != NULL)
 		lattice_secret_free(g_steal_pointer(&self->recovery_key));
+	g_clear_pointer(&self->recovery_warning, g_free);
 }
 
 /* What a new sign-in should do next, or NULL. */

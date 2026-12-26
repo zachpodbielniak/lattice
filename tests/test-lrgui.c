@@ -2075,8 +2075,11 @@ test_recovery_key(void)
 	press(&c, "ESC");
 
 	c.self->recovery_key = g_strdup(secret);
+	c.self->recovery_warning = g_strdup("The key backup could not be made");
 	until_row(&c, "saved");
 	form = lattice_lrg_form_top(c.self);
+	/* what did not work is said with it */
+	g_assert_cmpstr(lattice_lrg_form_find(form->rows, "key-warning")->title, ==, c.self->recovery_warning);
 	frames(&c, 1280, 800, 3);
 	press(&c, "ESC q");
 	g_assert_true(lattice_lrg_form_top(c.self) == form);
@@ -2098,6 +2101,7 @@ test_recovery_key(void)
 	(void)form_row(&c, "saved");
 	press(&c, "RET");
 	g_assert_null(c.self->recovery_key);
+	g_assert_null(c.self->recovery_warning);
 	g_assert_false(lattice_lrg_form_is_open(c.self));
 	client_down(&c);
 }
