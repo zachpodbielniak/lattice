@@ -130,6 +130,7 @@ LIB_SOURCES = \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
 	src/model/lattice-poll.c \
+	src/model/lattice-held.c \
 	src/model/lattice-scheduled.c \
 	src/game/lattice-chess.c \
 	src/game/lattice-cards.c \
@@ -267,6 +268,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-event-data.h \
 	src/model/lattice-poll.h \
 	src/model/lattice-presence.h \
+	src/model/lattice-held.h \
 	src/model/lattice-scheduled.h \
 	src/game/lattice-chess.h \
 	src/game/lattice-cards.h \

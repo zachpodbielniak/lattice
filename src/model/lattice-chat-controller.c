@@ -1917,7 +1917,9 @@ lattice_chat_controller_redact(
  *
  * Sends a failed message again: back to %LATTICE_SEND_STATE_SENDING and
  * out through #LatticeChatController::outgoing with the same transaction
- * id, so the server cannot store it twice.
+ * id, so the server cannot store it twice.  A message held from an
+ * earlier run (#LatticeTimelineItem:held) passes the unverified-session
+ * gate again (%LATTICE_ERROR_NEEDS_CONFIRMATION).
  *
  * Returns: %TRUE if the message was queued again
  */
@@ -1937,6 +1939,9 @@ lattice_chat_controller_retry(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no failed message to retry");
 		return FALSE;
 	}
+	/* written in an earlier run: the room may have other sessions since */
+	if (lattice_timeline_item_get_held(item) != LATTICE_HELD_STATE_NONE && !trust_gate(self, error))
+		return FALSE;
 	lattice_timeline_model_set_send_state(self->timeline, txn_id, LATTICE_SEND_STATE_SENDING);
 
 	/* rebuilt from the echo: what the server should receive */

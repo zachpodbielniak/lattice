@@ -84,6 +84,13 @@ lattice_timeline_model_set_send_failed(
 );
 
 gboolean
+lattice_timeline_model_set_held(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id,
+	LatticeHeldState      held
+);
+
+gboolean
 lattice_timeline_model_remove_local_echo(
 	LatticeTimelineModel *self,
 	const gchar          *txn_id

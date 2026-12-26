@@ -60,6 +60,7 @@
 #include "account/lattice-account-data-private.h"
 #include "ipc/lattice-remote-private.h"
 #include "model/lattice-scheduled-private.h"
+#include "model/lattice-held-private.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -121,6 +122,7 @@ struct _LatticeAccount
 	guint64                remote_upload_limit;
 	gchar                **remote_ignored;
 	GListStore            *remote_scheduled;   /* LatticeScheduledMessage */
+	GListStore            *held;               /* LatticeHeldRoom */
 	gboolean               remote_email_pending;
 	guint                  search_walks;  /* history walks running: stored messages still being indexed */
 	gboolean               rooms_known;   /* the list of rooms is what there is: restored, or signed out */
@@ -278,6 +280,8 @@ release_client(
 	{
 		lattice_matrix_bridge_shutdown(self->bridge);
 		g_clear_object(&self->bridge);
+		if (self->held != NULL)
+			g_list_store_remove_all(self->held);
 		g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
 	}
 	if (self->security != NULL)
@@ -353,6 +357,7 @@ lattice_account_finalize(
 	g_free(self->remote_status);
 	g_strfreev(self->remote_ignored);
 	g_clear_object(&self->remote_scheduled);
+	g_clear_object(&self->held);
 	g_clear_object(&self->data);
 	g_clear_object(&self->empty_rooms);
 	G_OBJECT_CLASS(lattice_account_parent_class)->finalize(object);
@@ -605,6 +610,7 @@ lattice_account_new_internal(
 	self->user_id = g_strdup(user_id);
 	self->security = lattice_security_center_new_internal(self);
 	self->remote_scheduled = g_list_store_new(LATTICE_TYPE_SCHEDULED_MESSAGE);
+	self->held = g_list_store_new(LATTICE_TYPE_HELD_ROOM);
 	return self;
 }
 
@@ -3206,6 +3212,10 @@ on_rooms_restored(
 	/* signed out (or in again) meanwhile */
 	if ((gpointer)source != (gpointer)self->client || self->rooms_known)
 		return;
+	/* with the rooms came what the last run did not send */
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_update_held_internal(self->bridge);
+	lattice_security_center_data_restored_internal(self->security);
 	self->rooms_known = TRUE;
 	rooms_are_known(self);
 }
@@ -4077,6 +4087,133 @@ lattice_account_cancel_scheduled(
 		return NULL;
 	}
 	return lattice_matrix_bridge_cancel_scheduled(self->bridge, id, error);
+}
+
+/* ── messages of an earlier run ──────────────────────────────────────── */
+
+void
+lattice_account_set_held_internal(
+	LatticeAccount *self,
+	GPtrArray      *rooms
+){
+	lattice_held_rooms_update_internal(self->held, rooms);
+}
+
+/**
+ * lattice_account_get_held_rooms:
+ * @self: a #LatticeAccount
+ *
+ * The rooms with messages an earlier run did not send
+ * (#LatticeHeldRoom).  Such messages are never sent by themselves: ask
+ * the user, then lattice_account_send_held() or
+ * lattice_account_discard_held() (one message:
+ * lattice_chat_controller_retry(), lattice_chat_controller_discard()).
+ * The list is the same object as long as the account lives, empty while
+ * nothing waits; its #GListModel::items-changed says when to look again
+ * (the rooms are known a moment after the start, and a count that changed
+ * is another #LatticeHeldRoom).
+ *
+ * Returns: (transfer none): the rooms
+ */
+GListModel *
+lattice_account_get_held_rooms(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return G_LIST_MODEL(self->held);
+}
+
+/* Whether @room_id (or any room, for NULL) has held messages. */
+static gboolean
+has_held(
+	LatticeAccount  *self,
+	const gchar     *room_id,
+	GError         **error
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->held)); i++)
+	{
+		g_autoptr(LatticeHeldRoom) room = g_list_model_get_item(G_LIST_MODEL(self->held), i);
+
+		if (room_id == NULL || g_strcmp0(lattice_held_room_get_room_id(room), room_id) == 0)
+			return TRUE;
+	}
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no message waits to be sent");
+	return FALSE;
+}
+
+static gboolean
+act_on_held(
+	LatticeAccount  *self,
+	const gchar     *room_id,
+	gboolean         send,
+	GError         **error
+){
+	if (self->remote != NULL)
+	{
+		JsonObject *params;
+
+		if (!has_held(self, room_id, error))
+			return FALSE;
+		params = json_object_new();
+		lattice_ipc_set_string(params, "room", room_id);
+		lattice_remote_account_tell(self->remote, send ? "held.send" : "held.discard", params);
+		return TRUE;
+	}
+	if (self->bridge == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	return send ? lattice_matrix_bridge_send_held(self->bridge, room_id, error)
+	            : lattice_matrix_bridge_discard_held(self->bridge, room_id, error);
+}
+
+/**
+ * lattice_account_send_held:
+ * @self: a #LatticeAccount
+ * @room_id: (nullable): a room, or %NULL for every room
+ * @error: return location for a #GError
+ *
+ * Sends the messages an earlier run did not send, in the order they were
+ * written.  In a room with sessions the user has not verified the error is
+ * %LATTICE_ERROR_NEEDS_CONFIRMATION and its messages stay held (those of
+ * the other rooms are sent): open the room and ask, as for any message
+ * (lattice_chat_controller_accept_unverified()).  Through the daemon that
+ * comes as #LatticeAccount::action-failed.
+ *
+ * Returns: %TRUE if they were queued
+ */
+gboolean
+lattice_account_send_held(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	GError        **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return act_on_held(self, room_id, TRUE, error);
+}
+
+/**
+ * lattice_account_discard_held:
+ * @self: a #LatticeAccount
+ * @room_id: (nullable): a room, or %NULL for every room
+ * @error: return location for a #GError
+ *
+ * Drops the messages an earlier run did not send, from their timelines and
+ * from the store.  One that had arrived all the same stays in the room.
+ *
+ * Returns: %TRUE if there were any
+ */
+gboolean
+lattice_account_discard_held(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	GError        **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return act_on_held(self, room_id, FALSE, error);
 }
 
 /**
@@ -5193,6 +5330,12 @@ lattice_account_apply_state_internal(
 		lattice_account_data_apply_json(self->data, lattice_ipc_get_object(state, "data"));
 	if (lattice_ipc_get_array(state, "scheduled") != NULL)
 		take_scheduled(self, lattice_ipc_get_array(state, "scheduled"));
+	if (lattice_ipc_get_array(state, "held") != NULL)
+	{
+		g_autoptr(GPtrArray) held = lattice_held_rooms_from_json_internal(lattice_ipc_get_array(state, "held"));
+
+		lattice_account_set_held_internal(self, held);
+	}
 	/* only when they changed */
 	if (self->notification_settings != NULL && lattice_ipc_get_object(state, "notifications") != NULL)
 		lattice_notification_settings_apply_json_internal(self->notification_settings,

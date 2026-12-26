@@ -281,6 +281,8 @@ view_feed(
 	                             lattice_matrix_bridge_config_bool_internal(self->bridge, "ui.show_hidden_events"));
 	if (data == NULL)
 		return;
+	if (lattice_matrix_bridge_is_cleartext_internal(self->bridge, self->room_id, matrix_event_get_event_id(event)))
+		lattice_convert_warn_cleartext(data);
 	txn = lattice_matrix_bridge_txn_for_internal(self->bridge, event);
 	if (txn != NULL)
 		lattice_event_data_set_txn_id(data, txn);
@@ -497,6 +499,36 @@ lattice_bridge_threads_attach_main(
 }
 
 /*
+ * Replies of an earlier run that were not sent: no controller put their
+ * echoes into this view, so they come from the send queue.
+ */
+static void
+add_held(
+	ThreadEntry *e
+){
+	LatticeBridgeThreads *self = e->owner;
+	g_autoptr(GPtrArray) echoes = lattice_matrix_bridge_get_held_internal(self->bridge, self->room_id);
+	guint i;
+
+	for (i = 0; i < echoes->len; i++)
+	{
+		MatrixEvent *echo = echoes->pdata[i];
+		const gchar *txn = lattice_matrix_bridge_txn_for_internal(self->bridge, echo);
+		g_autoptr(LatticeEventData) data = NULL;
+
+		if (txn == NULL || g_strcmp0(lattice_bridge_thread_root_of(echo), e->root_id) != 0)
+			continue;
+		data = lattice_convert_event(self->room, echo, TRUE);
+		if (data == NULL)
+			continue;
+		g_clear_pointer(&data->event_id, g_free);
+		lattice_event_data_set_txn_id(data, txn);
+		lattice_timeline_model_add_local_echo(e->view, data);
+		lattice_bridge_threads_apply_echo(self, echo, txn);
+	}
+}
+
+/*
  * lattice_bridge_threads_get_timeline:
  *
  * The thread view of @root_id, made on first use (matrix-glib makes the
@@ -528,6 +560,7 @@ lattice_bridge_threads_get_timeline(
 		e->view = lattice_timeline_model_new(lattice_matrix_bridge_own_user_id_internal(self->bridge));
 		e->items_id = g_signal_connect(e->mthread, "items-changed", G_CALLBACK(on_mthread_items_changed), e);
 		view_fill(e);
+		add_held(e);
 	}
 	return e->view;
 }
@@ -589,6 +622,7 @@ lattice_bridge_threads_apply_echo(
 		g_autofree gchar *reason = lattice_matrix_bridge_describe_send_error(matrix_event_get_send_error(echo));
 
 		lattice_timeline_model_set_send_failed(e->view, txn, reason);
+		lattice_timeline_model_set_held(e->view, txn, lattice_matrix_bridge_held_state_internal(self->bridge, echo));
 		break;
 	}
 	case MATRIX_SEND_STATE_CANCELLED:

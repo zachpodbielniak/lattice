@@ -90,7 +90,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =account.data_set=, =.store_get=, =.store_set= | | liblattice's own account data and local store (dashboards, smart folders) |
 | =security.devices= | =account= | the sessions; changes follow as events |
 | =security.verify=, =.verify_manually=, =.session=, =.acknowledge_identity= | | verifying a session or a person; =security.session= carries the emoji and each step, both ways |
-| =security.setup_recovery=, =.unlock=, =.enable_backup=, =.restore_backup=, =.cancel_restore= | | recovery and key backup |
+| =security.setup_recovery=, =.unlock=, =.enable_backup=, =.store_backup_key=, =.restore_backup=, =.cancel_restore= | | recovery and key backup |
 | =security.rename_device=, =.delete_device=, =.block_device=, =.delete_dehydrated=, =.refresh= | | |
 | =admin.*= | | password, e-mail addresses, deactivation |
 | =pushers.list=, =.add=, =.remove= | | push gateways |
@@ -98,6 +98,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =emotes.open=, =.publish=, =.enable=, =.delete= | | emoji and sticker packs of the account and of rooms |
 | =space.children=, =.create=, =.add_child= | | spaces |
 | =scheduled.send_now=, =.cancel=; =live.open= | | scheduled messages; who shares a live location |
+| =held.send=, =.discard= | =room= (none: every room) | messages an earlier run did not send; the account's state lists their rooms (=held=) |
 | =reach.open=, =.fetch=, =.stop=, =.close=; =search.index_room= | | fetching older messages while searching; indexing a room |
 | =call.open=, =.join=, =.leave=, =.decline=, =.mute=, =.camera=, =.screen=, =.devices=, =.select_device=, =.record=, =.record_stop= | | calls |
 | =chat.game=, =game.send= | | games |

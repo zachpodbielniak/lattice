@@ -1726,6 +1726,8 @@ static const struct
 	{ "search.index_room", lattice_daemon_search_run, TRUE },
 	{ "scheduled.send_now", lattice_daemon_search_run, TRUE },
 	{ "scheduled.cancel", lattice_daemon_search_run, TRUE },
+	{ "held.send", lattice_daemon_search_run, TRUE },
+	{ "held.discard", lattice_daemon_search_run, TRUE },
 	{ "live.open", lattice_daemon_search_run, TRUE },
 	{ "account.data_set", lattice_daemon_search_run, TRUE },
 	{ "account.store_get", lattice_daemon_search_run, TRUE },

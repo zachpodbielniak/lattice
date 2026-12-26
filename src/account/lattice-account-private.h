@@ -124,6 +124,13 @@ lattice_account_manager_get_plugins_internal(
 	LatticeAccountManager *self
 );
 
+/* the rooms with messages of an earlier run (LatticeHeldRoom), counted */
+G_GNUC_INTERNAL void
+lattice_account_set_held_internal(
+	LatticeAccount *self,
+	GPtrArray      *rooms
+);
+
 G_GNUC_INTERNAL void
 lattice_account_manager_account_signed_in_internal(
 	LatticeAccountManager *self,

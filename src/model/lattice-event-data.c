@@ -489,6 +489,25 @@ lattice_event_data_set_encryption(
 }
 
 /**
+ * lattice_event_data_set_cleartext_warning:
+ * @data: event data
+ * @warning: whether the event should have been encrypted and was not
+ *
+ * Marks a message that came in clear text in an encrypted room: the
+ * homeserver (and everyone it passed) could read it, and could have
+ * written it in the sender's name.  Messages from before the room was
+ * encrypted are not marked.
+ */
+void
+lattice_event_data_set_cleartext_warning(
+	LatticeEventData *data,
+	gboolean          warning
+){
+	g_return_if_fail(data != NULL);
+	data->cleartext_warning = warning;
+}
+
+/**
  * lattice_event_data_set_verification_detail:
  * @data: event data
  * @detail: (nullable): one line of plain text explaining the verification

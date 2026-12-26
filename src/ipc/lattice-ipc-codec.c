@@ -289,6 +289,7 @@ static const Field event_fields[] = {
 	EVENT_FIELD(audio_duration_ms, FIELD_INT64),
 	EVENT_FIELD(forward_room_id, FIELD_STRING),
 	EVENT_FIELD(forward_event_id, FIELD_STRING),
+	EVENT_FIELD(cleartext_warning, FIELD_BOOLEAN),
 };
 
 #define ROOM_FIELD(name, kind) { #name, kind, G_STRUCT_OFFSET(LatticeRoomData, name), NULL }
@@ -651,7 +652,7 @@ lattice_ipc_poll_from_json(
 /* in LatticeTimelineOp's order */
 static const gchar *const op_names[] = {
 	"append", "prepend", "echo", "send_state", "send_failed", "remove_echo", "replace", "remove", "fully_read",
-	"receipt", "clear", "thread", "poll", "preview", "game",
+	"receipt", "clear", "thread", "poll", "preview", "game", "held",
 };
 
 JsonObject *
@@ -672,6 +673,10 @@ lattice_ipc_change_to_json(
 	case LATTICE_TIMELINE_OP_SEND_FAILED:
 		lattice_ipc_set_string(object, "txn_id", change->id);
 		lattice_ipc_set_string(object, "reason", change->text);
+		break;
+	case LATTICE_TIMELINE_OP_HELD:
+		lattice_ipc_set_string(object, "txn_id", change->id);
+		lattice_ipc_set_enum(object, "held", LATTICE_TYPE_HELD_STATE, change->state);
 		break;
 	case LATTICE_TIMELINE_OP_REMOVE_ECHO:
 		lattice_ipc_set_string(object, "txn_id", change->id);
@@ -774,6 +779,10 @@ lattice_ipc_change_apply_json(
 	case LATTICE_TIMELINE_OP_SEND_FAILED:
 		change.id = lattice_ipc_get_string(object, "txn_id");
 		change.text = lattice_ipc_get_string(object, "reason");
+		break;
+	case LATTICE_TIMELINE_OP_HELD:
+		change.id = lattice_ipc_get_string(object, "txn_id");
+		change.state = lattice_ipc_get_enum(object, "held", LATTICE_TYPE_HELD_STATE, LATTICE_HELD_STATE_NONE);
 		break;
 	case LATTICE_TIMELINE_OP_REMOVE_ECHO:
 		change.id = lattice_ipc_get_string(object, "txn_id");

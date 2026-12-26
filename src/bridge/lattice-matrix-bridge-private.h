@@ -189,6 +189,44 @@ lattice_matrix_bridge_cancel_scheduled(
 );
 
 gboolean
+lattice_matrix_bridge_send_held(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	GError             **error
+);
+
+gboolean
+lattice_matrix_bridge_discard_held(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	GError             **error
+);
+
+GPtrArray *
+lattice_matrix_bridge_get_held_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+);
+
+LatticeHeldState
+lattice_matrix_bridge_held_state_internal(
+	LatticeMatrixBridge *self,
+	MatrixEvent         *echo
+);
+
+void
+lattice_matrix_bridge_update_held_internal(
+	LatticeMatrixBridge *self
+);
+
+gboolean
+lattice_matrix_bridge_is_cleartext_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *event_id
+);
+
+gboolean
 lattice_matrix_bridge_can_paginate(
 	LatticeMatrixBridge *self,
 	const gchar         *room_id

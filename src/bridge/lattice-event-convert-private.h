@@ -85,6 +85,17 @@ lattice_convert_verification(
 	LatticeEventData *data
 );
 
+G_GNUC_INTERNAL gboolean
+lattice_convert_may_be_cleartext(
+	MatrixRoom  *room,
+	MatrixEvent *event
+);
+
+G_GNUC_INTERNAL void
+lattice_convert_warn_cleartext(
+	LatticeEventData *data
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_convert_game_title(
 	MatrixRoom  *room,

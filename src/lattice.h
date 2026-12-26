@@ -67,6 +67,7 @@
 #include "model/lattice-thread.h"
 #include "model/lattice-url-preview.h"
 #include "model/lattice-timeline-item.h"
+#include "model/lattice-held.h"
 #include "model/lattice-scheduled.h"
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-timeline-cursor.h"

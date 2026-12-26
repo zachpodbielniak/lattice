@@ -544,6 +544,67 @@ lattice_convert_verification(
 }
 
 /*
+ * lattice_convert_may_be_cleartext:
+ *
+ * Whether @event is a message of the room (text, media, sticker, poll,
+ * game) that came in clear text although the room is encrypted now.  It
+ * may still be from before the encryption: that is the caller's to say
+ * (sent_before_encryption(), or its place in the timeline).  Our own
+ * echo is no such event: what was sent is its encrypted copy.  Reactions,
+ * redactions, state and call signalling are sent in clear text by many
+ * clients and by the specification, and are not messages.
+ */
+gboolean
+lattice_convert_may_be_cleartext(
+	MatrixRoom  *room,
+	MatrixEvent *event
+){
+	if (!matrix_room_is_encrypted(room) || MATRIX_IS_ENCRYPTED_EVENT(event) || matrix_event_is_state(event) ||
+	    matrix_event_is_local_echo(event) || matrix_event_is_redacted(event))
+		return FALSE;
+	return MATRIX_IS_MESSAGE_EVENT(event) || MATRIX_IS_POLL_START_EVENT(event) ||
+	       g_strcmp0(matrix_event_get_event_type(event), LATTICE_GAME_EVENT_START) == 0;
+}
+
+/* The mark, and the sentence that goes with it. */
+void
+lattice_convert_warn_cleartext(
+	LatticeEventData *data
+){
+	lattice_event_data_set_cleartext_warning(data, TRUE);
+	lattice_event_data_set_verification_detail(data, "Not encrypted, although this room is: the homeserver could "
+	                                                 "read this message, and could have written it");
+}
+
+/*
+ * Whether @event says it is older than the room's encryption.  Its time
+ * is what the homeserver says; the bridge, which knows the event's place
+ * in the timeline, marks what comes after encrypted messages whatever
+ * time it claims (feed_event()).
+ */
+static gboolean
+sent_before_encryption(
+	MatrixRoom  *room,
+	MatrixEvent *event
+){
+	MatrixEvent *enabled = matrix_room_get_state_event(room, "m.room.encryption", "");
+
+	return enabled != NULL && matrix_event_get_origin_server_ts(event) < matrix_event_get_origin_server_ts(enabled);
+}
+
+/* The row's encryption: the verdict on @event, or that it has none. */
+static void
+convert_encryption(
+	MatrixRoom       *room,
+	MatrixEvent      *event,
+	LatticeEventData *data
+){
+	lattice_convert_verification(event, data);
+	if (lattice_convert_may_be_cleartext(room, event) && !sent_before_encryption(room, event))
+		lattice_convert_warn_cleartext(data);
+}
+
+/*
  * lattice_convert_game_title:
  *
  * A game start's line: "Chess: Alice vs Bob", "Blackjack: Alice, Bob",
@@ -674,7 +735,7 @@ lattice_convert_event(
 		/* MSC3488 location blocks, else geo_uri (matrix-glib validates) */
 		if (data->kind == LATTICE_TIMELINE_ITEM_KIND_LOCATION)
 			lattice_event_data_set_geo_uri(data, matrix_event_get_location_uri(effective));
-		lattice_convert_verification(event, data);
+		convert_encryption(room, event, data);
 		return data;
 	}
 
@@ -682,7 +743,7 @@ lattice_convert_event(
 	{
 		/* not decrypted (yet): the row is re-rendered when the key arrives */
 		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE);
-		lattice_convert_verification(event, data);
+		convert_encryption(room, event, data);
 		if (data->verification != LATTICE_VERIFICATION_UNDECRYPTABLE)
 		{
 			lattice_event_data_set_encryption(data, TRUE, LATTICE_VERIFICATION_UNDECRYPTABLE);
@@ -697,7 +758,7 @@ lattice_convert_event(
 		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_POLL);
 		lattice_event_data_set_body(data, matrix_poll_start_event_get_question(MATRIX_POLL_START_EVENT(effective)),
 		                            NULL);
-		lattice_convert_verification(event, data);
+		convert_encryption(room, event, data);
 		return data;
 	}
 
@@ -716,7 +777,7 @@ lattice_convert_event(
 		summary = lattice_convert_game_title(room, effective);
 		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_GAME);
 		lattice_event_data_set_body(data, summary, NULL);
-		lattice_convert_verification(event, data);
+		convert_encryption(room, event, data);
 		return data;
 	}
 	if (g_strcmp0(matrix_event_get_event_type(effective), LATTICE_GAME_EVENT_ACTION) == 0)
@@ -734,7 +795,7 @@ lattice_convert_event(
 	{
 		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_CALL);
 		lattice_event_data_set_body(data, summary, NULL);
-		lattice_convert_verification(event, data);
+		convert_encryption(room, event, data);
 		return data;
 	}
 
