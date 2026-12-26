@@ -555,6 +555,8 @@ lattice_lrg_surface_run(
 		return 1;
 	}
 	self->has_window = TRUE;
+	/* the dock's name and icon: data/org.lattice.Client.lrg2d.desktop.in */
+	(void)lrg_window_frame_set_app_id("org.lattice.Client.lrg2d");
 	lattice_lrg_frame_start(self);
 	SetWindowMinSize(LRG_MIN_WIDTH, LRG_MIN_HEIGHT);
 	SetExitKey(KEY_NULL);
