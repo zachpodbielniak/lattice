@@ -1046,6 +1046,19 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@! grep -q 'needs a signed-in account' $(SMOKE_TMP)/paste.txt \
 		|| { echo "tui-smoke: a pasted line was run as a command" >&2; exit 1; }
+	# the room info's Invite leaves a typed message alone and says so, on the
+	# whole status line; an edit left for another room has its text again
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text 'half written' --keys 'Escape' --keys 'I' --keys 'i' \
+		--expect 'The composer holds a message' --expect 'half written' $(SMOKE_TMP)/compose.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys '/' --text 'Weekend' --keys 'Enter' --keys 'i' \
+		--text 'my own words' --keys 'Enter' --keys 'Escape' --keys 'e' --text ' and more' --keys 'Escape' \
+		--keys 'J' --keys 'K' --expect 'my own words and more' $(SMOKE_TMP)/edit.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
 	# a room with an unverified session: the question, "y" sends it anyway;
 	# M-x review-identities: the member whose identity changed
 	tools/lattice-tui-capture.sh --size 120x36 --keys '/' --text 'Bob' --keys 'Enter' --keys 'i' \
