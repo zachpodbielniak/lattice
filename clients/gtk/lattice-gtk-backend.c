@@ -1829,7 +1829,7 @@ smoke_editor_close_check(
 	gpointer user_data
 ){
 	LatticeGtkBackend *self = user_data;
-	const gchar *draft = lattice_draft_store_get(lattice_app_get_drafts(self->app), "!dm-alice:lattice.demo");
+	const gchar *draft = lattice_draft_store_get(lattice_app_get_drafts(self->app), LATTICE_DEMO_OWN_USER_ID, "!dm-alice:lattice.demo");
 
 	/* the editor takes a second, the read-back a moment more: wait for it */
 	if (g_strcmp0(draft, "edited after close") != 0 && g_get_monotonic_time() < smoke_editor_deadline)
@@ -2175,7 +2175,7 @@ smoke_waits_in_its_room(
 		lattice_gtk_composer_begin_edit(chat, own);
 		lattice_gtk_composer_set_text(chat, "half an edit");
 		lattice_gtk_chat_open_room(chat, away);
-		edited_there = g_strdup(lattice_draft_store_get(lattice_app_get_drafts(self->app), home));
+		edited_there = g_strdup(lattice_draft_store_get(lattice_app_get_drafts(self->app), LATTICE_DEMO_OWN_USER_ID, home));
 		lattice_gtk_chat_open_room(chat, home);
 		edited = lattice_gtk_composer_get_text(chat);
 	}

@@ -658,11 +658,15 @@ sign_out_and_delete(
 static void
 test_logout_drafts(void)
 {
-	static const gchar * const texts[][2] = {
-		{ "!alice:mock.test", "draft-of-alice" },
-		{ "!both:mock.test", "draft-of-both" },
-		{ "!bob:mock.test", "draft-of-bob" },
-		{ "!left:mock.test", "draft-of-nobody" }
+	/* with an account, and from before drafts had one */
+	static const gchar * const texts[][3] = {
+		{ NULL, "!alice:mock.test", "draft-of-alice" },
+		{ NULL, "!both:mock.test", "draft-of-both" },
+		{ NULL, "!bob:mock.test", "draft-of-bob" },
+		{ NULL, "!left:mock.test", "draft-of-nobody" },
+		{ TH_ALICE, "!shared:mock.test", "draft-by-alice" },
+		{ TH_ALICE, "!gone:mock.test", "draft-by-alice-elsewhere" },
+		{ TH_BOB, "!shared:mock.test", "draft-by-bob" }
 	};
 	Fixture f = { 0 };
 	g_autoptr(GError) error = NULL;
@@ -685,7 +689,7 @@ test_logout_drafts(void)
 
 	drafts = lattice_draft_store_new(NULL);
 	for (i = 0; i < G_N_ELEMENTS(texts); i++)
-		g_assert_true(lattice_draft_store_set(drafts, texts[i][0], texts[i][1], &error));
+		g_assert_true(lattice_draft_store_set(drafts, texts[i][0], texts[i][1], texts[i][2], &error));
 	g_assert_true(lattice_draft_store_save(drafts, &error));
 	g_assert_no_error(error);
 
@@ -693,6 +697,8 @@ test_logout_drafts(void)
 	first = drafts_text();
 	g_assert_nonnull(first);
 	g_assert_null(strstr(first, "draft-of-alice"));
+	g_assert_null(strstr(first, "draft-by-alice"));
+	g_assert_nonnull(strstr(first, "draft-by-bob"));
 	g_assert_nonnull(strstr(first, "draft-of-both"));
 	g_assert_nonnull(strstr(first, "draft-of-bob"));
 	g_assert_nonnull(strstr(first, "draft-of-nobody"));
@@ -701,6 +707,7 @@ test_logout_drafts(void)
 	second = drafts_text();
 	g_assert_nonnull(second);
 	g_assert_null(strstr(second, "draft-of"));
+	g_assert_null(strstr(second, "draft-by"));
 	fixture_clear(&f);
 }
 
@@ -728,19 +735,19 @@ test_logout_drafts_open(void)
 	account = th_login(f.th, lattice_app_get_accounts(app), "alice", "correct horse", TH_ALICE_TOKEN);
 	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"a2\",\"rooms\":{\"join\":{\"!alice:mock.test\":{}}}}");
 	TH_WAIT_UNTIL(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(account)) == 1);
-	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "draft-in-memory", &error));
+	g_assert_true(lattice_draft_store_set(drafts, TH_ALICE, "!alice:mock.test", "draft-in-memory", &error));
 
 	sign_out_and_delete(account);
-	g_assert_null(lattice_draft_store_get(drafts, "!alice:mock.test"));
+	g_assert_null(lattice_draft_store_get(drafts, TH_ALICE, "!alice:mock.test"));
 	/* what the composer does when its room goes */
-	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "draft-in-memory", &error));
+	g_assert_true(lattice_draft_store_set(drafts, TH_ALICE, "!alice:mock.test", "draft-in-memory", &error));
 	lattice_draft_store_save_in_background(drafts);
 	text = drafts_text();
 	g_assert_true(text == NULL || strstr(text, "draft-in-memory") == NULL);
 
 	again = lattice_account_manager_new_account(lattice_app_get_accounts(app), th_url(f.th), &error);
 	g_assert_no_error(error);
-	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "typed later", &error));
+	g_assert_true(lattice_draft_store_set(drafts, TH_ALICE, "!alice:mock.test", "typed later", &error));
 	g_assert_true(lattice_draft_store_save(drafts, &error));
 	later = drafts_text();
 	g_assert_nonnull(strstr(later, "typed later"));

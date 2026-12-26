@@ -3035,6 +3035,60 @@ lattice_chat_controller_get_upload_limit(
 	return self->upload_limit;
 }
 
+/* ── the draft ───────────────────────────────────────────────────────── */
+
+/**
+ * lattice_chat_controller_get_draft:
+ * @self: a #LatticeChatController
+ * @drafts: the drafts (lattice_app_get_drafts())
+ *
+ * What this controller's account wrote in its room and did not send.
+ * Drafts are the room's: a thread has none.
+ *
+ * Returns: (transfer none) (nullable): the draft, or %NULL
+ */
+const gchar *
+lattice_chat_controller_get_draft(
+	LatticeChatController *self,
+	LatticeDraftStore     *drafts
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	if (self->thread_root != NULL)
+		return NULL;
+	return lattice_draft_store_get(drafts, lattice_timeline_model_get_own_user_id(self->timeline), self->room_id);
+}
+
+/**
+ * lattice_chat_controller_keep_draft:
+ * @self: a #LatticeChatController
+ * @drafts: the drafts (lattice_app_get_drafts())
+ * @text: (nullable): what is written; %NULL or empty for nothing
+ * @error: return location for a #GError
+ *
+ * Keeps @text as the draft of this controller's account in its room, in
+ * memory; lattice_draft_store_save_in_background() writes it.  While the
+ * drafts are still being read, an empty composer does not say that there
+ * is no draft, and changes nothing.  Nor does a thread's, which has none.
+ *
+ * Returns: %FALSE with %LATTICE_ERROR_INVALID when the text cannot be kept
+ *   (over %LATTICE_DRAFT_MAX_BYTES)
+ */
+gboolean
+lattice_chat_controller_keep_draft(
+	LatticeChatController  *self,
+	LatticeDraftStore      *drafts,
+	const gchar            *text,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	if (self->thread_root != NULL)
+		return TRUE;
+	if ((text == NULL || *text == '\0') && !lattice_draft_store_get_loaded(drafts))
+		return TRUE;
+	return lattice_draft_store_set(drafts, lattice_timeline_model_get_own_user_id(self->timeline), self->room_id, text,
+	                               error);
+}
+
 /* ── the unverified-session gate ─────────────────────────────────────── */
 
 /**

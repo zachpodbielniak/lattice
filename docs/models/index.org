@@ -161,23 +161,24 @@ Completion in the composer. Cursors are *character* offsets (as =GtkTextIter= co
 
 * LatticeDraftStore (lattice-draft-store.h)
 
-Unsent composer text per room, kept across restarts in =$XDG_STATE_HOME/lattice/drafts.yaml= (=lattice_draft_store_get_default_path()=):
+Unsent composer text per account and room, kept across restarts in =$XDG_STATE_HOME/lattice/drafts.yaml= (=lattice_draft_store_get_default_path()=):
 
 #+begin_src yaml
 # lattice composer drafts: what was typed in a room and not sent.
 # Written by lattice; every value is a double-quoted YAML string.
 drafts:
-  "!room:example.org":
+  "@me:example.org !room:example.org":
     text: "half a thought\nand a second line"
     updated: 1765100000
 #+end_src
 
-- =lattice_draft_store_new(path)= (=NULL= for the default), =load()= (replaces memory with the file; a missing or empty file is an empty store), =get(room_id)=, =set(room_id, text)= (=NULL= or empty removes; in memory only), =save()=, =list_rooms()= (sorted strv), =get_dirty()=. Frontends save on room switch and on quit.
+- =lattice_draft_store_new(path)= (=NULL= for the default), =load()= (replaces memory with the file; a missing or empty file is an empty store), =get(user_id, room_id)=, =set(user_id, room_id, text)= (=NULL= or empty removes; in memory only), =save()=, =list_rooms()= (the keys, a sorted strv), =get_dirty()=. Frontends save on room switch and on quit, through =lattice_chat_controller_get_draft(controller, drafts)= and =_keep_draft(controller, drafts, text)=: the controller knows its account and its room, whatever account is shown by then.
+- *Whose:* two accounts in one room have a draft each. Up to 0.61 a draft's key was only the room; such a draft is shown to whichever account opens the room, and belongs to the first that changes or keeps it (=/drafts/accounts=).
 - *Shared:* every client of the daemon has a store of this one file, so a save does not write what is in memory over it. It reads the file again and changes the rooms changed here since the last save, each with the time of its change (=updated=): a room somebody else changed later stays theirs, and a draft that was sent here goes. A room left empty that had no draft here is no change. What other clients wrote is not taken into memory; the next start shows it. A damaged file is written anew from memory.
-- *Deleted with the account:* a sign-out that deletes the account's local data takes the drafts of its rooms out of the file, whoever wrote them and when; a composer still open in one of them cannot put its text back ([[file:../accounts/index.org::*Restoring and signing out][accounts]]).
+- *Deleted with the account:* a sign-out that deletes the account's local data takes its drafts out of the file, whoever wrote them and when, and those without an account in rooms no other account is in; a composer still open in one of them cannot put its text back ([[file:../accounts/index.org::*Restoring and signing out][accounts]]).
 - *Like the config:* written with =lattice_file_write_atomic()= (temp file, fsync, rename), mode =0600=, directories =0700=; drafts are message content.
 - *Exact round trip:* every value is a double-quoted YAML scalar with backslash, quote, every C0 control, DEL, C1, BOM and the Unicode line breaks NEL, LS and PS escaped, so YAML can never fold or reinterpret what was typed. Output is sorted, so the same drafts give the same bytes.
-- *Caps:* a draft over =LATTICE_DRAFT_MAX_BYTES= (64 KiB, a Matrix event's limit), invalid UTF-8 or a bad room id (empty, over 255 bytes, control characters) is refused with =LATTICE_ERROR_INVALID= and the old draft kept; above =LATTICE_DRAFT_MAX_ROOMS= (500) the least recently changed draft is dropped (ties by room id); a file over =LATTICE_DRAFT_MAX_FILE= (8 MiB), with NUL bytes or invalid UTF-8, or not YAML, is refused by =load()= with =LATTICE_ERROR_INVALID= — reported, never half-loaded. Entries of the wrong shape inside a valid file are skipped.
+- *Caps:* a draft over =LATTICE_DRAFT_MAX_BYTES= (1 MiB, sixteen times what an event holds, so that a text that must be shortened first is there after a restart), invalid UTF-8 or a bad room or user id (empty, over 255 bytes, control characters) is refused with =LATTICE_ERROR_INVALID= and the old draft kept; above =LATTICE_DRAFT_MAX_ROOMS= (500), or =LATTICE_DRAFT_MAX_TOTAL= (8 MiB) for all together, the least recently changed draft is dropped (ties by room id); a file over =LATTICE_DRAFT_MAX_FILE= (56 MiB: the total, all of it escapes), with NUL bytes or invalid UTF-8, or not YAML, is refused by =load()= with =LATTICE_ERROR_INVALID= — reported, never half-loaded. Entries of the wrong shape inside a valid file are skipped.
 
 * LatticeChatController (lattice-chat-controller.h)
 

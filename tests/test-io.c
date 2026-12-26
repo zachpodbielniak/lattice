@@ -481,9 +481,9 @@ test_drafts(void)
 	Wait w = { 0 };
 	guint notified = 0;
 
-	g_assert_true(lattice_draft_store_set(first, "!a:example.org", "from disk a", &error));
-	g_assert_true(lattice_draft_store_set(first, "!b:example.org", "from disk b", &error));
-	g_assert_true(lattice_draft_store_set(first, "!c:example.org", "from disk c", &error));
+	g_assert_true(lattice_draft_store_set(first, NULL, "!a:example.org", "from disk a", &error));
+	g_assert_true(lattice_draft_store_set(first, NULL, "!b:example.org", "from disk b", &error));
+	g_assert_true(lattice_draft_store_set(first, NULL, "!c:example.org", "from disk c", &error));
 	g_assert_true(lattice_draft_store_save(first, &error));
 
 	second = lattice_draft_store_new(path);
@@ -491,24 +491,24 @@ test_drafts(void)
 	lattice_draft_store_load_async(second, NULL, on_drafts_loaded, &w);
 	g_assert_false(lattice_draft_store_get_loaded(second));
 	/* while it reads: one room typed in, one cleared, and a save */
-	g_assert_true(lattice_draft_store_set(second, "!a:example.org", "typed now", &error));
-	g_assert_true(lattice_draft_store_set(second, "!b:example.org", NULL, &error));
+	g_assert_true(lattice_draft_store_set(second, NULL, "!a:example.org", "typed now", &error));
+	g_assert_true(lattice_draft_store_set(second, NULL, "!b:example.org", NULL, &error));
 	lattice_draft_store_save_in_background(second);
 	spin(&w);
 	g_assert_true(w.ok);
 	g_assert_true(lattice_draft_store_get_loaded(second));
 	g_assert_cmpuint(notified, ==, 1);
-	g_assert_cmpstr(lattice_draft_store_get(second, "!a:example.org"), ==, "typed now");
-	g_assert_null(lattice_draft_store_get(second, "!b:example.org"));
-	g_assert_cmpstr(lattice_draft_store_get(second, "!c:example.org"), ==, "from disk c");
+	g_assert_cmpstr(lattice_draft_store_get(second, NULL, "!a:example.org"), ==, "typed now");
+	g_assert_null(lattice_draft_store_get(second, NULL, "!b:example.org"));
+	g_assert_cmpstr(lattice_draft_store_get(second, NULL, "!c:example.org"), ==, "from disk c");
 
 	/* the deferred save wrote the merged set */
 	lattice_io_flush();
 	third = lattice_draft_store_new(path);
 	g_assert_true(lattice_draft_store_load(third, &error));
-	g_assert_cmpstr(lattice_draft_store_get(third, "!a:example.org"), ==, "typed now");
-	g_assert_null(lattice_draft_store_get(third, "!b:example.org"));
-	g_assert_cmpstr(lattice_draft_store_get(third, "!c:example.org"), ==, "from disk c");
+	g_assert_cmpstr(lattice_draft_store_get(third, NULL, "!a:example.org"), ==, "typed now");
+	g_assert_null(lattice_draft_store_get(third, NULL, "!b:example.org"));
+	g_assert_cmpstr(lattice_draft_store_get(third, NULL, "!c:example.org"), ==, "from disk c");
 }
 
 static void
@@ -532,44 +532,44 @@ test_drafts_shared(void)
 	g_autoptr(LatticeDraftStore) disk = lattice_draft_store_new(path);
 	g_autoptr(GError) error = NULL;
 
-	g_assert_true(lattice_draft_store_set(one, "!both:x", "old", &error));
+	g_assert_true(lattice_draft_store_set(one, NULL, "!both:x", "old", &error));
 	g_assert_true(lattice_draft_store_save(one, &error));
 	g_assert_true(lattice_draft_store_load(two, &error));
 
-	g_assert_true(lattice_draft_store_set(one, "!a:x", "from one", &error));
+	g_assert_true(lattice_draft_store_set(one, NULL, "!a:x", "from one", &error));
 	await_saved(one);
-	g_assert_true(lattice_draft_store_set(two, "!b:x", "from two", &error));
+	g_assert_true(lattice_draft_store_set(two, NULL, "!b:x", "from two", &error));
 	await_saved(two);
 	g_assert_true(lattice_draft_store_load(disk, &error));
-	g_assert_cmpstr(lattice_draft_store_get(disk, "!a:x"), ==, "from one");
-	g_assert_cmpstr(lattice_draft_store_get(disk, "!b:x"), ==, "from two");
-	g_assert_cmpstr(lattice_draft_store_get(disk, "!both:x"), ==, "old");
+	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!a:x"), ==, "from one");
+	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!b:x"), ==, "from two");
+	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!both:x"), ==, "old");
 
 	/* a room this client has no draft of: leaving it empty is no change */
-	g_assert_true(lattice_draft_store_set(two, "!a:x", "", &error));
-	g_assert_true(lattice_draft_store_set(two, "!c:x", "more", &error));
+	g_assert_true(lattice_draft_store_set(two, NULL, "!a:x", "", &error));
+	g_assert_true(lattice_draft_store_set(two, NULL, "!c:x", "more", &error));
 	await_saved(two);
 	g_assert_true(lattice_draft_store_load(disk, &error));
-	g_assert_cmpstr(lattice_draft_store_get(disk, "!a:x"), ==, "from one");
+	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!a:x"), ==, "from one");
 
 	/* both change one room: the later one, whoever saves last */
-	g_assert_true(lattice_draft_store_set(one, "!both:x", "earlier", &error));
+	g_assert_true(lattice_draft_store_set(one, NULL, "!both:x", "earlier", &error));
 	g_usleep(1100 * 1000);
-	g_assert_true(lattice_draft_store_set(two, "!both:x", "later", &error));
+	g_assert_true(lattice_draft_store_set(two, NULL, "!both:x", "later", &error));
 	await_saved(two);
 	await_saved(one);
 	g_assert_true(lattice_draft_store_load(disk, &error));
-	g_assert_cmpstr(lattice_draft_store_get(disk, "!both:x"), ==, "later");
+	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!both:x"), ==, "later");
 
 	/* sent in one of them */
-	g_assert_true(lattice_draft_store_set(two, "!both:x", NULL, &error));
+	g_assert_true(lattice_draft_store_set(two, NULL, "!both:x", NULL, &error));
 	await_saved(two);
-	g_assert_true(lattice_draft_store_set(one, "!a:x", "again", &error));
+	g_assert_true(lattice_draft_store_set(one, NULL, "!a:x", "again", &error));
 	await_saved(one);
 	g_assert_true(lattice_draft_store_load(disk, &error));
-	g_assert_null(lattice_draft_store_get(disk, "!both:x"));
-	g_assert_cmpstr(lattice_draft_store_get(disk, "!a:x"), ==, "again");
-	g_assert_cmpstr(lattice_draft_store_get(disk, "!c:x"), ==, "more");
+	g_assert_null(lattice_draft_store_get(disk, NULL, "!both:x"));
+	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!a:x"), ==, "again");
+	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!c:x"), ==, "more");
 
 	/* a save that fails gives nothing up */
 	{
@@ -578,7 +578,7 @@ test_drafts_shared(void)
 		g_assert_cmpint(g_unlink(path), ==, 0);
 		g_assert_cmpint(g_rmdir(dir), ==, 0);
 		g_assert_true(g_file_set_contents(dir, "in the way", -1, NULL));
-		g_assert_true(lattice_draft_store_set(one, "!d:x", "kept", &error));
+		g_assert_true(lattice_draft_store_set(one, NULL, "!d:x", "kept", &error));
 		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "drafts were not saved*");
 		lattice_draft_store_save_in_background(one);
 		lattice_io_flush();
@@ -588,7 +588,7 @@ test_drafts_shared(void)
 		g_assert_cmpint(g_unlink(dir), ==, 0);
 		await_saved(one);
 		g_assert_true(lattice_draft_store_load(disk, &error));
-		g_assert_cmpstr(lattice_draft_store_get(disk, "!d:x"), ==, "kept");
+		g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!d:x"), ==, "kept");
 	}
 }
 
