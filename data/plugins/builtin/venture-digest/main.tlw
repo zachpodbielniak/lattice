@@ -71,13 +71,51 @@ fn resumed(state: str, status: str, body: str) {
 	}
 }
 
+/* a time of day as HH:MM ("8:05" is 08:05), "" when @text is not one */
+fn time_of_day(text: str) -> own str {
+	let parts = text.trim().split(":");
+
+	if parts.len() != 2 || parts[0].len() > 2 || parts[1].len() != 2 {
+		return "".dup();
+	}
+	let hour = parts[0].parse_i64() ?? 99;
+	let minute = parts[1].parse_i64() ?? 99;
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		return "".dup();
+	}
+	var h = "${hour}".dup();
+	if hour < 10 {
+		h = "0${hour}".dup();
+	}
+	var m = "${minute}".dup();
+	if minute < 10 {
+		m = "0${minute}".dup();
+	}
+	return "${h}:${m}".dup();
+}
+
+/*
+ * Every minute: today's digest goes out at the time set, or as soon as
+ * lattice runs after it (a computer asleep at 08:00 has it when it wakes),
+ * once a day.
+ */
 fn on_timer(ev: Event) -> own ?str {
 	let now = local_time();
 	let clock = now[11..16];
 	let day = V.today();
 	let sent = storage_get("sent") ?? "".dup();
+	let setting = V.opt("time");
+	let at = time_of_day(setting);
 
-	if clock == V.opt("time") && sent != day {
+	if at == "" {
+		/* said once for each wrong value, not every minute */
+		if setting != "" && (storage_get("bad_time") ?? "".dup()) != setting {
+			storage_set("bad_time", setting);
+			notify("VENTURE digest", "\"Send it at\" is not a time of day (HH:MM, 24 h), so no digest is sent: ${setting}");
+		}
+		return none;
+	}
+	if clock >= at && sent != day {
 		storage_set("sent", day);
 		match begin("venture-digest-timer", "") {
 			some said => {
