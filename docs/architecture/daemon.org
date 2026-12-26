@@ -74,13 +74,13 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =window.present= | =account, room, token= | brings a window up, or starts one |
 | =account.login= | =how= (password, sso, oidc), =homeserver, user, password, idp= | signs in; =login.open_uri= has the page to open |
 | =account.logout=, =.sync=, =.set_status=, =.set_display_name=, =.set_avatar=, =.directory= | =account=, ... | |
-| =timeline.open= | =room, thread= | the timeline (or a thread's), now and from now on: =timeline.changes=; the answer says =encrypted= and =unverified= |
+| =timeline.open= | =room, thread= | the timeline (or a thread's), now and from now on: =timeline.changes=; the answer says =encrypted=, =unverified= (the question, in words) and =unverified_key= (which sessions it is about) |
 | =timeline.load_older= | =room, thread, limit= | one page of older history, answered when it is there; its rows come before the answer |
 | =timeline.fetch_event=, =.retry_decryption= | =room=, ... | |
 | =members.open=, =room.open=, =threads.open=, =threads.refresh= | =room= | =members.splice=, =room.details=, =threads.list= |
 | =chat.text= | =room, thread, text, reply_to, edits= | sends text as typed: Markdown or org, mentions, slash commands |
 | =chat.attach=, =chat.react=, =chat.redact= | =room=, ... | |
-| =chat.accept_unverified= | =room, unverified= | "send anyway", for exactly that description |
+| =chat.accept_unverified= | =room, unverified, unverified_key= | "send anyway", for exactly the sessions of that key; without a key, for that description, which two sets of sessions can share |
 | =chat.retry= | =room, thread, txn_id= | sends a failed message again |
 | =chat.send=, =.discard=, =.command=, =.schedule=, =.poll=, =.location= | | what a client's =LatticeChatController= emits; liblattice uses these |
 | =room.shown=, =.mark_read=, =.typing=, =.tag=, =.create=, =.create_dm=, =.join=, =.action= | =room=, ... | =room.action= has an =action= (=set_name=, =invite=, =kick=, =leave=, =pin=, ...) |
@@ -139,7 +139,7 @@ A player's duties in a game (answering a shot, shuffling, handing out a card's k
 
 ** Events
 
-=accounts.changed=, =accounts.loaded=, =account.changed= (its state), =account.reset= (its rooms are new: open again), =account.action_failed=, =account.room_joined=, =rooms.changed= (=rooms=, =removed=, =all=, =group_order=, =groups_collapsed=), =timeline.changes=, =members.splice=, =room.details=, =room.typing=, =room.unverified=, =threads.list=, =window.show=, =login.open_uri=, =lock.verifier=, =security.session=, =security.identity_changed=, =security.lookup_changed=, =account.indexed=, =account.store_changed=, =room.live=, =call.state=, =call.incoming=, =call.recorded=, =qr.state=.
+=accounts.changed=, =accounts.loaded=, =account.changed= (its state), =account.reset= (its rooms are new: open again), =account.action_failed=, =account.room_joined=, =rooms.changed= (=rooms=, =removed=, =all=, =group_order=, =groups_collapsed=), =timeline.changes=, =members.splice=, =room.details=, =room.typing=, =room.unverified=, =threads.list=, =window.show=, =login.open_uri=, =lock.verifier=, =security.session=, =security.identity_changed=, =security.lookup_changed=, =account.indexed=, =account.synced= (a sync was taken in, with a search index or without), =account.store_changed=, =room.live=, =call.state=, =call.incoming=, =call.recorded=, =qr.state=.
 
 The daemon asks two things. =passphrase.ask {title, detail, create}= is answered with ={passphrase}=: the store's passphrase is asked of every client at once, the first answer counts and the others get a =cancel=; a password that one client's request needs is asked of that client only. =call.frame {path, width, height, ...}= says a new picture is in the file; the answer says the client has read it, and only then is the next one written.
 

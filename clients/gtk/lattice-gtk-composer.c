@@ -1342,9 +1342,9 @@ attach_send_text(
 		if (g_strcmp0(g_object_get_data(G_OBJECT(controller), KEPT_TEXT), send->text) == 0)
 			g_object_set_data(G_OBJECT(controller), KEPT_TEXT, NULL);
 		if (lattice_chat_controller_get_thread_root(controller) == NULL &&
-		    g_strcmp0(lattice_draft_store_get(lattice_app_get_drafts(self->app), room_id), send->text) == 0)
+		    g_strcmp0(lattice_chat_controller_get_draft(controller, lattice_app_get_drafts(self->app)), send->text) == 0)
 		{
-			(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), room_id, NULL, NULL);
+			(void)lattice_chat_controller_keep_draft(controller, lattice_app_get_drafts(self->app), NULL, NULL);
 			lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
 		}
 	}
@@ -1820,10 +1820,7 @@ keep_text(
 		g_object_set_data_full(G_OBJECT(controller), KEPT_TEXT, g_strdup(text), g_free);
 		return TRUE;
 	}
-	/* the drafts are still being read: nothing here is not an empty one */
-	if (text == NULL && !lattice_draft_store_get_loaded(drafts))
-		return TRUE;
-	if (lattice_draft_store_set(drafts, lattice_chat_controller_get_room_id(controller), text, &error))
+	if (lattice_chat_controller_keep_draft(controller, drafts, text, &error))
 	{
 		g_object_set_data(G_OBJECT(controller), KEPT_TEXT, NULL);
 		lattice_draft_store_save_in_background(drafts);
@@ -1854,7 +1851,7 @@ on_drafts_loaded(
 	if (!chat->composer_bound || chat->thread_root != NULL || chat->room_id == NULL ||
 	    lattice_chat_controller_get_editing(chat->controller) != NULL || gtk_text_buffer_get_char_count(chat->buffer) != 0)
 		return;
-	lattice_gtk_composer_set_text(chat, lattice_draft_store_get(LATTICE_DRAFT_STORE(drafts), chat->room_id));
+	lattice_gtk_composer_set_text(chat, lattice_chat_controller_get_draft(chat->controller, LATTICE_DRAFT_STORE(drafts)));
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(chat->buffer) == 0);
 }
 
@@ -1902,7 +1899,7 @@ lattice_gtk_composer_bind(
 	/* drafts on disk are the room's; a thread's text stays with it */
 	draft = g_object_get_data(controller, KEPT_TEXT);
 	if (draft == NULL && chat->thread_root == NULL)
-		draft = lattice_draft_store_get(drafts, chat->room_id);
+		draft = lattice_chat_controller_get_draft(chat->controller, drafts);
 	/* an edit that was left for another room goes on */
 	if (lattice_chat_controller_get_editing(chat->controller) != NULL && g_object_get_data(controller, EDIT_TEXT) != NULL)
 	{

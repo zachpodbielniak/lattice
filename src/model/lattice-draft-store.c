@@ -40,7 +40,8 @@ typedef struct
 /* What to save of the drafts: the rooms changed here since the last time. */
 typedef struct
 {
-	GHashTable *changes;  /* room id -> Draft; the text is NULL for one that went */
+	GHashTable *changes;  /* key -> Draft; the text is NULL for one that went */
+	GHashTable *gone;     /* accounts whose drafts go */
 	gchar      *all;      /* every draft in memory as a file: for one on disk that is damaged */
 	gsize       length;
 	gboolean    wipe;     /* nothing that is in the file stays */
@@ -57,8 +58,9 @@ struct _LatticeDraftStore
 	gboolean    loaded;       /* the file was read (or there was none) */
 	gboolean    loading;      /* lattice_draft_store_load_async() in flight */
 	gboolean    save_pending; /* a save asked for while loading: done after */
-	GHashTable *changed;      /* room id -> Draft: changed here and not on disk yet (text NULL: gone) */
-	GHashTable *forgotten;    /* rooms of an account deleted here: no draft of them is taken */
+	GHashTable *changed;      /* key -> Draft: changed here and not on disk yet (text NULL: gone) */
+	GHashTable *forgotten;    /* accounts deleted here, and their rooms: no draft of them is taken */
+	GHashTable *gone;         /* accounts whose drafts the next save takes out of the file */
 	gboolean    wipe;         /* the next save leaves only what is in memory */
 	gboolean    forget;       /* ...and makes no file when there is none */
 };
@@ -97,6 +99,7 @@ lattice_draft_store_finalize(
 	g_hash_table_unref(self->drafts);
 	g_hash_table_unref(self->changed);
 	g_hash_table_unref(self->forgotten);
+	g_hash_table_unref(self->gone);
 	G_OBJECT_CLASS(lattice_draft_store_parent_class)->finalize(object);
 }
 
@@ -178,6 +181,7 @@ lattice_draft_store_init(
 	self->drafts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
 	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
 	self->forgotten = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	self->gone = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
 
 /**
@@ -221,21 +225,60 @@ lattice_draft_store_get_path(
 	return self->path;
 }
 
-/* A room id as a key: valid UTF-8, no controls, bounded. */
+/* A room or user id: valid UTF-8, no controls, bounded. */
 static gboolean
-valid_room_id(
-	const gchar *room_id
+valid_id(
+	const gchar *id
 ){
 	const gchar *p;
 
-	if (room_id == NULL || *room_id == '\0' || strlen(room_id) > 255 || !g_utf8_validate(room_id, -1, NULL))
+	if (id == NULL || *id == '\0' || strlen(id) > 255 || !g_utf8_validate(id, -1, NULL))
 		return FALSE;
-	for (p = room_id; *p != '\0'; p++)
+	for (p = id; *p != '\0'; p++)
 	{
 		if ((guchar)*p < 0x20 || *p == 0x7f)
 			return FALSE;
 	}
 	return TRUE;
+}
+
+/*
+ * A draft's key, in memory and in the file: "@user:server !room", as two
+ * accounts may be in one room.  A user id has no space in it.  A key that
+ * is only a room is from before 0.62.0, when drafts had no account.
+ */
+static gchar *
+key_of(
+	const gchar *user_id,
+	const gchar *room_id
+){
+	return user_id != NULL ? g_strconcat(user_id, " ", room_id, NULL) : g_strdup(room_id);
+}
+
+static gboolean
+valid_key(
+	const gchar *key
+){
+	const gchar *space = *key == '@' ? strchr(key, ' ') : NULL;
+	g_autofree gchar *user = space != NULL ? g_strndup(key, (gsize)(space - key)) : NULL;
+
+	return valid_id(space != NULL ? space + 1 : key) && (user == NULL || valid_id(user));
+}
+
+/* Takes the drafts of the account @user_id out of @drafts. */
+static void
+remove_account(
+	GHashTable  *drafts,
+	const gchar *user_id
+){
+	g_autofree gchar *prefix = g_strconcat(user_id, " ", NULL);
+	GHashTableIter it;
+	gpointer key;
+
+	g_hash_table_iter_init(&it, drafts);
+	while (g_hash_table_iter_next(&it, &key, NULL))
+		if (g_str_has_prefix(key, prefix))
+			g_hash_table_iter_remove(&it);
 }
 
 static gboolean
@@ -257,12 +300,20 @@ valid_text(
 	return TRUE;
 }
 
-/* Drops the least recently changed drafts above the room cap. */
+/* Drops the least recently changed drafts above the caps: how many, and how
+ * long together (a file over LATTICE_DRAFT_MAX_FILE would not be read). */
 static void
-enforce_room_cap(
+enforce_caps(
 	LatticeDraftStore *self
 ){
-	while (g_hash_table_size(self->drafts) > LATTICE_DRAFT_MAX_ROOMS)
+	gsize total = 0;
+	GHashTableIter all;
+	gpointer each;
+
+	g_hash_table_iter_init(&all, self->drafts);
+	while (g_hash_table_iter_next(&all, NULL, &each))
+		total += strlen(((Draft *)each)->text);
+	while (g_hash_table_size(self->drafts) > LATTICE_DRAFT_MAX_ROOMS || total > LATTICE_DRAFT_MAX_TOTAL)
 	{
 		GHashTableIter it;
 		gpointer key;
@@ -286,6 +337,7 @@ enforce_room_cap(
 				oldest_key = key;
 			}
 		}
+		total -= strlen(oldest->text);
 		g_hash_table_remove(self->drafts, oldest_key);
 	}
 }
@@ -386,7 +438,7 @@ load_file(
 
 		room = yaml_mapping_get_key(mapping, i);
 		entry = yaml_mapping_get_value(mapping, i);
-		if (!valid_room_id(room) || entry == NULL || yaml_node_get_node_type(entry) != YAML_NODE_MAPPING)
+		if (room == NULL || !valid_key(room) || entry == NULL || yaml_node_get_node_type(entry) != YAML_NODE_MAPPING)
 			continue;
 		tnode = yaml_mapping_get_member(yaml_node_get_mapping(entry), "text");
 		if (tnode == NULL || yaml_node_get_node_type(tnode) != YAML_NODE_SCALAR)
@@ -402,7 +454,7 @@ load_file(
 			d->updated = g_ascii_strtoll(yaml_node_get_scalar(unode), NULL, 10);
 		g_hash_table_replace(self->drafts, g_strdup(room), d);
 	}
-	enforce_room_cap(self);
+	enforce_caps(self);
 	return TRUE;
 }
 
@@ -500,6 +552,7 @@ save_job_free(
 	SaveJob *job = data;
 
 	g_hash_table_unref(job->changes);
+	g_hash_table_unref(job->gone);
 	g_free(job->all);
 	g_free(job);
 }
@@ -514,6 +567,8 @@ save_job_new(
 	job->all = serialize(self, &job->length);
 	job->changes = self->changed;
 	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
+	job->gone = self->gone;
+	self->gone = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	job->wipe = self->wipe;
 	job->forget = self->forget;
 	self->wipe = FALSE;
@@ -541,6 +596,9 @@ save_job_give_back(
 		g_hash_table_iter_steal(&it);
 		g_hash_table_replace(self->changed, key, value);
 	}
+	g_hash_table_iter_init(&it, job->gone);
+	while (g_hash_table_iter_next(&it, &key, NULL))
+		g_hash_table_add(self->gone, g_strdup(key));
 	self->wipe = self->wipe || job->wipe;
 	self->forget = self->forget || job->forget;
 	self->dirty = TRUE;
@@ -588,6 +646,9 @@ write_changes(
 	{
 		if (job->wipe)
 			g_hash_table_remove_all(file->drafts);
+		g_hash_table_iter_init(&it, job->gone);
+		while (g_hash_table_iter_next(&it, &key, NULL))
+			remove_account(file->drafts, key);
 		g_hash_table_iter_init(&it, job->changes);
 		while (g_hash_table_iter_next(&it, &key, &value))
 		{
@@ -607,7 +668,7 @@ write_changes(
 			d->updated = change->updated;
 			g_hash_table_replace(file->drafts, g_strdup(key), d);
 		}
-		enforce_room_cap(file);
+		enforce_caps(file);
 		text = serialize(file, &length);
 		ok = lattice_file_write_atomic(path, text, (gssize)length, 0600, error);
 	}
@@ -847,7 +908,11 @@ lattice_draft_store_load_finish(
 			g_hash_table_iter_steal(&it);
 			g_hash_table_replace(self->drafts, key, value);
 		}
-		enforce_room_cap(self);
+		/* deleted while the file was being read */
+		g_hash_table_iter_init(&it, self->gone);
+		while (g_hash_table_iter_next(&it, &key, NULL))
+			remove_account(self->drafts, key);
+		enforce_caps(self);
 	}
 	if (!self->loaded)
 	{
@@ -880,29 +945,40 @@ lattice_draft_store_get_loaded(
 /**
  * lattice_draft_store_get:
  * @self: a #LatticeDraftStore
+ * @user_id: (nullable): the account that writes in the room, or %NULL for a
+ *   draft of no account
  * @room_id: a room id
+ *
+ * What @user_id wrote in @room_id and did not send.  A draft from before
+ * drafts had an account (lattice 0.61 and older) is given to whichever
+ * account asks, until one of them changes it.
  *
  * Returns: (transfer none) (nullable): the draft, or %NULL
  */
 const gchar *
 lattice_draft_store_get(
 	LatticeDraftStore *self,
+	const gchar       *user_id,
 	const gchar       *room_id
 ){
+	g_autofree gchar *key = NULL;
 	Draft *d;
 
 	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), NULL);
 	if (room_id == NULL)
 		return NULL;
-	d = g_hash_table_lookup(self->drafts, room_id);
+	key = key_of(user_id, room_id);
+	d = g_hash_table_lookup(self->drafts, key);
+	if (d == NULL)
+		d = g_hash_table_lookup(self->drafts, room_id);
 	return (d != NULL) ? d->text : NULL;
 }
 
-/* For the next save: the room's draft became @text (NULL: none) at @at. */
+/* For the next save: the draft at @key became @text (NULL: none) at @at. */
 static void
 note_change(
 	LatticeDraftStore *self,
-	const gchar       *room_id,
+	const gchar       *key,
 	const gchar       *text,
 	gint64             at
 ){
@@ -910,79 +986,109 @@ note_change(
 
 	change->text = g_strdup(text);
 	change->updated = at;
-	g_hash_table_replace(self->changed, g_strdup(room_id), change);
+	g_hash_table_replace(self->changed, g_strdup(key), change);
 	self->dirty = TRUE;
+}
+
+/* The draft at @key goes.  One that is not known here is another client's,
+ * unless the file is still being read. */
+static void
+drop(
+	LatticeDraftStore *self,
+	const gchar       *key,
+	gint64             now
+){
+	if (g_hash_table_remove(self->drafts, key) || self->loading)
+		note_change(self, key, NULL, now);
 }
 
 /**
  * lattice_draft_store_set:
  * @self: a #LatticeDraftStore
+ * @user_id: (nullable): the account that writes in the room, or %NULL for a
+ *   draft of no account
  * @room_id: a room id
  * @text: (nullable): the draft; %NULL or empty removes it
  * @error: return location for a #GError
  *
  * Sets a draft in memory (lattice_draft_store_save() writes it).  Above
- * %LATTICE_DRAFT_MAX_ROOMS the least recently changed draft is dropped.
+ * %LATTICE_DRAFT_MAX_ROOMS, or %LATTICE_DRAFT_MAX_TOTAL for all of them
+ * together, the least recently changed draft is dropped.  A draft of the
+ * room that has no account yet becomes this account's.
  *
- * Returns: %FALSE with %LATTICE_ERROR_INVALID for a bad room id, text
+ * Returns: %FALSE with %LATTICE_ERROR_INVALID for a bad id, text
  *   over %LATTICE_DRAFT_MAX_BYTES or invalid UTF-8; the old draft stays
  */
 gboolean
 lattice_draft_store_set(
 	LatticeDraftStore  *self,
+	const gchar        *user_id,
 	const gchar        *room_id,
 	const gchar        *text,
 	GError            **error
 ){
+	g_autofree gchar *key = NULL;
 	Draft *d;
 	gint64 now = g_get_real_time() / G_USEC_PER_SEC;
 
 	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
-	if (!valid_room_id(room_id))
+	if (!valid_id(room_id) || (user_id != NULL && (!valid_id(user_id) || *user_id != '@' || strchr(user_id, ' ') != NULL)))
 	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Invalid room id for a draft");
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Invalid room or user id for a draft");
 		return FALSE;
 	}
+	key = key_of(user_id, room_id);
 	if (text == NULL || *text == '\0')
 	{
-		/* one that is not known here is another client's, unless the file
-		 * is still being read */
-		if (g_hash_table_remove(self->drafts, room_id) || self->loading)
-			note_change(self, room_id, NULL, now);
+		drop(self, key, now);
+		if (user_id != NULL)
+			drop(self, room_id, now);
 		return TRUE;
 	}
 	if (!valid_text(text, error))
 		return FALSE;
 	/* a composer still open in a room whose account was deleted here */
-	if (g_hash_table_contains(self->forgotten, room_id))
+	if (g_hash_table_contains(self->forgotten, user_id != NULL ? user_id : room_id))
 		return TRUE;
-	d = g_hash_table_lookup(self->drafts, room_id);
+	/* the room's draft of no account was shown as this one's */
+	if (user_id != NULL)
+		drop(self, room_id, now);
+	d = g_hash_table_lookup(self->drafts, key);
 	if (d != NULL && strcmp(d->text, text) == 0)
 		return TRUE;
 	d = g_new0(Draft, 1);
 	d->text = g_strdup(text);
 	d->updated = now;
-	g_hash_table_replace(self->drafts, g_strdup(room_id), d);
-	note_change(self, room_id, text, now);
-	enforce_room_cap(self);
+	g_hash_table_replace(self->drafts, g_strdup(key), d);
+	note_change(self, key, text, now);
+	enforce_caps(self);
 	return TRUE;
 }
 
 /*
  * lattice_draft_store_forget_internal:
  *
- * An account's messages are deleted here, and its drafts with them.  They
- * go from the file whatever it says about them (another client may have
- * changed one later): what was typed is not to stay on the disk.
+ * An account's messages are deleted here, and its drafts with them: its
+ * own, and those without an account in @rooms.  They go from the file
+ * whatever it says about them (another client may have changed one later):
+ * what was typed is not to stay on the disk.
  */
 void
 lattice_draft_store_forget_internal(
 	LatticeDraftStore   *self,
+	const gchar         *user_id,
 	const gchar * const *rooms,
 	gboolean             everything
 ){
 	guint i;
 
+	if (user_id != NULL)
+	{
+		g_hash_table_add(self->forgotten, g_strdup(user_id));
+		g_hash_table_add(self->gone, g_strdup(user_id));
+		remove_account(self->drafts, user_id);
+		remove_account(self->changed, user_id);
+	}
 	if (everything)
 	{
 		g_auto(GStrv) known = lattice_draft_store_list_rooms(self);
@@ -1015,8 +1121,8 @@ lattice_draft_store_remember_internal(
  * lattice_draft_store_list_rooms:
  * @self: a #LatticeDraftStore
  *
- * Returns: (transfer full) (array zero-terminated=1): the rooms with a
- *   draft, sorted
+ * Returns: (transfer full) (array zero-terminated=1): the drafts there are,
+ *   sorted: "@user:server !room", or only the room for one of no account
  */
 gchar **
 lattice_draft_store_list_rooms(

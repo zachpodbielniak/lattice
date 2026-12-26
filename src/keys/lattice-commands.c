@@ -1919,6 +1919,7 @@ typedef struct
 	GPtrArray           *offered;    /* LatticeSticker*: a candidate's value is its index */
 	LatticeStickerStore *store;      /* ref, while the local packs load */
 	gulong               loaded_id;
+	gchar               *sessions;   /* the unverified ones a "send anyway" names */
 } StickerAsk;
 
 static void
@@ -1931,6 +1932,7 @@ sticker_ask_free(
 		g_signal_handler_disconnect(a->store, a->loaded_id);
 	g_clear_object(&a->store);
 	g_ptr_array_unref(a->offered);
+	g_free(a->sessions);
 	g_free(a->room_id);
 	g_object_unref(a->self);
 	g_free(a);
@@ -2049,6 +2051,7 @@ sticker_send(
 		g_autofree gchar *question = g_strdup_printf("%s. Send anyway?", error->message);
 
 		g_ptr_array_add(next->offered, g_object_ref(sticker));
+		next->sessions = g_strdup(lattice_chat_controller_get_unverified_key(controller));
 		ask_yes_no(self, question, sticker_confirmed, next, sticker_ask_free);
 		return;
 	}
@@ -2065,7 +2068,7 @@ sticker_confirmed(
 	controller = a->self->app != NULL ? lattice_app_get_chat_controller(a->self->app, a->room_id) : NULL;
 	if (controller == NULL)
 		return;
-	lattice_chat_controller_accept_unverified(controller);
+	(void)lattice_chat_controller_accept_unverified_seen(controller, a->sessions);
 	sticker_send(a->self, a->room_id, g_ptr_array_index(a->offered, 0));
 }
 
@@ -2498,8 +2501,8 @@ forward_accepted(
 	ForwardAsk *f = data;
 	LatticeChatController *target = lattice_app_get_chat_controller(f->ask->self->app, f->ask->extra);
 
-	if (target != NULL && g_strcmp0(lattice_chat_controller_get_unverified(target), f->sessions) == 0)
-		lattice_chat_controller_accept_unverified(target);
+	if (target != NULL)
+		(void)lattice_chat_controller_accept_unverified_seen(target, f->sessions);
 	forward_to(f->ask, FALSE);
 }
 
@@ -2529,7 +2532,7 @@ forward_to(
 			ForwardAsk *f = g_new0(ForwardAsk, 1);
 
 			f->ask = msg_ask_new(a->self, a->room_id, a->event_id, a->extra);
-			f->sessions = g_strdup(lattice_chat_controller_get_unverified(target));
+			f->sessions = g_strdup(lattice_chat_controller_get_unverified_key(target));
 			ask_yes_no(a->self, error->message, forward_accepted, f, forward_ask_free);
 			return;
 		}

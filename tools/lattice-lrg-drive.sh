@@ -224,8 +224,10 @@ main () {
 	drive "${build}" hands-room none "await:rows=5 await:room=!dm-alice:lattice.demo wait:2500 expect:drag=none" \
 		"${ALICE} wait:300 move:600,500 move:300,200" &
 	pids+=($!)
+	# pressed where the bar's handle is while the list still glides and when it
+	# has stopped (548-694, then 491-637): beside it, a press turns a page
 	drive "${build}" hands-scroll none "await:rows=5 await:newest=no wait:3500 expect:newest=no" \
-		"move:800,400 wheel:3 wait:300 drag:1254,640,1254,300 wait:200 move:1200,740 move:1200,300 move:1200,740" &
+		"move:800,400 wheel:3 wait:300 drag:1254,560,1254,300 wait:200 move:1200,740 move:1200,300 move:1200,740" &
 	pids+=($!)
 	# the title bar: the window carried off, made smaller, maximized
 	drive "${build}" frame-move none "await:rows=5 expect:bar=yes await:room=!dm-alice:lattice.demo expect:drag=none" \

@@ -15,12 +15,13 @@
 
 G_BEGIN_DECLS
 
-/* Drops the drafts of @rooms (with @everything: all there are) from memory
- * and, in the background, from the file.  A composer that is still open in
- * one of @rooms cannot put its text back. */
+/* Drops the drafts of the account @user_id and those of no account in @rooms
+ * (with @everything: all there are) from memory and, in the background, from
+ * the file.  A composer that is still open cannot put its text back. */
 G_GNUC_INTERNAL void
 lattice_draft_store_forget_internal(
 	LatticeDraftStore   *self,
+	const gchar         *user_id,
 	const gchar * const *rooms,
 	gboolean             everything
 );

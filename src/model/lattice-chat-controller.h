@@ -15,6 +15,7 @@
 #include "core/lattice-types.h"
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-composer-completion.h"
+#include "model/lattice-draft-store.h"
 #include "render/lattice-org.h"
 #include "sticker/lattice-sticker.h"
 
@@ -345,6 +346,31 @@ lattice_chat_controller_set_unverified(
 const gchar *
 lattice_chat_controller_get_unverified(
 	LatticeChatController *self
+);
+
+const gchar *
+lattice_chat_controller_get_draft(
+	LatticeChatController *self,
+	LatticeDraftStore     *drafts
+);
+
+gboolean
+lattice_chat_controller_keep_draft(
+	LatticeChatController  *self,
+	LatticeDraftStore      *drafts,
+	const gchar            *text,
+	GError                **error
+);
+
+const gchar *
+lattice_chat_controller_get_unverified_key(
+	LatticeChatController *self
+);
+
+gboolean
+lattice_chat_controller_accept_unverified_seen(
+	LatticeChatController *self,
+	const gchar           *key
 );
 
 void

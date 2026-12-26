@@ -292,7 +292,7 @@ lattice_tui_composer_save_draft(
 		return;
 	drafts = lattice_app_get_drafts(self->app);
 	/* kept in memory now, written on the I/O thread */
-	if (!lattice_draft_store_set(drafts, self->room_id, text, &error))
+	if (!lattice_chat_controller_keep_draft(self->controller, drafts, text, &error))
 		lattice_tui_set_status(self, error->message);
 	lattice_draft_store_save_in_background(drafts);
 }
@@ -312,7 +312,7 @@ on_drafts_loaded(
 	if (self->thread_root != NULL || self->room_id == NULL || self->line->len != 0 || self->controller == NULL ||
 	    lattice_chat_controller_get_editing(self->controller) != NULL)
 		return;
-	lattice_tui_composer_set_text(self, lattice_draft_store_get(LATTICE_DRAFT_STORE(drafts), self->room_id));
+	lattice_tui_composer_set_text(self, lattice_chat_controller_get_draft(self->controller, LATTICE_DRAFT_STORE(drafts)));
 	lattice_tui_queue_redraw(self);
 }
 
@@ -321,7 +321,7 @@ lattice_tui_composer_load_draft(
 	LatticeTuiBackend *self
 ){
 	LatticeDraftStore *drafts = lattice_app_get_drafts(self->app);
-	const gchar *draft = self->thread_root != NULL ? "" : lattice_draft_store_get(drafts, self->room_id);
+	const gchar *draft = self->thread_root != NULL ? "" : lattice_chat_controller_get_draft(self->controller, drafts);
 	GObject *controller = G_OBJECT(self->controller);
 
 	/* an edit was left by going to another room: it is still an edit, with

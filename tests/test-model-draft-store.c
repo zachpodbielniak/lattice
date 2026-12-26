@@ -49,11 +49,11 @@ test_round_trip(void)
 	/* a missing file is an empty store */
 	g_assert_true(lattice_draft_store_load(a, &error));
 	g_assert_no_error(error);
-	g_assert_null(lattice_draft_store_get(a, "!r:x"));
+	g_assert_null(lattice_draft_store_get(a, NULL, "!r:x"));
 
-	g_assert_true(lattice_draft_store_set(a, "!room:example.org", nasty, &error));
-	g_assert_true(lattice_draft_store_set(a, "!other:example.org", "short", &error));
-	g_assert_true(lattice_draft_store_set(a, "!'quote\":x", "q", &error));
+	g_assert_true(lattice_draft_store_set(a, NULL, "!room:example.org", nasty, &error));
+	g_assert_true(lattice_draft_store_set(a, NULL, "!other:example.org", "short", &error));
+	g_assert_true(lattice_draft_store_set(a, NULL, "!'quote\":x", "q", &error));
 	g_assert_true(lattice_draft_store_get_dirty(a));
 	g_assert_true(lattice_draft_store_save(a, &error));
 	g_assert_no_error(error);
@@ -67,20 +67,20 @@ test_round_trip(void)
 
 	g_assert_true(lattice_draft_store_load(b, &error));
 	g_assert_no_error(error);
-	g_assert_cmpstr(lattice_draft_store_get(b, "!room:example.org"), ==, nasty);
-	g_assert_cmpstr(lattice_draft_store_get(b, "!other:example.org"), ==, "short");
-	g_assert_cmpstr(lattice_draft_store_get(b, "!'quote\":x"), ==, "q");
+	g_assert_cmpstr(lattice_draft_store_get(b, NULL, "!room:example.org"), ==, nasty);
+	g_assert_cmpstr(lattice_draft_store_get(b, NULL, "!other:example.org"), ==, "short");
+	g_assert_cmpstr(lattice_draft_store_get(b, NULL, "!'quote\":x"), ==, "q");
 	rooms = lattice_draft_store_list_rooms(b);
 	g_assert_cmpuint(g_strv_length(rooms), ==, 3);
 	g_assert_cmpstr(rooms[0], ==, "!'quote\":x");
 
 	/* an empty draft removes the room */
-	g_assert_true(lattice_draft_store_set(b, "!other:example.org", "", &error));
-	g_assert_true(lattice_draft_store_set(b, "!room:example.org", NULL, &error));
+	g_assert_true(lattice_draft_store_set(b, NULL, "!other:example.org", "", &error));
+	g_assert_true(lattice_draft_store_set(b, NULL, "!room:example.org", NULL, &error));
 	g_assert_true(lattice_draft_store_save(b, &error));
 	g_assert_true(lattice_draft_store_load(a, &error));
-	g_assert_null(lattice_draft_store_get(a, "!other:example.org"));
-	g_assert_cmpstr(lattice_draft_store_get(a, "!'quote\":x"), ==, "q");
+	g_assert_null(lattice_draft_store_get(a, NULL, "!other:example.org"));
+	g_assert_cmpstr(lattice_draft_store_get(a, NULL, "!'quote\":x"), ==, "q");
 
 	/* saving the same drafts twice writes the same bytes */
 	{
@@ -108,23 +108,23 @@ test_caps_and_refusals(void)
 	big = g_malloc(LATTICE_DRAFT_MAX_BYTES + 2);
 	memset(big, 'x', LATTICE_DRAFT_MAX_BYTES + 1);
 	big[LATTICE_DRAFT_MAX_BYTES + 1] = '\0';
-	g_assert_true(lattice_draft_store_set(store, "!r:x", "kept", &error));
-	g_assert_false(lattice_draft_store_set(store, "!r:x", big, &error));
+	g_assert_true(lattice_draft_store_set(store, NULL, "!r:x", "kept", &error));
+	g_assert_false(lattice_draft_store_set(store, NULL, "!r:x", big, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
-	g_assert_cmpstr(lattice_draft_store_get(store, "!r:x"), ==, "kept");
+	g_assert_cmpstr(lattice_draft_store_get(store, NULL, "!r:x"), ==, "kept");
 	big[LATTICE_DRAFT_MAX_BYTES] = '\0';
-	g_assert_true(lattice_draft_store_set(store, "!r:x", big, &error));
+	g_assert_true(lattice_draft_store_set(store, NULL, "!r:x", big, &error));
 	g_free(big);
 
-	g_assert_false(lattice_draft_store_set(store, "!r:x", "bad \xff utf8", &error));
+	g_assert_false(lattice_draft_store_set(store, NULL, "!r:x", "bad \xff utf8", &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
-	g_assert_false(lattice_draft_store_set(store, NULL, "x", &error));
+	g_assert_false(lattice_draft_store_set(store, NULL, NULL, "x", &error));
 	g_clear_error(&error);
-	g_assert_false(lattice_draft_store_set(store, "", "x", &error));
+	g_assert_false(lattice_draft_store_set(store, NULL, "", "x", &error));
 	g_clear_error(&error);
-	g_assert_false(lattice_draft_store_set(store, "!r\n:x", "x", &error));
+	g_assert_false(lattice_draft_store_set(store, NULL, "!r\n:x", "x", &error));
 	g_clear_error(&error);
 
 	/* the room cap drops the least recently changed */
@@ -132,14 +132,91 @@ test_caps_and_refusals(void)
 	{
 		g_autofree gchar *room = g_strdup_printf("!room%04u:x", i);
 
-		g_assert_true(lattice_draft_store_set(store, room, "d", NULL));
+		g_assert_true(lattice_draft_store_set(store, NULL, room, "d", NULL));
 	}
 	{
 		g_auto(GStrv) rooms = lattice_draft_store_list_rooms(store);
 
 		g_assert_cmpuint(g_strv_length(rooms), ==, LATTICE_DRAFT_MAX_ROOMS);
 	}
-	g_assert_nonnull(lattice_draft_store_get(store, "!room0509:x"));
+	g_assert_nonnull(lattice_draft_store_get(store, NULL, "!room0509:x"));
+}
+
+/* Two accounts in one room: each its own; one from before there were
+ * accounts is whoever's changes it first. */
+static void
+test_accounts(void)
+{
+	g_autofree gchar *path = fresh_path("accounts");
+	g_autoptr(LatticeDraftStore) store = lattice_draft_store_new(path);
+	g_autoptr(LatticeDraftStore) again = lattice_draft_store_new(path);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(lattice_draft_store_set(store, NULL, "!old:x", "from 0.61", &error));
+	g_assert_true(lattice_draft_store_set(store, "@me:x", "!r:x", "mine", &error));
+	g_assert_true(lattice_draft_store_set(store, "@work:x", "!r:x", "the work one", &error));
+	g_assert_true(lattice_draft_store_save(store, &error));
+	g_assert_no_error(error);
+
+	g_assert_true(lattice_draft_store_load(again, &error));
+	g_assert_cmpstr(lattice_draft_store_get(again, "@me:x", "!r:x"), ==, "mine");
+	g_assert_cmpstr(lattice_draft_store_get(again, "@work:x", "!r:x"), ==, "the work one");
+	g_assert_null(lattice_draft_store_get(again, "@third:x", "!r:x"));
+	g_assert_null(lattice_draft_store_get(again, NULL, "!r:x"));
+	/* sent by one: the other's stays */
+	g_assert_true(lattice_draft_store_set(again, "@me:x", "!r:x", NULL, &error));
+	g_assert_null(lattice_draft_store_get(again, "@me:x", "!r:x"));
+	g_assert_cmpstr(lattice_draft_store_get(again, "@work:x", "!r:x"), ==, "the work one");
+
+	/* the old one, the same text kept again: it has an account now */
+	g_assert_cmpstr(lattice_draft_store_get(again, "@me:x", "!old:x"), ==, "from 0.61");
+	g_assert_cmpstr(lattice_draft_store_get(again, "@work:x", "!old:x"), ==, "from 0.61");
+	g_assert_true(lattice_draft_store_set(again, "@work:x", "!old:x", "from 0.61", &error));
+	g_assert_cmpstr(lattice_draft_store_get(again, "@work:x", "!old:x"), ==, "from 0.61");
+	g_assert_null(lattice_draft_store_get(again, "@me:x", "!old:x"));
+	g_assert_true(lattice_draft_store_save(again, &error));
+	g_assert_true(lattice_draft_store_load(store, &error));
+	g_assert_no_error(error);
+	g_assert_null(lattice_draft_store_get(store, "@me:x", "!old:x"));
+	g_assert_null(lattice_draft_store_get(store, "@me:x", "!r:x"));
+	g_assert_cmpstr(lattice_draft_store_get(store, "@work:x", "!old:x"), ==, "from 0.61");
+
+	/* an id that would read as another key */
+	g_assert_false(lattice_draft_store_set(store, "@a:x !r:x", "!r:x", "t", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_draft_store_set(store, "", "!r:x", "t", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+}
+
+/* More than an event holds comes back after a restart, whatever is in it,
+ * and all of them together never make a file that is not read again. */
+static void
+test_long_texts(void)
+{
+	g_autofree gchar *path = fresh_path("long");
+	g_autoptr(LatticeDraftStore) store = lattice_draft_store_new(path);
+	g_autoptr(LatticeDraftStore) again = lattice_draft_store_new(path);
+	g_autoptr(GError) error = NULL;
+	/* each a six-byte escape in the file */
+	g_autofree gchar *text = g_strnfill(LATTICE_DRAFT_MAX_BYTES, '\001');
+	g_auto(GStrv) kept = NULL;
+	guint i;
+
+	for (i = 0; i < 12; i++)
+	{
+		g_autofree gchar *room = g_strdup_printf("!long%02u:x", i);
+
+		text[0] = (gchar)('a' + i);
+		g_assert_true(lattice_draft_store_set(store, "@me:x", room, text, &error));
+		g_assert_no_error(error);
+	}
+	kept = lattice_draft_store_list_rooms(store);
+	g_assert_cmpuint(g_strv_length(kept), ==, LATTICE_DRAFT_MAX_TOTAL / LATTICE_DRAFT_MAX_BYTES);
+	g_assert_true(lattice_draft_store_save(store, &error));
+	g_assert_true(lattice_draft_store_load(again, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(lattice_draft_store_get(again, "@me:x", "!long11:x"), ==, text);
 }
 
 static void
@@ -184,16 +261,16 @@ test_damaged_files(void)
 	           "  \"!num:x\":\n    text: 12\n    updated: nonsense\n", -1);
 	g_assert_true(lattice_draft_store_load(store, &error));
 	g_assert_no_error(error);
-	g_assert_cmpstr(lattice_draft_store_get(store, "!good:x"), ==, "fine");
-	g_assert_null(lattice_draft_store_get(store, "!list:x"));
-	g_assert_null(lattice_draft_store_get(store, "!scalar:x"));
-	g_assert_null(lattice_draft_store_get(store, "!empty:x"));
-	g_assert_cmpstr(lattice_draft_store_get(store, "!num:x"), ==, "12");
+	g_assert_cmpstr(lattice_draft_store_get(store, NULL, "!good:x"), ==, "fine");
+	g_assert_null(lattice_draft_store_get(store, NULL, "!list:x"));
+	g_assert_null(lattice_draft_store_get(store, NULL, "!scalar:x"));
+	g_assert_null(lattice_draft_store_get(store, NULL, "!empty:x"));
+	g_assert_cmpstr(lattice_draft_store_get(store, NULL, "!num:x"), ==, "12");
 
 	/* a top level that is not a mapping, an empty file */
 	write_file(path, "- just\n- a list\n", -1);
 	g_assert_true(lattice_draft_store_load(store, &error));
-	g_assert_null(lattice_draft_store_get(store, "!good:x"));
+	g_assert_null(lattice_draft_store_get(store, NULL, "!good:x"));
 	write_file(path, "", 0);
 	g_assert_true(lattice_draft_store_load(store, &error));
 
@@ -219,7 +296,7 @@ test_damaged_files(void)
 
 		g_assert_true(g_file_set_contents(blocker, "x", 1, NULL));
 		s2 = lattice_draft_store_new(bad);
-		g_assert_true(lattice_draft_store_set(s2, "!r:x", "t", NULL));
+		g_assert_true(lattice_draft_store_set(s2, NULL, "!r:x", "t", NULL));
 		g_assert_false(lattice_draft_store_save(s2, &error));
 		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
 		g_clear_error(&error);
@@ -233,6 +310,8 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/drafts/default-path", test_default_path);
+	g_test_add_func("/drafts/accounts", test_accounts);
+	g_test_add_func("/drafts/long-texts", test_long_texts);
 	g_test_add_func("/drafts/round-trip", test_round_trip);
 	g_test_add_func("/drafts/caps", test_caps_and_refusals);
 	g_test_add_func("/drafts/damaged", test_damaged_files);

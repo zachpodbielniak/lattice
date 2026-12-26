@@ -876,6 +876,56 @@ test_retry(void)
 	fixture_clear(&f);
 }
 
+/* another session joined just before the answer: the bridge says so when it
+ * is asked */
+static void
+on_check_joined(
+	LatticeChatController *controller,
+	gpointer               user_data
+){
+	(void)user_data;
+	/* the same words: one of bob's sessions went, and another came */
+	lattice_chat_controller_set_unverified(controller, "@bob|OTHER", "1 session is not verified");
+}
+
+/* "Send anyway" is for the sessions the question named, and no others. */
+static void
+test_accept_seen(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *asked = NULL;
+	gulong id;
+
+	fixture_init(&f, NULL);
+	g_assert_null(lattice_chat_controller_get_unverified_key(f.controller));
+	/* nothing asks: nothing to accept */
+	g_assert_true(lattice_chat_controller_accept_unverified_seen(f.controller, NULL));
+
+	lattice_chat_controller_set_unverified(f.controller, "@bob|PHONE", "1 session is not verified");
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "hello", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	asked = g_strdup(lattice_chat_controller_get_unverified_key(f.controller));
+	g_assert_cmpstr(asked, ==, "@bob|PHONE");
+
+	id = g_signal_connect(f.controller, "check-trust", G_CALLBACK(on_check_joined), NULL);
+	g_assert_false(lattice_chat_controller_accept_unverified_seen(f.controller, asked));
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "hello", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	/* nor without knowing what was asked */
+	g_assert_false(lattice_chat_controller_accept_unverified_seen(f.controller, NULL));
+
+	/* asked anew, about the one that is there */
+	g_assert_true(lattice_chat_controller_accept_unverified_seen(f.controller, "@bob|OTHER"));
+	g_assert_null(lattice_chat_controller_get_unverified_key(f.controller));
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "hello", NULL, &error));
+	g_assert_no_error(error);
+	g_signal_handler_disconnect(f.controller, id);
+	fixture_clear(&f);
+}
+
 /*
  * What the row does not know goes out again all the same: the file and its
  * name, a voice message's length, whom a text mentions, what is forwarded.
@@ -1232,6 +1282,7 @@ main(
 	g_test_add_func("/chat-controller/reactions-and-redaction", test_reactions_and_redaction);
 	g_test_add_func("/chat-controller/react-command", test_react_command);
 	g_test_add_func("/chat-controller/retry", test_retry);
+	g_test_add_func("/chat-controller/accept-seen", test_accept_seen);
 	g_test_add_func("/chat-controller/retry-whole", test_retry_whole);
 	g_test_add_func("/chat-controller/edit-mentions", test_edit_mentions);
 	g_test_add_func("/chat-controller/forward", test_forward);

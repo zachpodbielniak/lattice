@@ -101,7 +101,8 @@ lattice_account_data_finish(
 );
 
 /* ::synced: a sync batch was taken in, the first one too, its account data
- * before this.  In a client of the daemon it comes with ::indexed. */
+ * before this.  A daemon tells its clients ("account.synced");
+ * in a client it comes with ::indexed too, all an older daemon has. */
 G_GNUC_INTERNAL void
 lattice_account_data_emit_synced(
 	LatticeAccountData *self
@@ -109,6 +110,13 @@ lattice_account_data_emit_synced(
 
 G_GNUC_INTERNAL void
 lattice_account_data_emit_indexed(
+	LatticeAccountData *self
+);
+
+/* ::flush: lattice quits, or the account stops.  Whoever puts off a write to
+ * the store on this computer makes it now. */
+G_GNUC_INTERNAL void
+lattice_account_data_flush(
 	LatticeAccountData *self
 );
 

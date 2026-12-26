@@ -3035,6 +3035,60 @@ lattice_chat_controller_get_upload_limit(
 	return self->upload_limit;
 }
 
+/* ── the draft ───────────────────────────────────────────────────────── */
+
+/**
+ * lattice_chat_controller_get_draft:
+ * @self: a #LatticeChatController
+ * @drafts: the drafts (lattice_app_get_drafts())
+ *
+ * What this controller's account wrote in its room and did not send.
+ * Drafts are the room's: a thread has none.
+ *
+ * Returns: (transfer none) (nullable): the draft, or %NULL
+ */
+const gchar *
+lattice_chat_controller_get_draft(
+	LatticeChatController *self,
+	LatticeDraftStore     *drafts
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	if (self->thread_root != NULL)
+		return NULL;
+	return lattice_draft_store_get(drafts, lattice_timeline_model_get_own_user_id(self->timeline), self->room_id);
+}
+
+/**
+ * lattice_chat_controller_keep_draft:
+ * @self: a #LatticeChatController
+ * @drafts: the drafts (lattice_app_get_drafts())
+ * @text: (nullable): what is written; %NULL or empty for nothing
+ * @error: return location for a #GError
+ *
+ * Keeps @text as the draft of this controller's account in its room, in
+ * memory; lattice_draft_store_save_in_background() writes it.  While the
+ * drafts are still being read, an empty composer does not say that there
+ * is no draft, and changes nothing.  Nor does a thread's, which has none.
+ *
+ * Returns: %FALSE with %LATTICE_ERROR_INVALID when the text cannot be kept
+ *   (over %LATTICE_DRAFT_MAX_BYTES)
+ */
+gboolean
+lattice_chat_controller_keep_draft(
+	LatticeChatController  *self,
+	LatticeDraftStore      *drafts,
+	const gchar            *text,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	if (self->thread_root != NULL)
+		return TRUE;
+	if ((text == NULL || *text == '\0') && !lattice_draft_store_get_loaded(drafts))
+		return TRUE;
+	return lattice_draft_store_set(drafts, lattice_timeline_model_get_own_user_id(self->timeline), self->room_id, text,
+	                               error);
+}
+
 /* ── the unverified-session gate ─────────────────────────────────────── */
 
 /**
@@ -3083,14 +3137,69 @@ lattice_chat_controller_get_unverified(
 }
 
 /**
+ * lattice_chat_controller_get_unverified_key:
+ * @self: a #LatticeChatController
+ *
+ * What a question about the room's unverified sessions is about: keep it
+ * with the question, and give it to
+ * lattice_chat_controller_accept_unverified_seen() with the answer.
+ *
+ * Returns: (nullable): while sending needs confirmation, the opaque string
+ *   naming the unverified sessions; %NULL otherwise
+ */
+const gchar *
+lattice_chat_controller_get_unverified_key(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return lattice_chat_controller_get_unverified(self) != NULL ? self->unverified_key : NULL;
+}
+
+/**
+ * lattice_chat_controller_accept_unverified_seen:
+ * @self: a #LatticeChatController
+ * @key: (nullable): lattice_chat_controller_get_unverified_key() from when
+ *   the user was asked
+ *
+ * The user chose "send anyway" for the sessions the question named.  They
+ * are accepted as lattice_chat_controller_accept_unverified() does, but
+ * only while they are the room's unverified sessions: when another one came
+ * in while the question was open, nothing is accepted, and sending again
+ * is refused with the new list.  The room is looked at anew first
+ * (::check-trust).
+ *
+ * Returns: %FALSE when the sessions are others now
+ */
+gboolean
+lattice_chat_controller_accept_unverified_seen(
+	LatticeChatController *self,
+	const gchar           *key
+){
+	const gchar *now;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_signal_emit(self, signals[SIGNAL_CHECK_TRUST], 0);
+	now = lattice_chat_controller_get_unverified_key(self);
+	if (now == NULL)
+		return TRUE;
+	if (g_strcmp0(now, key) != 0)
+		return FALSE;
+	lattice_chat_controller_accept_unverified(self);
+	return TRUE;
+}
+
+/**
  * lattice_chat_controller_accept_unverified:
  * @self: a #LatticeChatController
  *
- * The user chose "send anyway": the room's current unverified sessions
- * are accepted, here at once and, through ::unverified-accepted, by the
- * sync bridge for the account (they do not ask again after a restart).
- * A session that appears later asks again.  Send the message again
- * afterwards.
+ * The room's current unverified sessions are accepted, here at once and,
+ * through ::unverified-accepted, by the sync bridge for the account (they
+ * do not ask again after a restart).  A session that appears later asks
+ * again.  Send the message again afterwards.
+ *
+ * This accepts whatever is there now, also a session that joined after the
+ * user was asked: the answer to a question goes to
+ * lattice_chat_controller_accept_unverified_seen().
  */
 void
 lattice_chat_controller_accept_unverified(

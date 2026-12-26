@@ -2110,10 +2110,11 @@ lattice_account_manager_set_drafts_internal(
 /*
  * lattice_account_manager_forget_drafts_internal:
  *
- * The drafts file is one for all accounts and names only rooms.  A room
- * another listed account is in keeps its draft, which may be that one's.
- * A draft of a room nobody here is in any more cannot be told apart from
- * another account's either, unless there is no other account.
+ * The drafts file is one for all accounts.  The account's own drafts go.
+ * One from before drafts named their account (0.61 and older) goes with a
+ * room that no other listed account is in; one of a room nobody here is in
+ * any more cannot be told apart from another account's, unless there is no
+ * other account.
  */
 void
 lattice_account_manager_forget_drafts_internal(
@@ -2146,7 +2147,7 @@ lattice_account_manager_forget_drafts_internal(
 	g_ptr_array_add(gone, NULL);
 	/* a program that has not read the drafts still has the file */
 	drafts = self->drafts != NULL ? g_object_ref(self->drafts) : lattice_draft_store_new(NULL);
-	lattice_draft_store_forget_internal(drafts, (const gchar * const *)gone->pdata, others == 0);
+	lattice_draft_store_forget_internal(drafts, lattice_account_get_user_id(account), (const gchar * const *)gone->pdata, others == 0);
 }
 
 /* A sign-in finished: list the account, make it active, save. */

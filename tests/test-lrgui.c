@@ -1331,6 +1331,36 @@ test_sticker_unverified(void)
 	client_down(&c);
 }
 
+/* Another session joined while the question was open: "Send anyway" was not
+ * for that one, and asks again. */
+static void
+test_unverified_joined(void)
+{
+	Client c;
+	GListModel *list;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	list = G_LIST_MODEL(c.self->pane->timeline);
+	before = g_list_model_get_n_items(list);
+	lattice_chat_controller_set_unverified(c.self->pane->controller, "@bob|PHONE", "1 session is not verified");
+	lrg_text_area_set_text(c.self->pane->entry, "for bob's phone");
+	lattice_lrg_composer_send(c.self->pane);
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	lattice_chat_controller_set_unverified(c.self->pane->controller, "@bob|OTHER", "1 session is not verified");
+	press(&c, "y");
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, before);
+	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	/* asked anew, about the one that is there */
+	press(&c, "y");
+	frames(&c, 1280, 800, 3);
+	g_assert_cmpuint(g_list_model_get_n_items(list), >, before);
+	client_down(&c);
+}
+
 /* Files wait with their conversation, are sent in order, one with its
  * caption, and a pasted picture is wiped at the end. */
 static void
@@ -5787,6 +5817,7 @@ main(
 	g_test_add_func("/lrgui/attachments", test_attachments);
 	g_test_add_func("/lrgui/file-under-page", test_file_under_page);
 	g_test_add_func("/lrgui/sticker-unverified", test_sticker_unverified);
+	g_test_add_func("/lrgui/unverified-joined", test_unverified_joined);
 #ifdef LATTICE_HAVE_GST
 	g_test_add_func("/lrgui/recording", test_recording);
 	g_test_add_func("/lrgui/sound-wiped", test_sound_wiped);

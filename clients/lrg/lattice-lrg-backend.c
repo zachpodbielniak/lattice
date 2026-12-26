@@ -799,6 +799,7 @@ lattice_lrg_teardown(
 	g_clear_object(&self->sidebar);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->unverified_for);
+	g_clear_pointer(&self->unverified_key, g_free);
 	g_clear_object(&self->unverified_sticker);
 	g_clear_pointer(&self->ending_poll, g_free);
 	g_clear_object(&self->media_cancel);

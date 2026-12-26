@@ -971,7 +971,7 @@ test_unsaved_at_quit(void)
 		th_spin(1000);
 		g_test_assert_expected_messages();
 		g_assert_nonnull(lattice_dashboard_add_board(dashboard, "Last", NULL));
-		th_spin(200);
+		/* not even the tenth of a second before the copy on this computer */
 		lattice_account_manager_stop_all(manager);
 		g_clear_object(&app);
 		th_leave_daemon(th);

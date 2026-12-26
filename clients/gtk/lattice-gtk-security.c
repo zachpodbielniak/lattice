@@ -2002,12 +2002,25 @@ on_unverified_response(
 	}
 	if (send)
 	{
-		lattice_chat_controller_accept_unverified(target->controller);
+		/* somebody else came in meanwhile: @resend is refused and asks anew */
+		(void)lattice_chat_controller_accept_unverified_seen(target->controller,
+		                                                     g_object_get_data(G_OBJECT(dialog), "lattice-sessions"));
 		if (resend != NULL)
 			resend(chat);
 	}
 	else
 		lattice_gtk_room_settings_show(chat->backend, chat->room_id);
+}
+
+/* The sessions a question about @controller's room names, to be kept with it
+ * (a held message is refused without its controller being asked). */
+static gchar *
+unverified_named(
+	LatticeChatController *controller
+){
+	if (lattice_chat_controller_get_unverified_key(controller) == NULL)
+		g_signal_emit_by_name(controller, "check-trust");
+	return g_strdup(lattice_chat_controller_get_unverified_key(controller));
 }
 
 /* The question itself. */
@@ -2046,6 +2059,8 @@ lattice_gtk_unverified_confirm(
 	g_object_set_data(G_OBJECT(dialog), "lattice-resend", (gpointer)resend);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-target", lattice_gtk_target_new(chat),
 	                       (GDestroyNotify)lattice_gtk_target_free);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-sessions",
+	                       unverified_named(chat->controller), g_free);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_unverified_response), NULL);
 	adw_dialog_present(dialog, chat->backend->window);
 }
@@ -2099,8 +2114,7 @@ on_unverified_ask_response(
 	if (g_strcmp0(response, "send") != 0)
 		return;
 	/* somebody else came in meanwhile: @again is refused and asks anew */
-	if (g_strcmp0(lattice_chat_controller_get_unverified(controller), ask->sessions) == 0)
-		lattice_chat_controller_accept_unverified(controller);
+	(void)lattice_chat_controller_accept_unverified_seen(controller, ask->sessions);
 	ask->again(ask->data);
 }
 
@@ -2129,7 +2143,7 @@ lattice_gtk_unverified_ask(
 	AdwDialog *dialog = unverified_dialog(message);
 
 	ask->target = lattice_gtk_target_copy(target);
-	ask->sessions = g_strdup(lattice_chat_controller_get_unverified(target->controller));
+	ask->sessions = unverified_named(target->controller);
 	ask->again = again;
 	ask->data = data;
 	ask->destroy = destroy;

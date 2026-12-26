@@ -723,11 +723,11 @@ Final =GObject=. Property: =path= (construct-only).
 | =lattice_draft_store_get_default_path()= | transfer full: =$XDG_STATE_HOME/lattice/drafts.yaml= |
 | =lattice_draft_store_new(path)= | transfer full; =path= nullable |
 | =_load(error)= / =_save(error)= | =LATTICE_ERROR_IO=, =LATTICE_ERROR_INVALID=; saves are atomic, =0600=, and change only the rooms changed here in the file as it is then |
-| =_get(room_id)= | transfer none, nullable |
-| =_set(room_id, text, error)= | =text= nullable (removes); =LATTICE_ERROR_INVALID= over the caps |
+| =_get(user_id, room_id)= | transfer none, nullable; =user_id= nullable: a draft of no account |
+| =_set(user_id, room_id, text, error)= | =text= nullable (removes); =LATTICE_ERROR_INVALID= over the caps |
 | =_list_rooms()= | transfer full, zero-terminated, sorted |
 | =_get_path()=, =_get_dirty()= | |
-| =LATTICE_DRAFT_MAX_BYTES= / =LATTICE_DRAFT_MAX_ROOMS= / =LATTICE_DRAFT_MAX_FILE= | 64 KiB / 500 / 8 MiB |
+| =LATTICE_DRAFT_MAX_BYTES= / =_MAX_ROOMS= / =_MAX_TOTAL= / =_MAX_FILE= | 1 MiB / 500 / 8 MiB / 56 MiB |
 
 * lattice-room-list-item.h — LatticeRoomData, LatticeRoomListItem
 

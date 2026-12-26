@@ -18,9 +18,11 @@ G_BEGIN_DECLS
 /**
  * LATTICE_DRAFT_MAX_BYTES:
  *
- * Largest draft kept for one room (a Matrix event is at most 64 KiB).
+ * Largest draft kept for one room.  More than can be sent at once (a Matrix
+ * event is at most 64 KiB): a text that has to be shortened first, or a
+ * pasted log, is not lost either.
  */
-#define LATTICE_DRAFT_MAX_BYTES (64 * 1024)
+#define LATTICE_DRAFT_MAX_BYTES (1024 * 1024)
 
 /**
  * LATTICE_DRAFT_MAX_ROOMS:
@@ -31,11 +33,20 @@ G_BEGIN_DECLS
 #define LATTICE_DRAFT_MAX_ROOMS (500)
 
 /**
+ * LATTICE_DRAFT_MAX_TOTAL:
+ *
+ * Longest that all drafts may be together; beyond it the least recently
+ * changed is dropped.
+ */
+#define LATTICE_DRAFT_MAX_TOTAL (8 * 1024 * 1024)
+
+/**
  * LATTICE_DRAFT_MAX_FILE:
  *
- * Largest drafts file read.
+ * Largest drafts file read: %LATTICE_DRAFT_MAX_TOTAL of text that is all
+ * escapes in YAML, and the rest of the file.
  */
-#define LATTICE_DRAFT_MAX_FILE (8 * 1024 * 1024)
+#define LATTICE_DRAFT_MAX_FILE (56 * 1024 * 1024)
 
 #define LATTICE_TYPE_DRAFT_STORE (lattice_draft_store_get_type ())
 
@@ -109,12 +120,14 @@ lattice_draft_store_save(
 const gchar *
 lattice_draft_store_get(
 	LatticeDraftStore *self,
+	const gchar       *user_id,
 	const gchar       *room_id
 );
 
 gboolean
 lattice_draft_store_set(
 	LatticeDraftStore  *self,
+	const gchar        *user_id,
 	const gchar        *room_id,
 	const gchar        *text,
 	GError            **error

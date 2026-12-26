@@ -73,7 +73,8 @@ One write is on its way at a time. An edit made meanwhile waits for its answer, 
 Until the homeserver has it, an edit counts as unsaved (=lattice_dashboard_get_dirty()=) and a copy waits in the account's encrypted local store (key =lattice.unsaved.org.lattice.dashboard=), with what the server had when it was made:
 
 - a write that fails is said once (=::save-failed=, and =LatticeAccount::action-failed=, which every frontend shows) and tried again after 2 seconds, then twice as long each time up to 10 minutes, and sooner when a sync shows that the server can be reached;
-- quitting or changing the account sends a waiting edit at once. If it does not get there, the next start shows it and sends it after the first sync (after 30 seconds without one). If another device stored a layout meanwhile, that one stays and the unsent edit is dropped, with a message in the log;
+- the copy is written a tenth of a second after the first edit, and at once when lattice quits;
+- quitting or changing the account sends a waiting edit at once. If it does not get there, the next start shows it and sends it after the first sync (after 30 seconds without one; a daemon tells its clients of every sync, =account.synced=, whether it keeps a search index or not). If another device stored a layout meanwhile, that one stays and the unsent edit is dropped, with a message in the log;
 - a layout a newer lattice stored is never written over, not even by a waiting edit.
 
 This is =LatticeAccountSaver= (=src/account/lattice-account-saver.c=, internal), which stores the [[file:../search/smart-folders.org][smart folders]] too.

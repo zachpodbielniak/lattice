@@ -473,6 +473,7 @@ struct _LatticeLrgBackend
 
 	/* composer */
 	LatticeChatController     *unverified_for; /* whose send is being asked about */
+	gchar                     *unverified_key; /* the sessions the question names */
 	LatticeSticker            *unverified_sticker; /* what, when it is no text */
 
 	/* keys */

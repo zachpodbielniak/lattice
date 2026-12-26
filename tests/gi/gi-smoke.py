@@ -106,7 +106,9 @@ cands = comp.complete("see #a", -1, 0)
 print("completion:", [c.get_replacement() for c in cands])
 print("applied:", Lattice.ComposerCompletion.apply("see #a", -1, cands.get_item(0)))
 store = Lattice.DraftStore.new(None)
-store.set("!a:example.org", "draft")
+store.set("@me:example.org", "!a:example.org", "draft")
+assert store.get("@me:example.org", "!a:example.org") == "draft"
+assert store.get("@other:example.org", "!a:example.org") is None
 print("drafts:", store.list_rooms())
 # M3 frontends' library half: the chat controller, members and the demo
 # account, as a binding would drive them (out strings, the outgoing signal).

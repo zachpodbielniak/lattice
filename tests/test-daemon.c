@@ -933,11 +933,18 @@ test_trust_gate(void)
 		                                 "\"text\",\"txn_id\":\"t1\",\"body\":\"sneaked past\"}}");
 		g_autofree gchar *wrong = raw_ask(&raw, 4, "chat.accept_unverified",
 		                                  "{\"room\":\"" E2_ROOM "\",\"unverified\":\"something else\"}");
+		LatticeChatController *here = lattice_app_get_chat_controller(side.app, E2_ROOM);
+		g_autofree gchar *reads_the_same = g_strdup_printf("{\"room\":\"" E2_ROOM "\",\"unverified\":\"%s\","
+		                                                   "\"unverified_key\":\"0123\"}",
+		                                                   lattice_chat_controller_get_unverified(here));
+		/* the right words, for other sessions */
+		g_autofree gchar *others = raw_ask(&raw, 5, "chat.accept_unverified", reads_the_same);
 
 		g_assert_nonnull(strstr(plain, "not verified"));
 		g_assert_nonnull(strstr(sent, "\"error\""));
 		g_assert_nonnull(strstr(sent, "not verified"));
 		g_assert_nonnull(strstr(wrong, "\"error\""));
+		g_assert_nonnull(strstr(others, "\"error\""));
 	}
 	g_assert_cmpuint(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/" E2_ROOM "/send/"), ==, 0);
 	raw_close(&raw);
@@ -950,7 +957,13 @@ test_trust_gate(void)
 	g_assert_false(lattice_chat_controller_send_text(controller, "asked first", NULL, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
 	g_clear_error(&error);
-	lattice_chat_controller_accept_unverified(controller);
+	{
+		g_autofree gchar *asked = g_strdup(lattice_chat_controller_get_unverified_key(controller));
+
+		/* the daemon's name for them, not their description */
+		g_assert_cmpstr(asked, !=, lattice_chat_controller_get_unverified(controller));
+		g_assert_true(lattice_chat_controller_accept_unverified_seen(controller, asked));
+	}
 	g_assert_true(lattice_chat_controller_send_text(controller, "asked first", NULL, &error));
 	g_assert_no_error(error);
 	timeline = lattice_app_get_timeline(c.app, E2_ROOM);
@@ -1753,6 +1766,34 @@ test_host_games(void)
 	th_server_free(th);
 }
 
+/* A daemon that keeps no search index tells of a sync all the same: an edit
+ * an earlier run could not send waits for one. */
+static void
+test_synced_without_index(void)
+{
+	Side side;
+	Raw raw;
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) real = NULL;
+	guint id = 0;
+
+	side_init(&side, th);
+	g_assert_true(lattice_config_set_boolean(lattice_app_get_config(side.app), "search.enabled", FALSE, &error));
+	g_assert_no_error(error);
+	real = side_alice(&side);
+	raw_open(&raw, &side);
+	raw_says(&raw, &id, "hello", "{\"protocol\":1,\"name\":\"raw\"}", NULL);
+	th_push_sync(th, TH_ALICE_TOKEN, "{\"next_batch\":\"quiet\"}");
+	raw_hears(&raw, "account.synced", TH_ALICE);
+	g_assert_null(strstr(raw.seen->str, "\"account.indexed\""));
+	raw_close(&raw);
+	th_spin(20);
+	g_clear_object(&real);
+	side_clear(&side);
+	th_server_free(th);
+}
+
 static void
 test_host_board(void)
 {
@@ -2503,6 +2544,7 @@ main(
 	g_test_add_func("/daemon/reconnect", test_reconnect);
 	g_test_add_func("/daemon/gone-while-asked", test_gone_while_asked);
 	g_test_add_func("/daemon/trust-gate", test_trust_gate);
+	g_test_add_func("/daemon/synced-without-index", test_synced_without_index);
 	g_test_add_func("/daemon/security", test_security);
 	g_test_add_func("/daemon/socket", test_socket);
 	g_test_add_func("/daemon/attach-refused", test_attach_refused);

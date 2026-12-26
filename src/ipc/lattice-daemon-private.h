@@ -65,6 +65,13 @@ lattice_daemon_broadcast_internal(
 	JsonObject    *params
 );
 
+/* Names the sessions @controller's room asks about, to clients (transfer
+ * full); NULL when nothing asks. */
+G_GNUC_INTERNAL gchar *
+lattice_daemon_unverified_key_internal(
+	LatticeChatController *controller
+);
+
 /* The rooms of @watch's account, to every greeted client. */
 G_GNUC_INTERNAL void
 lattice_daemon_send_rooms_internal(
