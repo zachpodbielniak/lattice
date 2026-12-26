@@ -1137,6 +1137,19 @@ meta_line(
 		any = TRUE;
 	}
 
+	/* clear text in an encrypted room: anybody on the way could have written it */
+	if (lattice_timeline_item_get_cleartext_warning(item))
+	{
+		GtkWidget *badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+
+		gtk_widget_add_css_class(badge, "lattice-unverified-badge");
+		gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name("channel-insecure-symbolic"));
+		gtk_box_append(GTK_BOX(badge), gtk_label_new("Not encrypted"));
+		gtk_widget_set_tooltip_text(badge, lattice_timeline_item_get_verification_detail(item));
+		gtk_box_append(GTK_BOX(line), badge);
+		any = TRUE;
+	}
+
 	switch (lattice_timeline_item_get_send_state(item))
 	{
 	case LATTICE_SEND_STATE_SENDING:
