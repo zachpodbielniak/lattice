@@ -320,7 +320,6 @@ struct _LatticeGtkChat
 	gulong                     drafts_loaded_id; /* waiting for the drafts file, while bound */
 	gboolean                   widgets_gone;    /* the window was destroyed */
 	GtkWidget                 *voice_button;    /* the microphone, or NULL (no GStreamer) */
-	GObject                   *alive;           /* held only by the chat: async callbacks keep a GWeakRef to it */
 	GtkWidget                 *placeholder;
 	AdwDialog                 *sticker_dialog;  /* the open sticker picker, weak */
 	LatticeSticker            *sticker_pending; /* waiting for "Send anyway" */
@@ -1089,17 +1088,6 @@ lattice_gtk_threads_get_split(
 void
 lattice_gtk_chat_free(
 	LatticeGtkChat *chat
-);
-
-void
-lattice_gtk_chat_weak_init(
-	LatticeGtkChat *chat,
-	GWeakRef       *ref
-);
-
-LatticeGtkChat *
-lattice_gtk_chat_weak_get(
-	GWeakRef *ref
 );
 
 /*

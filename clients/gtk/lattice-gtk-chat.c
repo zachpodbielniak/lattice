@@ -1333,9 +1333,6 @@ chat_build(
 
 	chat = g_new0(LatticeGtkChat, 1);
 	chat->backend = self;
-	/* the chat's liveness, for callbacks that may outlive it */
-	chat->alive = g_object_new(G_TYPE_OBJECT, NULL);
-	g_object_set_data(chat->alive, "lattice-gtk-chat", chat);
 	chat->attachments = g_ptr_array_new_with_free_func(g_free);
 	chat->completion = lattice_composer_completion_new();
 	chat->completion_active = -1;
@@ -1571,44 +1568,7 @@ lattice_gtk_chat_free(
 	g_clear_object(&chat->buffer);
 	g_ptr_array_unref(chat->attachments);
 	g_free(chat->room_placeholder);
-	/* every GWeakRef to the chat reads NULL from here on */
-	g_clear_object(&chat->alive);
 	g_free(chat);
-}
-
-/**
- * lattice_gtk_chat_weak_init:
- * @chat: the conversation
- * @ref: (out caller-allocates): an uninitialised #GWeakRef
- *
- * A weak reference to @chat for a callback that may run after the pane
- * closed (an editor exiting, a clipboard read finishing): it points at
- * an object only the chat holds, cleared in lattice_gtk_chat_free(), so
- * unlike a widget it cannot be kept alive by anything else.  Read it
- * with lattice_gtk_chat_weak_get(); clear it with g_weak_ref_clear().
- */
-void
-lattice_gtk_chat_weak_init(
-	LatticeGtkChat *chat,
-	GWeakRef       *ref
-){
-	g_weak_ref_init(ref, chat->alive);
-}
-
-/**
- * lattice_gtk_chat_weak_get:
- * @ref: a reference from lattice_gtk_chat_weak_init()
- *
- * Returns: (transfer none) (nullable): the chat, or %NULL once it was
- *   freed.  Main thread only.
- */
-LatticeGtkChat *
-lattice_gtk_chat_weak_get(
-	GWeakRef *ref
-){
-	g_autoptr(GObject) alive = g_weak_ref_get(ref);
-
-	return alive != NULL ? g_object_get_data(alive, "lattice-gtk-chat") : NULL;
 }
 
 /* ── what an action was started for ──────────────────────────────────── */

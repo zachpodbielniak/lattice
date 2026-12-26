@@ -342,13 +342,12 @@ on_delete_pack_response(
 	gpointer        user_data
 ){
 	LatticeGtkBackend *backend = user_data;
-	LatticeAccount *account;
+	LatticeAccount *account = g_object_get_data(G_OBJECT(dialog), "lattice-account");
 	LatticeStickerPack *pack = g_object_get_data(G_OBJECT(dialog), "lattice-pack");
 
-	if (g_strcmp0(response, "delete") != 0 || pack == NULL || backend->app == NULL)
-		return;
-	account = lattice_app_get_active_account(backend->app);
-	if (account == NULL)
+	/* the account that was asked, whichever is shown by now */
+	if (g_strcmp0(response, "delete") != 0 || pack == NULL || account == NULL || backend->app == NULL ||
+	    !lattice_account_get_signed_in(account))
 		return;
 	lattice_account_delete_room_pack_async(account, lattice_sticker_pack_get_room_id(pack),
 	                                       lattice_sticker_pack_get_state_key(pack), NULL, on_emotes_done,
@@ -364,9 +363,10 @@ on_delete_pack_clicked(
 	LatticeGtkChat *chat = user_data;
 	LatticeStickerPack *pack = g_object_get_data(G_OBJECT(button), "lattice-pack");
 	GtkWidget *picker = gtk_widget_get_ancestor(GTK_WIDGET(button), ADW_TYPE_DIALOG);
+	LatticeAccount *account = lattice_app_get_active_account(chat->backend->app);
 	AdwDialog *dialog;
 
-	if (pack == NULL)
+	if (pack == NULL || account == NULL)
 		return;
 	if (picker != NULL)
 		adw_dialog_close(ADW_DIALOG(picker));
@@ -375,6 +375,7 @@ on_delete_pack_clicked(
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "delete", ADW_RESPONSE_DESTRUCTIVE);
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-pack", g_object_ref(pack), g_object_unref);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-account", g_object_ref(account), g_object_unref);
 	/* the dialog may outlive the pane: it answers to the backend */
 	g_signal_connect(dialog, "response", G_CALLBACK(on_delete_pack_response), chat->backend);
 	adw_dialog_present(dialog, chat->backend->window);
