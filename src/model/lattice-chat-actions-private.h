@@ -15,6 +15,20 @@
 
 G_BEGIN_DECLS
 
+/*
+ * lattice_chat_controller_get_unsent_internal:
+ *
+ * The message of @txn_id as it first left through ::outgoing, and the file
+ * to upload, while the server does not have it; %NULL when this controller
+ * did not send it.
+ */
+G_GNUC_INTERNAL const LatticeEventData *
+lattice_chat_controller_get_unsent_internal(
+	LatticeChatController  *self,
+	const gchar            *txn_id,
+	const gchar           **local_path
+);
+
 /* A scheduled message's time came: queue the prepared @data like a typed
  * one (a new transaction id, the local echo, the unverified check). */
 G_GNUC_INTERNAL gboolean

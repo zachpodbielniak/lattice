@@ -68,6 +68,7 @@ typedef struct
 	GBytes         *last_upload;   /* the raw body of the last upload */
 	gchar          *versions_body; /* /versions answer, or NULL for the default */
 	guint           uploads;
+	guint           fail_uploads;  /* answer this many uploads with 403 */
 	gchar          *expired_token; /* sync with this token answers a soft logout */
 	gboolean        hold_sends;    /* keep the next send's answer back (th_release_send()) */
 	SoupServerMessage *held_send;  /* that send, paused */
@@ -628,6 +629,12 @@ th_upload_handler(
 	(void)mock;
 	(void)request;
 	th = user_data;
+	if (th->fail_uploads > 0)
+	{
+		th->fail_uploads--;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no uploads now\"}");
+		return;
+	}
 	g_clear_pointer(&th->last_upload, g_bytes_unref);
 	th->last_upload = soup_message_body_flatten(soup_server_message_get_request_body(msg));
 	th->uploads++;
