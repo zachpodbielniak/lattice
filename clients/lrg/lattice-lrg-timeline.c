@@ -1017,7 +1017,10 @@ paint_foot(
 		lrg_paint_list_icon(list, LRG_ICON_WARNING, at, y + 4.0f, 12.0f, 1.6f, &c);
 		lattice_lrg_paint_label(self, list, doubt, at + 18.0f, y + 3.0f, limit - at - 18.0f, 11.5f, LRG_FACE_BOLD, &c);
 		lattice_lrg_view_tip_at(view, at, y + 2.0f, w + 18.0f, 18.0f,
-		                        lattice_verification_describe(lattice_timeline_item_get_verification(row->item)));
+		                        lattice_timeline_item_get_cleartext_warning(row->item) &&
+		                        lattice_timeline_item_get_verification_detail(row->item) != NULL
+		                        ? lattice_timeline_item_get_verification_detail(row->item)
+		                        : lattice_verification_describe(lattice_timeline_item_get_verification(row->item)));
 		y += 20.0f;
 	}
 	if (thread != NULL)
@@ -1039,15 +1042,15 @@ paint_foot(
 	if (lattice_timeline_item_get_send_state(row->item) == LATTICE_SEND_STATE_FAILED)
 	{
 		GrlColor bad = lattice_lrg_color(p->error, 1.0);
-		const gchar *why = lattice_timeline_item_get_send_error(row->item);
+		gboolean held = lattice_timeline_item_get_held(row->item) != LATTICE_HELD_STATE_NONE;
 
-		lattice_lrg_paint_button(view, list, LRG_ICON_REFRESH, "Retry", limit - 180.0f, y + 3.0f, 84.0f, 25.0f, FALSE,
+		lattice_lrg_paint_button(view, list, LRG_ICON_REFRESH, held ? "Send" : "Retry", limit - 180.0f, y + 3.0f, 84.0f, 25.0f, FALSE,
 		                         HIT_RETRY);
 		lattice_lrg_paint_button(view, list, LRG_ICON_CLOSE, "Discard", limit - 92.0f, y + 3.0f, 92.0f, 25.0f, FALSE,
 		                         HIT_DISCARD);
 		{
 			gfloat max = MAX(60.0f, limit - 190.0f - (x + SIDE_PADDING));
-			const gchar *text = why != NULL && *why != '\0' ? why : "Not sent";
+			const gchar *text = lattice_lrg_row_unsent(row->item);
 			gfloat w = MIN(max, lattice_lrg_label_width(self, text, 12.0f, LRG_FACE_REGULAR));
 
 			lattice_lrg_paint_label(self, list, text, limit - 190.0f - w, y + 8.0f, max, 12.0f, LRG_FACE_REGULAR, &bad);

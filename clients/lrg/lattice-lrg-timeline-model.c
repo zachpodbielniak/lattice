@@ -263,6 +263,10 @@ const gchar *
 lattice_lrg_row_doubt(
 	LatticeTimelineItem *item
 ){
+	/* clear text where the room is encrypted: anybody on the way could have
+	 * written it */
+	if (lattice_timeline_item_get_cleartext_warning(item))
+		return "Not encrypted";
 	if (!lattice_timeline_item_get_encrypted(item))
 		return NULL;
 	switch (lattice_timeline_item_get_verification(item))

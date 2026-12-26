@@ -486,6 +486,8 @@ struct _LatticeLrgBackend
 	LatticeVerificationSession *asked;         /* a request that waits until nothing is in the way */
 	LatticeTray               *tray;           /* only without a daemon */
 	gchar                     *recovery_key;   /* shown once; wiped when it was saved */
+	gchar                     *recovery_warning;  /* what its setup could not do (nullable) */
+	GPtrArray                 *held_models;    /* each account's held rooms (lattice-lrg-held.c) */
 	GObject                   *prompt;
 	GObject                   *notifier;
 	gpointer                   parked;         /* a sign-in page under the lock or a question */
@@ -1409,6 +1411,28 @@ lattice_lrg_security_stop(
 
 const gchar *
 lattice_lrg_security_hint(
+	LatticeLrgBackend *self
+);
+
+/* ── messages not sent by an earlier run (lattice-lrg-held.c) ────────── */
+
+gchar *
+lattice_lrg_held_hint(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_open_held(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_held_start(
+	LatticeLrgBackend *self
+);
+
+void
+lattice_lrg_held_stop(
 	LatticeLrgBackend *self
 );
 

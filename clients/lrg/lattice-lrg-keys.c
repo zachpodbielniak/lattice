@@ -630,6 +630,17 @@ cmd_preferences(
 }
 
 static void
+cmd_held(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_lrg_open_held(owner(commands));
+}
+
+static void
 cmd_edit_scene(
 	LatticeCommands *commands,
 	const gchar     *argument,
@@ -1006,6 +1017,8 @@ register_commands(
 	lattice_commands_register(c, "widget-add", "Add a widget, to this room or to the dashboard", cmd_dashboard, "add", NULL);
 	lattice_commands_register(c, "widget-refresh", "Refresh every widget of the dashboard", cmd_dashboard, "refresh", NULL);
 	lattice_commands_register(c, "copy-room-link", "Copy a matrix.to link to the room", cmd_copy_room_link, NULL, NULL);
+	lattice_commands_register(c, "held-messages", "Messages an earlier run did not send: send or discard them", cmd_held,
+	                          NULL, NULL);
 	lattice_commands_register(c, "edit-scene", "Change the look while you watch, and save it", cmd_edit_scene, NULL, NULL);
 	lattice_commands_register(c, "switch-scene", "Choose the look", cmd_switch_scene, NULL, NULL);
 	lattice_commands_register(c, "next-scene", "Show the next look", cmd_next_scene, NULL, NULL);

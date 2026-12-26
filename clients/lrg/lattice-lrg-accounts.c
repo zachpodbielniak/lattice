@@ -546,6 +546,7 @@ lattice_lrg_accounts_start(
 	/* make lrg-smoke: nothing reaches a keyring; the session lives in memory */
 	if (self->shot_path != NULL && g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0)
 		lattice_account_manager_use_memory_secrets(manager);
+	lattice_lrg_held_start(self);
 	lattice_account_manager_load_async(manager, NULL, on_loaded, g_object_ref(self));
 }
 
@@ -553,6 +554,7 @@ void
 lattice_lrg_accounts_stop(
 	LatticeLrgBackend *self
 ){
+	lattice_lrg_held_stop(self);
 	g_signal_handlers_disconnect_by_data(self->app, self);
 	if (lattice_app_get_daemon_client(self->app) != NULL)
 		g_signal_handlers_disconnect_by_data(lattice_app_get_daemon_client(self->app), self);
