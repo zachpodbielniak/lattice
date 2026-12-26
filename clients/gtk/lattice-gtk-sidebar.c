@@ -718,6 +718,11 @@ rooms_back_to_top(
 	GtkAdjustment *adj;
 
 	self->rooms_top_id = 0;
+	/* more rooms came between that frame and now, and no frame since has laid
+	 * them out: a position set now would hold on to the row that was first
+	 * before them.  on_rooms_tick() asks again. */
+	if (self->rooms_arrived > 1)
+		return G_SOURCE_REMOVE;
 	adj = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(self->room_view));
 	if (self->rooms_at_top && adj != NULL && gtk_adjustment_get_value(adj) > 0.0)
 		gtk_adjustment_set_value(adj, 0.0);
@@ -755,8 +760,8 @@ on_rooms_tick(
 
 	(void)widget;
 	(void)clock;
-	if (self->rooms_arrived > 0)
-		self->rooms_arrived--;
+	if (self->rooms_arrived > 0 && --self->rooms_arrived == 0 && self->rooms_at_top && self->rooms_top_id == 0)
+		self->rooms_top_id = g_idle_add(rooms_back_to_top, self);
 	if (self->rooms_picked > 0)
 		self->rooms_picked--;
 	return self->rooms_arrived > 0 || self->rooms_picked > 0 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
