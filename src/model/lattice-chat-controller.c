@@ -719,39 +719,11 @@ trimmed(
 }
 
 /*
- * render:
- *
- * Plain body and, when formatting is on and the text has formatting,
- * the formatted body, read as @syntax.
- */
-static void
-render(
-	const gchar            *text,
-	gboolean                markdown,
-	LatticeComposerSyntax   syntax,
-	gchar                 **body,
-	gchar                 **formatted
-){
-	gboolean rendered;
-
-	*formatted = NULL;
-	rendered = FALSE;
-	if (markdown)
-		rendered = (syntax == LATTICE_COMPOSER_SYNTAX_ORG) ? lattice_org_render(text, body, formatted)
-		                                                   : lattice_markdown_render(text, body, formatted);
-	if (!rendered)
-	{
-		g_clear_pointer(formatted, g_free);
-		if (*body == NULL)
-			*body = g_strdup(text);
-	}
-}
-
-/*
  * render_mentions:
  *
- * render() with pills: the room's members' ids become links with their
- * display names as text, and every mentioned user id is returned for
+ * Plain body and, when formatting is on and the text has formatting, the
+ * formatted body, with pills: the room's members' ids become links with
+ * their display names as text, and every mentioned user id is returned for
  * m.mentions.  Without formatting the body goes out as typed; the ids
  * it names are still mentions.  Formatted text is read as the room's
  * syntax.
