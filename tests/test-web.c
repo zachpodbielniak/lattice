@@ -2334,18 +2334,29 @@ test_edit_comes_back(void)
 
 		while (event == NULL && g_get_monotonic_time() < until)
 		{
+			g_autofree gchar *row = NULL;
+			const gchar *text;
+
 			g_free(own);
 			own = wait_for("/timeline?room=%21weekend%3Alattice.demo", "edit-me-later");
-			at = g_strrstr_len(own, strstr(own, "edit-me-later") - own, "data-event=\"");
+			/* this message's row only: while it is on its way it has no
+			 * event id, and the nearest one belongs to a message before it */
+			text = strstr(own, "edit-me-later");
+			at = g_strrstr_len(own, text - own, "<li ");
+			end = strstr(text, "</li>");
 			g_assert_nonnull(at);
+			g_assert_nonnull(end);
+			row = g_strndup(at, (gsize)(end - at));
+			at = strstr(row, "data-event=\"");
+			if (at == NULL || strstr(at, "/edit") == NULL)
+			{
+				g_usleep(100 * 1000);
+				continue;
+			}
 			at += strlen("data-event=\"");
 			end = strchr(at, '"');
+			g_assert_nonnull(end);
 			event = g_strndup(at, (gsize)(end - at));
-			if (g_strstr_len(end, -1, "/edit") == NULL)
-			{
-				g_clear_pointer(&event, g_free);
-				g_usleep(100 * 1000);
-			}
 		}
 	}
 	g_assert_nonnull(event);
@@ -2364,8 +2375,11 @@ test_edit_comes_back(void)
 		back = get("/chat?room=%21weekend%3Alattice.demo");
 		at = strstr(back->body, "id=\"composer\"");
 		g_assert_nonnull(at);
-		g_assert_nonnull(strstr(at, "Editing"));
-		g_assert_nonnull(strstr(at, "edit-me-later"));
+		/* in the box: the room list after it shows the text as well */
+		end = strstr(at, "</textarea>");
+		g_assert_nonnull(end);
+		g_assert_nonnull(g_strstr_len(at, end - at, "Editing"));
+		g_assert_nonnull(g_strstr_len(at, end - at, "edit-me-later"));
 		cancel = post_csrf("/cancel", "room=%21weekend%3Alattice.demo");
 		g_assert_null(strstr(cancel->body, "edit-me-later"));
 	}
