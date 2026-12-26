@@ -180,6 +180,11 @@ lattice_tui_gfx_detect(
 /* Thumbnails are decoded at most this size (pixels), whatever the cells. */
 #define THUMB_MAX (320)
 
+/* How many are kept (at most 400 KiB each), and how long after a failed
+ * download the next one is tried. */
+#define THUMBS_KEEP      (64)
+#define THUMB_RETRY_USEC (30 * G_TIME_SPAN_SECOND)
+
 typedef struct
 {
 	LatticeTuiBackend *self;
@@ -203,6 +208,45 @@ load_free(
 	g_object_unref(load->self);
 	g_free(load->mxc);
 	g_free(load);
+}
+
+/* It did not come, or is no picture: tried again after a while (the
+ * network was away), not at every redraw. */
+static void
+load_failed(
+	ThumbLoad *load
+){
+	TuiThumb *thumb = (load->self->thumbs != NULL) ? g_hash_table_lookup(load->self->thumbs, load->mxc) : NULL;
+
+	if (thumb != NULL)
+		thumb->failed_at = g_get_monotonic_time();
+	load_free(load);
+}
+
+/* Makes room for one more: the one drawn longest ago goes.  What is on
+ * screen was drawn just now, and is far fewer than THUMBS_KEEP. */
+static void
+thumbs_trim(
+	GHashTable *thumbs
+){
+	while (g_hash_table_size(thumbs) >= THUMBS_KEEP)
+	{
+		GHashTableIter iter;
+		gpointer key;
+		gpointer value;
+		const gchar *oldest = NULL;
+		gint64 used = G_MAXINT64;
+
+		g_hash_table_iter_init(&iter, thumbs);
+		while (g_hash_table_iter_next(&iter, &key, &value))
+		{
+			if (((TuiThumb *)value)->used >= used)
+				continue;
+			used = ((TuiThumb *)value)->used;
+			oldest = key;
+		}
+		g_hash_table_remove(thumbs, oldest);
+	}
 }
 
 /* decoded (on a worker thread): it is drawn from now on */
@@ -229,6 +273,11 @@ on_thumb_decoded(
 		thumb->h = h;
 		lattice_tui_queue_redraw(load->self);
 	}
+	else if (rgba == NULL)
+	{
+		load_failed(load);
+		return;
+	}
 	load_free(load);
 }
 
@@ -245,14 +294,15 @@ on_thumb(
 	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
 	if (bytes == NULL)
 	{
-		load_free(load);
+		load_failed(load);
 		return;
 	}
 	/* decoded by liblattice, bounded, at display size, off the UI thread */
 	lattice_media_decode_image_async(bytes, THUMB_MAX, THUMB_MAX, NULL, on_thumb_decoded, load);
 }
 
-/* The decoded thumbnail of @mxc, or NULL (asked for the first time). */
+/* The decoded thumbnail of @mxc, or NULL (asked for the first time, or
+ * again some time after it failed). */
 static TuiThumb *
 thumb_for(
 	LatticeTuiBackend *self,
@@ -267,9 +317,22 @@ thumb_for(
 		self->thumbs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, thumb_free);
 	thumb = g_hash_table_lookup(self->thumbs, mxc);
 	if (thumb != NULL)
-		return thumb->rgba != NULL ? thumb : NULL;
-	/* within media.auto_download_max_mb the library decides; ask once */
-	g_hash_table_insert(self->thumbs, g_strdup(mxc), g_new0(TuiThumb, 1));
+	{
+		thumb->used = g_get_monotonic_time();
+		if (thumb->rgba != NULL)
+			return thumb;
+		if (thumb->failed_at == 0 || thumb->used - thumb->failed_at < THUMB_RETRY_USEC)
+			return NULL;
+		thumb->failed_at = 0;
+	}
+	else
+	{
+		thumbs_trim(self->thumbs);
+		thumb = g_new0(TuiThumb, 1);
+		thumb->used = g_get_monotonic_time();
+		g_hash_table_insert(self->thumbs, g_strdup(mxc), thumb);
+	}
+	/* within media.auto_download_max_mb the library decides */
 	load = g_new0(ThumbLoad, 1);
 	load->self = g_object_ref(self);
 	load->mxc = g_strdup(mxc);

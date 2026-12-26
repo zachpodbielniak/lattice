@@ -112,8 +112,21 @@ typedef enum
 	TUI_OVERLAY_WIDGET,            /* one widget: its rows, settings, or adding one (lattice-tui-dashboard.c) */
 	TUI_OVERLAY_AI,                /* an AI answer as it streams in (lattice-tui-ai.c) */
 	TUI_OVERLAY_PICK,              /* a list to choose a setting's value from (lattice-tui-ai.c) */
-	TUI_OVERLAY_MEDIA_PICKER       /* a plugin's media picker, /gif-search (lattice-tui-media-picker.c) */
+	TUI_OVERLAY_MEDIA_PICKER,      /* a plugin's media picker, /gif-search (lattice-tui-media-picker.c) */
+	TUI_OVERLAY_HELD               /* messages an earlier run did not send (lattice-tui-held.c) */
 } TuiOverlay;
+
+/* keys are ignored this long after something opened by itself, so a
+ * keystroke meant for something else neither accepts nor declines */
+#define TUI_GRACE_USEC (500 * G_TIME_SPAN_MILLISECOND)
+
+/* the most bytes of one paste */
+#define TUI_PASTE_MAX (64 * 1024)
+
+/* what curses says where a bracketed paste begins and ends (define_key();
+ * above the codes ncurses gives the terminfo's own keys) */
+#define TUI_KEY_PASTE_BEGIN (0x7e01)
+#define TUI_KEY_PASTE_END   (0x7e02)
 
 /* What the widget overlay shows (lattice-tui-dashboard.c). */
 typedef enum
@@ -195,10 +208,16 @@ typedef struct
 	GBytes *rgba;     /* NULL while loading or when it failed */
 	guint   w;
 	guint   h;
+	gint64  used;       /* monotonic µs: last drawn (or asked for) */
+	gint64  failed_at;  /* monotonic µs, or 0: asked again after a while */
 } TuiThumb;
 
 #define LATTICE_TYPE_TUI_BACKEND (lattice_tui_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeTuiBackend, lattice_tui_backend, LATTICE, TUI_BACKEND, LatticeBackend)
+
+/* "Send anyway": sends @data, which the unverified-session gate refused,
+ * once more through @controller (lattice_tui_send_confirm_ask()). */
+typedef void (*TuiSendAgain)(LatticeTuiBackend *self, LatticeChatController *controller, gpointer data);
 
 struct _LatticeTuiBackend
 {
@@ -242,6 +261,8 @@ struct _LatticeTuiBackend
 	LatticeFollow          *follow;
 	gulong                  timeline_changed_id;
 	gint                    scroll;        /* lines above the bottom */
+	gchar                  *anchor_id;     /* scrolled up: the message at the bottom of the pane */
+	gint                    anchor_lines;  /* lines from its first one to the end, when last drawn */
 	gboolean                at_top;        /* the last frame showed the first line */
 	LatticeTimeFormat       time_format;
 	gboolean                show_receipts;
@@ -317,6 +338,8 @@ struct _LatticeTuiBackend
 	LatticeHomeserver      *login_hs;
 	LatticeAccount         *login_account;
 	gboolean                login_nobody;   /* the sign-in screen is there because there was no account */
+	gboolean                login_touched;  /* the user began to answer it */
+	gboolean                accounts_loading; /* the stored accounts are being loaded */
 	GCancellable           *login_cancel;
 
 	/* the secret-store passphrase prompt */
@@ -326,7 +349,9 @@ struct _LatticeTuiBackend
 	gboolean                pass_create;
 	gint                    pass_focus;
 	gchar                  *pass_title;
+	gchar                  *pass_description; /* what it is for, or NULL */
 	gchar                  *pass_error;
+	TuiOverlay              pass_covers;   /* the overlay under the prompt, shown again after it */
 
 	/* accounts */
 	GObject                *prompt;        /* LatticeSecretPrompt */
@@ -347,10 +372,35 @@ struct _LatticeTuiBackend
 	gboolean                verify_demo_armed; /* LATTICE_TUI_VERIFY_REQUEST=typing fired once */
 	gint                    sec_hint;        /* last security hint shown: 0 none, 1 verify, 2 set up */
 	gchar                  *recovery_key;  /* shown once; wiped on "saved" */
+	gint64                  recovery_shown_at; /* monotonic µs the page came by itself */
 	TuiSecEdit              sec_edit;
 	gboolean                sec_reset;     /* setup: a reset */
 	gchar                  *sec_device;    /* the device a confirmation is about */
 	gchar                  *send_confirm;  /* the library's unverified-session message */
+	LatticeChatController  *send_controller; /* ref: who refused, and sends when the answer is y */
+	gulong                  send_changed_id;
+	TuiSendAgain            send_again;
+	gpointer                send_data;     /* what send_again sends, once */
+	GDestroyNotify          send_data_free;
+	gint64                  send_shown_at; /* monotonic µs the question came by itself, else 0 */
+	gboolean                members_reveal; /* room info: the next draw shows the selected member */
+
+	/* a plugin's consent question longer than its box (lattice-tui-plugins.c) */
+	gint                    consent_top;
+	gboolean                consent_seen;  /* its last line was on screen */
+
+	/* messages an earlier run did not send (lattice-tui-held.c) */
+	GListModel             *held;          /* ref: the followed account's */
+	gboolean                held_pending;  /* the list waits for the user to be done */
+	gboolean                held_told;     /* this account's were announced */
+	gint64                  held_shown_at; /* monotonic µs the list opened by itself, else 0 */
+
+	/* a bracketed paste (lattice-tui-backend.c) */
+	GString                *paste;         /* what came so far, or NULL */
+	gboolean                paste_open;    /* its end has not come yet */
+	gboolean                paste_cr;
+	gboolean                paste_cut;     /* longer than TUI_PASTE_MAX */
+	gint64                  paste_ended_at; /* monotonic µs */
 
 	/* /export */
 	gchar                  *export_room;     /* the room being exported */
@@ -915,6 +965,11 @@ lattice_tui_qr_login_draw(
 );
 
 gboolean
+lattice_tui_qr_login_editing(
+	LatticeTuiBackend *self
+);
+
+gboolean
 lattice_tui_qr_login_key(
 	LatticeTuiBackend *self,
 	wint_t             ch,
@@ -930,6 +985,17 @@ lattice_tui_overlay_open(
 
 void
 lattice_tui_overlay_close(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_overlay_dismiss(
+	LatticeTuiBackend *self,
+	TuiOverlay         overlay
+);
+
+void
+lattice_tui_room_members_open(
 	LatticeTuiBackend *self
 );
 
@@ -1025,6 +1091,35 @@ lattice_tui_fill(
 	gint   h,
 	gint   w,
 	gshort pair
+);
+
+gint
+lattice_tui_count_rows(
+	const gchar *text,
+	gint         w
+);
+
+gint
+lattice_tui_draw_rows(
+	gint         y,
+	gint         x,
+	gint         w,
+	gint         max,
+	const gchar *text,
+	attr_t       attr,
+	gshort       pair
+);
+
+gboolean
+lattice_tui_paste_add(
+	GString  *text,
+	gboolean *after_cr,
+	gunichar  c
+);
+
+gchar *
+lattice_tui_paste_line(
+	const gchar *text
 );
 
 gchar *
@@ -1168,6 +1263,23 @@ lattice_tui_composer_key(
 
 void
 lattice_tui_composer_send(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_composer_paste(
+	LatticeTuiBackend *self,
+	const gchar       *text
+);
+
+void
+lattice_tui_composer_begin_edit(
+	LatticeTuiBackend *self,
+	const gchar       *text
+);
+
+void
+lattice_tui_composer_end_edit(
 	LatticeTuiBackend *self
 );
 
@@ -1341,10 +1453,66 @@ lattice_tui_verify_demo_hook(
 	LatticeTuiBackend *self
 );
 
+gboolean
+lattice_tui_can_interrupt(
+	LatticeTuiBackend *self
+);
+
 void
-lattice_tui_send_confirm_open(
+lattice_tui_poll_waiting(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_start_verify(
 	LatticeTuiBackend *self,
-	const gchar       *message
+	const gchar       *room_id,
+	const gchar       *user_id,
+	const gchar       *device_id
+);
+
+void
+lattice_tui_send_confirm_ask(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *message,
+	gboolean               late,
+	TuiSendAgain           again,
+	gpointer               data,
+	GDestroyNotify         destroy
+);
+
+void
+lattice_tui_send_confirm_drop(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-held.c */
+void
+lattice_tui_held_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_held_follow(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_held_poll(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_held_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_held_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
 );
 
 void
@@ -1400,6 +1568,11 @@ lattice_tui_call_start(
 );
 
 void
+lattice_tui_call_poll(
+	LatticeTuiBackend *self
+);
+
+void
 lattice_tui_call_stop(
 	LatticeTuiBackend *self
 );
@@ -1443,5 +1616,11 @@ GPtrArray *lattice_tui_wrap_rows(const gchar *text, gint width);
 void      lattice_tui_settings_request(LatticeTuiBackend *self, const gchar *key, const gchar *value);
 
 G_END_DECLS
+
+void
+lattice_tui_send_confirm_open(
+	LatticeTuiBackend *self,
+	const gchar       *message
+);
 
 #endif /* LATTICE_TUI_PRIVATE_H */
