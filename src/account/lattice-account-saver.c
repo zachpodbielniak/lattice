@@ -259,15 +259,15 @@ tell_failed(
 	LatticeAccountSaver *self,
 	const gchar         *message
 ){
-	/* once until it works, not at every try */
-	if (self->failing)
+	/* once until it works, not at every try; and an owner that let go
+	 * left a copy for the next start */
+	if (self->failing || self->owner == NULL)
 	{
 		g_debug("still could not store %s: %s", self->what, message);
 		return;
 	}
 	g_warning("could not store %s: %s", self->what, message);
-	if (self->owner != NULL)
-		self->funcs->failed(self->owner, message);
+	self->funcs->failed(self->owner, message);
 	self->failing = TRUE;
 }
 

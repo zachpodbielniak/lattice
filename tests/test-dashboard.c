@@ -936,6 +936,7 @@ start_again(
 static void
 test_unsaved_at_quit(void)
 {
+	gboolean through_daemon = g_getenv("LATTICE_TEST_DAEMON") != NULL;
 	guint round;
 
 	for (round = 0; round < 2; round++)
@@ -970,6 +971,7 @@ test_unsaved_at_quit(void)
 		th_spin(1000);
 		g_test_assert_expected_messages();
 		g_assert_nonnull(lattice_dashboard_add_board(dashboard, "Last", NULL));
+		th_spin(200);
 		lattice_account_manager_stop_all(manager);
 		g_clear_object(&app);
 		th_spin(200);
@@ -978,13 +980,21 @@ test_unsaved_at_quit(void)
 		th->fail_account_data = 0;
 		before = th_count_prefix(th, "PUT", LAYOUT_PATH);
 		/* the mock still holds the poll of the lattice that quit: the
-		 * next start's are told apart by their number */
+		 * next start's are told apart by their number.  A daemon does
+		 * not quit with its client: its poll goes on. */
 		queue = th_queue(th, TH_ALICE_TOKEN);
 		requests = queue->requests;
 		if (round == 1)
-			g_queue_push_tail(&queue->bodies, g_strdup("{\"next_batch\":\"q2\",\"account_data\":{\"events\":[{\"type\":\""
+		{
+			const gchar *batch = "{\"next_batch\":\"q2\",\"account_data\":{\"events\":[{\"type\":\""
 			             LATTICE_DASHBOARD_EVENT "\",\"content\":{\"version\":1,\"active\":\"tv\",\"dashboards\":["
-			             "{\"id\":\"tv\",\"name\":\"TV\",\"widgets\":[]}]}}]}}"));
+			             "{\"id\":\"tv\",\"name\":\"TV\",\"widgets\":[]}]}}]}}";
+
+			if (through_daemon)
+				th_push_sync(th, TH_ALICE_TOKEN, batch);
+			else
+				g_queue_push_tail(&queue->bodies, g_strdup(batch));
+		}
 		app = start_again(th, config, dir, G_OBJECT(secrets));
 		dashboard = lattice_app_get_dashboard(app);
 		if (round == 0)
@@ -993,7 +1003,7 @@ test_unsaved_at_quit(void)
 			g_assert_true(has_board(dashboard, "kept"));
 			/* sent once a sync brought nothing of another device's */
 			g_assert_cmpuint(th_count_prefix(th, "PUT", LAYOUT_PATH), ==, before);
-			TH_WAIT_UNTIL(queue->requests > requests && th_sync_idle(th, TH_ALICE_TOKEN));
+			TH_WAIT_UNTIL((through_daemon || queue->requests > requests) && th_sync_idle(th, TH_ALICE_TOKEN));
 			th_push_sync(th, TH_ALICE_TOKEN, "{\"next_batch\":\"q3\"}");
 			TH_WAIT_UNTIL(th_count_prefix(th, "PUT", LAYOUT_PATH) > before);
 			TH_WAIT_UNTIL(!lattice_dashboard_get_dirty(dashboard));
