@@ -1850,6 +1850,21 @@ test_preferences(void)
 	client_down(&c);
 }
 
+/* Waits for a question. */
+static void
+until_confirm(
+	Client *c
+){
+	guint spins;
+
+	for (spins = 0; c->self->page != LRG_PAGE_CONFIRM && spins < 3000; spins++)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpint(c->self->page, ==, LRG_PAGE_CONFIRM);
+}
+
 /* A change shows at once, is gone when it is not saved, and saved is a
  * scene of one's own. */
 static void
@@ -1915,7 +1930,7 @@ test_scene_editor(void)
 	form_type(&c, "panel.gap", "5");
 	(void)form_row(&c, "save");
 	press(&c, "RET");
-	g_assert_cmpint(c.self->page, ==, LRG_PAGE_CONFIRM);
+	until_confirm(&c);
 	press(&c, "y");
 	for (spins = 0; spins < 1500; spins++)
 	{
@@ -1926,6 +1941,25 @@ test_scene_editor(void)
 	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.gap"), 5.0, 1e-6);
 	g_assert_cmpfloat_with_epsilon(lattice_scene_get_number(c.self->scene, "panel.radius"), 3.0, 1e-6);
 	(void)g_unlink(path);
+
+	/* a file with a mistake in it is not among the scenes; it is asked about
+	 * all the same, and "no" leaves it alone */
+	{
+		static const gchar mine[] = "extends: aurora\npanel: [ my own work\n";
+		g_autofree gchar *said = NULL;
+
+		g_assert_true(g_file_set_contents(path, mine, -1, NULL));
+		lattice_lrg_open_scene_editor(c.self);
+		form_type(&c, "name", "Very calm");
+		(void)form_row(&c, "save");
+		press(&c, "RET");
+		until_confirm(&c);
+		press(&c, "ESC");
+		g_assert_true(g_file_get_contents(path, &said, NULL, NULL));
+		g_assert_cmpstr(said, ==, mine);
+		press(&c, "ESC");
+		(void)g_unlink(path);
+	}
 	client_down(&c);
 }
 

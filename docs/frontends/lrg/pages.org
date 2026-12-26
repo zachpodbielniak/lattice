@@ -41,16 +41,20 @@ Under Interface, "Import a theme" takes a =.json= or =.css= file, typed or chose
 
 =M-x edit-scene= changes the look while you watch. It lies at the right edge and dims nothing. Every key of a scene is there, with a slider where it is a number; a change to =send=, =receive=, =react= or =mention= fires that burst once.
 
-What you see is a draft. Leaving the page puts the old look back. "Save as this name" writes =~/.config/lattice/scenes/<name>.yaml= with only what you changed, on top of the scene you started from, and switches to it. The name of a scene that came with lattice is refused, and a file you have already is only replaced after a question (your comments in it would be lost). The file is an ordinary scene ([[file:custom-scenes.org][a scene of your own]]).
+What you see is a draft. Leaving the page puts the old look back. "Save as this name" writes =~/.config/lattice/scenes/<name>.yaml= with only what you changed, on top of the scene you started from, and switches to it. The name of a scene that came with lattice is refused, and a file you have already is only replaced after a question (your comments in it would be lost), also one with a mistake in it that lattice cannot load. The file is an ordinary scene ([[file:custom-scenes.org][a scene of your own]]).
 
 [[file:../../screenshots/lrg-scene-editor.png]]
+
+* Messages not sent
+
+What an earlier run did not send ([[file:../held-messages.org][held messages]]) is announced by a line at the head of the conversation. A click on it, or =M-x held-messages=, opens the page: each room with Send and Discard. Both ask where something could go wrong: a message that may have been sent already, a room with unverified sessions, and always before discarding. Nothing goes out by itself.
 
 * Security
 
 =M-x security= ([[file:../../e2ee-ux/index.org][what the words mean]]):
 
 - whether this session is verified, and verifying it against another one of yours, by comparing emoji or numbers, or by showing a QR code to a phone. A code can be shown, or read [[file:live.org::*A code by the camera][with the camera]] or from a picture.
-- recovery: setting it up, using the key or passphrase, resetting it. A new recovery key is shown once. The page cannot be left until you say that you saved it; the app lock may close over it, and then it is there again.
+- recovery: setting it up, using the key or passphrase, resetting it. A new recovery key is shown once. The page cannot be left until you say that you saved it; the app lock may close over it, and then it is there again. When a later step failed (the key backup, or storing its key), the key is shown with what failed over it. "Recovery is set up" is only said when it is; a backup whose key is not in the secret storage has "Store its key…".
 - the key backup, and keeping keys while offline;
 - your sessions: their names, verifying one, signing one out;
 - linking a new device by QR code.
