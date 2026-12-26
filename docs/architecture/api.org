@@ -960,7 +960,7 @@ Final; an account's notification settings, kept as push rules on its homeserver:
 
 | Function | Notes |
 |----------+-------|
-| =_get_enabled(toggle)= | =LatticeNotificationToggle= (append-only): =MENTIONS= (=.m.rule.is_user_mention=, =contains_display_name=, =contains_user_name=, =is_room_mention=, =roomnotif=), =DIRECT= (=.m.rule.room_one_to_one=, =encrypted_room_one_to_one=), =GROUP= (=.m.rule.message=, =encrypted=), =INVITES= (=.m.rule.invite_for_me=), =CALLS= (=.m.rule.call=), =KEYWORDS= (every keyword rule); on when the first such rule is enabled and notifies |
+| =_get_enabled(toggle)= | =LatticeNotificationToggle= (append-only): =MENTIONS= (=.m.rule.is_user_mention=, =contains_display_name=, =contains_user_name=, =is_room_mention=, =roomnotif=), =DIRECT= (=.m.rule.room_one_to_one=, =encrypted_room_one_to_one=), =GROUP= (=.m.rule.message=, =encrypted=), =INVITES= (=.m.rule.invite_for_me=), =CALLS= (=.m.rule.call=), =KEYWORDS= (every keyword rule); on when the first such rule is enabled and notifies. Off makes the rules silent; the mention and keyword rules, which come before the others, are disabled instead, so a message that mentions you still notifies where every message does |
 | =_set_enabled_async(toggle, enabled)= | sets each rule's actions to =notify= with its usual tweaks, or to none (the rule then matches silently, so the next rule cannot notify instead); re-enables a disabled rule when turning on; the keyword switch enables or disables the keyword rules |
 | =_get_keywords()= | transfer full, zero-terminated |
 | =lattice_notification_settings_check_keyword(keyword, normalized, error)= | trimmed, 1-512 bytes, valid UTF-8, no control or bidi characters, no leading =.=, no =*= / =?=; =LATTICE_ERROR_INVALID= otherwise |

@@ -399,6 +399,25 @@ test_settings_requests(void)
 	g_assert_true(strstr(th_last_prefix(f.th, "PUT", PUSHRULES)->body, "highlight") != NULL);
 	g_clear_pointer(&body, json_object_unref);
 
+	/* mentions off: the rules are disabled, not made silent, so a mention
+	 * still notifies where every message does */
+	before = th_count_prefix(f.th, "PUT", PUSHRULES);
+	lattice_notification_settings_set_enabled_async(settings, LATTICE_NOTIFICATION_TOGGLE_MENTIONS, FALSE, NULL,
+	                                                mock_store_result, &result);
+	g_assert_true(run_edit(settings, &result, &error));
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", PUSHRULES) - before, ==, 5);
+	body = last_body(&f, "PUT", PUSHRULES "override/.m.rule.is_user_mention/enabled");
+	g_assert_false(json_object_get_boolean_member(body, "enabled"));
+	g_clear_pointer(&body, json_object_unref);
+
+	/* a room of version 12: its id has no server */
+	lattice_notification_settings_set_room_level_async(settings, "!Zm9vYmFy", LATTICE_ROOM_NOTIFICATION_MUTE, NULL,
+	                                                   mock_store_result, &result);
+	g_assert_true(run_edit(settings, &result, &error));
+	g_assert_no_error(error);
+	body = last_body(&f, "PUT", PUSHRULES "override/!Zm9vYmFy");
+	g_clear_pointer(&body, json_object_unref);
+
 	/* a keyword, trimmed: a content rule with that pattern */
 	lattice_notification_settings_add_keyword_async(settings, "  lattice  ", NULL, mock_store_result, &result);
 	g_assert_true(run_edit(settings, &result, &error));
