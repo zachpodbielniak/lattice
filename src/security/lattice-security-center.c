@@ -107,6 +107,9 @@ struct _LatticeSecurityCenter
 	gulong                    backup_key_id;   /* MatrixCryptoMachine::backup-key-received */
 	gulong                    lookup_id;       /* MatrixCryptoMachine::backup-lookup-changed */
 	gboolean                  restore_pending; /* a backup key arrived while busy */
+	LatticeBackupKeyStorage   key_storage;     /* as published */
+	LatticeBackupKeyStorage   key_told;        /* what a write said; UNKNOWN: nothing yet */
+	gchar                    *recovery_warning; /* what failed after a recovery key was made */
 	guint                     restore_idle;    /* the deferred automatic restore */
 	/* dehydrated devices (MSC3814) */
 	LatticeDehydratedState    dehydrated;
@@ -114,8 +117,11 @@ struct _LatticeSecurityCenter
 	gboolean                  new_login;       /* rehydrate once this machine is up */
 	gboolean                  rehydrate_done;
 	gboolean                  rehydrate_wait;  /* the key is missing: wait for an unlock */
+	guint                     rehydrate_retry;   /* the timer of the next try, or 0 */
+	guint                     rehydrate_failures;
 	gboolean                  dehydrating;     /* a create or rehydrate runs */
 	gboolean                  dehydrate_failed;
+	gboolean                  dehydrate_again;  /* secret storage opened during the step that runs */
 	gboolean                  dehydrate_delete;  /* the option went off: delete the server's device */
 	gboolean                  dehydrate_forget;  /* ... and forget the key (explicit request) */
 	LatticeConfig            *config;          /* ref while bound */
@@ -143,6 +149,8 @@ enum
 	PROP_RESTORE_TOTAL,
 	PROP_RESTORE_IMPORTED,
 	PROP_RESTORE_FAILED,
+	PROP_BACKUP_KEY_STORAGE,
+	PROP_RECOVERY_WARNING,
 	N_PROPS
 };
 
@@ -160,6 +168,7 @@ enum
 static guint signals[N_SIGNALS];
 
 static void refresh_state(LatticeSecurityCenter *self);
+static void update_key_storage(LatticeSecurityCenter *self);
 static void dehydration_run(LatticeSecurityCenter *self);
 static void rebuild_devices(LatticeSecurityCenter *self, const gchar *user_id);
 
@@ -189,6 +198,29 @@ static const GEnumValue backup_values[] = {
 	{ LATTICE_KEY_BACKUP_ENABLED, "LATTICE_KEY_BACKUP_ENABLED", "enabled" },
 	{ 0, NULL, NULL }
 };
+
+static const GEnumValue key_storage_values[] = {
+	{ LATTICE_BACKUP_KEY_STORAGE_UNKNOWN, "LATTICE_BACKUP_KEY_STORAGE_UNKNOWN", "unknown" },
+	{ LATTICE_BACKUP_KEY_STORAGE_STORED, "LATTICE_BACKUP_KEY_STORAGE_STORED", "stored" },
+	{ LATTICE_BACKUP_KEY_STORAGE_NOT_STORED, "LATTICE_BACKUP_KEY_STORAGE_NOT_STORED", "not-stored" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_backup_key_storage_get_type:
+ *
+ * Returns: the #GType of #LatticeBackupKeyStorage
+ */
+GType
+lattice_backup_key_storage_get_type(void)
+{
+	static gsize type = 0;
+
+	if (g_once_init_enter(&type))
+		g_once_init_leave(&type, g_enum_register_static(g_intern_static_string("LatticeBackupKeyStorage"),
+		                                              key_storage_values));
+	return (GType)type;
+}
 
 static const GEnumValue dehydrated_values[] = {
 	{ LATTICE_DEHYDRATED_UNAVAILABLE, "LATTICE_DEHYDRATED_UNAVAILABLE", "unavailable" },
@@ -335,6 +367,18 @@ set_status(
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATUS_TEXT]);
 }
 
+static void
+set_recovery_warning(
+	LatticeSecurityCenter *self,
+	const gchar           *text
+){
+	if (g_strcmp0(self->recovery_warning, text) == 0)
+		return;
+	g_free(self->recovery_warning);
+	self->recovery_warning = g_strdup(text);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RECOVERY_WARNING]);
+}
+
 static gboolean auto_restore_idle(gpointer user_data);
 
 static void
@@ -420,6 +464,7 @@ lattice_security_center_finalize(
 	g_free(self->crypto_error);
 	g_free(self->backup_version);
 	g_free(self->status);
+	g_free(self->recovery_warning);
 	g_hash_table_unref(self->devices);
 	g_hash_table_unref(self->remote_trust);
 	g_clear_pointer(&self->server_devices, g_hash_table_unref);
@@ -455,6 +500,12 @@ lattice_security_center_get_property(
 		break;
 	case PROP_KEY_BACKUP:
 		g_value_set_enum(value, self->backup);
+		break;
+	case PROP_BACKUP_KEY_STORAGE:
+		g_value_set_enum(value, self->key_storage);
+		break;
+	case PROP_RECOVERY_WARNING:
+		g_value_set_string(value, self->recovery_warning);
 		break;
 	case PROP_BUSY:
 		g_value_set_boolean(value, self->busy);
@@ -606,6 +657,23 @@ lattice_security_center_class_init(
 	 * import (malformed or undecryptable entries; they are skipped).
 	 */
 	props[PROP_RESTORE_FAILED] = g_param_spec_uint("restore-failed", NULL, NULL, 0, G_MAXUINT, 0, ro);
+	/**
+	 * LatticeSecurityCenter:backup-key-storage:
+	 *
+	 * Whether the recovery key opens the key backup: its key has to be in
+	 * the account's secret storage for that.
+	 */
+	props[PROP_BACKUP_KEY_STORAGE] = g_param_spec_enum("backup-key-storage", NULL, NULL,
+	                                                   LATTICE_TYPE_BACKUP_KEY_STORAGE,
+	                                                   LATTICE_BACKUP_KEY_STORAGE_UNKNOWN, ro);
+	/**
+	 * LatticeSecurityCenter:recovery-warning:
+	 *
+	 * What the last lattice_security_center_setup_recovery_async() could
+	 * not do after it had made the recovery key, as a sentence to show
+	 * with the key; %NULL when all of it worked.
+	 */
+	props[PROP_RECOVERY_WARNING] = g_param_spec_string("recovery-warning", NULL, NULL, NULL, ro);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -771,6 +839,58 @@ update_dehydrated(
 	}
 }
 
+/* The first wait before rehydrating is tried again; doubled up to an hour. */
+#define REHYDRATE_RETRY_S      (15)
+#define REHYDRATE_RETRY_MAX_S  (3600)
+
+static gboolean
+on_rehydrate_retry(
+	gpointer user_data
+){
+	LatticeSecurityCenter *self = user_data;
+
+	self->rehydrate_retry = 0;
+	self->dehydrate_failed = FALSE;
+	dehydration_run(self);
+	return G_SOURCE_REMOVE;
+}
+
+/* The step that failed runs again later, and no other before it. */
+static void
+retry_dehydration(
+	LatticeSecurityCenter *self
+){
+	guint wait = REHYDRATE_RETRY_S << MIN(self->rehydrate_failures, 8);
+	/* the test suite does not wait that long */
+	const gchar *test_ms = g_getenv("LATTICE_TEST_REHYDRATE_RETRY_MS");
+
+	self->rehydrate_failures++;
+	g_clear_handle_id(&self->rehydrate_retry, g_source_remove);
+	self->rehydrate_retry = test_ms != NULL && g_ascii_strtoull(test_ms, NULL, 10) > 0
+	                        ? g_timeout_add((guint)MIN(g_ascii_strtoull(test_ms, NULL, 10), 60000), on_rehydrate_retry, self)
+	                        : g_timeout_add_seconds(MIN(wait, REHYDRATE_RETRY_MAX_S), on_rehydrate_retry, self);
+}
+
+/*
+ * rehydrate_may_pass:
+ *
+ * Whether a rehydration that failed with @error left the dehydrated device
+ * on the server and may work later: no answer, a busy or broken server, or
+ * senders whose sessions nobody could tell (%MATRIX_ERROR_HTTP).  What is
+ * wrong with the device itself (its pickle, its keys) does not pass, nor
+ * does a server without the endpoint.
+ */
+static gboolean
+rehydrate_may_pass(
+	const GError *error
+){
+	if (error->domain == MATRIX_SERVER_ERROR)
+		return error->code != MATRIX_SERVER_ERROR_NOT_FOUND && error->code != MATRIX_SERVER_ERROR_UNRECOGNIZED &&
+		       error->code != MATRIX_SERVER_ERROR_FORBIDDEN;
+	return g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_HTTP) ||
+	       (error->domain == G_IO_ERROR && error->code != G_IO_ERROR_CANCELLED);
+}
+
 static void
 on_dehydrated_created(
 	GObject      *source,
@@ -792,12 +912,27 @@ on_dehydrated_created(
 
 			/* only the error text: the key and the pickle never reach it */
 			g_message("dehydrated device: %s", line);
-			self->dehydrate_failed = TRUE;
-			set_status(self, "Could not keep a device for offline messages on the server");
+			/* its key could not be stored (matrix-glib makes no device
+			 * without that): secret storage that is open by now is worth
+			 * another try at once, a server that did not answer one later */
+			self->dehydrate_failed = !self->dehydrate_again;
+			if (self->dehydrate_failed && rehydrate_may_pass(error))
+				retry_dehydration(self);
+			if (self->dehydrate_failed)
+				set_status(self, matrix_crypto_machine_is_secret_storage_open(self->machine)
+				                 ? "Could not keep a device for offline messages on the server"
+				                 : "Could not keep a device for offline messages on the server: "
+				                   "unlock with your recovery key first");
 		}
 		else
+		{
 			self->dehydrate_failed = FALSE;
+			self->rehydrate_failures = 0;
+		}
+		self->dehydrate_again = FALSE;
 		refresh_state(self);
+		if (device_id == NULL && !self->dehydrate_failed)
+			dehydration_run(self);
 	}
 	g_object_unref(self);
 }
@@ -820,7 +955,17 @@ on_rehydrated(
 		return;
 	}
 	self->dehydrating = FALSE;
-	if (matrix_crypto_machine_get_dehydrated_device_state(self->machine) == MATRIX_DEHYDRATED_DEVICE_STATE_NO_KEY)
+	if (error != NULL && rehydrate_may_pass(error))
+	{
+		g_autofree gchar *line = describe_error(error);
+
+		/* The device on the server still holds keys nobody has read: ask
+		 * again later, and until then dehydration_run() makes no new one,
+		 * which would replace it. */
+		g_message("rehydration: %s; trying again", line);
+		retry_dehydration(self);
+	}
+	else if (matrix_crypto_machine_get_dehydrated_device_state(self->machine) == MATRIX_DEHYDRATED_DEVICE_STATE_NO_KEY)
 	{
 		/* try again once an unlock (or a new recovery setup) brought the key */
 		self->rehydrate_wait = TRUE;
@@ -891,7 +1036,9 @@ on_dehydrated_deleted(
  *
  * The background part of MSC3814, never more than one step at a time:
  * after a fresh sign-in (and again after an unlock if the key was
- * missing), import what the dehydrated device received; with
+ * missing), and before a start's first new device replaces the one on the
+ * server, import what the dehydrated device received (tried again while
+ * the server cannot answer, and nothing replaces it meanwhile); with
  * security.dehydrated_device on and cross-signing and secret storage in
  * place, make sure one exists.  The key stays inside matrix-glib.
  */
@@ -901,7 +1048,12 @@ dehydration_run(
 ){
 	if (self->demo || self->dehydrating || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
 		return;
-	if (self->new_login && !self->rehydrate_done && !self->rehydrate_wait)
+	if (self->rehydrate_retry != 0)
+	{
+		update_dehydrated(self);
+		return;
+	}
+	if ((self->new_login || dehydration_wanted(self)) && !self->rehydrate_done && !self->rehydrate_wait)
 	{
 		self->dehydrating = TRUE;
 		matrix_crypto_machine_rehydrate_async(self->machine, self->cancellable, on_rehydrated, g_object_ref(self));
@@ -955,6 +1107,63 @@ lattice_security_center_set_new_login_internal(
 ){
 	self->new_login = TRUE;
 	self->rehydrate_done = FALSE;
+	self->rehydrate_failures = 0;
+}
+
+/*
+ * settle_own_identity:
+ *
+ * Our own identity changed and this session trusts the new one: we made it
+ * (a reset), or verified it with another session or the recovery key.  The
+ * "identity changed" mark has said what it had to; left there it would turn
+ * every encrypted room red, and hide a contact's real change.  One that is
+ * not verified keeps it: a homeserver could have put it there.
+ */
+static void
+settle_own_identity(
+	LatticeSecurityCenter *self,
+	MatrixUserIdentity    *identity
+){
+	g_autoptr(GError) error = NULL;
+
+	if (identity == NULL || !matrix_user_identity_has_changed(identity) || !matrix_user_identity_is_verified(identity))
+		return;
+	if (!matrix_crypto_machine_acknowledge_identity_change(self->machine, self->user_id, &error))
+		g_message("the own identity's change: %s", error->message);
+}
+
+/*
+ * update_key_storage:
+ *
+ * Whether the recovery key opens the backup.  A write of this run said so;
+ * else only its absence is certain: a storage without any backup key.  A
+ * key that is there may be an older backup's, which nobody can tell while
+ * the storage is locked.
+ */
+static void
+update_key_storage(
+	LatticeSecurityCenter *self
+){
+	LatticeBackupKeyStorage state = LATTICE_BACKUP_KEY_STORAGE_UNKNOWN;
+
+	if (self->backup == LATTICE_KEY_BACKUP_ENABLED)
+	{
+		state = self->key_told;
+		if (state == LATTICE_BACKUP_KEY_STORAGE_UNKNOWN && self->client != NULL && self->secret_storage)
+		{
+			JsonObject *storage = matrix_client_get_account_data(self->client, "m.secret_storage.default_key");
+			JsonObject *key = matrix_client_get_account_data(self->client, MATRIX_SECRET_MEGOLM_BACKUP);
+
+			if (storage != NULL && (key == NULL || !json_object_has_member(key, "encrypted")))
+				state = LATTICE_BACKUP_KEY_STORAGE_NOT_STORED;
+		}
+		else if (state == LATTICE_BACKUP_KEY_STORAGE_UNKNOWN && !self->secret_storage)
+			state = LATTICE_BACKUP_KEY_STORAGE_NOT_STORED;
+	}
+	if (state == self->key_storage)
+		return;
+	self->key_storage = state;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BACKUP_KEY_STORAGE]);
 }
 
 /*
@@ -982,6 +1191,7 @@ refresh_state(
 		MatrixUserIdentity *identity;
 
 		identity = matrix_crypto_machine_get_user_identity(self->machine, self->user_id);
+		settle_own_identity(self, identity);
 		if (identity != NULL && matrix_user_identity_get_master_key(identity) != NULL)
 			cs = matrix_user_identity_is_verified(identity) ? LATTICE_CROSS_SIGNING_TRUSTED
 			                                                : LATTICE_CROSS_SIGNING_UNTRUSTED;
@@ -1017,6 +1227,9 @@ refresh_state(
 	}
 	if (g_strcmp0(version, self->backup_version) != 0)
 	{
+		/* another backup: what was said of the last one's key is over */
+		if (self->backup_version != NULL)
+			self->key_told = LATTICE_BACKUP_KEY_STORAGE_UNKNOWN;
 		g_free(self->backup_version);
 		self->backup_version = g_strdup(version);
 	}
@@ -1025,7 +1238,24 @@ refresh_state(
 		self->backup = backup;
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_KEY_BACKUP]);
 	}
+	update_key_storage(self);
 	update_dehydrated(self);
+}
+
+/*
+ * lattice_security_center_data_restored_internal:
+ *
+ * The account data came from the store (whether there is secret storage,
+ * whether it has the backup's key).  Nothing signals that: until the
+ * account data next changed, a restarted lattice said the account had no
+ * recovery key.
+ */
+void
+lattice_security_center_data_restored_internal(
+	LatticeSecurityCenter *self
+){
+	refresh_state(self);
+	dehydration_run(self);
 }
 
 static void
@@ -1073,7 +1303,8 @@ on_account_data(
 	const gchar  *event_type,
 	gpointer      user_data
 ){
-	if (event_type != NULL && g_str_has_prefix(event_type, "m.secret_storage"))
+	if (event_type != NULL && (g_str_has_prefix(event_type, "m.secret_storage") ||
+	                           strcmp(event_type, MATRIX_SECRET_MEGOLM_BACKUP) == 0))
 		refresh_state(LATTICE_SECURITY_CENTER(user_data));
 }
 
@@ -1289,6 +1520,7 @@ lattice_security_center_bind_internal(
 		                                   G_CALLBACK(on_dehydration_option), self);
 	}
 	self->dehydrate_failed = FALSE;
+	self->dehydrate_again = FALSE;
 	lattice_security_center_set_crypto_state_internal(self, LATTICE_CRYPTO_STATE_STARTING, NULL);
 }
 
@@ -1339,7 +1571,11 @@ lattice_security_center_unbind_internal(
 	guint i;
 
 	g_clear_handle_id(&self->restore_idle, g_source_remove);
+	g_clear_handle_id(&self->rehydrate_retry, g_source_remove);
+	self->rehydrate_failures = 0;
 	self->restore_pending = FALSE;
+	self->key_told = LATTICE_BACKUP_KEY_STORAGE_UNKNOWN;
+	g_clear_pointer(&self->backup_version, g_free);
 	if (self->cancellable != NULL)
 	{
 		g_cancellable_cancel(self->cancellable);
@@ -1395,6 +1631,7 @@ lattice_security_center_unbind_internal(
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CROSS_SIGNING]);
 		self->backup = LATTICE_KEY_BACKUP_UNKNOWN;
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_KEY_BACKUP]);
+		update_key_storage(self);
 	}
 }
 
@@ -1890,6 +2127,7 @@ lattice_security_center_apply_remote_internal(
 	self->fingerprint = g_strdup(lattice_ipc_get_string(state, "fingerprint"));
 	g_free(self->backup_version);
 	self->backup_version = g_strdup(lattice_ipc_get_string(state, "key_backup_version"));
+	set_recovery_warning(self, lattice_ipc_get_string(state, "recovery_warning"));
 	error = lattice_ipc_get_string(state, "crypto_error");
 	if (g_strcmp0(self->crypto_error, error) != 0)
 	{
@@ -1908,6 +2146,9 @@ lattice_security_center_apply_remote_internal(
 	TAKE(secret_storage, lattice_ipc_get_bool(state, "secret_storage"), PROP_HAS_SECRET_STORAGE);
 	TAKE(backup, (LatticeKeyBackupState)lattice_ipc_get_enum(state, "key_backup", LATTICE_TYPE_KEY_BACKUP_STATE,
 	                                                         LATTICE_KEY_BACKUP_UNKNOWN), PROP_KEY_BACKUP);
+	TAKE(key_storage, (LatticeBackupKeyStorage)lattice_ipc_get_enum(state, "backup_key", LATTICE_TYPE_BACKUP_KEY_STORAGE,
+	                                                                LATTICE_BACKUP_KEY_STORAGE_UNKNOWN),
+	     PROP_BACKUP_KEY_STORAGE);
 	TAKE(dehydrated, (LatticeDehydratedState)lattice_ipc_get_enum(state, "dehydrated", LATTICE_TYPE_DEHYDRATED_STATE,
 	                                                              LATTICE_DEHYDRATED_UNAVAILABLE), PROP_DEHYDRATED_STATE);
 	TAKE(busy, lattice_ipc_get_bool(state, "busy"), PROP_BUSY);
@@ -1999,6 +2240,8 @@ typedef struct
 	gboolean  uia_wanted;
 	gboolean  uia_asked;
 	OpStep    uia_step;        /* the step that needs the auth */
+	OpStep    unlocked_step;   /* what the storage was opened for */
+	gboolean  had_key;         /* the backup's key was here before the unlock */
 	guint     count;
 } OpData;
 
@@ -2186,6 +2429,7 @@ op_begin(
  * Completes lattice_security_center_refresh_async(),
  * lattice_security_center_unlock_async(),
  * lattice_security_center_enable_backup_async(),
+ * lattice_security_center_store_backup_key_async(),
  * lattice_security_center_restore_backup_async(),
  * lattice_security_center_rename_device_async(),
  * lattice_security_center_delete_device_async() and
@@ -2515,6 +2759,21 @@ lattice_security_center_delete_device_async(
 static void setup_storage(GTask *task);
 static void setup_bootstrap(GTask *task);
 
+/* What a write of backup @version's key to secret storage came to. */
+static void
+tell_key_storage(
+	LatticeSecurityCenter *self,
+	const gchar           *version,
+	gboolean               stored
+){
+	/* the version first: a change of it forgets what was told */
+	refresh_state(self);
+	if (g_strcmp0(version, self->backup_version) != 0)
+		return;
+	self->key_told = stored ? LATTICE_BACKUP_KEY_STORAGE_STORED : LATTICE_BACKUP_KEY_STORAGE_NOT_STORED;
+	update_key_storage(self);
+}
+
 static void
 setup_return(
 	GTask *task
@@ -2524,7 +2783,8 @@ setup_return(
 
 	self = g_task_get_source_object(task);
 	op = g_task_get_task_data(task);
-	set_status(self, "Recovery is set up. Keep your recovery key somewhere safe.");
+	set_status(self, self->recovery_warning != NULL ? self->recovery_warning
+	                 : "Recovery is set up. Keep your recovery key somewhere safe.");
 	set_busy(self, FALSE);
 	self->secret_storage = TRUE;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_HAS_SECRET_STORAGE]);
@@ -2537,24 +2797,67 @@ setup_return(
 	g_object_unref(task);
 }
 
+/*
+ * The storage is made and opens with a key only we have seen: from here on
+ * the operation succeeds and hands it out, whatever else goes wrong, and
+ * @what, with @error's line if there is one, says what did.
+ */
+static void
+setup_warn(
+	GTask        *task,
+	const gchar  *what,
+	const GError *error
+){
+	g_autofree gchar *line = error != NULL ? describe_error(error) : NULL;
+	g_autofree gchar *text = line != NULL ? g_strdup_printf("%s (%s)", what, line) : g_strdup(what);
+
+	set_recovery_warning(g_task_get_source_object(task), text);
+}
+
+#define KEY_NOT_STORED \
+	"Key backup is on, but its key could not be stored: your recovery key does not open the backup yet"
+
 static void
 on_setup_backup_created(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	GTask *task;
+	GTask *task = G_TASK(user_data);
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
 	g_autofree gchar *version = NULL;
-	GError *error;
+	g_autoptr(GError) error = NULL;
+	gboolean stored = FALSE;
 
-	task = G_TASK(user_data);
-	error = NULL;
-	version = matrix_crypto_machine_create_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	version = matrix_crypto_machine_create_key_backup_stored_finish(MATRIX_CRYPTO_MACHINE(source), result, &stored,
+	                                                                &error);
 	if (version == NULL)
+		setup_warn(task, "Your recovery key works, but key backup could not be turned on", error);
+	else
 	{
-		op_fail(task, error);
-		return;
+		tell_key_storage(self, version, stored);
+		if (!stored)
+			setup_warn(task, KEY_NOT_STORED, NULL);
 	}
+	setup_return(task);
+}
+
+/* The backup that was there already: its key belongs in the new storage. */
+static void
+on_setup_key_stored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	g_autoptr(GError) error = NULL;
+	gboolean stored;
+
+	stored = matrix_crypto_machine_store_backup_key_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	tell_key_storage(g_task_get_source_object(task),
+	                 matrix_crypto_machine_get_key_backup_version(MATRIX_CRYPTO_MACHINE(source)), stored);
+	if (!stored)
+		setup_warn(task, KEY_NOT_STORED, error);
 	setup_return(task);
 }
 
@@ -2567,22 +2870,30 @@ on_setup_backup_checked(
 	GTask *task;
 	LatticeSecurityCenter *self;
 	OpData *op;
+	MatrixCryptoMachine *machine = MATRIX_CRYPTO_MACHINE(source);
 	MatrixKeyBackupState state;
 	g_autoptr(GError) error = NULL;
 	LatticeConfig *config;
+	gboolean wanted;
 
 	task = G_TASK(user_data);
 	self = g_task_get_source_object(task);
 	op = g_task_get_task_data(task);
-	state = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	state = matrix_crypto_machine_check_key_backup_finish(machine, result, &error);
 	config = center_config(self);
+	wanted = config == NULL || lattice_config_get_boolean(config, "security.key_backup");
 	/* a fresh backup when there is none we can restore from (or a reset) */
-	if ((config == NULL || lattice_config_get_boolean(config, "security.key_backup")) &&
-	    (op->reset || state != MATRIX_KEY_BACKUP_STATE_ENABLED))
+	if (wanted && (op->reset || state != MATRIX_KEY_BACKUP_STATE_ENABLED))
 	{
 		set_status(self, "Turning on key backup");
-		matrix_crypto_machine_create_key_backup_async(self->machine, g_task_get_cancellable(task),
-		                                              on_setup_backup_created, task);
+		matrix_crypto_machine_create_key_backup_stored_async(machine, g_task_get_cancellable(task),
+		                                                     on_setup_backup_created, task);
+		return;
+	}
+	if (state == MATRIX_KEY_BACKUP_STATE_ENABLED)
+	{
+		matrix_crypto_machine_store_backup_key_async(machine, g_task_get_cancellable(task), on_setup_key_stored,
+		                                             task);
 		return;
 	}
 	setup_return(task);
@@ -2613,6 +2924,8 @@ on_storage_created(
 		op_fail(task, error);
 		return;
 	}
+	/* cancelled now or later, the user still gets the key */
+	g_task_set_check_cancellable(task, FALSE);
 	matrix_crypto_machine_check_key_backup_async(MATRIX_CRYPTO_MACHINE(source), g_task_get_cancellable(task),
 	                                             on_setup_backup_checked, task);
 }
@@ -2626,9 +2939,15 @@ setup_storage(
 
 	self = g_task_get_source_object(task);
 	op = g_task_get_task_data(task);
+	if (g_cancellable_is_cancelled(g_task_get_cancellable(task)) || self->machine == NULL)
+	{
+		op_fail(task, g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled"));
+		return;
+	}
 	set_status(self, "Creating your recovery key");
-	matrix_crypto_machine_create_secret_storage_async(self->machine, op->secret, g_task_get_cancellable(task),
-	                                                  on_storage_created, task);
+	/* Not cancellable: stopped between the server's last write and its
+	 * answer, the account's storage would open with a key nobody saw. */
+	matrix_crypto_machine_create_secret_storage_async(self->machine, op->secret, NULL, on_storage_created, task);
 }
 
 static void
@@ -2682,6 +3001,11 @@ setup_bootstrap(
  * is none this session can restore.  A session that is not verified and
  * holds no cross-signing keys cannot set up recovery without a reset
  * (%LATTICE_ERROR_DENIED): verify it or enter the recovery key first.
+ *
+ * Once the recovery key exists the operation succeeds and hands it out,
+ * also when the key backup then fails or @cancellable is cancelled:
+ * #LatticeSecurityCenter:recovery-warning says what did not work, and is
+ * shown with the key.  A client of the daemon cannot cancel it.
  */
 void
 lattice_security_center_setup_recovery_async(
@@ -2701,7 +3025,8 @@ lattice_security_center_setup_recovery_async(
 	{
 		JsonObject *params = json_object_new();
 
-		task = g_task_new(self, cancellable, callback, user_data);
+		/* cancelled here, the answer with the new key would be dropped */
+		task = g_task_new(self, NULL, callback, user_data);
 		g_task_set_source_tag(task, lattice_security_center_setup_recovery_async);
 		if (passphrase != NULL && *passphrase != '\0')
 			lattice_ipc_set_string(params, "secret", passphrase);
@@ -2717,6 +3042,7 @@ lattice_security_center_setup_recovery_async(
 	op->secret = (passphrase != NULL && *passphrase != '\0') ? g_strdup(passphrase) : NULL;
 	op->reset = reset_identity;
 	op->uia_step = setup_bootstrap;
+	set_recovery_warning(self, NULL);
 	identity = matrix_crypto_machine_get_user_identity(self->machine, self->user_id);
 	if (reset_identity || identity == NULL || matrix_user_identity_get_master_key(identity) == NULL)
 	{
@@ -2742,6 +3068,7 @@ lattice_security_center_setup_recovery_async(
  * The recovery key, to show the user exactly once (with a copy button
  * and an "I saved it" confirmation) and then free with
  * lattice_secret_free().  It is never stored or logged by lattice.
+ * Show lattice_security_center_get_recovery_warning() with it.
  *
  * Returns: (transfer full): the recovery key, or %NULL
  */
@@ -2923,6 +3250,9 @@ on_restored(
 			line = g_strdup_printf(self->restored == 1 ? "Restore cancelled: %u key restored"
 			                                           : "Restore cancelled: %u keys restored", self->restored);
 			set_status(self, line);
+			/* a key that arrived meanwhile asked for this very restore: the
+			 * user does not want it (set_busy() would start it again) */
+			self->restore_pending = FALSE;
 			set_busy(self, FALSE);
 			refresh_state(self);
 			g_task_return_error(task, error);
@@ -2989,6 +3319,23 @@ restore_step(
 }
 
 static void
+on_key_stored_quietly(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeSecurityCenter) self = LATTICE_SECURITY_CENTER(user_data);
+	g_autoptr(GError) error = NULL;
+	gboolean stored;
+
+	stored = matrix_crypto_machine_store_backup_key_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (!stored && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		g_message("the key backup's key: %s", error->message);
+	if ((gpointer)source == (gpointer)self->machine)
+		tell_key_storage(self, matrix_crypto_machine_get_key_backup_version(self->machine), stored);
+}
+
+static void
 on_unlock_backup_checked(
 	GObject      *source,
 	GAsyncResult *result,
@@ -3004,7 +3351,17 @@ on_unlock_backup_checked(
 	state = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
 	if (state == MATRIX_KEY_BACKUP_STATE_ENABLED)
 	{
-		/* the backup key came out of secret storage: restore with it */
+		/* A key that was here before may never have reached the storage
+		 * (the backup was turned on while it was locked); one that was not
+		 * just came out of it.  Restore with it. */
+		LatticeSecurityCenter *self = g_task_get_source_object(task);
+		MatrixCryptoMachine *machine = MATRIX_CRYPTO_MACHINE(source);
+
+		if (op->had_key)
+			matrix_crypto_machine_store_backup_key_async(machine, self->cancellable, on_key_stored_quietly,
+			                                             g_object_ref(self));
+		else
+			tell_key_storage(self, matrix_crypto_machine_get_key_backup_version(machine), TRUE);
 		if (op->secret != NULL)
 		{
 			matrix_secure_free_string(op->secret);
@@ -3017,6 +3374,30 @@ on_unlock_backup_checked(
 	op_done(task, "Unlocked: this session now trusts your other sessions");
 }
 
+/* Secret storage is open: what waited for it goes on. */
+static void
+storage_opened(
+	GTask *task
+){
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+	OpData *op = g_task_get_task_data(task);
+
+	if (op->secret != NULL)
+	{
+		matrix_secure_free_string(op->secret);
+		op->secret = NULL;
+	}
+	/* the dehydration key may have come with the other secrets */
+	self->rehydrate_wait = FALSE;
+	/* a device whose key could not be stored while it was locked: now it
+	 * can, and there is no reason to wait for a retry either */
+	self->dehydrate_failed = FALSE;
+	self->dehydrate_again = self->dehydrating;
+	g_clear_handle_id(&self->rehydrate_retry, g_source_remove);
+	refresh_state(self);
+	dehydration_run(self);
+}
+
 static void
 on_unlocked(
 	GObject      *source,
@@ -3024,26 +3405,16 @@ on_unlocked(
 	gpointer      user_data
 ){
 	GTask *task;
-	OpData *op;
 	GError *error;
 
 	task = G_TASK(user_data);
-	op = g_task_get_task_data(task);
 	error = NULL;
 	if (!matrix_crypto_machine_unlock_secret_storage_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
 	{
 		op_fail(task, error);
 		return;
 	}
-	if (op->secret != NULL)
-	{
-		matrix_secure_free_string(op->secret);
-		op->secret = NULL;
-	}
-	/* the dehydration key may have come with the other secrets */
-	((LatticeSecurityCenter *)g_task_get_source_object(task))->rehydrate_wait = FALSE;
-	refresh_state(g_task_get_source_object(task));
-	dehydration_run(g_task_get_source_object(task));
+	storage_opened(task);
 	matrix_crypto_machine_check_key_backup_async(MATRIX_CRYPTO_MACHINE(source), g_task_get_cancellable(task),
 	                                             on_unlock_backup_checked, task);
 }
@@ -3060,7 +3431,9 @@ on_unlock_prechecked(
 
 	task = G_TASK(user_data);
 	op = g_task_get_task_data(task);
-	(void)matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	/* this session held the backup's key before: perhaps nobody else does */
+	op->had_key = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error) ==
+	              MATRIX_KEY_BACKUP_STATE_ENABLED;
 	matrix_crypto_machine_unlock_secret_storage_async(MATRIX_CRYPTO_MACHINE(source),
 	                                                  op->is_passphrase ? NULL : op->secret,
 	                                                  op->is_passphrase ? op->secret : NULL,
@@ -3115,6 +3488,133 @@ lattice_security_center_unlock_async(
 	matrix_crypto_machine_check_key_backup_async(self->machine, cancellable, on_unlock_prechecked, task);
 }
 
+/* ── turning key backup on ───────────────────────────────────────────── */
+
+/* A recovery key as typed, not a passphrase: about as long, and base58. */
+static gboolean
+looks_like_recovery_key(
+	const gchar *text
+){
+	gsize length = 0;
+
+	for (; *text != '\0'; text++)
+	{
+		if (g_ascii_isspace(*text))
+			continue;
+		if (!g_ascii_isalnum(*text))
+			return FALSE;
+		if (length++ == 0 && *text != 'E')
+			return FALSE;
+	}
+	return length >= 40 && length <= 60;
+}
+
+static void
+on_storage_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	OpData *op = g_task_get_task_data(task);
+	GError *error = NULL;
+
+	if (!matrix_crypto_machine_unlock_secret_storage_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+	{
+		op_fail(task, error);
+		return;
+	}
+	storage_opened(task);
+	if (((LatticeSecurityCenter *)g_task_get_source_object(task))->machine == NULL)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "signed out"));
+		return;
+	}
+	op->unlocked_step(task);
+}
+
+static void
+on_storage_secret(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+	OpData *op = g_task_get_task_data(task);
+	GError *error = NULL;
+	gchar *typed;
+
+	typed = lattice_secret_prompt_ask_passphrase_finish(LATTICE_SECRET_PROMPT(source), result, &error);
+	if (typed == NULL || self->machine == NULL)
+	{
+		if (typed != NULL)
+			lattice_secret_free(typed);
+		op_fail(task, error != NULL ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled"));
+		return;
+	}
+	op->secret = g_strdup(typed);
+	lattice_secret_free(typed);
+	op->is_passphrase = !looks_like_recovery_key(op->secret);
+	set_status(self, "Unlocking");
+	matrix_crypto_machine_unlock_secret_storage_async(self->machine, op->is_passphrase ? NULL : op->secret,
+	                                                  op->is_passphrase ? op->secret : NULL,
+	                                                  g_task_get_cancellable(task), on_storage_unlocked, task);
+}
+
+/*
+ * with_storage_open:
+ *
+ * Runs @step once secret storage is open, asking for the recovery key when
+ * the account has one that this run did not open yet: without that a new
+ * backup's key would stay on this session, and the recovery key would open
+ * nothing.
+ */
+static void
+with_storage_open(
+	GTask  *task,
+	OpStep  step
+){
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+	OpData *op = g_task_get_task_data(task);
+	LatticeAccountManager *manager;
+	LatticeSecretPrompt *prompt;
+
+	if (!self->secret_storage || matrix_crypto_machine_is_secret_storage_open(self->machine))
+	{
+		step(task);
+		return;
+	}
+	manager = (self->account != NULL) ? lattice_account_get_manager_internal(self->account) : NULL;
+	prompt = (manager != NULL) ? lattice_account_manager_get_secret_prompt_internal(manager) : NULL;
+	if (prompt == NULL)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                                  "unlock this session with your recovery key first: "
+		                                  "the key backup's key belongs in your secret storage"));
+		return;
+	}
+	op->unlocked_step = step;
+	set_status(self, "Enter your recovery key to continue");
+	lattice_secret_prompt_ask_passphrase_async(prompt, "Enter your recovery key",
+	                                           "The key backup's key is kept in your secret storage, so that your "
+	                                           "recovery key opens the backup. Enter the recovery key (or the "
+	                                           "recovery passphrase).",
+	                                           FALSE, g_task_get_cancellable(task), on_storage_secret, task);
+}
+
+/* The status line once key backup is on. */
+static const gchar *
+backup_line(
+	LatticeSecurityCenter *self,
+	gboolean               stored
+){
+	if (stored)
+		return "Key backup is on";
+	return self->secret_storage ? KEY_NOT_STORED
+	       : "Key backup is on, but only this session holds its key: set up recovery to open it elsewhere";
+}
+
 static void
 on_backup_created(
 	GObject      *source,
@@ -3122,18 +3622,102 @@ on_backup_created(
 	gpointer      user_data
 ){
 	GTask *task;
+	LatticeSecurityCenter *self;
 	g_autofree gchar *version = NULL;
+	gboolean stored = FALSE;
 	GError *error;
 
 	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
 	error = NULL;
-	version = matrix_crypto_machine_create_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	version = matrix_crypto_machine_create_key_backup_stored_finish(MATRIX_CRYPTO_MACHINE(source), result, &stored,
+	                                                                &error);
 	if (version == NULL)
 	{
 		op_fail(task, error);
 		return;
 	}
-	op_done(task, "Key backup is on");
+	tell_key_storage(self, version, stored);
+	op_done(task, backup_line(self, stored));
+}
+
+static void
+create_backup_step(
+	GTask *task
+){
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+
+	set_status(self, "Turning on key backup");
+	matrix_crypto_machine_create_key_backup_stored_async(self->machine, g_task_get_cancellable(task),
+	                                                     on_backup_created, task);
+}
+
+static void
+on_enable_checked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+	OpData *op = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	MatrixKeyBackupState state;
+
+	state = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (state == MATRIX_KEY_BACKUP_STATE_ENABLED && !op->had_key)
+	{
+		/* the storage held the key of the account's backup: it is on now */
+		tell_key_storage(self, matrix_crypto_machine_get_key_backup_version(MATRIX_CRYPTO_MACHINE(source)), TRUE);
+		op_done(task, "Key backup is on");
+		return;
+	}
+	if (self->machine == NULL)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "signed out"));
+		return;
+	}
+	create_backup_step(task);
+}
+
+/* Secret storage is open, or there is none.  One that was opened just now
+ * may have held the key of the backup on the server. */
+static void
+enable_backup_step(
+	GTask *task
+){
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+	OpData *op = g_task_get_task_data(task);
+
+	if (op->unlocked_step == NULL)
+	{
+		create_backup_step(task);
+		return;
+	}
+	matrix_crypto_machine_check_key_backup_async(self->machine, g_task_get_cancellable(task), on_enable_checked,
+	                                             task);
+}
+
+static void
+on_enable_prechecked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+	OpData *op = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+
+	op->had_key = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error) ==
+	              MATRIX_KEY_BACKUP_STATE_ENABLED;
+	refresh_state(self);
+	if (self->machine == NULL)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "signed out"));
+		return;
+	}
+	with_storage_open(task, enable_backup_step);
 }
 
 /**
@@ -3143,8 +3727,18 @@ on_backup_created(
  * @callback: completed with lattice_security_center_finish()
  * @user_data: data for @callback
  *
- * Creates a new key backup (its key goes into secret storage when that
- * was set up or unlocked in this session).
+ * Turns key backup on: a new one, whose key goes into the account's secret
+ * storage, so that the recovery key opens it.  When the account has a
+ * secret storage that was not opened since lattice started, the account's
+ * #LatticeSecretPrompt asks for the recovery key (or passphrase) first; a
+ * user who cancels gets %G_IO_ERROR_CANCELLED and nothing is made.  When
+ * that storage already holds the key of the backup on the server, that one
+ * is used.
+ *
+ * The operation succeeds when the backup is on.  Whether the recovery key
+ * opens it is #LatticeSecurityCenter:backup-key-storage, and the status
+ * line says it too; lattice_security_center_store_backup_key_async() tries
+ * again.
  */
 void
 lattice_security_center_enable_backup_async(
@@ -3167,7 +3761,114 @@ lattice_security_center_enable_backup_async(
 	                callback, user_data);
 	if (task == NULL)
 		return;
-	matrix_crypto_machine_create_key_backup_async(self->machine, cancellable, on_backup_created, task);
+	/* the current backup first, so its key is accepted from storage */
+	matrix_crypto_machine_check_key_backup_async(self->machine, cancellable, on_enable_prechecked, task);
+}
+
+static void
+on_backup_key_stored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+	GError *error = NULL;
+	gboolean stored;
+
+	stored = matrix_crypto_machine_store_backup_key_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	tell_key_storage(self, matrix_crypto_machine_get_key_backup_version(MATRIX_CRYPTO_MACHINE(source)), stored);
+	if (!stored)
+	{
+		op_fail(task, error);
+		return;
+	}
+	op_done(task, "Your recovery key opens the key backup now");
+}
+
+static void
+store_key_step(
+	GTask *task
+){
+	LatticeSecurityCenter *self = g_task_get_source_object(task);
+
+	matrix_crypto_machine_store_backup_key_async(self->machine, g_task_get_cancellable(task), on_backup_key_stored,
+	                                             task);
+}
+
+/**
+ * lattice_security_center_store_backup_key_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Puts the key of the current key backup, which this session holds, into
+ * the account's secret storage, for when
+ * #LatticeSecurityCenter:backup-key-storage is not
+ * %LATTICE_BACKUP_KEY_STORAGE_STORED.  The #LatticeSecretPrompt asks for
+ * the recovery key when the storage is locked.  Without a secret storage
+ * (%LATTICE_ERROR_NOT_FOUND) set up recovery instead.
+ */
+void
+lattice_security_center_store_backup_key_async(
+	LatticeSecurityCenter *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (remote_of(self) != NULL)
+	{
+		remote_run(self, "security.store_backup_key", json_object_new(), lattice_security_center_store_backup_key_async,
+		           cancellable, callback, user_data);
+		return;
+	}
+	task = op_begin(self, lattice_security_center_store_backup_key_async, "Storing the key backup's key", cancellable,
+	                callback, user_data);
+	if (task == NULL)
+		return;
+	if (!self->secret_storage)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+		                                  "there is no secret storage yet: set up recovery"));
+		return;
+	}
+	with_storage_open(task, store_key_step);
+}
+
+/**
+ * lattice_security_center_get_backup_key_storage:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: whether the recovery key opens the key backup
+ *   (#LatticeSecurityCenter:backup-key-storage)
+ */
+LatticeBackupKeyStorage
+lattice_security_center_get_backup_key_storage(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), LATTICE_BACKUP_KEY_STORAGE_UNKNOWN);
+	return self->key_storage;
+}
+
+/**
+ * lattice_security_center_get_recovery_warning:
+ * @self: a #LatticeSecurityCenter
+ *
+ * What the last recovery setup could not do after it made the recovery
+ * key (#LatticeSecurityCenter:recovery-warning): shown with the key.
+ *
+ * Returns: (nullable): a sentence, or %NULL when all of it worked
+ */
+const gchar *
+lattice_security_center_get_recovery_warning(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return self->recovery_warning;
 }
 
 static void

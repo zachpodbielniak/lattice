@@ -35,6 +35,8 @@ Rules that hold throughout ([[file:../../AGENTS.md][AGENTS.md]], Security first)
 | =has-cross-signing-keys= | this session holds the private keys | |
 | =has-secret-storage= | the account has a recovery key | "Recovery is set up" |
 | =key-backup= | =UNKNOWN=, =NONE=, =UNTRUSTED=, =TRUSTED_NO_KEY=, =ENABLED= | key backup row |
+| =backup-key-storage= | =UNKNOWN=, =STORED=, =NOT_STORED= ([[*Key backup][Key backup]]) | a warning on the key backup row, with an action to store the key |
+| =recovery-warning= | what failed after the recovery key was made, or =NULL= | beside the new recovery key |
 | =busy=, =status-text=, =restored-keys= | the running operation and what it said | spinner and status line |
 | =restoring=, =restore-progress=, =restore-total=, =restore-imported=, =restore-failed= | a key backup restore runs; the share handled (0.0 to 1.0, -1.0 while the total is unknown) and the counts | progress bar (spinner while indeterminate) with Cancel; the terminal's text bar |
 
@@ -49,7 +51,7 @@ Rules that hold throughout ([[file:../../AGENTS.md][AGENTS.md]], Security first)
 1. If the account has no cross-signing identity (or =reset_identity=), it bootstraps one.  The homeserver asks for user-interactive auth: lattice first tries without a password; if the server wants =m.login.password=, the account's =LatticeSecretPrompt= asks ("Confirm it is you") and the step runs again; the password is wiped when the operation ends. A cancelled prompt is =G_IO_ERROR_CANCELLED=.
 2. Secret storage: a random key, or one derived from the optional passphrase (PBKDF2, 500 000 rounds), holding the cross-signing keys.
 3. Key backup (=security.key_backup=): a new backup when none exists that this session can restore; its key goes into secret storage too.
-4. The finish function returns the recovery key. Frontends show it once (GTK: selectable, a Copy button, closable only after "I saved my recovery key"; terminal: shown until =y=), then =lattice_secret_free()=.
+4. The finish function returns the recovery key. A key that was made is returned whatever fails after it: from step 2 on it opens the account's storage, and nothing else shows it again. When the key backup could not be made, or its key could not be stored, =recovery-warning= (=lattice_security_center_get_recovery_warning()=) says so in one sentence: show it beside the key. Frontends show it once (GTK: selectable, a Copy button, closable only after "I saved my recovery key"; terminal: shown until =y=), then =lattice_secret_free()=.
 
 A session that is not verified and holds no cross-signing keys cannot set up recovery without a reset (=LATTICE_ERROR_DENIED=): verify it or enter the recovery key first.
 
@@ -63,7 +65,17 @@ A session that is not verified and holds no cross-signing keys cannot set up rec
 
 ** Key backup
 
-=lattice_security_center_enable_backup_async()= creates a backup; =lattice_security_center_restore_backup_async(center, recovery_key_or_NULL, ...)= restores (with the key this session holds, or the recovery key).
+=lattice_security_center_enable_backup_async()= creates a backup. Its key belongs in secret storage: without that the recovery key opens an account whose old messages nobody can read. When the account has secret storage that this session did not open since it started, the account's =LatticeSecretPrompt= asks for the recovery key (or the passphrase) first; a cancelled prompt makes no backup (=G_IO_ERROR_CANCELLED=). If the storage already holds the key of the account's current backup, that one is used and no other is made.
+
+=backup-key-storage= (=lattice_security_center_get_backup_key_storage()=, =LatticeBackupKeyStorage=) is the truth about the key:
+
+| Value | Meaning | What to show |
+|-------+---------+--------------|
+| =UNKNOWN= | no backup is on, or nobody can tell yet: secret storage has a backup key, and while it is locked not even lattice knows whose | nothing |
+| =STORED= | the recovery key opens this backup | "On" |
+| =NOT_STORED= | this session has the only copy of the key | a warning, and an action that calls =lattice_security_center_store_backup_key_async()= (it asks for the recovery key as above, and tries again) |
+
+=lattice_security_center_restore_backup_async(center, recovery_key_or_NULL, ...)= restores (with the key this session holds, or the recovery key).
 
 ** Messages from before this session
 
@@ -166,6 +178,8 @@ The camera itself needs hardware; the path is tested with a generated picture fo
 | =UNKNOWN_DEVICE= | the session is unknown or deleted: the sender is not authenticated | "Unknown session" | =⚠ unknown session= |
 | =UNTRUSTED_FORWARDED= | decrypted with a forwarded or backed-up key | "Sender not confirmed" | =⚠ sender not confirmed= |
 | =UNDECRYPTABLE= | no key; the detail says why (not arrived yet, withheld from an unverified session, joined later, replayed, unsupported) | "Unable to decrypt this message" and the reason | =✗ unable to decrypt…: reason= |
+
+*Clear text in an encrypted room.* =lattice_timeline_item_get_cleartext_warning()= (=cleartext-warning=) is =TRUE= for a message, sticker, poll or game that came unencrypted although its room is encrypted: the homeserver could read it, and could have written it in the sender's name. =verification= stays =NONE=, =verification-detail= has the sentence for the tooltip; frontends draw it as a warning. Messages from before the room was encrypted are not marked. When that was is the homeserver's word, so the bridge also looks at the order: what comes after encrypted messages is marked whatever time it claims (=/e2ee/cleartext-warning=). Reactions, state, redactions and call signalling are not marked.
 
 A message that could not be decrypted is re-rendered in place when its key arrives (a to-device key, a restored backup): the matrix-glib timeline re-announces the event, the bridge reloads the row (=/e2ee/late-key-rerender=).
 
@@ -299,6 +313,9 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 | =/e2ee/sas-mismatch= | "they don't match" cancels with a reason, nothing trusted |
 | =/e2ee/identity-reset= | recovery setup with the password prompt, then a reset: the warning row, the red shield, acknowledging; a cancelled prompt fails cleanly |
 | =/e2ee/recovery= | set up with a passphrase (backup on), a second session is untrusted, a wrong key is refused, the recovery key restores cross-signing and the backup, uploads a signature for the session, the first session then lists it verified through cross-signing (not a local mark), and the old message decrypts as =UNTRUSTED_FORWARDED=; the passphrase works on a third session |
+| =/e2ee/recovery-key-shown= | the new recovery key is returned also when the key backup cannot be made (and it opens the account) and when the backup's key cannot be stored; =recovery-warning= and =backup-key-storage= say so, =store_backup_key= mends it |
+| =/e2ee/backup-after-restart= | recovery from an earlier run, no backup: turning it on asks for the recovery key; cancelled, nothing is made; answered, a new session reads a new message with the recovery key alone |
+| =/e2ee/cleartext-warning= | a message in clear text in an encrypted room is marked, also one that claims to be older than the encryption |
 | =/e2ee/restore-progress= | 150 sessions plus two broken entries in the backup: unlocking a new session restores with =restoring= on then off, =restore-progress= from -1.0 rising to 1.0 in several steps, 2 failed, the status line naming them; a third session cancels after the first batch: =G_IO_ERROR_CANCELLED=, the imported keys kept and counted, "Restore cancelled", cross-signing still unlocked |
 | =/e2ee/devices= | the own list with names and last activity, rename (cleaned), the current session refused, sign out behind UIA |
 | =/e2ee/encrypted-media= | an encrypted attachment: ciphertext on the server, the decrypted PNG through the account's media API, decoded by the library |
@@ -315,6 +332,8 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 |------+--------|
 | =/dehydrated/toggle= | the option needs confirmation to turn on; =OFF=, then =NEEDS_SETUP= until recovery exists, then =ACTIVE= with the device on the server (one =PUT=); the dehydrated device is not listed among the sessions; neither the recovery key nor the pickle in any file lattice wrote; the option off deletes the device (one =DELETE=) and keeps the key, on again reuses it; =_delete_dehydrated_async(forget_key)= turns the option off, deletes the device and clears the key from secret storage |
 | =/dehydrated/rehydrate-offline-message= | alice goes offline with a dehydrated device, bob sends; a fresh sign-in reports =NEEDS_KEY=, the recovery key unlocks, the room key is imported from the dehydrated device's inbox, the message decrypts, a new dehydrated device replaces the old one (=ACTIVE=) |
+| =/dehydrated/unlock-makes-device= | turned on after a restart, with secret storage locked: no device goes to the server, because its key could not be stored; the unlock makes one |
+| =/dehydrated/rehydrate-again= | the server does not hand out what the dehydrated device received: lattice asks again (after 15 s, then twice as long each time, up to an hour) and makes no new device before, which would lose the keys |
 | =/dehydrated/states= | the demo shows =ACTIVE=; the enum is registered |
 
 =tests/test-qr-login.c= (the same homeserver plus an MSC4388 rendezvous and an OAuth 2.0 device-grant server, ported from matrix-glib's =tests/test-qr-login.c=):

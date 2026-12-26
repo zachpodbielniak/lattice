@@ -77,6 +77,11 @@ struct _E2Server
 	guint       logins;
 	guint       uia_rounds;
 	gboolean    hold_to_device;
+	const gchar *refuse_data;  /* PUTs of this account data type are refused */
+	gboolean    refuse_backup; /* so is a new key backup */
+	gboolean    events_down;   /* the dehydrated device's events are answered 500 */
+	gboolean    sends_down;    /* sends are answered 502 */
+	guint       sends_tried;
 	guint       timeline_limit; /* sync sends at most this many events of a room (0: all), limited */
 };
 
@@ -522,6 +527,11 @@ h_dehydrated_events(
 
 	server = user_data;
 	user = e2_caller_user(server, request);
+	if (server->events_down)
+	{
+		th_respond(msg, 500, "{\"errcode\":\"M_UNKNOWN\",\"error\":\"not now\"}");
+		return;
+	}
 	rest = request->path + strlen(E2_DEHYDRATED_PATH "/");
 	g_assert_true(g_str_has_suffix(rest, "/events"));
 	raw_id = g_strndup(rest, strlen(rest) - strlen("/events"));
@@ -894,6 +904,11 @@ h_user(
 	{
 		g_autofree gchar *prefix = g_strconcat(parts[5], "|", NULL);
 
+		if (g_strcmp0(server->refuse_data, parts[7]) == 0)
+		{
+			th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"not now\"}");
+			return;
+		}
 		json_object_set_object_member(mine, parts[7], e2_parse(request->body));
 		g_hash_table_iter_init(&iter, server->tokens);
 		while (g_hash_table_iter_next(&iter, &key, &value))
@@ -931,6 +946,12 @@ h_rooms_put(
 	    !json_object_has_member(server->rooms, parts[5]))
 	{
 		th_rooms_put_handler(mock, msg, request, server->th);
+		return;
+	}
+	server->sends_tried++;
+	if (server->sends_down)
+	{
+		th_respond(msg, 502, "{}");
 		return;
 	}
 	sender = e2_caller_user(server, request);
@@ -1084,6 +1105,11 @@ h_backup_version(
 			th_respond(msg, 404, "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"no backup\"}");
 		else
 			e2_reply(msg, 200, server->backup);
+		return;
+	}
+	if (server->refuse_backup)
+	{
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"no backups today\"}");
 		return;
 	}
 	body = e2_parse(request->body);

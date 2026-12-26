@@ -79,6 +79,9 @@ lattice_security_describe_internal(
 	lattice_ipc_set_enum(object, "key_backup", LATTICE_TYPE_KEY_BACKUP_STATE,
 	                     (gint)lattice_security_center_get_key_backup(center));
 	lattice_ipc_set_string(object, "key_backup_version", lattice_security_center_get_key_backup_version(center));
+	lattice_ipc_set_enum(object, "backup_key", LATTICE_TYPE_BACKUP_KEY_STORAGE,
+	                     (gint)lattice_security_center_get_backup_key_storage(center));
+	lattice_ipc_set_string(object, "recovery_warning", lattice_security_center_get_recovery_warning(center));
 	json_object_set_boolean_member(object, "busy", lattice_security_center_get_busy(center));
 	lattice_ipc_set_string(object, "status", lattice_security_center_get_status_text(center));
 	json_object_set_int_member(object, "restored", lattice_security_center_get_restored_keys(center));
@@ -514,6 +517,8 @@ lattice_security_watch_run(
 		lattice_security_center_refresh_async(self->center, c, on_done, call);
 	else if (strcmp(method, "enable_backup") == 0)
 		lattice_security_center_enable_backup_async(self->center, c, on_done, call);
+	else if (strcmp(method, "store_backup_key") == 0)
+		lattice_security_center_store_backup_key_async(self->center, c, on_done, call);
 	else if (strcmp(method, "restore_backup") == 0)
 		lattice_security_center_restore_backup_async(self->center, secret, c, on_done, call);
 	else if (strcmp(method, "delete_dehydrated") == 0)

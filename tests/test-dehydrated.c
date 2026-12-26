@@ -453,6 +453,156 @@ test_rehydrate_offline_message(void)
 	e2_server_free(server);
 }
 
+/* Ends @p's program (and the daemon, when there is one) and starts it
+ * again from its data directory. */
+static void
+party_quit(
+	E2Server      *server,
+	Party         *p,
+	LatticeConfig *config
+){
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	lattice_account_manager_stop_all(p->manager);
+	g_clear_object(&p->account);
+	g_clear_object(&p->manager);
+	if (server->th->daemons != NULL)
+		g_ptr_array_set_size(server->th->daemons, 0);
+	lattice_io_flush();
+	p->manager = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(p->manager, p->dir);
+	g_assert_true(lattice_account_manager_set_secret_store(p->manager, p->secrets, &error));
+	lattice_account_manager_set_secret_prompt(p->manager, LATTICE_SECRET_PROMPT(p->prompt));
+	th_use_daemon(server->th, p->manager);
+	lattice_account_manager_load_async(p->manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(p->manager, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	p->account = g_object_ref(lattice_account_manager_get_active(p->manager));
+	p->security = lattice_account_get_security(p->account);
+}
+
+/*
+ * A dehydrated device needs its key in secret storage.  Turned on while
+ * the storage is locked (after a restart) there is none, and none of it is
+ * on the server; the unlock makes one, without a restart or another turn
+ * of the option.
+ */
+static void
+test_unlock_makes_device(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeDehydratedState state;
+	gchar *key;
+	Party *alice;
+	gboolean ok;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = dehydrating_config(FALSE);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	key = setup_recovery(alice);
+	TH_WAIT_UNTIL(!lattice_security_center_get_busy(alice->security));
+	party_quit(server, alice, config);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_has_secret_storage(alice->security));
+
+	g_assert_true(lattice_config_set_boolean(config, "security.dehydrated_device", TRUE, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((state = lattice_security_center_get_dehydrated_state(alice->security)) == LATTICE_DEHYDRATED_FAILED ||
+	              state == LATTICE_DEHYDRATED_NEEDS_KEY);
+	th_spin(100);
+	g_assert_false(json_object_has_member(server->dehydrated, TH_ALICE));
+
+	RUN_OP(alice->security, lattice_security_center_unlock_async(alice->security, key, FALSE, NULL, op_done, &r_), ok,
+	       &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	lattice_secret_free(key);
+	TH_WAIT_UNTIL(lattice_security_center_get_dehydrated_state(alice->security) == LATTICE_DEHYDRATED_ACTIVE);
+	g_assert_true(json_object_has_member(server->dehydrated, TH_ALICE));
+
+	party_free(alice);
+	e2_server_free(server);
+}
+
+/*
+ * The server does not hand out what the dehydrated device received: lattice
+ * asks again later, without putting a new device in its place, which would
+ * lose the keys.
+ */
+static void
+test_rehydrate_again(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeConfig) bob_config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first_id = NULL;
+	g_autofree gchar *pair = NULL;
+	gchar *key;
+	Party *alice;
+	Party *bob;
+	guint before;
+	gboolean ok;
+
+	g_setenv("LATTICE_TEST_REHYDRATE_RETRY_MS", "100", TRUE);
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = dehydrating_config(TRUE);
+	bob_config = dehydrating_config(FALSE);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	key = setup_recovery(alice);
+	TH_WAIT_UNTIL(lattice_security_center_get_dehydrated_state(alice->security) == LATTICE_DEHYDRATED_ACTIVE);
+	first_id = g_strdup(json_object_get_string_member(json_object_get_object_member(server->dehydrated, TH_ALICE),
+	                                                  "device_id"));
+	party_free(alice);
+	bob = party_login(server, bob_config, "bob", "battery staple", NULL);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(bob->security, TH_ALICE)) >= 1);
+	th_spin(300);
+	controller = party_controller(bob, E2_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, "keep my key", NULL, &error));
+	g_assert_no_error(error);
+	pair = e2_pair(TH_ALICE, first_id);
+	TH_WAIT_UNTIL(json_object_has_member(server->inbox, pair));
+
+	server->events_down = TRUE;
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_dehydrated_state(alice->security) == LATTICE_DEHYDRATED_NEEDS_KEY);
+	before = th_count_prefix(server->th, "GET", E2_DEHYDRATED_PATH "/");
+	RUN_OP(alice->security, lattice_security_center_unlock_async(alice->security, key, FALSE, NULL, op_done, &r_), ok,
+	       &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	lattice_secret_free(key);
+	TH_WAIT_UNTIL(th_count_prefix(server->th, "GET", E2_DEHYDRATED_PATH "/") > before);
+	th_spin(400);
+	g_assert_null(find_body(alice, E2_ROOM, "keep my key"));
+	g_assert_true(json_object_has_member(server->dehydrated, TH_ALICE));
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(server->dehydrated, TH_ALICE),
+	                                              "device_id"), ==, first_id);
+
+	/* now it does */
+	server->events_down = FALSE;
+	TH_WAIT_UNTIL(find_body(alice, E2_ROOM, "keep my key") != NULL);
+	TH_WAIT_UNTIL(lattice_security_center_get_dehydrated_state(alice->security) == LATTICE_DEHYDRATED_ACTIVE);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(server->dehydrated, TH_ALICE),
+	                                              "device_id"), !=, first_id);
+	g_unsetenv("LATTICE_TEST_REHYDRATE_RETRY_MS");
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
 /*
  * Offline keys off: a second session of an account with recovery set up
  * must not say "keys are waiting on the server".  matrix-glib reports
@@ -519,6 +669,8 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/dehydrated/toggle", test_toggle);
 	g_test_add_func("/dehydrated/rehydrate-offline-message", test_rehydrate_offline_message);
+	g_test_add_func("/dehydrated/unlock-makes-device", test_unlock_makes_device);
+	g_test_add_func("/dehydrated/rehydrate-again", test_rehydrate_again);
 	g_test_add_func("/dehydrated/states", test_states);
 	g_test_add_func("/dehydrated/off-no-waiting-line", test_off_no_waiting_line);
 	return g_test_run();

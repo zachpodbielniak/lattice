@@ -104,6 +104,11 @@ lattice_security_center_unbind_internal(
 	LatticeSecurityCenter *self
 );
 
+G_GNUC_INTERNAL void
+lattice_security_center_data_restored_internal(
+	LatticeSecurityCenter *self
+);
+
 G_GNUC_INTERNAL MatrixCryptoMachine *
 lattice_security_center_get_machine_internal(
 	LatticeSecurityCenter *self
