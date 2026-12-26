@@ -222,7 +222,7 @@ struct _LatticeGtkBackend
 	GtkWidget           *lock_error;
 	GtkWidget           *lock_unlock;
 	GPtrArray           *lock_hidden;      /* GtkWindow refs: the other windows, hidden while locked */
-	GPtrArray           *lock_keys;        /* recovery keys to show once unlocked (wiped on free) */
+	GPtrArray           *lock_keys;        /* recovery keys to show once unlocked (LockedKey, wiped on free) */
 	guint                lock_sweep_id;    /* idle closing a dialog presented while locked */
 
 	/* make gui-smoke (headless only) */
@@ -632,7 +632,8 @@ lattice_gtk_lock_now(
 gboolean
 lattice_gtk_lock_defer_recovery_key(
 	LatticeGtkBackend *self,
-	gchar             *key
+	gchar             *key,
+	const gchar       *warning
 );
 
 void
@@ -1342,12 +1343,42 @@ lattice_gtk_verify_member(
 void
 lattice_gtk_recovery_key_show(
 	LatticeGtkBackend *self,
-	gchar             *key
+	gchar             *key,
+	const gchar       *warning
 );
 
 gchar *
 lattice_gtk_recovery_key_take(
-	AdwDialog *dialog
+	AdwDialog  *dialog,
+	gchar     **warning
+);
+
+/* ── lattice-gtk-held.c ─────────────────────────────────────────────── */
+
+GtkWidget *
+lattice_gtk_held_banner_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_held_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_held_stop(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_held_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_held_screenshot(
+	LatticeGtkBackend *self,
+	const gchar       *what
 );
 
 void

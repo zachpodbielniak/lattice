@@ -26,6 +26,37 @@ lock_status(
 	gtk_widget_set_visible(self->lock_error, text != NULL);
 }
 
+/* A recovery key that waits for the unlock, and what is said with it. */
+typedef struct
+{
+	gchar *key;
+	gchar *warning;  /* (nullable) */
+} LockedKey;
+
+static LockedKey *
+locked_key_new(
+	gchar       *key,
+	const gchar *warning
+){
+	LockedKey *locked = g_new0(LockedKey, 1);
+
+	locked->key = key;
+	locked->warning = g_strdup(warning);
+	return locked;
+}
+
+static void
+locked_key_free(
+	gpointer data
+){
+	LockedKey *locked = data;
+
+	if (locked->key != NULL)
+		lattice_secret_free(locked->key);
+	g_free(locked->warning);
+	g_free(locked);
+}
+
 /*
  * close_dialogs:
  *
@@ -45,12 +76,14 @@ close_dialogs(
 
 	for (guard = 0; guard < 16; guard++)
 	{
+		g_autofree gchar *warning = NULL;
+
 		dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
 		if (dialog == NULL || g_object_get_data(G_OBJECT(dialog), "lattice-lock-exempt") != NULL)
 			break;
-		key = lattice_gtk_recovery_key_take(dialog);
+		key = lattice_gtk_recovery_key_take(dialog, &warning);
 		if (key != NULL)
-			g_ptr_array_add(self->lock_keys, key);
+			g_ptr_array_add(self->lock_keys, locked_key_new(key, warning));
 		adw_dialog_force_close(dialog);
 	}
 }
@@ -144,9 +177,13 @@ after_unlock(
 	guint i;
 
 	keys = g_steal_pointer(&self->lock_keys);
-	self->lock_keys = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_secret_free);
+	self->lock_keys = g_ptr_array_new_with_free_func(locked_key_free);
 	for (i = 0; i < keys->len; i++)
-		lattice_gtk_recovery_key_show(self, g_steal_pointer(&g_ptr_array_index(keys, i)));
+	{
+		LockedKey *locked = g_ptr_array_index(keys, i);
+
+		lattice_gtk_recovery_key_show(self, g_steal_pointer(&locked->key), locked->warning);
+	}
 	lattice_gtk_mark_all_seen(self);
 }
 
@@ -410,7 +447,7 @@ lattice_gtk_lock_wrap(
 	if (self->lock_hidden == NULL)
 		self->lock_hidden = g_ptr_array_new_with_free_func(g_object_unref);
 	if (self->lock_keys == NULL)
-		self->lock_keys = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_secret_free);
+		self->lock_keys = g_ptr_array_new_with_free_func(locked_key_free);
 
 	/* every input restarts the idle clock */
 	legacy = gtk_event_controller_legacy_new();
@@ -436,6 +473,7 @@ lattice_gtk_lock_wrap(
  * lattice_gtk_lock_defer_recovery_key:
  * @self: the backend
  * @key: (transfer full): a recovery key about to be shown
+ * @warning: (nullable): what to say with it
  *
  * While locked a new recovery key (a set-up finishing behind the lock
  * page) waits, and is shown once unlocked.
@@ -446,11 +484,12 @@ lattice_gtk_lock_wrap(
 gboolean
 lattice_gtk_lock_defer_recovery_key(
 	LatticeGtkBackend *self,
-	gchar             *key
+	gchar             *key,
+	const gchar       *warning
 ){
 	if (!lattice_gtk_is_locked(self) || self->lock_keys == NULL)
 		return FALSE;
-	g_ptr_array_add(self->lock_keys, key);
+	g_ptr_array_add(self->lock_keys, locked_key_new(key, warning));
 	return TRUE;
 }
 

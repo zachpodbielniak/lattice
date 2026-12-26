@@ -1438,7 +1438,7 @@ smoke_locked_check(
 	late = adw_alert_dialog_new("gui-smoke", "a dialog presented while locked");
 	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(late), "ok", "OK");
 	adw_dialog_present(late, self->window);
-	lattice_gtk_recovery_key_show(self, g_strdup("EsTs moke reco very key0"));
+	lattice_gtk_recovery_key_show(self, g_strdup("EsTs moke reco very key0"), NULL);
 	g_timeout_add(300, smoke_locked_dialogs, self);
 	return G_SOURCE_REMOVE;
 }

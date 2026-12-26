@@ -704,6 +704,7 @@ lattice_gtk_verify_member(
 typedef struct
 {
 	gchar     *key;      /* wiped on close */
+	gchar     *warning;  /* what the setup could not do (nullable) */
 	GtkWidget *label;
 } KeyView;
 
@@ -715,6 +716,7 @@ key_view_free(
 
 	gtk_label_set_text(GTK_LABEL(view->label), "");
 	lattice_secret_free(view->key);
+	g_free(view->warning);
 	g_free(view);
 }
 
@@ -745,6 +747,8 @@ on_key_saved(
  * @self: the backend
  * @key: (transfer full): the recovery key from liblattice; this dialog
  *   owns and wipes it
+ * @warning: (nullable): what the setup could not do after it made the key
+ *   (lattice_security_center_get_recovery_warning())
  *
  * Shows the recovery key exactly once: selectable, with Copy, and the
  * dialog closes only after "I saved my recovery key".  While the app
@@ -754,7 +758,8 @@ on_key_saved(
 void
 lattice_gtk_recovery_key_show(
 	LatticeGtkBackend *self,
-	gchar             *key
+	gchar             *key,
+	const gchar       *warning
 ){
 	AdwDialog *dialog;
 	KeyView *view;
@@ -763,10 +768,11 @@ lattice_gtk_recovery_key_show(
 	GtkWidget *check;
 	GtkWidget *text;
 
-	if (lattice_gtk_lock_defer_recovery_key(self, key))
+	if (lattice_gtk_lock_defer_recovery_key(self, key, warning))
 		return;
 	view = g_new0(KeyView, 1);
 	view->key = key;
+	view->warning = g_strdup(warning);
 	dialog = adw_alert_dialog_new("Save your recovery key",
 	                              "This is the only time it is shown. With it you can read your encrypted messages "
 	                              "on a new session and recover your identity. Keep it somewhere safe: anyone with "
@@ -787,6 +793,15 @@ lattice_gtk_recovery_key_show(
 	text = gtk_label_new("lattice does not keep a copy.");
 	gtk_widget_add_css_class(text, "dim-label");
 	gtk_box_append(GTK_BOX(box), text);
+	if (warning != NULL)
+	{
+		/* the key is good and must be saved, but not all of it worked */
+		text = gtk_label_new(warning);
+		gtk_label_set_wrap(GTK_LABEL(text), TRUE);
+		gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
+		gtk_widget_add_css_class(text, "warning");
+		gtk_box_append(GTK_BOX(box), text);
+	}
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), box);
 	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "done", "Done");
 	adw_alert_dialog_set_response_enabled(ADW_ALERT_DIALOG(dialog), "done", FALSE);
@@ -800,6 +815,7 @@ lattice_gtk_recovery_key_show(
 /**
  * lattice_gtk_recovery_key_take:
  * @dialog: a dialog about to be closed by the app lock
+ * @warning: (out) (transfer full) (nullable): what the dialog said with it
  *
  * The app lock closes every dialog; a recovery key not yet confirmed as
  * saved must not go with it (it is shown only once).  Takes the key out
@@ -812,12 +828,14 @@ lattice_gtk_recovery_key_show(
  */
 gchar *
 lattice_gtk_recovery_key_take(
-	AdwDialog *dialog
+	AdwDialog  *dialog,
+	gchar     **warning
 ){
 	KeyView *view = g_object_get_data(G_OBJECT(dialog), "lattice-key-view");
 
 	if (view == NULL || adw_dialog_get_can_close(dialog))
 		return NULL;
+	*warning = g_steal_pointer(&view->warning);
 	return g_steal_pointer(&view->key);
 }
 
@@ -995,7 +1013,8 @@ on_setup_done(
 			lattice_gtk_toast(self, error->message);
 		return;
 	}
-	lattice_gtk_recovery_key_show(self, key);
+	lattice_gtk_recovery_key_show(self, key,
+	                              lattice_security_center_get_recovery_warning(LATTICE_SECURITY_CENTER(source)));
 }
 
 /* "Set up recovery": an optional passphrase, then the key. */
@@ -1085,6 +1104,16 @@ on_unlock_response(
 	gtk_editable_set_text(GTK_EDITABLE(entry), "");
 }
 
+static void
+unlock_view_free(
+	gpointer data
+){
+	SecurityView *view = data;
+
+	g_object_unref(view->security);
+	g_free(view);
+}
+
 /**
  * lattice_gtk_unlock_show:
  * @self: the backend
@@ -1108,7 +1137,7 @@ lattice_gtk_unlock_show(
 	/* a throw-away view: the response only needs the backend and the center */
 	view = g_new0(SecurityView, 1);
 	view->backend = self;
-	view->security = security;
+	view->security = g_object_ref(security);
 	dialog = adw_alert_dialog_new("Enter your recovery key",
 	                              "Your recovery key (or recovery passphrase) unlocks your identity and your key "
 	                              "backup on this session.");
@@ -1124,7 +1153,7 @@ lattice_gtk_unlock_show(
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_object_set_data(G_OBJECT(dialog), "lattice-entry", entry);
 	g_object_set_data(G_OBJECT(dialog), "lattice-check", check);
-	g_object_set_data_full(G_OBJECT(dialog), "lattice-view", view, g_free);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-view", view, unlock_view_free);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_unlock_response), view);
 	adw_dialog_present(dialog, self->window);
 }
@@ -1148,6 +1177,19 @@ on_restore_clicked(
 		lattice_gtk_unlock_show(view->backend);
 	else
 		lattice_security_center_restore_backup_async(view->security, NULL, NULL, on_op_done, view->backend);
+}
+
+/* "Store key": the backup's key goes into the secret storage; the library
+ * asks for the recovery key when that is locked. */
+static void
+on_store_key_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	SecurityView *view = user_data;
+
+	(void)button;
+	lattice_security_center_store_backup_key_async(view->security, NULL, on_op_done, view->backend);
 }
 
 static void
@@ -1464,9 +1506,12 @@ icon_button(
 
 static const gchar *
 backup_text(
-	LatticeKeyBackupState state
+	LatticeSecurityCenter *s
 ){
-	switch (state)
+	/* on, but only this session can open it: not what "on" promises */
+	if (lattice_security_center_get_backup_key_storage(s) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED)
+		return "On, but its key is only on this session: your recovery key does not open it";
+	switch (lattice_security_center_get_key_backup(s))
 	{
 	case LATTICE_KEY_BACKUP_NONE:
 		return "Off: keys exist only on your sessions";
@@ -1580,8 +1625,20 @@ security_rebuild(
 	                                    "all your sessions.");
 	if (lattice_security_center_get_has_secret_storage(s))
 	{
-		row = add_row(group, "Recovery is set up", "Keep your recovery key somewhere safe",
-		              "object-select-symbolic");
+		/* "set up" is said when the recovery key opens the messages too */
+		if (lattice_security_center_get_recovery_warning(s) != NULL)
+			row = add_row(group, "Recovery is not complete", lattice_security_center_get_recovery_warning(s),
+			              "dialog-warning-symbolic");
+		else if (lattice_security_center_get_backup_key_storage(s) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED)
+			row = add_row(group, "Recovery is not complete", "Your recovery key does not open your key backup yet",
+			              "dialog-warning-symbolic");
+		else if (lattice_security_center_get_key_backup(s) == LATTICE_KEY_BACKUP_NONE)
+			row = add_row(group, "Recovery is not complete",
+			              "Your recovery key restores your identity, but key backup is off: not your messages",
+			              "dialog-warning-symbolic");
+		else
+			row = add_row(group, "Recovery is set up", "Keep your recovery key somewhere safe",
+			              "object-select-symbolic");
 		row_button(row, "Reset\xe2\x80\xa6", "destructive-action", G_CALLBACK(on_reset_clicked), view);
 	}
 	else
@@ -1593,8 +1650,13 @@ security_rebuild(
 
 	/* key backup */
 	group = add_group(view, "Key backup", NULL);
-	row = add_row(group, "Message keys", backup_text(lattice_security_center_get_key_backup(s)),
-	              "drive-harddisk-symbolic");
+	row = add_row(group, "Message keys", backup_text(s),
+	              lattice_security_center_get_backup_key_storage(s) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED
+	              ? "dialog-warning-symbolic" : "drive-harddisk-symbolic");
+	/* without a secret storage there is nowhere to put it: Set up, above */
+	if (lattice_security_center_get_backup_key_storage(s) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED &&
+	    lattice_security_center_get_has_secret_storage(s))
+		row_button(row, "Store Key\xe2\x80\xa6", "suggested-action", G_CALLBACK(on_store_key_clicked), view);
 	switch (lattice_security_center_get_key_backup(s))
 	{
 	case LATTICE_KEY_BACKUP_ENABLED:
@@ -1922,18 +1984,29 @@ on_unverified_response(
 	const gchar    *response,
 	gpointer        user_data
 ){
-	LatticeGtkChat *chat = user_data;
+	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(dialog), "lattice-target");
 	ConfirmedFunc resend = (ConfirmedFunc)g_object_get_data(G_OBJECT(dialog), "lattice-resend");
+	gboolean send = g_strcmp0(response, "send") == 0;
+	LatticeGtkChat *chat;
 
-	if (chat->controller == NULL)
+	(void)user_data;
+	if ((!send && g_strcmp0(response, "verify") != 0) || !lattice_gtk_target_check(target))
 		return;
-	if (g_strcmp0(response, "send") == 0)
+	/* the answer is about the room that was asked about: nothing is accepted
+	 * or sent for one that a notification opened meanwhile */
+	chat = lattice_gtk_target_get_pane(target);
+	if (chat == NULL)
 	{
-		lattice_chat_controller_accept_unverified(chat->controller);
+		lattice_gtk_target_toast(target, "Not sent: another room is open now. What you wrote waits in its room");
+		return;
+	}
+	if (send)
+	{
+		lattice_chat_controller_accept_unverified(target->controller);
 		if (resend != NULL)
 			resend(chat);
 	}
-	else if (g_strcmp0(response, "verify") == 0 && chat->room_id != NULL)
+	else
 		lattice_gtk_room_settings_show(chat->backend, chat->room_id);
 }
 
@@ -1962,6 +2035,8 @@ lattice_gtk_unverified_confirm(
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_object_set_data(G_OBJECT(dialog), "lattice-resend", (gpointer)resend);
-	g_signal_connect(dialog, "response", G_CALLBACK(on_unverified_response), chat);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-target", lattice_gtk_target_new(chat),
+	                       (GDestroyNotify)lattice_gtk_target_free);
+	g_signal_connect(dialog, "response", G_CALLBACK(on_unverified_response), NULL);
 	adw_dialog_present(dialog, chat->backend->window);
 }
