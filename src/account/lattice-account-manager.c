@@ -29,7 +29,9 @@
 #include "ipc/lattice-remote-private.h"
 #include "plugin/lattice-plugin-private.h"
 
+#include <errno.h>
 #include <string.h>
+#include <glib/gstdio.h>
 #include <yaml-glib.h>
 
 #define ACCOUNTS_MAX_FILE (64 * 1024)
@@ -62,6 +64,8 @@ struct _LatticeAccountManager
 	LatticeDaemonClient  *daemon;               /* the daemon has the accounts; NULL without one */
 	gchar                *pending_passphrase;   /* wiped once verified or refused */
 	LatticeDraftStore    *drafts;               /* the app's, or NULL while it has none */
+	gint                  list_damaged;         /* atomic: accounts.yaml holds what is not in the list; kept
+	                                             * aside before it is written (see write_list()) */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccountManager, lattice_account_manager, G_TYPE_OBJECT)
@@ -1230,6 +1234,41 @@ serialize_list(
 	return out;
 }
 
+/*
+ * write_list:
+ *
+ * Any thread.  Writes @text as the account list.  A file that could not be
+ * read, or had entries that were not taken, is renamed first: it may be the
+ * only record of accounts whose data is still here.  When that fails
+ * nothing is written, and the next save tries again.
+ */
+static gboolean
+write_list(
+	LatticeAccountManager  *self,
+	const gchar            *path,
+	const gchar            *text,
+	gsize                   len,
+	GError                **error
+){
+	if (g_atomic_int_get(&self->list_damaged))
+	{
+		g_autofree gchar *aside = g_strdup_printf("%s.damaged-%" G_GINT64_FORMAT, path,
+		                                          g_get_real_time() / G_USEC_PER_SEC);
+
+		if (g_rename(path, aside) == 0)
+			g_message("accounts: what was in %s is kept in %s", path, aside);
+		else if (errno != ENOENT)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO,
+			            "%s could not be read and not be put aside (%s); the list is not saved", path,
+			            g_strerror(errno));
+			return FALSE;
+		}
+		g_atomic_int_set(&self->list_damaged, FALSE);
+	}
+	return lattice_file_write_atomic(path, text, (gssize)len, 0600, error);
+}
+
 gboolean
 lattice_account_manager_save(
 	LatticeAccountManager  *self,
@@ -1248,7 +1287,28 @@ lattice_account_manager_save(
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "could not create %s", self->data_dir);
 		return FALSE;
 	}
-	return lattice_file_write_atomic(path, out->str, (gssize)out->len, 0600, error);
+	return write_list(self, path, out->str, out->len, error);
+}
+
+/* the I/O thread */
+static void
+save_list_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	g_autofree gchar *path = accounts_path(source);
+	const gchar *text;
+	gsize len;
+	GError *error = NULL;
+
+	(void)cancellable;
+	text = g_bytes_get_data(data, &len);
+	if (write_list(source, path, text, len, &error))
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, error);
 }
 
 /* Saves, logging (not failing) on error: the list is a convenience. */
@@ -1282,9 +1342,9 @@ save_quietly(
 	if (self->loading)
 		return;
 	out = serialize_list(self);
-	bytes = g_bytes_new(out->str, out->len);
-	path = accounts_path(self);
-	lattice_file_write_async(path, bytes, 0600, NULL, on_list_saved, NULL);
+	task = g_task_new(self, NULL, on_list_saved, NULL);
+	g_task_set_task_data(task, g_bytes_new(out->str, out->len), (GDestroyNotify)g_bytes_unref);
+	lattice_io_run_in_thread(task, save_list_thread);
 }
 
 static const gchar *
@@ -1339,7 +1399,10 @@ parse_list(
 	}
 	root = yaml_parser_get_root(parser);
 	if (root == NULL || yaml_node_get_node_type(root) != YAML_NODE_MAPPING)
+	{
+		g_atomic_int_set(&self->list_damaged, TRUE);
 		return TRUE;
+	}
 	if (active != NULL)
 		*active = g_strdup(mapping_scalar(yaml_node_get_mapping(root), "active"));
 	node = yaml_mapping_get_member(yaml_node_get_mapping(root), "accounts");
@@ -1347,6 +1410,8 @@ parse_list(
 		return TRUE;
 	list = yaml_node_get_sequence(node);
 	n = MIN(yaml_sequence_get_length(list), LATTICE_ACCOUNTS_MAX);
+	if (n < yaml_sequence_get_length(list))
+		g_atomic_int_set(&self->list_damaged, TRUE);
 	for (i = 0; i < n; i++)
 	{
 		YamlNode *entry;
@@ -1356,13 +1421,17 @@ parse_list(
 
 		entry = yaml_sequence_get_element(list, i);
 		if (entry == NULL || yaml_node_get_node_type(entry) != YAML_NODE_MAPPING)
+		{
+			g_atomic_int_set(&self->list_damaged, TRUE);
 			continue;
+		}
 		user_id = mapping_scalar(yaml_node_get_mapping(entry), "user_id");
 		homeserver = mapping_scalar(yaml_node_get_mapping(entry), "homeserver");
 		if (user_id == NULL || !matrix_id_is_valid_user_id(user_id) || homeserver == NULL ||
 		    !matrix_http_check_url(homeserver, TRUE, NULL))
 		{
 			g_warning("accounts: skipping an invalid entry in %s", path);
+			g_atomic_int_set(&self->list_damaged, TRUE);
 			continue;
 		}
 		if (lattice_account_manager_lookup(self, user_id) != NULL)
@@ -1559,6 +1628,8 @@ on_list_read(
 	}
 	if (error != NULL)
 	{
+		/* whatever it was, the file's accounts are not in the list */
+		g_atomic_int_set(&self->list_damaged, TRUE);
 		self->loading = FALSE;
 		g_task_return_error(task, error);
 		g_object_unref(task);

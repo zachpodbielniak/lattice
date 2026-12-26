@@ -916,6 +916,62 @@ test_damaged_list(void)
 	fixture_clear(&f);
 }
 
+/* A sign-in after a list that could not be read keeps that file aside: it
+ * names accounts whose data is still here. */
+static void
+test_damaged_list_kept(void)
+{
+	static const gchar damaged[] = "accounts:\n  - user_id: \"@old:mock.test\"\n   homeserver: [\n";
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *kept = NULL;
+	const gchar *name;
+	GAsyncResult *result = NULL;
+	guint n_kept = 0;
+
+	fixture_init(&f, FALSE);
+	path = accounts_file(f.manager);
+	g_assert_cmpint(g_mkdir_with_parents(lattice_account_manager_get_data_dir(f.manager), 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path, damaged, -1, NULL));
+	lattice_account_manager_load_async(f.manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_manager_load_finish(f.manager, result, &error));
+	g_clear_error(&error);
+	g_clear_object(&result);
+
+	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	lattice_account_login_password_async(account, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	/* another save: the good list is not put aside */
+	g_assert_true(lattice_account_manager_save(f.manager, &error));
+	lattice_io_flush();
+
+	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
+	g_assert_nonnull(strstr(list, TH_ALICE));
+	dir = g_dir_open(lattice_account_manager_get_data_dir(f.manager), 0, NULL);
+	while ((name = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *file = NULL;
+
+		if (!g_str_has_prefix(name, LATTICE_ACCOUNTS_FILE ".damaged-"))
+			continue;
+		n_kept++;
+		g_free(kept);
+		file = g_build_filename(lattice_account_manager_get_data_dir(f.manager), name, NULL);
+		g_assert_true(g_file_get_contents(file, &kept, NULL, NULL));
+	}
+	g_assert_cmpuint(n_kept, ==, 1);
+	g_assert_cmpstr(kept, ==, damaged);
+	fixture_clear(&f);
+}
+
 /* ── SSO through the loopback listener ───────────────────────────────── */
 
 static void
@@ -1395,6 +1451,7 @@ main(
 	g_test_add_func("/account/multi-account", test_multi_account);
 	g_test_add_func("/account/takeover-refused", test_takeover_refused);
 	g_test_add_func("/account/damaged-list", test_damaged_list);
+	g_test_add_func("/account/damaged-list-kept", test_damaged_list_kept);
 	g_test_add_func("/account/sso", test_sso);
 	g_test_add_func("/account/sso-cancel", test_sso_cancel);
 	g_test_add_func("/account/oidc", test_oidc);

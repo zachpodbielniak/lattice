@@ -122,7 +122,7 @@ Signing out with "delete local data" wipes the =e2ee-*= secrets with the store; 
 
 | Path | Mode | Content |
 |------+------+---------|
-| =$XDG_DATA_HOME/lattice/accounts.yaml= | 0600 (directory 0700), written atomically | the active user id, and per account the user id and homeserver base URL; never a token |
+| =$XDG_DATA_HOME/lattice/accounts.yaml= | 0600 (directory 0700), written atomically | the active user id, and per account the user id and homeserver base URL; never a token. One that could not be read, or had entries that were skipped, is renamed to =accounts.yaml.damaged-<time>= before the next save; when that fails nothing is saved |
 | =$XDG_DATA_HOME/lattice/accounts/<hash>/store.db= | 0600 in a 0700 directory | matrix-glib's SQLCipher store: sync token, rooms, state, timelines, crypto pickles (encrypted again under the pickle key) |
 | =$XDG_CACHE_HOME/lattice/media/<hash>/= | 0700 / 0600 | matrix-glib's encrypted media cache (AES-GCM entries, HMAC-named) |
 | =$XDG_DATA_HOME/lattice/secrets/= | 0700 / 0600 | the passphrase secret store (only with =passphrase=) |
