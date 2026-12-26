@@ -451,8 +451,8 @@ lattice_calls_watch_drop_peer(
 		match_streams(open);
 		if (open->peers->len > 0)
 			continue;
-		if (lattice_call_get_joined(open->call))
-			lattice_call_hang_up(open->call);
+		/* also a join that is still under way: nobody would see the call */
+		lattice_call_hang_up(open->call);
 		g_hash_table_iter_remove(&it);
 	}
 }
@@ -569,6 +569,17 @@ describe_devices(
 	return object;
 }
 
+/* The probe has answered: so does the daemon. */
+static void
+on_devices_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)result;
+	lattice_ipc_call_return(user_data, describe_devices(LATTICE_CALL(source)));
+}
+
 static gboolean
 select_device(
 	LatticeCall  *call,
@@ -626,6 +637,8 @@ lattice_calls_watch_run(
 		 * call asks for the rest again */
 		if (lattice_ipc_get_bool(params, "unencrypted"))
 			lattice_call_confirm_unencrypted(call);
+		if (!lattice_call_get_joined(call))
+			call->direct_media_confirmed = lattice_ipc_get_bool(params, "direct_media");
 		if (lattice_ipc_get_bool(params, "own_server"))
 			lattice_call_use_own_call_server(call);
 		else if (server != NULL && lattice_call_service_url_equal_internal(server, call->foreign_service))
@@ -662,7 +675,7 @@ lattice_calls_watch_run(
 	g_free(p);
 	if (strcmp(method, "call.devices") == 0)
 	{
-		lattice_ipc_call_return(asked, describe_devices(call));
+		lattice_call_wait_devices_internal(call, g_task_new(call, NULL, on_devices_listed, asked));
 		return TRUE;
 	}
 	if (strcmp(method, "call.open") == 0)

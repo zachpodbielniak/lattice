@@ -63,6 +63,12 @@ struct _LatticeCall
 	gchar            *foreign_host;     /* its host, cleaned for display, or NULL */
 	gchar            *call_server_confirmed; /* the service the user accepted for this call, or NULL */
 	gboolean          call_server_declined;  /* "use my server" for this call */
+	gboolean          direct_media_confirmed; /* media may go around matrix.proxy in this call */
+	guint             join_epoch;      /* moves on when the user hangs up or declines: what a join
+	                                    * started before then still waits for no longer joins */
+	gboolean          devices_listed;  /* the device probe has answered */
+	GPtrArray        *device_waiters;  /* GTask: who waits for that */
+	guint             joins_waiting;   /* joins that look our call server up, the state still idle */
 	GListStore       *participants;    /* LatticeCallParticipant */
 	GListStore       *microphones;     /* LatticeCallDevice, lazy */
 	GListStore       *cameras;         /* LatticeCallDevice, lazy */
@@ -79,6 +85,7 @@ struct _LatticeCall
 	LatticeAccount   *account;         /* weak */
 	gchar            *remote_unavailable;
 	gboolean          remote_e2ee;
+	gboolean          remote_proxied;  /* the daemon's account has a proxy */
 	gboolean          remote_recording;
 };
 
@@ -105,9 +112,10 @@ G_GNUC_INTERNAL void lattice_call_rtc_set_recorder(LatticeCallRtc *self, Lattice
 
 /* a source with a small preview of itself, and the joined MatrixRtcCall
  * (lattice-call-rtc.c; both here for the tests) */
-G_GNUC_INTERNAL GstElement *lattice_call_preview_bin_new_internal(LatticeCall *call, GstElement *source,
-                                                                  const gchar *name, gint preview_width,
-                                                                  GstAppSinkNewSampleCallback on_sample);
+G_GNUC_INTERNAL GstElement *lattice_call_preview_bin_new_internal(GstElement *source, const gchar *name,
+                                                                  gint preview_width,
+                                                                  GstAppSinkNewSampleCallback on_sample,
+                                                                  gpointer user_data, GDestroyNotify destroy);
 G_GNUC_INTERNAL GObject *lattice_call_rtc_get_joined_internal(LatticeCallRtc *self);
 #endif
 
@@ -192,6 +200,33 @@ lattice_call_start_internal(
 	gboolean           camera,
 	GTask             *task
 );
+
+/* Every answer the user gave for the call is forgotten. */
+G_GNUC_INTERNAL void
+lattice_call_forget_consent_internal(
+	LatticeCall *self
+);
+
+/* @task (transfer full) is completed once the device lists are filled. */
+G_GNUC_INTERNAL void
+lattice_call_wait_devices_internal(
+	LatticeCall *self,
+	GTask       *task
+);
+
+/* They are. */
+G_GNUC_INTERNAL void
+lattice_call_devices_listed_internal(
+	LatticeCall *self
+);
+
+/* The error of a join the user took back. */
+G_GNUC_INTERNAL GError *
+lattice_call_join_cancelled_error_internal(void);
+
+/* The question of a call that would go around the proxy, as an error. */
+G_GNUC_INTERNAL GError *
+lattice_call_direct_media_error_internal(void);
 
 /* The file of a recording the daemon made: @dir (taken) is this process's
  * now; then ::recording-finished. */
@@ -364,6 +399,12 @@ lattice_call_rtc_free(
 
 G_GNUC_INTERNAL gboolean
 lattice_call_rtc_e2ee_available(
+	LatticeCallRtc *self
+);
+
+/* Whether the account's traffic goes through a proxy, which media cannot. */
+G_GNUC_INTERNAL gboolean
+lattice_call_rtc_is_proxied(
 	LatticeCallRtc *self
 );
 

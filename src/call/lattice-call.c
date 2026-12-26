@@ -24,6 +24,13 @@
  *                  lattice_call_confirm_call_server(), or
  *                  lattice_call_use_own_call_server() to stay on ours):
  *                  that service learns the user's Matrix ID
+ *   proxy          a call's sound and pictures cannot go through
+ *                  matrix.proxy; with one set a call with media is joined
+ *                  only after the user agreed, per call, that it connects
+ *                  directly (LATTICE_ERROR_NEEDS_CONFIRMATION until
+ *                  lattice_call_confirm_direct_media())
+ *   hanging up     wins over every step of a join that is still under way:
+ *                  the microphone and the camera never open afterwards
  *   one call       at most one joined call per process
  *                  (LATTICE_ERROR_CONFLICT)
  *   camera         never on by itself: a video join turns it on because
@@ -388,13 +395,28 @@ state_is_joined(
 }
 
 /* Every per-call answer the user gave is forgotten. */
-static void
-forget_consent(
+void
+lattice_call_forget_consent_internal(
 	LatticeCall *self
 ){
 	self->unencrypted_confirmed = FALSE;
 	g_clear_pointer(&self->call_server_confirmed, g_free);
 	self->call_server_declined = FALSE;
+	self->direct_media_confirmed = FALSE;
+}
+
+GError *
+lattice_call_join_cancelled_error_internal(void)
+{
+	return g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "Left the call before it was joined");
+}
+
+GError *
+lattice_call_direct_media_error_internal(void)
+{
+	return g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+	                           "A proxy is set (matrix.proxy), but the sound and pictures of a call cannot go through it: "
+	                           "the call server will see this computer's own IP address. Join and connect directly?");
 }
 
 /*
@@ -461,6 +483,17 @@ call_server_pending(
 	       !lattice_call_service_url_equal_internal(self->call_server_confirmed, self->foreign_service);
 }
 
+/* The call would carry media and the account has a proxy, which no media
+ * can go through, and the user has not agreed to go around it in this call. */
+static gboolean
+direct_media_pending(
+	LatticeCall *self
+){
+	if (!self->media_enabled || self->direct_media_confirmed || self->demo)
+		return FALSE;
+	return self->remote ? self->remote_proxied : self->rtc != NULL && lattice_call_rtc_is_proxied(self->rtc);
+}
+
 void
 lattice_call_set_state_internal(
 	LatticeCall      *self,
@@ -490,11 +523,11 @@ lattice_call_set_state_internal(
 		else if (*joined == self)
 			*joined = NULL;
 	}
-	/* agreeing to an unencrypted call, or to another call server (or to
-	 * staying on ours), holds for that call only: however it ends (left,
+	/* agreeing to an unencrypted call, to another call server (or to
+	 * staying on ours) or to going around the proxy holds for that call only: however it ends (left,
 	 * or failed), the next join asks again */
 	if (state == LATTICE_CALL_STATE_ENDED || state == LATTICE_CALL_STATE_FAILED)
-		forget_consent(self);
+		lattice_call_forget_consent_internal(self);
 	/* a share never outlives the call */
 	if (!state_is_joined(state) && self->screen_sharing)
 	{
@@ -661,6 +694,7 @@ void
 lattice_call_shutdown_internal(
 	LatticeCall *self
 ){
+	self->join_epoch++;
 	lattice_call_stop_ringing_internal(self);
 	if (self->recorder != NULL)
 		lattice_call_stop_recording(self);
@@ -1201,8 +1235,9 @@ on_record_dir_made(
 		g_object_unref(task);
 		return;
 	}
-	/* the call may have ended, or another recording started, meanwhile */
-	if (!lattice_call_get_joined(self) || self->recorder != NULL || self->record_stopping ||
+	/* the call may have ended (and be another one by now), or another
+	 * recording started, meanwhile */
+	if (!lattice_call_get_joined(self) || GPOINTER_TO_UINT(g_task_get_task_data(task)) != self->join_epoch || self->recorder != NULL || self->record_stopping ||
 	    g_task_return_error_if_cancelled(task))
 	{
 		lattice_file_wipe_dir_async(dir, NULL, NULL, NULL);
@@ -1328,6 +1363,7 @@ lattice_call_start_recording_async(
 	{
 		GTask *dir = g_task_new(self, cancellable, on_record_dir_made, task);
 
+		g_task_set_task_data(task, GUINT_TO_POINTER(self->join_epoch), NULL);
 		g_task_run_in_thread(dir, make_record_dir_thread);
 		g_object_unref(dir);
 		return;
@@ -1619,6 +1655,67 @@ lattice_call_use_own_call_server(
 	self->call_server_declined = TRUE;
 }
 
+/**
+ * lattice_call_get_asks_direct_media:
+ * @self: a #LatticeCall
+ *
+ * Whether the question about the proxy is open: `matrix.proxy` is set, the
+ * call would carry sound or pictures, which no proxy can carry, and the
+ * user has not agreed for this call (lattice_call_confirm_direct_media())
+ * that they connect directly.  lattice_call_check_join() then fails with
+ * %LATTICE_ERROR_NEEDS_CONFIRMATION; a frontend tells which question it
+ * asks from lattice_call_get_foreign_call_server() being non-%NULL first,
+ * then from this, and else it is the unencrypted-call one.
+ *
+ * |[<!-- language="C" -->
+ * if (!lattice_call_check_join (call, &error) &&
+ *     g_error_matches (error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+ *   {
+ *     if (lattice_call_get_foreign_call_server (call) != NULL)
+ *       ask_call_server (call, error->message);
+ *     else if (lattice_call_get_asks_direct_media (call))
+ *       ask_direct_media (call, error->message);
+ *     else
+ *       ask_unencrypted (call, error->message);
+ *   }
+ * ]|
+ *
+ * Returns: %TRUE while a join waits for that answer
+ */
+gboolean
+lattice_call_get_asks_direct_media(
+	LatticeCall *self
+){
+	g_return_val_if_fail(LATTICE_IS_CALL(self), FALSE);
+	return direct_media_pending(self);
+}
+
+/**
+ * lattice_call_confirm_direct_media:
+ * @self: a #LatticeCall
+ *
+ * The user agreed that this call's sound and pictures go around
+ * `matrix.proxy` (asked while lattice_call_get_asks_direct_media() is
+ * %TRUE): the call server, and the STUN and TURN servers it names, see
+ * this computer's own IP address.  The requests to the homeserver and to
+ * the call server's token service still go through the proxy.  Good for
+ * this call only: it is forgotten when the call ends (left or failed),
+ * and never written to the configuration.
+ *
+ * |[<!-- language="C" -->
+ * lattice_call_confirm_direct_media (call);
+ * if (lattice_call_check_join (call, &error))   // may ask the next question
+ *   lattice_call_join_async (call, LATTICE_CALL_INTENT_AUDIO, NULL, on_joined, NULL);
+ * ]|
+ */
+void
+lattice_call_confirm_direct_media(
+	LatticeCall *self
+){
+	g_return_if_fail(LATTICE_IS_CALL(self));
+	self->direct_media_confirmed = TRUE;
+}
+
 static gboolean
 e2ee_available(
 	LatticeCall *self
@@ -1643,7 +1740,9 @@ e2ee_available(
  * one question at a time: first when the call runs on another server
  * (lattice_call_get_foreign_call_server() is then non-%NULL: ask, then
  * lattice_call_confirm_call_server() or lattice_call_use_own_call_server()),
- * then for an encrypted room this session cannot encrypt a call for with
+ * then when a proxy is set and the call has media
+ * (lattice_call_get_asks_direct_media() is then %TRUE: ask, then
+ * lattice_call_confirm_direct_media()), then for an encrypted room this session cannot encrypt a call for with
  * the option on (ask, then lattice_call_confirm_unencrypted()).  After an
  * answer, check again: the next question may follow.  Whose call server
  * the call uses is known only once this account's own was looked up
@@ -1681,12 +1780,17 @@ lattice_call_check_join(
 		                    "(encryption is not ready); calls.allow_unencrypted is off");
 		return FALSE;
 	}
-	/* the questions, one at a time: the call server, then encryption */
+	/* the questions, one at a time: the call server, the proxy, encryption */
 	if (call_server_pending(self))
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
 		            "This call uses a call server at %s, which will learn your Matrix ID. Join through it?",
 		            self->foreign_host);
+		return FALSE;
+	}
+	if (direct_media_pending(self))
+	{
+		g_propagate_error(error, lattice_call_direct_media_error_internal());
 		return FALSE;
 	}
 	if (self->room_encrypted && !e2ee_available(self) && !self->unencrypted_confirmed)
@@ -1742,7 +1846,7 @@ remote_join(
 	                                 intent == LATTICE_CALL_INTENT_VIDEO ? "video" : "audio", "camera", 'b', camera,
 	                                 "unencrypted", 'b', self->unencrypted_confirmed, "own_server", 'b',
 	                                 self->call_server_declined, "server", 's', self->call_server_confirmed, "media",
-	                                 'b', self->media_enabled, NULL))
+	                                 'b', self->media_enabled, "direct_media", 'b', self->direct_media_confirmed, NULL))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
 		g_object_unref(task);
@@ -1761,6 +1865,7 @@ typedef struct
 	LatticeCallIntent  intent;
 	gboolean           camera;
 	GTask             *task;
+	guint              epoch;    /* the call's, when the join was asked for */
 } JoinWait;
 
 static void start_join_now(LatticeCall *self, LatticeCallIntent intent, gboolean camera, GTask *task);
@@ -1771,18 +1876,28 @@ on_join_discovered(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	LatticeCall *self;
 	JoinWait *w;
 	GError *error;
 
+	self = LATTICE_CALL(source);
 	w = user_data;
 	error = NULL;
-	if (!g_task_propagate_boolean(G_TASK(result), &error))
+	self->joins_waiting--;
+	if (w->epoch != self->join_epoch)
+	{
+		/* hung up (or declined) meanwhile: the call stays as it is */
+		(void)g_task_propagate_boolean(G_TASK(result), NULL);
+		g_task_return_error(w->task, lattice_call_join_cancelled_error_internal());
+		g_object_unref(w->task);
+	}
+	else if (!g_task_propagate_boolean(G_TASK(result), &error))
 	{
 		g_task_return_error(w->task, error);
 		g_object_unref(w->task);
 	}
 	else
-		start_join_now(LATTICE_CALL(source), w->intent, w->camera, w->task);
+		start_join_now(self, w->intent, w->camera, w->task);
 	g_free(w);
 }
 
@@ -1811,6 +1926,8 @@ start_join(
 		w->intent = intent;
 		w->camera = camera;
 		w->task = task;
+		w->epoch = self->join_epoch;
+		self->joins_waiting++;
 		lattice_call_rtc_discover(self->rtc, g_task_new(self, NULL, on_join_discovered, w));
 		return;
 	}
@@ -1956,7 +2073,9 @@ lattice_call_accept_finish(
  * @user_data: data for @callback
  *
  * Leaves the call: signalling closed, capture stopped, media keys wiped,
- * the membership withdrawn.  Not being in the call is not an error.
+ * the membership withdrawn.  Not being in the call is not an error.  A
+ * join that is still under way, whatever it waits for, ends with
+ * %G_IO_ERROR_CANCELLED: nothing is opened or sent afterwards.
  */
 void
 lattice_call_leave_async(
@@ -1970,13 +2089,15 @@ lattice_call_leave_async(
 	g_return_if_fail(LATTICE_IS_CALL(self));
 	if (self->remote)
 	{
-		forget_consent(self);
+		lattice_call_forget_consent_internal(self);
 		if (lattice_remote_ask_internal(self->account, self, lattice_call_leave_async, NULL, NULL, cancellable, callback,
 		                                user_data, "call.leave", "room", 's', self->room_id, NULL))
 			return;
 	}
 	task = g_task_new(self, cancellable, callback, user_data);
-	forget_consent(self);
+	/* before anything else: what a join still waits for finds it is over */
+	self->join_epoch++;
+	lattice_call_forget_consent_internal(self);
 	if (!state_is_joined(self->state))
 	{
 		g_task_return_boolean(task, TRUE);
@@ -2048,6 +2169,9 @@ lattice_call_decline(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "Nothing is ringing");
 		return FALSE;
 	}
+	/* answered and then declined, while the answer was still on its way */
+	if (!state_is_joined(self->state))
+		self->join_epoch++;
 	if (self->remote)
 		lattice_call_remote_tell_internal(self, "call.decline", NULL, FALSE);
 	if (self->rtc != NULL && self->ring_event_id != NULL &&
@@ -2089,14 +2213,52 @@ ensure_devices(
 		lattice_call_remote_list_devices_internal(self);
 }
 
+/*
+ * lattice_call_wait_devices_internal:
+ * @task: (transfer full): completed (%TRUE) when both lists are filled
+ *
+ * The daemon answers a client with the devices, not with lists that fill
+ * later: the client asks once.
+ */
+void
+lattice_call_wait_devices_internal(
+	LatticeCall *self,
+	GTask       *task
+){
+	ensure_devices(self);
+	if (self->rtc == NULL || self->devices_listed)
+	{
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	if (self->device_waiters == NULL)
+		self->device_waiters = g_ptr_array_new_with_free_func(g_object_unref);
+	g_ptr_array_add(self->device_waiters, task);
+}
+
+void
+lattice_call_devices_listed_internal(
+	LatticeCall *self
+){
+	g_autoptr(GPtrArray) waiters = g_steal_pointer(&self->device_waiters);
+	guint i;
+
+	self->devices_listed = TRUE;
+	for (i = 0; waiters != NULL && i < waiters->len; i++)
+		g_task_return_boolean(g_ptr_array_index(waiters, i), TRUE);
+}
+
 /**
  * lattice_call_get_microphones:
  * @self: a #LatticeCall
  *
  * The microphones calls can use, listed on first call (listing opens no
  * device).  The list is probed on a worker thread, so it starts empty
- * and fills shortly after: follow #GListModel::items-changed.  The one matching `calls.audio_device` is selected; with
- * that option empty, the system default is used and none is marked.
+ * and fills shortly after: follow #GListModel::items-changed.  In a call
+ * the one in use is selected, else the one `calls.audio_device` names; none
+ * is marked while the system default is used (the option is empty, or that
+ * device is not there).
  *
  * Returns: (transfer none): a #GListModel of #LatticeCallDevice
  */
@@ -2565,7 +2727,8 @@ parse_toggle(
  * `/videocall` check first (lattice_call_check_join()): a
  * %LATTICE_ERROR_NEEDS_CONFIRMATION error means the frontend asks (the
  * call-server question while lattice_call_get_foreign_call_server() is
- * non-%NULL, else the unencrypted-call one), records the answer and runs
+ * non-%NULL, the proxy one while lattice_call_get_asks_direct_media() is
+ * %TRUE, else the unencrypted-call one), records the answer and runs
  * the command again.
  * `/mute` mutes the microphone, `/mute off` unmutes, `/mute` alone
  * toggles; `/camera` works the same, and so does `/screenshare`, which
@@ -2627,7 +2790,7 @@ lattice_call_run_command(
 	}
 	if (g_strcmp0(command, "hangup") == 0)
 	{
-		if (!lattice_call_get_joined(self))
+		if (!lattice_call_get_joined(self) && self->joins_waiting == 0)
 		{
 			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "You are not in this room's call");
 			return FALSE;

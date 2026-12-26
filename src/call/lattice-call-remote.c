@@ -46,6 +46,7 @@ lattice_call_to_json_internal(
 	json_object_set_boolean_member(object, "encrypted", self->encrypted);
 	json_object_set_boolean_member(object, "direct", self->is_direct);
 	json_object_set_boolean_member(object, "can_encrypt", self->rtc != NULL && lattice_call_rtc_e2ee_available(self->rtc));
+	json_object_set_boolean_member(object, "proxied", self->rtc != NULL && lattice_call_rtc_is_proxied(self->rtc));
 	json_object_set_boolean_member(object, "muted", self->mic_muted);
 	json_object_set_boolean_member(object, "camera", self->camera_enabled);
 	json_object_set_boolean_member(object, "screen", self->screen_sharing);
@@ -183,6 +184,7 @@ lattice_call_apply_json_internal(
 	g_free(self->remote_unavailable);
 	self->remote_unavailable = g_strdup(lattice_ipc_get_string(object, "unavailable"));
 	self->remote_e2ee = lattice_ipc_get_bool(object, "can_encrypt");
+	self->remote_proxied = lattice_ipc_get_bool(object, "proxied");
 	self->is_direct = lattice_ipc_get_bool(object, "direct");
 	self->media_enabled = lattice_ipc_get_bool(object, "media");
 	g_free(self->foreign_service);

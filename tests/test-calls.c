@@ -950,6 +950,8 @@ initial_sync(void)
 		"\"timeline\":{\"events\":[]}}}}}");
 }
 
+static gboolean fixture_through_proxy;   /* the next fixture's account has a proxy */
+
 static void
 fixture_init(
 	Fixture  *f,
@@ -991,6 +993,9 @@ fixture_init(
 		g_test_expect_message("Matrix", G_LOG_LEVEL_WARNING, "E2EE: key upload failed*");
 	}
 	f->config = th_config_new();
+	/* the mock homeserver takes requests meant for a proxy as well */
+	if (fixture_through_proxy)
+		g_assert_true(lattice_config_set_string(f->config, "matrix.proxy", th_url(f->th), NULL));
 	f->app = lattice_app_new(f->config);
 	manager = lattice_app_get_accounts(f->app);
 	f->dir = th_fresh_dir();
@@ -1317,8 +1322,7 @@ on_odd_preview(
 /* The height of the 480 wide preview of an OddCamera. */
 static gint
 odd_preview_height(
-	LatticeCall *call,
-	gboolean     fixed
+	gboolean fixed
 ){
 	OddCamera *camera;
 	GstElement *bin;
@@ -1329,7 +1333,7 @@ odd_preview_height(
 	g_atomic_int_set(&preview_height, 0);
 	camera = g_object_new(odd_camera_get_type(), NULL);
 	camera->fixed = fixed;
-	bin = lattice_call_preview_bin_new_internal(call, GST_ELEMENT(camera), "odd", 480, on_odd_preview);
+	bin = lattice_call_preview_bin_new_internal(GST_ELEMENT(camera), "odd", 480, on_odd_preview, NULL, NULL);
 	g_assert_nonnull(bin);
 	/* in the encoder's place */
 	out = gst_element_factory_make("fakesink", NULL);
@@ -1437,17 +1441,11 @@ static void
 test_preview_pixels(void)
 {
 #ifdef LATTICE_HAVE_CALLS
-	g_autoptr(LatticeConfig) config = lattice_config_new();
-	g_autoptr(LatticeApp) app = lattice_app_new(config);
-	LatticeCall *call;
-
 	gst_init(NULL, NULL);
-	lattice_app_activate_demo(app);
-	call = lattice_app_get_call(app, LATTICE_DEMO_CALL_ROOM_ID);
 	/* 640x480: 480x360, never 480x1 */
-	g_assert_cmpint(odd_preview_height(call, FALSE), ==, 360);
+	g_assert_cmpint(odd_preview_height(FALSE), ==, 360);
 	/* pixels twice as wide as high: 1280x480 on the screen */
-	g_assert_cmpint(odd_preview_height(call, TRUE), ==, 180);
+	g_assert_cmpint(odd_preview_height(TRUE), ==, 180);
 #else
 	g_test_skip("built without calls (CALLS=0)");
 #endif
@@ -2302,6 +2300,642 @@ test_rtc_devices_async(void)
 	g_assert_true(gone == g_thread_self());
 }
 
+/* ── hanging up, devices, the proxy, the server's mute ───────────────── */
+
+/* @events (JSON objects, comma separated) come down the direct chat. */
+static void
+push_dm_events(
+	Fixture     *f,
+	const gchar *batch,
+	const gchar *events
+){
+	g_autofree gchar *sync = NULL;
+
+	sync = g_strdup_printf("{\"next_batch\":\"%s\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":[%s],"
+	                       "\"limited\":false}}}}}", batch, events);
+	th_push_sync(f->th, TH_ALICE_TOKEN, sync);
+}
+
+/* A call membership of @user's @device since @ts, on FOREIGN_SERVICE (which
+ * nothing here ever asks). */
+static gchar *
+member_event(
+	const gchar *user,
+	const gchar *device,
+	gint64       ts
+){
+	return g_strdup_printf(
+		"{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_%s_%s_m.call\",\"sender\":\"%s\","
+		"\"event_id\":\"$member%s\",\"origin_server_ts\":%" G_GINT64_FORMAT ",\"content\":{\"application\":\"m.call\","
+		"\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"%s\",\"created_ts\":%" G_GINT64_FORMAT
+		",\"expires\":14400000,\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},"
+		"\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"" FOREIGN_SERVICE "\",\"livekit_alias\":\""
+		DM_ROOM "\"}]}}", user, device, user, device, ts, device, ts);
+}
+
+/* Bob rings us at @ts; the ring's event is @id. */
+static gchar *
+ring_event(
+	const gchar *id,
+	gint64       ts
+){
+	return g_strdup_printf(
+		"{\"type\":\"org.matrix.msc4075.rtc.notification\",\"sender\":\"" TH_BOB "\",\"event_id\":\"%s\","
+		"\"origin_server_ts\":%" G_GINT64_FORMAT ",\"content\":{\"notification_type\":\"ring\",\"sender_ts\":%"
+		G_GINT64_FORMAT ",\"lifetime\":90000,\"m.mentions\":{\"user_ids\":[\"" TH_ALICE "\"],\"room\":false},"
+		"\"m.relates_to\":{\"rel_type\":\"m.reference\",\"event_id\":\"$member" BOB_DEVICE "\"}}}", id, ts, ts);
+}
+
+/* A join that was hung up: an error (the same one behind a daemon). */
+static void
+assert_join_cancelled(
+	LatticeCall  *call,
+	GAsyncResult *result
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_false(lattice_call_join_finish(call, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+}
+
+static SoupServerMessage *held_transports;   /* the held lookup of our call server */
+
+static void
+h_hold_transports(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	(void)mock;
+	(void)request;
+	(void)user_data;
+	g_assert_null(held_transports);
+	held_transports = g_object_ref(msg);
+	soup_server_message_pause(msg);
+}
+
+/* Hanging up while the join still looks our call server up: the call is
+ * not joined when the answer comes, and /hangup does the same. */
+static void
+test_rtc_hangup_discovery(void)
+{
+	guint round;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	for (round = 0; round < 2; round++)
+	{
+		Fixture f;
+		LatticeCall *call;
+		g_autoptr(GAsyncResult) result = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *member = NULL;
+
+		fixture_init(&f, FALSE);
+		mock_homeserver_add_handler(f.th->mock, "GET", "/_matrix/client/v1/rtc/transports", h_hold_transports, NULL);
+		route_first(f.th);
+		call = lattice_app_get_call(f.app, DM_ROOM);
+		lattice_call_set_media_enabled(call, FALSE);
+		member = member_event(TH_BOB, BOB_DEVICE, g_get_real_time() / 1000);
+		push_dm_events(&f, "s2", member);
+		TH_WAIT_UNTIL(call_ongoing(call) && held_transports != NULL);
+
+		lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+		th_spin(50);
+		g_assert_null(result);
+		if (round == 0)
+			lattice_call_hang_up(call);
+		else
+		{
+			g_assert_true(lattice_call_run_command(call, "hangup", NULL, NULL, &error));
+			g_assert_no_error(error);
+		}
+		/* behind a daemon the hang-up has to get there first */
+		th_spin(50);
+		/* it is ours: nothing left to ask, a join would go on */
+		th_respond(held_transports, 200, "{\"transports\":[{\"type\":\"livekit\",\"livekit_service_url\":\""
+		           FOREIGN_SERVICE "\"}]}");
+		soup_server_message_unpause(held_transports);
+		g_clear_object(&held_transports);
+		mock_await(&result);
+		assert_join_cancelled(call, result);
+		th_spin(100);
+		g_assert_false(lattice_call_get_joined(call));
+		g_assert_cmpuint(f.sfu->connections, ==, 0);
+		g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/state/"));
+		fixture_clear(&f);
+	}
+}
+
+#ifdef LATTICE_HAVE_CALLS
+
+/*
+ * FakeMicrophone, FakeCamera: what "autoaudiosrc" and "autovideosrc" are in
+ * this process, so no test can reach a real device; each one made counts.
+ * FakeDevices is the one device provider: a microphone and a camera with
+ * names.
+ */
+static gint default_mics;      /* atomic */
+static gint default_cameras;   /* atomic */
+static gint picked_mics;       /* atomic */
+static gint picked_cameras;    /* atomic */
+
+#define FAKE_MIC    "Desk microphone"
+#define FAKE_CAMERA "Window camera"
+
+typedef GstBin FakeMicrophone;
+typedef GstBinClass FakeMicrophoneClass;
+typedef GstBin FakeCamera;
+typedef GstBinClass FakeCameraClass;
+
+GType fake_microphone_get_type(void);
+GType fake_camera_get_type(void);
+G_DEFINE_TYPE(FakeMicrophone, fake_microphone, GST_TYPE_BIN)
+G_DEFINE_TYPE(FakeCamera, fake_camera, GST_TYPE_BIN)
+
+static void
+fake_source_class(
+	GstElementClass *klass,
+	const gchar     *kind,
+	const gchar     *caps_text
+){
+	g_autoptr(GstCaps) caps = gst_caps_from_string(caps_text);
+
+	gst_element_class_add_pad_template(klass, gst_pad_template_new("src", GST_PAD_SRC, GST_PAD_ALWAYS, caps));
+	gst_element_class_set_static_metadata(klass, kind, kind, "A generated source", "lattice");
+}
+
+static void
+fake_microphone_class_init(
+	FakeMicrophoneClass *klass
+){
+	fake_source_class(GST_ELEMENT_CLASS(klass), "Source/Audio", "audio/x-raw");
+}
+
+static void
+fake_camera_class_init(
+	FakeCameraClass *klass
+){
+	fake_source_class(GST_ELEMENT_CLASS(klass), "Source/Video", "video/x-raw");
+}
+
+static void
+fake_source_fill(
+	GstBin      *bin,
+	const gchar *element
+){
+	GstElement *source = gst_element_factory_make(element, NULL);
+	GstPad *pad;
+
+	g_assert_nonnull(source);
+	g_object_set(source, "is-live", TRUE, NULL);
+	gst_bin_add(bin, source);
+	pad = gst_element_get_static_pad(source, "src");
+	gst_element_add_pad(GST_ELEMENT(bin), gst_ghost_pad_new("src", pad));
+	gst_object_unref(pad);
+}
+
+static void
+fake_microphone_init(
+	FakeMicrophone *self
+){
+	g_atomic_int_inc(&default_mics);
+	fake_source_fill(self, "audiotestsrc");
+}
+
+static void
+fake_camera_init(
+	FakeCamera *self
+){
+	g_atomic_int_inc(&default_cameras);
+	fake_source_fill(self, "videotestsrc");
+}
+
+typedef GstDevice FakeDevice;
+typedef GstDeviceClass FakeDeviceClass;
+
+GType fake_device_get_type(void);
+G_DEFINE_TYPE(FakeDevice, fake_device, GST_TYPE_DEVICE)
+
+static GstElement *
+fake_device_create_element(
+	GstDevice   *device,
+	const gchar *name
+){
+	gboolean audio = gst_device_has_classes(device, "Audio");
+	GstElement *source = gst_element_factory_make(audio ? "audiotestsrc" : "videotestsrc", name);
+
+	g_atomic_int_inc(audio ? &picked_mics : &picked_cameras);
+	g_object_set(source, "is-live", TRUE, NULL);
+	return source;
+}
+
+static void
+fake_device_class_init(
+	FakeDeviceClass *klass
+){
+	klass->create_element = fake_device_create_element;
+}
+
+static void
+fake_device_init(
+	FakeDevice *self
+){
+	(void)self;
+}
+
+typedef GstDeviceProvider FakeDevices;
+typedef GstDeviceProviderClass FakeDevicesClass;
+
+GType fake_devices_get_type(void);
+G_DEFINE_TYPE(FakeDevices, fake_devices, GST_TYPE_DEVICE_PROVIDER)
+
+static GList *
+fake_devices_probe(
+	GstDeviceProvider *provider
+){
+	g_autoptr(GstCaps) audio = gst_caps_from_string("audio/x-raw");
+	g_autoptr(GstCaps) video = gst_caps_from_string("video/x-raw");
+	GList *list = NULL;
+
+	(void)provider;
+	list = g_list_append(list, gst_object_ref_sink(g_object_new(fake_device_get_type(), "display-name", FAKE_MIC,
+	                                                            "device-class", "Audio/Source", "caps", audio, NULL)));
+	return g_list_append(list, gst_object_ref_sink(g_object_new(fake_device_get_type(), "display-name", FAKE_CAMERA,
+	                                                            "device-class", "Video/Source", "caps", video, NULL)));
+}
+
+static void
+fake_devices_class_init(
+	FakeDevicesClass *klass
+){
+	klass->probe = fake_devices_probe;
+	gst_device_provider_class_set_static_metadata(klass, "Fake devices", "Audio/Video/Source", "Named test sources",
+	                                              "lattice");
+}
+
+static void
+fake_devices_init(
+	FakeDevices *self
+){
+	(void)self;
+}
+
+/* From here on this process has the fake devices and no others. */
+static void
+use_fake_devices(void)
+{
+	static gboolean done = FALSE;   /* registered for the process */
+	GList *providers;
+	GList *l;
+
+	gst_init(NULL, NULL);
+	if (!done)
+	{
+		providers = gst_registry_get_feature_list(gst_registry_get(), GST_TYPE_DEVICE_PROVIDER_FACTORY);
+		for (l = providers; l != NULL; l = l->next)
+			gst_plugin_feature_set_rank(l->data, GST_RANK_NONE);
+		gst_plugin_feature_list_free(providers);
+		g_assert_true(gst_device_provider_register(NULL, "latticefakedevices", GST_RANK_PRIMARY, fake_devices_get_type()));
+		g_assert_true(gst_element_register(NULL, "autoaudiosrc", GST_RANK_NONE, fake_microphone_get_type()));
+		g_assert_true(gst_element_register(NULL, "autovideosrc", GST_RANK_NONE, fake_camera_get_type()));
+		done = TRUE;
+	}
+	g_atomic_int_set(&default_mics, 0);
+	g_atomic_int_set(&default_cameras, 0);
+	g_atomic_int_set(&picked_mics, 0);
+	g_atomic_int_set(&picked_cameras, 0);
+}
+
+static guint
+devices_opened(void)
+{
+	return (guint)(g_atomic_int_get(&default_mics) + g_atomic_int_get(&default_cameras) + g_atomic_int_get(&picked_mics) +
+	               g_atomic_int_get(&picked_cameras));
+}
+
+/* Joins (@intent, media on) and waits until it is in the call. */
+static void
+join_with_media(
+	LatticeCall       *call,
+	LatticeCallIntent  intent
+){
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+
+	lattice_call_join_async(call, intent, NULL, store_result, &result);
+	mock_await(&result);
+	lattice_call_join_finish(call, result, &error);
+	g_assert_no_error(error);
+}
+
+static void
+hang_up_and_wait(
+	LatticeCall *call
+){
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+}
+#endif
+
+/*
+ * Hanging up while the devices are still looked for, and while the call
+ * connects: the join ends as cancelled, no microphone or camera is ever
+ * made, nothing is published after the hang-up, and the call can be joined
+ * again.
+ */
+static void
+test_rtc_hangup_devices(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	Fixture f;
+	LatticeCall *call;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GAsyncResult) again = NULL;
+	g_autoptr(GError) error = NULL;
+
+	use_fake_devices();
+	fixture_init(&f, FALSE);
+	g_assert_true(lattice_config_set_string(f.config, "calls.audio_device", FAKE_MIC, NULL));
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_VIDEO, NULL, store_result, &result);
+	lattice_call_hang_up(call);
+	mock_await(&result);
+	assert_join_cancelled(call, result);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+	th_spin(200);
+	g_assert_cmpuint(devices_opened(), ==, 0);
+	g_assert_cmpuint(f.sfu->connections, ==, 0);
+	g_assert_false(lattice_call_get_joined(call));
+	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" GROUP_ROOM "/state/"));
+
+	/* hung up and joined anew before the first join has noticed: only the
+	 * second one opens anything */
+	g_clear_object(&result);
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	lattice_call_hang_up(call);
+	/* behind a daemon the end has to be known here before joining again */
+	TH_WAIT_UNTIL(!lattice_call_get_joined(call));
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &again);
+	mock_await(&result);
+	mock_await(&again);
+	assert_join_cancelled(call, result);
+	lattice_call_join_finish(call, again, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_CONNECTED);
+	TH_WAIT_UNTIL(g_atomic_int_get(&picked_mics) == 1);
+	g_assert_cmpint(g_atomic_int_get(&default_mics), ==, 0);
+	g_assert_cmpuint(f.sfu->connections, ==, 1);
+	hang_up_and_wait(call);
+	fixture_clear(&f);
+#else
+	g_test_skip("built without calls (CALLS=0)");
+#endif
+}
+
+#ifdef LATTICE_HAVE_CALLS
+/* The name of the microphone the lists say is used, or NULL. */
+static const gchar *
+used_microphone(
+	LatticeCall *call
+){
+	GListModel *list = lattice_call_get_microphones(call);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeCallDevice) device = g_list_model_get_item(list, i);
+
+		if (lattice_call_device_get_selected(device))
+			return lattice_call_device_get_name(device);   /* the list keeps it */
+	}
+	return NULL;
+}
+#endif
+
+/* calls.audio_device and calls.video_device are what a join opens, without
+ * anyone having looked at the device lists; one that is not there gives the
+ * system's default. */
+static void
+test_rtc_configured_devices(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	Fixture f;
+	LatticeCall *call;
+
+	use_fake_devices();
+	fixture_init(&f, FALSE);
+	g_assert_true(lattice_config_set_string(f.config, "calls.audio_device", FAKE_MIC, NULL));
+	g_assert_true(lattice_config_set_string(f.config, "calls.video_device", FAKE_CAMERA, NULL));
+	g_assert_true(lattice_config_set_boolean(f.config, "calls.default_camera_on", TRUE, NULL));
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	join_with_media(call, LATTICE_CALL_INTENT_VIDEO);
+	TH_WAIT_UNTIL(g_atomic_int_get(&picked_mics) == 1 && g_atomic_int_get(&picked_cameras) == 1);
+	g_assert_cmpint(g_atomic_int_get(&default_mics), ==, 0);
+	g_assert_cmpint(g_atomic_int_get(&default_cameras), ==, 0);
+	TH_WAIT_UNTIL(g_strcmp0(used_microphone(call), FAKE_MIC) == 0);
+	hang_up_and_wait(call);
+
+	/* unplugged since */
+	g_assert_true(lattice_config_set_string(f.config, "calls.audio_device", "No such microphone", NULL));
+	join_with_media(call, LATTICE_CALL_INTENT_AUDIO);
+	TH_WAIT_UNTIL(g_atomic_int_get(&default_mics) == 1);
+	g_assert_cmpint(g_atomic_int_get(&picked_mics), ==, 1);
+	hang_up_and_wait(call);
+	fixture_clear(&f);
+#else
+	g_test_skip("built without calls (CALLS=0)");
+#endif
+}
+
+/* The call server mutes us, switches our camera off and ends our screen
+ * share: the call and our tile say so. */
+static void
+test_rtc_server_mute(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	Fixture f;
+	LatticeCall *call;
+	MatrixRtcCall *rtc;
+	LatticeCallParticipant *me;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_setenv("LATTICE_CALL_TEST_SOURCES", "1", TRUE);
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	g_assert_true(lattice_config_set_boolean(f.config, "calls.default_camera_on", TRUE, NULL));
+	join_with_media(call, LATTICE_CALL_INTENT_VIDEO);
+	TH_WAIT_UNTIL(lattice_call_get_camera_enabled(call));
+	g_assert_false(lattice_call_get_microphone_muted(call));
+	me = nth_participant(call, 0);
+	/* our own picture, from the camera's streaming thread */
+	TH_WAIT_UNTIL(lattice_call_participant_get_has_frame(me));
+	lattice_call_set_screen_share_enabled_async(call, TRUE, NULL, NULL, store_result, &result);
+	mock_await(&result);
+	lattice_call_set_screen_share_enabled_finish(call, result, &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_call_get_screen_sharing(call));
+	TH_WAIT_UNTIL(lattice_call_participant_get_has_screen_frame(me));
+
+	/* what matrix-glib does when the server says so */
+	rtc = joined_rtc(&f, call);
+	matrix_rtc_call_set_microphone_muted(rtc, TRUE);
+	TH_WAIT_UNTIL(lattice_call_get_microphone_muted(call));
+	TH_WAIT_UNTIL(lattice_call_participant_get_audio_muted(nth_participant(call, 0)));
+	matrix_rtc_call_set_camera_enabled(rtc, FALSE);
+	TH_WAIT_UNTIL(!lattice_call_get_camera_enabled(call));
+	TH_WAIT_UNTIL(!lattice_call_participant_get_has_frame(nth_participant(call, 0)));
+	matrix_rtc_call_stop_screen_share(rtc);
+	TH_WAIT_UNTIL(!lattice_call_get_screen_sharing(call));
+	/* no late picture comes back */
+	th_spin(200);
+	g_assert_false(lattice_call_participant_get_has_frame(nth_participant(call, 0)));
+	g_assert_false(lattice_call_participant_get_has_screen_frame(nth_participant(call, 0)));
+
+	/* and we can undo it */
+	lattice_call_set_microphone_muted(call, FALSE);
+	TH_WAIT_UNTIL(!matrix_rtc_call_get_microphone_muted(rtc));
+	g_assert_false(lattice_call_get_microphone_muted(call));
+	hang_up_and_wait(call);
+	fixture_clear(&f);
+	g_unsetenv("LATTICE_CALL_TEST_SOURCES");
+#else
+	g_test_skip("built without calls (CALLS=0)");
+#endif
+}
+
+/* With matrix.proxy set, a call with media asks before it goes around it;
+ * the answer is for one call. */
+static void
+test_rtc_direct_media(void)
+{
+#ifdef LATTICE_HAVE_CALLS
+	Fixture f;
+	LatticeCall *call;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_setenv("LATTICE_CALL_TEST_SOURCES", "1", TRUE);
+	fixture_through_proxy = TRUE;
+	fixture_init(&f, FALSE);
+	fixture_through_proxy = FALSE;
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	TH_WAIT_UNTIL(lattice_call_get_asks_direct_media(call));
+	g_assert_null(lattice_call_get_foreign_call_server(call));
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_assert_nonnull(strstr(error->message, "IP address"));
+	g_clear_error(&error);
+	g_assert_false(lattice_call_run_command(call, "call", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_join_finish(call, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_IDLE);
+	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" GROUP_ROOM "/state/"));
+	/* without media nothing goes around it: no question */
+	lattice_call_set_media_enabled(call, FALSE);
+	g_assert_false(lattice_call_get_asks_direct_media(call));
+	g_assert_true(lattice_call_check_join(call, &error));
+	lattice_call_set_media_enabled(call, TRUE);
+
+	/* agreed: matrix-glib goes on (this "proxy" does no websocket, so the
+	 * call fails later, not for its refusal); then it asks again */
+	lattice_call_confirm_direct_media(call);
+	g_assert_false(lattice_call_get_asks_direct_media(call));
+	g_assert_true(lattice_call_check_join(call, &error));
+	g_assert_no_error(error);
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	TH_WAIT_UNTIL(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" GROUP_ROOM "/state/") != NULL);
+	lattice_call_hang_up(call);
+	mock_await(&result);
+	g_assert_false(lattice_call_join_finish(call, result, &error));
+	g_assert_false(g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_DENIED));
+	g_assert_false(g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION));
+	g_clear_error(&error);
+	TH_WAIT_UNTIL(!lattice_call_get_joined(call));
+	g_assert_true(lattice_call_get_asks_direct_media(call));
+	fixture_clear(&f);
+	g_unsetenv("LATTICE_CALL_TEST_SOURCES");
+#else
+	g_test_skip("built without calls (CALLS=0)");
+#endif
+}
+
+/*
+ * A ring stops when it is answered on another device of ours, or declined
+ * there; a device that was in the call before does not count as an answer,
+ * and one that is in it by the time we hear of the ring does.
+ */
+static void
+test_rtc_answered_elsewhere(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	gint64 now;
+	g_autofree gchar *bob = NULL;
+	g_autofree gchar *old = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	g_autofree gchar *third = NULL;
+	g_autofree gchar *other = NULL;
+	g_autofree gchar *late = NULL;
+	g_autofree gchar *events = NULL;
+	g_autofree gchar *events_late = NULL;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, DM_ROOM);
+	now = g_get_real_time() / 1000;
+
+	/* a crashed device of ours left its membership: it rings all the same */
+	bob = member_event(TH_BOB, BOB_DEVICE, now - 1000);
+	old = member_event(TH_ALICE, "OLDDEV", now - 600000);
+	first = ring_event("$ring1", now);
+	events = g_strdup_printf("%s,%s,%s", bob, old, first);
+	push_dm_events(&f, "s2", events);
+	TH_WAIT_UNTIL(lattice_call_get_ringing(call));
+	th_spin(50);
+	g_assert_true(lattice_call_get_ringing(call));
+
+	/* declined on another device */
+	push_dm_events(&f, "s3", "{\"type\":\"org.matrix.msc4310.rtc.decline\",\"sender\":\"" TH_ALICE "\","
+	               "\"event_id\":\"$no\",\"origin_server_ts\":5,\"content\":{\"m.relates_to\":{\"rel_type\":\"m.reference\","
+	               "\"event_id\":\"$ring1\"}}}");
+	TH_WAIT_UNTIL(!lattice_call_get_ringing(call));
+
+	/* rung again, answered on the phone */
+	second = ring_event("$ring2", now + 10);
+	push_dm_events(&f, "s4", second);
+	TH_WAIT_UNTIL(lattice_call_get_ringing(call));
+	other = member_event(TH_ALICE, "PHONE", now + 20);
+	push_dm_events(&f, "s5", other);
+	TH_WAIT_UNTIL(!lattice_call_get_ringing(call));
+
+	/* the ring and the answer in one sync, whatever their order */
+	third = ring_event("$ring3", now + 30);
+	late = member_event(TH_ALICE, "TABLET", now + 40);
+	events_late = g_strdup_printf("%s,%s", third, late);
+	push_dm_events(&f, "s6", events_late);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	th_spin(100);
+	g_assert_false(lattice_call_get_ringing(call));
+	fixture_clear(&f);
+}
+
 /* calls.enabled off: no call buttons, nothing watched. */
 static void
 test_rtc_disabled(void)
@@ -2372,6 +3006,12 @@ main(
 	g_test_add_func("/calls/rtc/call-server-consent", test_rtc_call_server);
 	g_test_add_func("/calls/rtc/call-server-join", test_rtc_call_server_join);
 	g_test_add_func("/calls/rtc/devices-async", test_rtc_devices_async);
+	g_test_add_func("/calls/rtc/hangup-while-looking-up", test_rtc_hangup_discovery);
+	g_test_add_func("/calls/rtc/hangup-while-starting", test_rtc_hangup_devices);
+	g_test_add_func("/calls/rtc/configured-devices", test_rtc_configured_devices);
+	g_test_add_func("/calls/rtc/server-mute", test_rtc_server_mute);
+	g_test_add_func("/calls/rtc/direct-media", test_rtc_direct_media);
+	g_test_add_func("/calls/rtc/answered-elsewhere", test_rtc_answered_elsewhere);
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
 	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
 	g_test_add_func("/calls/rtc/late-member-video", test_rtc_late_member_video);
