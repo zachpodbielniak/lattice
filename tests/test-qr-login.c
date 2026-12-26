@@ -724,6 +724,17 @@ test_new_device_shows(void)
 }
 
 static void
+cancel_when_encrypted(
+	GObject    *security,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)pspec;
+	if (lattice_security_center_get_crypto_state(LATTICE_SECURITY_CENTER(security)) == LATTICE_CRYPTO_STATE_READY)
+		lattice_qr_login_cancel(LATTICE_QR_LOGIN(user_data));
+}
+
+static void
 cancel_when_signing_in(
 	GObject    *object,
 	GParamSpec *pspec,
@@ -735,7 +746,16 @@ cancel_when_signing_in(
 	(void)pspec;
 	if (lattice_qr_login_get_state(login) == LATTICE_QR_LOGIN_STATE_SIGNING_IN &&
 	    g_strcmp0(lattice_qr_login_get_status_text(login), when) == 0)
-		lattice_qr_login_cancel(login);
+	{
+		/* the account is in: once its encryption runs, just before the
+		 * keys are imported (sooner, matrix-glib warns that its start was
+		 * cancelled) */
+		if (g_str_has_prefix(when, "Importing"))
+			g_signal_connect_object(lattice_account_get_security(lattice_qr_login_get_account(login)),
+			                        "notify::crypto-state", G_CALLBACK(cancel_when_encrypted), login, 0);
+		else
+			lattice_qr_login_cancel(login);
+	}
 }
 
 /* The user cancels while the new device says @when: it is signed out again,

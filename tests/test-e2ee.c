@@ -1315,6 +1315,17 @@ only_held(
 	return g_list_model_get_n_items(rooms) == 1 ? g_list_model_get_item(rooms, 0) : NULL;
 }
 
+/* Whether that is the only room, with @n of them. */
+static gboolean
+holds(
+	Party *p,
+	guint  n
+){
+	g_autoptr(LatticeHeldRoom) held = only_held(p);
+
+	return held != NULL && lattice_held_room_get_n_messages(held) == n;
+}
+
 /*
  * test_held_messages:
  *
@@ -1377,15 +1388,13 @@ test_held_messages(void)
 
 	/* one dropped, one sent */
 	g_assert_true(lattice_chat_controller_discard(controller, lattice_timeline_item_get_txn_id(item), &error));
-	TH_WAIT_UNTIL((held = only_held(alice)) != NULL && lattice_held_room_get_n_messages(held) == 2);
-	g_clear_object(&held);
+	TH_WAIT_UNTIL(holds(alice, 2));
 	item = find_body(alice, E2_ROOM, "one");
 	g_assert_true(lattice_chat_controller_retry(controller, lattice_timeline_item_get_txn_id(item), &error));
 	g_assert_no_error(error);
 	TH_WAIT_UNTIL(json_array_get_length(e2_array(e2_child(server->rooms, E2_ROOM), "events")) == events + 1);
 	TH_WAIT_UNTIL(lattice_timeline_item_get_held(find_body(alice, E2_ROOM, "one")) == LATTICE_HELD_STATE_NONE);
-	TH_WAIT_UNTIL((held = only_held(alice)) != NULL && lattice_held_room_get_n_messages(held) == 1);
-	g_clear_object(&held);
+	TH_WAIT_UNTIL(holds(alice, 1));
 
 	/* the rest of the room */
 	g_assert_false(lattice_account_send_held(alice->account, "!other:x", &error));
@@ -1581,6 +1590,9 @@ test_own_trust(void)
 	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice2->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
 	TH_WAIT_UNTIL(has_device(alice2, TH_BOB, lattice_security_center_get_device_id(bob->security)));
 	g_assert_true(room_flags(alice2, E2_ROOM) & LATTICE_ROOM_FLAGS_UNVERIFIED);
+	/* has_device() asks for a refresh, and one operation runs at a time */
+	th_catch_up();
+	TH_WAIT_UNTIL(!lattice_security_center_get_busy(alice2->security));
 	RUN_OP(alice2->security, lattice_security_center_unlock_async(alice2->security, key, FALSE, NULL, op_done, &r_),
 	       ok, &error);
 	g_assert_no_error(error);
