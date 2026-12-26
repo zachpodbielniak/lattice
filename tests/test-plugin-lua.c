@@ -1661,7 +1661,7 @@ test_storage_retry(void)
 	guint round;
 
 	g_test_log_set_fatal_handler(warning_is_fatal, NULL);
-	handler = g_log_set_handler("Lattice", G_LOG_LEVEL_WARNING, on_expected_warning, NULL);
+	handler = g_log_set_handler("Lattice", G_LOG_LEVEL_WARNING | G_LOG_FLAG_FATAL, on_expected_warning, NULL);
 	/* round 0: the next write brings the lost key back; round 1: a flush does */
 	for (round = 0; round < 2; round++)
 	{

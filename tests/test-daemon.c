@@ -2060,7 +2060,8 @@ test_host_settings(void)
 		g_free(line);
 		raw_says(&raw, &id, "plugins.reload", "{}", NULL);
 		line = g_strdup_printf("\"id\":%u,\"result\"", id - 1);
-		g_assert_nonnull(strstr(raw.seen->str, line));
+		/* the replaced one is answered too, in either order */
+		TH_WAIT_UNTIL(strstr(raw.seen->str, line) != NULL);
 		g_free(line);
 		g_assert_nonnull(lattice_plugin_manager_lookup(manager, "host-test"));
 	}
