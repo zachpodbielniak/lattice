@@ -542,8 +542,7 @@ on_file_sent(
 		/* another room is open: the caption went, so its draft goes too */
 		if (!here && s->caption != NULL && self->app != NULL &&
 		    lattice_chat_controller_get_thread_root(s->controller) == NULL)
-			(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), lattice_chat_controller_get_room_id(s->controller),
-			                              NULL, NULL);
+			lattice_lrg_composer_keep_draft(self, s->controller, "");
 		g_clear_pointer(&s->caption, g_free);
 	}
 	/* only those that were there when it was sent */
