@@ -37,7 +37,11 @@
  * 0, or 1 when no room appeared in time;
  * LATTICE_SCREENSHOT_ROOM=<room id> opens that room first,
  * LATTICE_SCREENSHOT_CALL=video|incoming joins the open room's demo call
- * with video, or makes the demo's direct chat ring (lattice-gtk-call.c),
+ * with video, or makes the demo's direct chat ring (lattice-gtk-call.c;
+ * "proxy" is the question before a call goes around matrix.proxy),
+ * LATTICE_SCREENSHOT_HELD=banner|1|send the messages an earlier run did
+ * not send (lattice-gtk-held.c), LATTICE_SCREENSHOT_SECURITY=key a recovery
+ * key with what failed after it was made,
  * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step,
  * LATTICE_SCREENSHOT_QR_LOGIN=1 "Link a new device" with the demo's stand-in code,
  * LATTICE_SCREENSHOT_UNVERIFIED=1 the unverified-session send dialog (in
@@ -2125,10 +2129,6 @@ send_report(
 }
 
 /*
- * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1), after the screenshot: the pane
- * an image was pasted in closes (another room opened beside it first, as
- * the last pane never closes) and the pasted file must still be there,
-/*
  * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1): what waits in @chat's composer
  * belongs to its room.  Another room is opened in the pane: the attached
  * file, a text too long for the drafts and an edit must not be there, and
@@ -2186,6 +2186,10 @@ smoke_waits_in_its_room(
 	lattice_gtk_composer_set_text(chat, "");
 }
 
+/*
+ * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1), after the screenshot: the pane
+ * an image was pasted in closes (another room opened beside it first, as
+ * the last pane never closes) and the pasted file must still be there,
  * whole, once the I/O thread has run what the close queued.  It used to be
  * wiped with its pane while its upload could still be reading it.
  */
@@ -2206,11 +2210,11 @@ paste_outlives_pane_report(
 
 	pasted_in = self->chat;
 	path = g_strdup(g_ptr_array_index(pasted_in->attachments, 0));
+	smoke_waits_in_its_room(self, pasted_in);
 	/* test-only and at exit: reading a small file here blocks nothing */
 	if (!g_file_get_contents(path, &before, &before_len, NULL))
 	{
 		g_print("gui-smoke: a paste outlives its pane: untested (the pasted file is unreadable)\n");
-	smoke_waits_in_its_room(self, pasted_in);
 		g_application_quit(G_APPLICATION(self->adw_app));
 		return G_SOURCE_REMOVE;
 	}
@@ -3496,6 +3500,12 @@ on_activate(
 		}
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_APP_LOCK"), "1") == 0)
 			lattice_gtk_lock_show_page(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "key") == 0)
+			lattice_gtk_recovery_key_show(self, g_strdup("EsTs shot reco very key0"),
+			                              "Your key backup could not be made: the homeserver did not answer. Turn it on "
+			                              "in Security & Privacy.");
+		else if (g_getenv("LATTICE_SCREENSHOT_HELD") != NULL && lattice_app_get_demo(self->app))
+			lattice_gtk_held_screenshot(self, g_getenv("LATTICE_SCREENSHOT_HELD"));
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VERIFICATION"), "1") == 0)
 			screenshot_verification(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_UNVERIFIED"), "1") == 0)

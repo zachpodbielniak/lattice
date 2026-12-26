@@ -43,6 +43,8 @@
  *                           file, or the camera (GStreamer, GST=1)
  *   lattice-gtk-threads.c   the threads pane: a room's threads and one
  *                           thread view with its own composer
+ *   lattice-gtk-held.c      messages an earlier run did not send: the
+ *                           banner, and Send or Discard per room
  *   lattice-gtk-call.c      calls: header buttons, the call banner, the
  *                           in-call grid and controls, the incoming card
  *   lattice-gtk-query.c     search: jumping to a result, the query pane
@@ -85,6 +87,7 @@ G_BEGIN_DECLS
 #define LATTICE_GTK_MEDIA_MIN_W (160)
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
+typedef struct _LatticeGtkHeld LatticeGtkHeld;
 typedef struct _LatticeGtkChat LatticeGtkChat;
 typedef struct _LatticeGtkCallView LatticeGtkCallView;
 
@@ -199,6 +202,7 @@ struct _LatticeGtkBackend
 
 	/* end-to-end encryption and media */
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
+	LatticeGtkHeld      *held;             /* messages not sent by an earlier run (lattice-gtk-held.c) */
 	LatticeSecurityCenter *security;       /* the followed center, ref */
 	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
 	GHashTable          *animations;       /* "mxc@anim@WxH" -> LatticeGtkAnimation (lattice-gtk-animation.c) */
@@ -448,10 +452,6 @@ lattice_gtk_window_in_use(
 	LatticeGtkBackend *self
 );
 
-gboolean
-lattice_gtk_window_shows_room(
-	LatticeGtkBackend *self,
-	const gchar       *room_id
 void
 lattice_gtk_show_room(
 	LatticeGtkBackend *self,
@@ -459,6 +459,10 @@ lattice_gtk_show_room(
 	const gchar       *room_id
 );
 
+gboolean
+lattice_gtk_window_shows_room(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
 );
 
 /* lattice-gtk-login.c */
@@ -771,6 +775,11 @@ lattice_gtk_tiles_find(
 );
 
 void
+lattice_gtk_tiles_close_all(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_tiles_drop_gone(
 	LatticeGtkBackend    *self,
 	LatticeRoomListModel *rooms
@@ -779,11 +788,6 @@ lattice_gtk_tiles_drop_gone(
 /* lattice-gtk-keys.c: key sequences, M-x, the minibuffer */
 GtkWidget *
 lattice_gtk_keys_init(
-	LatticeGtkBackend *self
-);
-
-void
-lattice_gtk_tiles_close_all(
 	LatticeGtkBackend *self
 );
 
@@ -1057,6 +1061,16 @@ lattice_gtk_threads_open(
 	const gchar       *root_id
 );
 
+LatticeGtkChat *
+lattice_gtk_threads_get_pane(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_reset(
+	LatticeGtkBackend *self
+);
+
 void
 lattice_gtk_threads_screenshot(
 	LatticeGtkBackend *self
@@ -1069,16 +1083,6 @@ lattice_gtk_chat_update_welcome(
 
 GObject *
 lattice_gtk_threads_get_split(
-LatticeGtkChat *
-lattice_gtk_threads_get_pane(
-	LatticeGtkBackend *self
-);
-
-void
-lattice_gtk_threads_reset(
-	LatticeGtkBackend *self
-);
-
 	LatticeGtkBackend *self
 );
 
@@ -1098,18 +1102,6 @@ lattice_gtk_chat_weak_get(
 	GWeakRef *ref
 );
 
-void
-lattice_gtk_chat_mark_seen(
-	LatticeGtkChat *chat
-);
-
-void
-lattice_gtk_mark_all_seen(
-	LatticeGtkBackend *self
-);
-
-void
-lattice_gtk_chat_open_room(
 /*
  * LatticeGtkTarget:
  *
@@ -1174,6 +1166,18 @@ lattice_gtk_composer_begin_edit(
 	const gchar    *text
 );
 
+void
+lattice_gtk_chat_mark_seen(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_mark_all_seen(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_chat_open_room(
 	LatticeGtkChat *chat,
 	const gchar    *room_id
 );
@@ -2276,6 +2280,11 @@ lattice_gtk_player_pause_dialog(
 );
 
 void
+lattice_gtk_voice_room_changed(
+	LatticeGtkChat *chat
+);
+
+void
 lattice_gtk_voice_stop_recording(
 	LatticeGtkChat *chat
 );
@@ -2317,11 +2326,6 @@ lattice_gtk_tray_call_rings(
 	LatticeGtkBackend *self,
 	gboolean           rings
 );
-void
-lattice_gtk_voice_room_changed(
-	LatticeGtkChat *chat
-);
-
 
 void
 lattice_gtk_tray_start(

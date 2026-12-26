@@ -22,6 +22,14 @@ Sending asks the unverified-session gate again, because the room may have other 
 
 Through the daemon ([[file:../architecture/daemon.org][daemon.org]]) all of this is the same; an error of =send_held= then comes as =LatticeAccount::action-failed=. The list has room ids and counts, no text.
 
+* In each frontend
+
+- *GTK*: a line over the conversation ("3 messages were not sent before lattice closed") with Review…, or =M-x held-messages=: a dialog with a row per room and Send and Discard. Send asks again when a message may have been sent already, Discard always. A room with unverified sessions opens and asks. The rows in the timeline have the reason and Send instead of Retry. =LATTICE_SCREENSHOT_HELD=banner=, =1= and =send= draw the three with invented rooms (only with =--demo=).
+- *libregnum*: a line at the head of the conversation, =M-x held-messages= opens the page ([[file:lrg/pages.org][pages.org]]); the same questions.
+- *Terminal*: a list opens once after the start, =M-x held-messages= opens it again ([[file:tui.org][tui.org]]).
+- *Web*: a line in the sidebar's status area opens =/held= ([[file:web.org][web.org]]).
+
 * Tests
 
 - =/e2ee/held-messages= (=tests/test-e2ee.c=): three messages without a server, a restart: nothing goes out, the rows and the room's counts are right (the one that was tried is "perhaps sent"), one is discarded, one sent, then the rest of the room; after another restart all are discarded.
+- =/lrgui-live/held= (=tests/test-lrgui-live.c=): the libregnum client's line, page and questions over a restart; "no" sends nothing.

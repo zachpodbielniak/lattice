@@ -138,6 +138,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-query.c= | the search pane | [[file:workspace.org::*The query pane][yes]] |
 | =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | [[file:workspace.org::*The dashboard][yes]] |
 | =lattice-gtk-ai.c= | the AI pane | [[file:workspace.org::*The AI page][yes]] |
+| =lattice-gtk-held.c= | messages an earlier run did not send ([[file:../held-messages.org][held messages]]) | yes |
 | =lattice-gtk-call.c= | calls | [[file:live.org::*Calls][yes]] |
 | =lattice-gtk-game.c= | games | [[file:live.org::*Games][yes]], played on a page, not in the row |
 | =lattice-gtk-zoom.c=, =lattice-gtk-wheel.c=, =lattice-gtk-size-bin.c= | zoom, wheel, sizes | yes |

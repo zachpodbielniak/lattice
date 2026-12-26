@@ -1405,6 +1405,7 @@ chat_build(
 	if (!thread)
 	{
 		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_security_banner_new(self));
+		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_held_banner_new(self));
 		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_tombstone_banner_new(chat));
 	}
 

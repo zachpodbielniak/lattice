@@ -1158,11 +1158,18 @@ meta_line(
 		break;
 	case LATTICE_SEND_STATE_FAILED:
 	{
-		GtkWidget *retry = gtk_button_new_with_label("Retry");
+		LatticeHeldState held = lattice_timeline_item_get_held(item);
+		GtkWidget *retry = gtk_button_new_with_label(held != LATTICE_HELD_STATE_NONE ? "Send" : "Retry");
 		GtkWidget *discard = gtk_button_new_with_label("Discard");
 		GtkWidget *why;
 		const gchar *reason = lattice_timeline_item_get_send_error(item);
 
+		/* an earlier run's: it waits for the user, who may have to know that
+		 * it can already be there */
+		if (held == LATTICE_HELD_STATE_MAYBE_SENT)
+			reason = "May have been sent already, before lattice closed";
+		else if (held == LATTICE_HELD_STATE_UNSENT)
+			reason = "Not sent before lattice closed";
 		/* the library's reason (plain text, no secrets); long ones ellipsize */
 		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-error-symbolic"));
 		why = caption(reason != NULL ? reason : "Not sent", "lattice-failed");

@@ -526,6 +526,7 @@ lattice_gtk_accounts_start(
 	/* make gui-smoke: nothing reaches a keyring; the session lives in memory */
 	if (self->smoke)
 		lattice_account_manager_use_memory_secrets(manager);
+	lattice_gtk_held_start(self);
 	lattice_account_manager_load_async(manager, NULL, on_loaded, self);
 }
 
@@ -534,6 +535,7 @@ void
 lattice_gtk_accounts_stop(
 	LatticeGtkBackend *self
 ){
+	lattice_gtk_held_stop(self);
 	if (self->notifier != NULL)
 	{
 		LATTICE_GTK_NOTIFIER(self->notifier)->backend = NULL;
