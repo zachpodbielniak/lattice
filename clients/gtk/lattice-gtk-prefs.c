@@ -1150,25 +1150,37 @@ on_font_size(
 	font_store(prefs, row, family, gtk_spin_button_get_value_as_int(spin));
 }
 
+/* The font chooser stays open while Preferences close (the app lock closes
+ * them): the row and the dialog, which owns @prefs, are held for it. */
+typedef struct
+{
+	Prefs     *prefs;
+	AdwDialog *dialog;  /* ref: keeps @prefs */
+	GtkWidget *row;     /* ref */
+} FontPick;
+
 static void
 on_family_chosen(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	GtkWidget *row = user_data;
-	Prefs *prefs = g_object_get_data(G_OBJECT(row), "lattice-prefs");
+	FontPick *pick = user_data;
+	GtkWidget *row = pick->row;
+	Prefs *prefs = pick->prefs;
 	g_autoptr(PangoFontFamily) chosen = NULL;
 	g_autofree gchar *family = NULL;
 	gint size = 0;
 
 	chosen = gtk_font_dialog_choose_family_finish(GTK_FONT_DIALOG(source), result, NULL);
-	if (chosen != NULL && prefs != NULL)
+	if (chosen != NULL && prefs->self->window != NULL && !lattice_gtk_is_locked(prefs->self))
 	{
 		font_parts(prefs, row_option(row)->key, &family, &size);
 		font_store(prefs, row, pango_font_family_get_name(chosen), size);
 	}
-	g_object_unref(row);
+	g_object_unref(pick->row);
+	g_object_unref(pick->dialog);
+	g_free(pick);
 }
 
 /* Only monospaced families, for the code font. */
@@ -1190,6 +1202,7 @@ on_font_choose(
 	GtkWidget *row = g_object_get_data(G_OBJECT(button), "lattice-row");
 	gboolean mono = g_strcmp0(row_option(row)->key, "ui.monospace_font") == 0;
 	g_autoptr(GtkFontDialog) dialog = gtk_font_dialog_new();
+	FontPick *pick;
 	g_autofree gchar *family = NULL;
 	gint size = 0;
 
@@ -1201,9 +1214,12 @@ on_font_choose(
 		gtk_font_dialog_set_filter(dialog, GTK_FILTER(filter));
 	}
 	font_parts(prefs, row_option(row)->key, &family, &size);
-	g_object_set_data(G_OBJECT(row), "lattice-prefs", prefs);
+	pick = g_new0(FontPick, 1);
+	pick->prefs = prefs;
+	pick->dialog = g_object_ref(prefs->dialog);
+	pick->row = g_object_ref(row);
 	gtk_font_dialog_choose_family(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL, NULL,
-	                              on_family_chosen, g_object_ref(row));
+	                              on_family_chosen, pick);
 }
 
 static void
@@ -1505,27 +1521,19 @@ ask_ai_change(
 	lattice_gtk_ai_confirm_change(prefs->self, row, confirmation, on_ai_change_answered, c);
 }
 
-typedef struct
-{
-	Prefs *prefs;
-	gchar *provider;
-} KeySave;
-
 static void
 on_key_saved(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      data
 ){
-	KeySave *k = data;
+	/* the backend, not the preferences: they may be closed by now */
+	g_autoptr(LatticeGtkBackend) self = data;
 	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_ai_set_api_key_finish(LATTICE_AI(source), result, &error);
 
-	if (!lattice_ai_set_api_key_finish(LATTICE_AI(source), result, &error))
-		lattice_gtk_toast(k->prefs->self, error->message);
-	else
-		lattice_gtk_toast(k->prefs->self, "Saved in lattice's secret store");
-	g_free(k->provider);
-	g_free(k);
+	if (self->window != NULL && !self->closing)
+		lattice_gtk_toast(self, ok ? "Saved in lattice's secret store" : error->message);
 }
 
 static void
@@ -1534,12 +1542,11 @@ on_key_apply(
 	gpointer     user_data
 ){
 	Prefs *prefs = user_data;
-	KeySave *k = g_new0(KeySave, 1);
 	gchar *text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(row)));
 
-	k->prefs = prefs;
-	k->provider = g_strdup(g_object_get_data(G_OBJECT(row), "lattice-provider"));
-	lattice_ai_set_api_key_async(lattice_app_get_ai(prefs->self->app), k->provider, text, NULL, on_key_saved, k);
+	lattice_ai_set_api_key_async(lattice_app_get_ai(prefs->self->app),
+	                             g_object_get_data(G_OBJECT(row), "lattice-provider"), text, NULL, on_key_saved,
+	                             g_object_ref(prefs->self));
 	/* the field is emptied: the key lives only in the secret store */
 	explicit_bzero(text, strlen(text));
 	g_free(text);

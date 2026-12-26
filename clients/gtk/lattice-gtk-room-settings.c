@@ -102,20 +102,30 @@ on_room_avatar(
 	                              lattice_room_get_avatar_mxc(room));
 }
 
+/* The chooser is another process's window: it stays while the settings close
+ * (the app lock closes them), so it holds what it needs itself. */
+typedef struct
+{
+	LatticeGtkBackend *self;  /* ref */
+	LatticeRoom       *room;  /* ref */
+} AvatarPick;
+
 static void
 on_avatar_chosen(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	Settings *s;
+	AvatarPick *pick = user_data;
 	g_autoptr(GFile) file = NULL;
 	g_autofree gchar *path = NULL;
 
-	s = user_data;
 	file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
-	if (file != NULL && (path = g_file_get_path(file)) != NULL)
-		lattice_room_set_avatar_async(s->room, path, NULL, on_action_done, s->self);
+	if (file != NULL && pick->self->window != NULL && (path = g_file_get_path(file)) != NULL)
+		lattice_room_set_avatar_async(pick->room, path, NULL, on_action_done, pick->self);
+	g_object_unref(pick->room);
+	g_object_unref(pick->self);
+	g_free(pick);
 }
 
 static void
@@ -125,10 +135,13 @@ on_avatar_clicked(
 ){
 	Settings *s = user_data;
 	g_autoptr(GtkFileDialog) chooser = gtk_file_dialog_new();
+	AvatarPick *pick = g_new0(AvatarPick, 1);
 
 	(void)button;
+	pick->self = g_object_ref(s->self);
+	pick->room = g_object_ref(s->room);
 	gtk_file_dialog_set_title(chooser, "Choose a room avatar");
-	gtk_file_dialog_open(chooser, GTK_WINDOW(s->self->window), NULL, on_avatar_chosen, s);
+	gtk_file_dialog_open(chooser, GTK_WINDOW(s->self->window), NULL, on_avatar_chosen, pick);
 }
 
 static void

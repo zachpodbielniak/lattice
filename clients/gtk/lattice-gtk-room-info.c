@@ -352,12 +352,19 @@ widget_page(
 
 /* ── the entries ─────────────────────────────────────────────────────── */
 
+/* A question about @room_id keeps the room itself: a notification may open
+ * another one under it, or another account's. */
 static void
-on_invite_response(
-	AdwAlertDialog *dialog,
-	const gchar    *response,
-	gpointer        user_data
-);
+dialog_keep_room(
+	LatticeGtkBackend *self,
+	AdwDialog         *dialog,
+	const gchar       *room_id
+){
+	LatticeRoom *room = lattice_app_get_room(self->app, room_id);
+
+	if (room != NULL)
+		g_object_set_data_full(G_OBJECT(dialog), "lattice-room", g_object_ref(room), g_object_unref);
+}
 
 static void
 on_room_action_done(
@@ -378,18 +385,16 @@ on_invite_response(
 	const gchar    *response,
 	gpointer        user_data
 ){
-	LatticeGtkRoomInfo *info = user_data;
+	/* the room the dialog was opened for, not the one the pane is on now */
+	LatticeGtkBackend *self = user_data;
+	LatticeRoom *room = g_object_get_data(G_OBJECT(dialog), "lattice-room");
 	GtkWidget *entry = g_object_get_data(G_OBJECT(dialog), "lattice-entry");
 	g_autofree gchar *who = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(entry))));
-	LatticeRoom *room;
 
-	if (g_strcmp0(response, "invite") != 0 || info->sidebar == NULL || who[0] == '\0')
+	if (g_strcmp0(response, "invite") != 0 || room == NULL || who[0] == '\0')
 		return;
-	room = lattice_app_get_room(info->backend->app, lattice_room_sidebar_get_room_id(info->sidebar));
-	if (room == NULL)
-		return;
-	lattice_room_invite_async(room, who, NULL, on_room_action_done, info->backend);
-	lattice_gtk_toast(info->backend, "Inviting\xe2\x80\xa6");
+	lattice_room_invite_async(room, who, NULL, on_room_action_done, self);
+	lattice_gtk_toast(self, "Inviting\xe2\x80\xa6");
 }
 
 static void
@@ -398,15 +403,10 @@ on_leave_response(
 	const gchar    *response,
 	gpointer        user_data
 ){
-	LatticeGtkRoomInfo *info = user_data;
-	LatticeRoom *room;
+	LatticeRoom *room = g_object_get_data(G_OBJECT(dialog), "lattice-room");
 
-	(void)dialog;
-	if (g_strcmp0(response, "leave") != 0 || info->sidebar == NULL)
-		return;
-	room = lattice_app_get_room(info->backend->app, lattice_room_sidebar_get_room_id(info->sidebar));
-	if (room != NULL)
-		lattice_room_leave_async(room, NULL, on_room_action_done, info->backend);
+	if (g_strcmp0(response, "leave") == 0 && room != NULL)
+		lattice_room_leave_async(room, NULL, on_room_action_done, user_data);
 }
 
 /*
@@ -484,7 +484,8 @@ lattice_gtk_room_info_activate(
 		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "invite");
 		adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 		g_object_set_data(G_OBJECT(dialog), "lattice-entry", who);
-		g_signal_connect(dialog, "response", G_CALLBACK(on_invite_response), info);
+		dialog_keep_room(self, dialog, room_id);
+		g_signal_connect(dialog, "response", G_CALLBACK(on_invite_response), self);
 		adw_dialog_present(dialog, self->window);
 		break;
 	}
@@ -498,7 +499,8 @@ lattice_gtk_room_info_activate(
 		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "leave", ADW_RESPONSE_DESTRUCTIVE);
 		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
 		adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
-		g_signal_connect(dialog, "response", G_CALLBACK(on_leave_response), info);
+		dialog_keep_room(self, dialog, room_id);
+		g_signal_connect(dialog, "response", G_CALLBACK(on_leave_response), self);
 		adw_dialog_present(dialog, self->window);
 		break;
 	}
