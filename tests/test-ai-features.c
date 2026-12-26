@@ -951,6 +951,50 @@ spin_until_answered(
 }
 
 /*
+ * test_commands_replaced:
+ *
+ * A second command before the first is answered: the first ends without a
+ * word (the frontend shows the second already), and Stop still reaches
+ * the second.
+ */
+static void
+test_commands_replaced(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(LatticeCommands) cmds = NULL;
+	Order o = { NULL, NULL, NULL, NULL, NULL };
+	gint64 until;
+
+	cmds = order_commands(f, mb, map, &o);
+	f->fake->hang = TRUE;
+	lattice_commands_set_room_id(cmds, DEMO_HQ);
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $h-2"));
+	while (f->fake->calls->len == 0)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $h-2"));
+	while (f->fake->calls->len == 1)
+		g_main_context_iteration(NULL, TRUE);
+	/* the first one's end is long delivered */
+	until = g_get_monotonic_time() + G_TIME_SPAN_SECOND / 5;
+	while (g_get_monotonic_time() < until)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+	}
+	g_assert_cmpstr(o.events->str, ==, "started;started;");
+	g_assert_null(o.failed);
+
+	g_assert_true(lattice_commands_ai_stop(cmds));
+	spin_until_answered(&o);
+	g_assert_cmpstr(o.failed, ==, "");
+	g_assert_false(lattice_commands_ai_stop(cmds));
+	order_clear(&o);
+}
+
+/*
  * test_commands_stream_order:
  *
  * One ai-summarize through LatticeCommands: ::ai-started (with where it
@@ -1272,6 +1316,7 @@ main(
 	ADD("/ai/triage/notifications", test_triage_notifications);
 	ADD("/ai/triage/app-locked", test_triage_app_locked);
 	ADD("/ai/commands/stream-order", test_commands_stream_order);
+	ADD("/ai/commands/commands-replaced", test_commands_replaced);
 	ADD("/ai/commands/failed", test_commands_failed);
 	ADD("/ai/catch-up/no-read-marker", test_catch_up_no_marker);
 #undef ADD
