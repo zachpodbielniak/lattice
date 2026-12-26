@@ -255,6 +255,8 @@ The dehydration key and the pickle never cross lattice's code. =lattice_security
 | existing ("Link a new device") | =lattice_qr_login_new_link(account)= | encryption runs and this session holds the cross-signing keys; =lattice_account_check_qr_login_async()= says whether the server offers the device grant |
 | new ("Sign in with a QR code") | =lattice_qr_login_new_sign_in(manager, base_url)= | the probed homeserver =supports_qr_login()= (OAuth 2.0 with the device authorization grant) |
 
+=lattice_qr_login_cancel()= stops it at any step; a new device that was signing in, or is in and importing the keys, is signed out again here and on the server.
+
 =lattice_qr_login_start_async(scanned)= runs the whole attempt; =LatticeQrLogin:state= drives the frontends:
 
 | State | The frontend shows |

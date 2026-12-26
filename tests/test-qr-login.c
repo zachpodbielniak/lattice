@@ -723,6 +723,84 @@ test_new_device_shows(void)
 	happy_path(FALSE);
 }
 
+static void
+cancel_when_signing_in(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeQrLogin *login = LATTICE_QR_LOGIN(object);
+	const gchar *when = user_data;
+
+	(void)pspec;
+	if (lattice_qr_login_get_state(login) == LATTICE_QR_LOGIN_STATE_SIGNING_IN &&
+	    g_strcmp0(lattice_qr_login_get_status_text(login), when) == 0)
+		lattice_qr_login_cancel(login);
+}
+
+/* The user cancels while the new device says @when: it is signed out again,
+ * and nothing is listed. */
+static void
+cancel_signing_in(
+	const gchar *when
+){
+	Pair p;
+	g_autoptr(LatticeQrLogin) link = NULL;
+	g_autoptr(LatticeQrLogin) sign_in = NULL;
+	g_autoptr(GBytes) payload = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *link_result = NULL;
+	GAsyncResult *new_result = NULL;
+
+	if (!lattice_qr_is_supported() || !lattice_qr_can_decode())
+	{
+		g_test_skip("built without libqrencode or zbar");
+		return;
+	}
+	pair_setup(&p, TRUE);
+	link = lattice_qr_login_new_link(p.alice, &error);
+	sign_in = lattice_qr_login_new_sign_in(p.new_manager, NULL, &error);
+	g_assert_no_error(error);
+	g_signal_connect(sign_in, "notify::status-text", G_CALLBACK(cancel_when_signing_in), (gpointer)when);
+	g_signal_connect(sign_in, "notify::state", G_CALLBACK(cancel_when_signing_in), (gpointer)when);
+	lattice_qr_login_start_async(link, NULL, NULL, mock_store_result, &link_result);
+	wait_state(link, LATTICE_QR_LOGIN_STATE_SHOWING);
+	payload = scan(link);
+	lattice_qr_login_start_async(sign_in, payload, NULL, mock_store_result, &new_result);
+	wait_state(link, LATTICE_QR_LOGIN_STATE_CONFIRM_CODE);
+	TH_WAIT_UNTIL(lattice_qr_login_get_check_code(sign_in) != 0);
+	g_assert_true(lattice_qr_login_confirm_check_code(link, lattice_qr_login_get_check_code(sign_in), &error));
+
+	await_result(&new_result);
+	g_assert_false(lattice_qr_login_finish(sign_in, new_result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&error);
+	g_object_unref(new_result);
+	/* the device the server made is signed out there */
+	TH_WAIT_UNTIL(mock_homeserver_count(p.qr->server->th->mock, "/_matrix/client/v3/logout") == 1);
+	TH_WAIT_UNTIL(lattice_account_manager_lookup(p.new_manager, TH_ALICE) == NULL);
+	th_spin(50);
+	g_assert_null(lattice_account_manager_lookup(p.new_manager, TH_ALICE));
+	g_assert_cmpint(lattice_qr_login_get_state(sign_in), ==, LATTICE_QR_LOGIN_STATE_FAILED);
+	g_assert_cmpstr(lattice_qr_login_get_status_text(sign_in), ==, "Cancelled");
+	/* the other side ends in its own way */
+	await_result(&link_result);
+	g_object_unref(link_result);
+	pair_teardown(&p);
+}
+
+static void
+test_cancel_signing_in(void)
+{
+	cancel_signing_in("Signing in");
+}
+
+static void
+test_cancel_importing(void)
+{
+	cancel_signing_in("Importing your encryption keys");
+}
+
 /* A wrong code ends the attempt on both sides; nothing is shared. */
 static void
 test_wrong_check_code(void)
@@ -897,6 +975,8 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/qr-login/existing-device-shows", test_existing_shows);
 	g_test_add_func("/qr-login/new-device-shows", test_new_device_shows);
+	g_test_add_func("/qr-login/cancel-signing-in", test_cancel_signing_in);
+	g_test_add_func("/qr-login/cancel-importing", test_cancel_importing);
 	g_test_add_func("/qr-login/wrong-check-code", test_wrong_check_code);
 	g_test_add_func("/qr-login/refusals", test_refusals);
 	g_test_add_func("/qr-login/probe", test_probe);
