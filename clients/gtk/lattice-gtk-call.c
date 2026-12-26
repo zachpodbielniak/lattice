@@ -234,11 +234,48 @@ ask_call_server(
 	adw_dialog_present(dialog, self->window);
 }
 
+static void
+on_direct_media_answer(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	JoinRequest *r = user_data;
+
+	(void)dialog;
+	if (g_strcmp0(response, "direct") != 0)
+	{
+		join_request_free(r);
+		return;
+	}
+	lattice_call_confirm_direct_media(r->call);
+	/* the next question (encryption) may follow */
+	ask_or_join(r);
+}
+
+/* matrix.proxy is set, and calls do not go through it: @message says what
+ * the others and the call server then see. */
+static void
+ask_direct_media(
+	JoinRequest *r,
+	const gchar *message
+){
+	AdwDialog *dialog = adw_alert_dialog_new("Connect without your proxy?", message);
+
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "direct", "Connect _Directly", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "direct", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_signal_connect(dialog, "response", G_CALLBACK(on_direct_media_answer), r);
+	adw_dialog_present(dialog, r->self->window);
+}
+
 /*
  * ask_or_join:
  *
  * Asks liblattice whether the join may go ahead; each question it asks
- * (the call server first, then encryption) is put to the user, and the
+ * (the call server first, then going around the proxy, then encryption)
+ * is put to the user, and the
  * answer leads back here.  Takes @r.
  */
 static void
@@ -264,6 +301,11 @@ ask_or_join(
 	if (lattice_call_get_foreign_call_server(r->call) != NULL)
 	{
 		ask_call_server(r, lattice_call_get_foreign_call_server(r->call));
+		return;
+	}
+	if (lattice_call_get_asks_direct_media(r->call))
+	{
+		ask_direct_media(r, error->message);
 		return;
 	}
 	dialog = adw_alert_dialog_new("Join without encryption?",
@@ -1916,7 +1958,9 @@ on_screenshot_pip(
  * "video" joins the open room's call with video, "screenshare" also
  * shares this session's screen once connected, "pip" opens another room
  * once connected (picture-in-picture in the banner), "incoming" makes the
- * demo's direct chat with Alice ring.
+ * demo's direct chat with Alice ring, "proxy" shows the question before a
+ * call goes around matrix.proxy (a demo call never asks it; an example of
+ * the library's words).
  */
 void
 lattice_gtk_call_screenshot(
@@ -1936,6 +1980,16 @@ lattice_gtk_call_screenshot(
 	}
 	else if (g_strcmp0(what, "incoming") == 0)
 		lattice_app_demo_ring(self->app, "!dm-alice:lattice.demo");
+	else if (g_strcmp0(what, "proxy") == 0 && lattice_app_get_demo(self->app) && self->chat != NULL && self->chat->call != NULL)
+	{
+		JoinRequest *r = g_new0(JoinRequest, 1);
+
+		r->self = self;
+		r->call = g_object_ref(self->chat->call);
+		r->intent = LATTICE_CALL_INTENT_AUDIO;
+		ask_direct_media(r, "A proxy is set (matrix.proxy), but the sound and pictures of a call cannot go through it: "
+		                 "the call server will see this computer's own IP address. Join and connect directly?");
+	}
 }
 
 /*
