@@ -318,7 +318,7 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 | =/e2ee/cleartext-warning= | a message in clear text in an encrypted room is marked, also one that claims to be older than the encryption |
 | =/e2ee/restore-progress= | 150 sessions plus two broken entries in the backup: unlocking a new session restores with =restoring= on then off, =restore-progress= from -1.0 rising to 1.0 in several steps, 2 failed, the status line naming them; a third session cancels after the first batch: =G_IO_ERROR_CANCELLED=, the imported keys kept and counted, "Restore cancelled", cross-signing still unlocked |
 | =/e2ee/devices= | the own list with names and last activity, rename (cleaned), the current session refused, sign out behind UIA |
-| =/e2ee/encrypted-media= | an encrypted attachment: ciphertext on the server, the decrypted PNG through the account's media API, decoded by the library |
+| =/e2ee/encrypted-media= | an encrypted attachment: ciphertext on the server, the decrypted PNG through the account's media API, decoded by the library; an event of somebody else that names the same file with another key changes nothing for it; one fetched by itself (a pinned message) opens too |
 | =/e2ee/decode-negative= | junk, wrong types, truncated images refused; the size box honoured |
 | =/e2ee/qr= | module bitmaps (or =NOT_SUPPORTED= with =QRENCODE=0=), the finder pattern, empty input refused |
 | =/e2ee/qr-scan= | QR verification end to end: both sides set up cross-signing, alice shows her code, its modules are drawn into pixels and decoded (zbar, binary), bob scans the bytes, alice confirms the reciprocation, both =DONE= |

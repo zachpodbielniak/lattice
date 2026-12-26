@@ -281,6 +281,8 @@ view_feed(
 	                             lattice_matrix_bridge_config_bool_internal(self->bridge, "ui.show_hidden_events"));
 	if (data == NULL)
 		return;
+	/* an older reply is in no timeline but this one */
+	lattice_matrix_bridge_register_media_internal(self->bridge, event);
 	if (lattice_matrix_bridge_is_cleartext_internal(self->bridge, self->room_id, matrix_event_get_event_id(event)))
 		lattice_convert_warn_cleartext(data);
 	txn = lattice_matrix_bridge_txn_for_internal(self->bridge, event);

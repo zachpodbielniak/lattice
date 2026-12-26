@@ -1126,6 +1126,21 @@ test_photo_orientation(void)
 	fixture_clear(&f);
 }
 
+/* Whether @content's m.mentions names @user_id. */
+static gboolean
+mentions_user(
+	JsonObject  *content,
+	const gchar *user_id
+){
+	JsonArray *ids = json_object_get_array_member(json_object_get_object_member(content, "m.mentions"), "user_ids");
+	guint i;
+
+	for (i = 0; ids != NULL && i < json_array_get_length(ids); i++)
+		if (g_strcmp0(json_array_get_string_element(ids, i), user_id) == 0)
+			return TRUE;
+	return FALSE;
+}
+
 static void
 test_attachment_stripped(void)
 {
@@ -1190,6 +1205,22 @@ test_attachment_stripped(void)
 	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "our *holiday*");
 	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "holiday.png");
 	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"), "<em>holiday</em>"));
+
+	/* as a reply, with somebody named in the caption: the relation and the
+	 * mention are sent, with the caption and the file as before */
+	lattice_chat_controller_set_reply_to(controller, "$t2");
+	g_assert_cmpstr(lattice_chat_controller_get_reply_to(controller), ==, "$t2");
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(controller, path, "@bob:mock.test look", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 3);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	g_assert_nonnull(json_object_get_string_member(body, "url"));
+	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "holiday.png");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(json_object_get_object_member(
+	                        body, "m.relates_to"), "m.in_reply_to"), "event_id"), ==, "$t2");
+	g_assert_true(mentions_user(body, TH_BOB));
 	g_unlink(path);
 	fixture_clear(&f);
 }
@@ -1398,11 +1429,28 @@ test_voice_message(void)
 		g_assert_cmpuint(shown[3], ==, 512);
 	}
 
+	/* as a reply: still a voice message, with the relation */
+	lattice_chat_controller_set_reply_to(controller, "$t2");
+	g_assert_true(lattice_chat_controller_send_voice(controller, path, 4000, waveform, G_N_ELEMENTS(waveform),
+	                                                 &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 2);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.audio");
+	g_assert_true(json_object_has_member(body, "org.matrix.msc3245.voice"));
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(body, "info"), "duration"), ==, 4000);
+	wave = json_object_get_array_member(json_object_get_object_member(body, "org.matrix.msc1767.audio"),
+	                                    "waveform");
+	g_assert_cmpuint(json_array_get_length(wave), ==, 5);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(json_object_get_object_member(
+	                        body, "m.relates_to"), "m.in_reply_to"), "event_id"), ==, "$t2");
+	g_assert_true(json_object_has_member(body, "m.mentions"));
+
 	/* an encrypted room: the upload is ciphertext, the event m.room.encrypted */
 	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
 	g_assert_true(lattice_chat_controller_send_voice(controller, path, 2000, waveform, G_N_ELEMENTS(waveform),
 	                                                 &error));
-	TH_WAIT_UNTIL(f.th->uploads == 2);
+	TH_WAIT_UNTIL(f.th->uploads == 3);
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/m.room.encrypted/") == 1);
 	g_assert_null(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/")->body,
 	                     "msc3245"));

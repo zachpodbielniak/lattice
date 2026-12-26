@@ -2248,6 +2248,101 @@ static const guint8 tiny_png[] = {
 	0x42, 0x60, 0x82
 };
 
+/* The file at @address as @p's account downloads it, or @error. */
+static GBytes *
+download(
+	Party        *p,
+	const gchar  *address,
+	GError      **error
+){
+	GAsyncResult *result = NULL;
+	GBytes *bytes;
+
+	lattice_account_download_media_async(p->account, address, 0, 0, NULL, mock_store_result, &result);
+	mock_await(&result);
+	bytes = lattice_account_download_media_finish(p->account, result, NULL, error);
+	g_object_unref(result);
+	return bytes;
+}
+
+/* An m.image of TH_ALICE whose file is @file. */
+static JsonObject *
+image_event(
+	const gchar         *event_id,
+	const gchar         *name,
+	MatrixEncryptedFile *file
+){
+	JsonObject *event = json_object_new();
+	JsonObject *content = json_object_new();
+
+	json_object_set_string_member(content, "msgtype", "m.image");
+	json_object_set_string_member(content, "body", name);
+	json_object_set_object_member(content, "file", matrix_encrypted_file_to_json(file));
+	json_object_set_string_member(event, "event_id", event_id);
+	json_object_set_string_member(event, "type", "m.room.message");
+	json_object_set_string_member(event, "room_id", E2_ROOM);
+	json_object_set_string_member(event, "sender", TH_ALICE);
+	json_object_set_int_member(event, "origin_server_ts", g_get_real_time() / 1000);
+	json_object_set_object_member(event, "content", content);
+	return event;
+}
+
+/*
+ * The key of an attachment belongs to its message (S3D-01, S3D-02): an
+ * event naming @address' file with another key does not break it, the bare
+ * URI is still an ordinary file, and an attachment no timeline has loaded
+ * opens once its message was fetched.
+ */
+static void
+check_media_keys(
+	E2Server    *server,
+	Party       *bob,
+	const gchar *address
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) png = g_bytes_new_static(tiny_png, sizeof tiny_png);
+	g_autoptr(GBytes) other = NULL;
+	g_autoptr(GBytes) mine = NULL;
+	g_autoptr(GBytes) plain = NULL;
+	g_autoptr(GBytes) fetched = NULL;
+	g_autoptr(MatrixEncryptedFile) file = NULL;
+	g_autoptr(MatrixEncryptedFile) lone = NULL;
+	g_autoptr(LatticeEventData) data = NULL;
+	g_autofree gchar *uri = g_strndup(address, strcspn(address, "#"));
+	GAsyncResult *result = NULL;
+
+	g_assert_cmpstr(uri, !=, address);
+	file = matrix_encrypted_file_encrypt(png, &other, &error);
+	g_assert_no_error(error);
+	g_assert_true(matrix_encrypted_file_set_url(file, uri, &error));
+	json_array_add_object_element(e2_array(e2_child(server->rooms, E2_ROOM), "events"),
+	                              image_event("$spoiler", "spoiler.png", file));
+	e2_kick(server);
+	TH_WAIT_UNTIL(find_body(bob, E2_ROOM, "spoiler.png") != NULL);
+	mine = download(bob, address, &error);
+	g_assert_no_error(error);
+	g_assert_true(g_bytes_equal(mine, png));
+	plain = download(bob, uri, &error);
+	g_assert_no_error(error);
+	g_assert_false(g_bytes_equal(plain, png));
+
+	/* a message by itself */
+	g_clear_pointer(&other, g_bytes_unref);
+	lone = matrix_encrypted_file_encrypt(png, &other, &error);
+	g_assert_no_error(error);
+	g_assert_true(matrix_encrypted_file_set_url(lone, "mxc://mock.test/lone", &error));
+	g_hash_table_replace(server->media, g_strdup("lone"), g_bytes_ref(other));
+	server->context_event = image_event("$lone", "lone.png", lone);
+	lattice_account_fetch_event_async(bob->account, E2_ROOM, "$lone", NULL, mock_store_result, &result);
+	mock_await(&result);
+	data = lattice_account_fetch_event_finish(bob->account, result, &error);
+	g_object_unref(result);
+	g_assert_no_error(error);
+	fetched = download(bob, data->media_mxc, &error);
+	g_assert_no_error(error);
+	g_assert_true(g_bytes_equal(fetched, png));
+}
+
 static void
 test_encrypted_media(void)
 {
@@ -2298,6 +2393,8 @@ test_encrypted_media(void)
 	g_assert_nonnull(bytes);
 	g_assert_cmpstr(mimetype, ==, "image/png");
 	g_assert_nonnull(memmem(g_bytes_get_data(bytes, NULL), g_bytes_get_size(bytes), "IHDR", 4));
+
+	check_media_keys(server, bob, lattice_timeline_item_get_media_mxc(item));
 
 	/* decoded for display by the library, bounded */
 	rgba = lattice_media_decode_image(bytes, 64, 64, &w, &h, &error);

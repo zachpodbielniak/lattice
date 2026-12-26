@@ -126,7 +126,7 @@ struct _LatticeMatrixBridge
 	GHashTable           *txn_map;         /* matrix txn id -> lattice txn id */
 	GHashTable           *echoes;          /* lattice txn id -> MatrixEvent (ref) */
 	gchar                *sending_txn;     /* lattice txn of the send in progress */
-	GHashTable           *encrypted_files; /* mxc -> MatrixEncryptedFile (ref) */
+	GHashTable           *encrypted_files; /* lattice_convert_media_address() -> MatrixEncryptedFile (ref) */
 	GHashTable           *sticker_mxc;     /* file sha256 -> mxc (this session) */
 	GHashTable           *previews;        /* url -> LatticeUrlPreview, or the failure marker */
 	GHashTable           *preview_waiting; /* url -> GPtrArray of "room id\nevent id" */
@@ -402,9 +402,10 @@ lattice_txn_for(
 	return g_hash_table_lookup(self->txn_map, mtxn);
 }
 
-/* Remembers the JWK of an encrypted attachment so it can be downloaded. */
-static void
-register_media(
+/* Remembers the JWK of an encrypted attachment so it can be downloaded:
+ * for every event that becomes a row, wherever it came from. */
+void
+lattice_matrix_bridge_register_media_internal(
 	LatticeMatrixBridge *self,
 	MatrixEvent         *event
 ){
@@ -424,7 +425,7 @@ register_media(
 		return;
 	file = matrix_encrypted_file_new_from_json(file_json, NULL);
 	if (file != NULL)
-		g_hash_table_replace(self->encrypted_files, g_strdup(matrix_media_info_get_url(info)), file);
+		g_hash_table_replace(self->encrypted_files, lattice_convert_media_address(info), file);
 }
 
 /*
@@ -717,7 +718,7 @@ feed_event(
 	g_autoptr(LatticeEventData) data = NULL;
 	const gchar *txn;
 
-	register_media(rb->bridge, event);
+	lattice_matrix_bridge_register_media_internal(rb->bridge, event);
 	if (rb->timeline == NULL)
 		return;
 	note_cleartext(rb, event, at_start);
@@ -2864,7 +2865,7 @@ add_room(
 		MatrixEvent *event = g_list_model_get_item(G_LIST_MODEL(rb->mtimeline), i);
 
 		g_ptr_array_add(rb->mirror, event);
-		register_media(self, event);
+		lattice_matrix_bridge_register_media_internal(self, event);
 		if (matrix_event_is_local_echo(event))
 			watch_echo(rb, event);
 	}
@@ -4536,6 +4537,8 @@ thread_content(
 	return content;
 }
 
+static void set_mentions(RoomBridge *rb, const LatticeEventData *data, JsonObject *content);
+
 /*
  * mention_content:
  *
@@ -4552,11 +4555,6 @@ mention_content(
 ){
 	const gchar *msgtype;
 	JsonObject *content;
-	JsonObject *mentions;
-	JsonArray *users;
-	g_autoptr(GPtrArray) ids = g_ptr_array_new();
-	guint i;
-	guint j;
 
 	msgtype = data->kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE ? "m.emote"
 	        : data->kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE ? "m.notice" : "m.text";
@@ -4575,6 +4573,22 @@ mention_content(
 			json_object_set_string_member(content, "formatted_body", data->formatted_body);
 		}
 	}
+	set_mentions(rb, data, content);
+	return content;
+}
+
+/* @content's `m.mentions` for @data. */
+static void
+set_mentions(
+	RoomBridge             *rb,
+	const LatticeEventData *data,
+	JsonObject             *content
+){
+	JsonObject *mentions;
+	JsonArray *users;
+	g_autoptr(GPtrArray) ids = g_ptr_array_new();
+	guint i;
+	guint j;
 
 	/* the users named, valid ids only, each once; the replied-to sender too */
 	for (i = 0; data->mentions != NULL && data->mentions[i] != NULL; i++)
@@ -4601,7 +4615,84 @@ mention_content(
 	mentions = json_object_new();
 	json_object_set_array_member(mentions, "user_ids", users);
 	json_object_set_object_member(content, "m.mentions", mentions);
-	return content;
+}
+
+/*
+ * send_media_related:
+ *
+ * An attachment, a voice message or a sticker that answers a message or
+ * mentions users: matrix-glib's media functions take neither, so the
+ * content they would build is built here with both.  An encrypted room
+ * takes only an encrypted file, as there; a sticker's image may be a
+ * pack's, which everybody can read.
+ */
+static MatrixEvent *
+send_media_related(
+	RoomBridge              *rb,
+	const LatticeEventData  *data,
+	MatrixMsgType            msgtype,
+	const gchar             *body,
+	const gchar             *formatted,
+	MatrixMediaInfo         *info,
+	GError                 **error
+){
+	gboolean sticker = data->kind == LATTICE_TIMELINE_ITEM_KIND_STICKER;
+	const gchar *type = matrix_msg_type_to_string(msgtype);
+	g_autoptr(JsonObject) content = NULL;
+
+	if (!sticker && matrix_room_is_encrypted(rb->room) && !matrix_media_info_is_encrypted(info))
+	{
+		g_set_error_literal(error, MATRIX_ERROR, MATRIX_ERROR_UNTRUSTED,
+		                    "Refusing to send an unencrypted attachment to an encrypted room");
+		return NULL;
+	}
+	/* the relation, then the media over it */
+	if (data->thread_root != NULL)
+		content = thread_content(type, body, formatted, data->thread_root, data->reply_to);
+	else if (data->reply_to != NULL)
+		content = reply_content(type, body, formatted, data->reply_to);
+	else
+	{
+		content = json_object_new();
+		json_object_set_string_member(content, "msgtype", type);
+		json_object_set_string_member(content, "body", body);
+		if (formatted != NULL)
+		{
+			json_object_set_string_member(content, "format", LATTICE_MARKDOWN_FORMAT);
+			json_object_set_string_member(content, "formatted_body", formatted);
+		}
+	}
+	if (sticker)
+		json_object_remove_member(content, "msgtype");
+	matrix_media_info_write_to_content(info, content);
+	set_mentions(rb, data, content);
+	/* MSC3245, as matrix_room_send_voice_message() writes it */
+	if (data->voice)
+	{
+		gint64 duration = CLAMP((gint64)data->audio_duration_ms, 0, MATRIX_VOICE_MAX_DURATION_MS);
+		JsonObject *audio = json_object_new();
+		JsonArray *samples = json_array_new();
+		guint i;
+
+		if (json_object_has_member(content, "info"))
+			json_object_set_int_member(json_object_get_object_member(content, "info"), "duration", duration);
+		for (i = 0; i < MIN(data->n_waveform, MATRIX_VOICE_WAVEFORM_MAX_SAMPLES); i++)
+			json_array_add_int_element(samples, MIN(data->waveform[i], MATRIX_VOICE_WAVEFORM_MAX_VALUE));
+		json_object_set_int_member(audio, "duration", duration);
+		json_object_set_array_member(audio, "waveform", samples);
+		json_object_set_string_member(content, "org.matrix.msc1767.text", body);
+		json_object_set_object_member(content, "org.matrix.msc1767.audio", audio);
+		json_object_set_object_member(content, "org.matrix.msc3245.voice", json_object_new());
+	}
+	return matrix_room_send_event(rb->room, sticker ? "m.sticker" : "m.room.message", content, error);
+}
+
+/* Whether @data needs send_media_related(). */
+static gboolean
+is_related(
+	const LatticeEventData *data
+){
+	return data->reply_to != NULL || data->thread_root != NULL || (data->mentions != NULL && data->mentions[0] != NULL);
 }
 
 /*
@@ -4684,7 +4775,9 @@ send_message(
 				matrix_media_info_set_dimensions(info, (gint)data->media_width, (gint)data->media_height);
 			if (data->media_size > 0)
 				matrix_media_info_set_size(info, (gint64)data->media_size);
-			echo = matrix_room_send_sticker(rb->room, body, info, &error);
+			echo = is_related(data)
+			       ? send_media_related(rb, data, MATRIX_MSG_TYPE_IMAGE, body, NULL, info, &error)
+			       : matrix_room_send_sticker(rb->room, body, info, &error);
 		}
 		break;
 	}
@@ -4912,12 +5005,20 @@ attach_send(
 	g_free(self->sending_txn);
 	self->sending_txn = g_strdup(a->data->txn_id);
 	if (a->data->kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
-		echo = matrix_room_send_sticker(rb->room, body, info, &error);
+		echo = is_related(a->data)
+		       ? send_media_related(rb, a->data, MATRIX_MSG_TYPE_IMAGE, body, NULL, info, &error)
+		       : matrix_room_send_sticker(rb->room, body, info, &error);
+	else if (a->data->voice && is_related(a->data))
+		echo = send_media_related(rb, a->data, MATRIX_MSG_TYPE_AUDIO, "Voice message", NULL, info, &error);
 	else if (a->data->voice)
 		echo = matrix_room_send_voice_message(rb->room, info, a->data->audio_duration_ms, a->data->waveform,
 		                                      a->data->n_waveform, NULL, &error);
 	else
 	{
+		gboolean caption = a->data->media_filename != NULL && a->upload->filename != NULL &&
+		                   a->data->body != NULL && *a->data->body != '\0' &&
+		                   strcmp(a->data->body, a->data->media_filename) != 0;
+
 		/* the sniffed type decides: a renamed file is not an image */
 		if (a->upload->is_image)
 			msgtype = MATRIX_MSG_TYPE_IMAGE;
@@ -4929,8 +5030,10 @@ attach_send(
 			msgtype = MATRIX_MSG_TYPE_FILE;
 		/* a caption (the body differs from the file's name): body is the
 		 * caption, filename the name, formatted_body the rendered caption */
-		if (a->data->media_filename != NULL && a->upload->filename != NULL && a->data->body != NULL &&
-		    *a->data->body != '\0' && strcmp(a->data->body, a->data->media_filename) != 0)
+		if (is_related(a->data))
+			echo = send_media_related(rb, a->data, msgtype, body, caption ? a->data->formatted_body : NULL, info,
+			                          &error);
+		else if (caption)
 			echo = matrix_room_send_media_with_caption(rb->room, msgtype, info, a->data->body,
 			                                           a->data->formatted_body, &error);
 		else
@@ -5955,8 +6058,9 @@ on_downloaded(
  * lattice_matrix_bridge_download_async:
  *
  * An mxc:// file through matrix-glib's authenticated media path and
- * encrypted cache: decrypted when it is an encrypted attachment this
- * account has seen, a server-side thumbnail when a size is given.
+ * encrypted cache: decrypted when @mxc_uri is the address of an encrypted
+ * attachment (lattice_convert_media_address()), a server-side thumbnail
+ * when a size is given.
  */
 void
 lattice_matrix_bridge_download_async(
@@ -5982,6 +6086,14 @@ lattice_matrix_bridge_download_async(
 	}
 	media = matrix_client_get_media_manager(self->client);
 	file = g_hash_table_lookup(self->encrypted_files, mxc_uri);
+	/* never the bytes as the server has them for the file itself */
+	if (file == NULL && strchr(mxc_uri, '#') != NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+		                        "the key of this attachment is not loaded; open its message again");
+		g_object_unref(task);
+		return;
+	}
 	if (file != NULL)
 	{
 		g_task_set_task_data(task, GINT_TO_POINTER(DOWNLOAD_ENCRYPTED), NULL);
@@ -6116,7 +6228,10 @@ fetch_event_done(
 	if (data == NULL)
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that is not a message");
 	else
+	{
+		lattice_matrix_bridge_register_media_internal(g_task_get_source_object(task), f->event);
 		g_task_return_pointer(task, data, (GDestroyNotify)lattice_event_data_free);
+	}
 }
 
 static void

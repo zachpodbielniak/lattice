@@ -74,6 +74,7 @@ struct _E2Server
 	guint       next_event;
 	guint       next_backup;
 	guint       next_media;
+	JsonObject *context_event;   /* what /context answers with, or NULL */
 	guint       logins;
 	guint       uia_rounds;
 	gboolean    hold_to_device;
@@ -1054,6 +1055,13 @@ h_rooms_get(
 
 	server = user_data;
 	parts = g_strsplit(request->path, "/", -1);
+	if (server->context_event != NULL && g_strv_length(parts) == 8 && g_strcmp0(parts[6], "context") == 0)
+	{
+		reply = json_object_new();
+		json_object_set_object_member(reply, "event", json_object_ref(server->context_event));
+		e2_reply(msg, 200, reply);
+		return;
+	}
 	if (g_strv_length(parts) >= 7 && g_strcmp0(parts[6], "messages") == 0 &&
 	    json_object_has_member(server->rooms, parts[5]))
 	{
@@ -1648,6 +1656,7 @@ e2_server_free(
 	json_object_unref(server->account_data);
 	json_object_unref(server->ad_pending);
 	json_object_unref(server->dehydrated);
+	g_clear_pointer(&server->context_event, json_object_unref);
 	g_clear_pointer(&server->backup, json_object_unref);
 	g_clear_pointer(&server->backup_keys, json_object_unref);
 	g_free(server);

@@ -219,6 +219,12 @@ lattice_matrix_bridge_update_held_internal(
 	LatticeMatrixBridge *self
 );
 
+void
+lattice_matrix_bridge_register_media_internal(
+	LatticeMatrixBridge *self,
+	MatrixEvent         *event
+);
+
 gboolean
 lattice_matrix_bridge_is_cleartext_internal(
 	LatticeMatrixBridge *self,

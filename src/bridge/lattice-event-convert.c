@@ -398,6 +398,35 @@ kind_for_msgtype(
 	}
 }
 
+gchar *
+lattice_convert_media_uri(
+	const gchar *address
+){
+	/* '#' is in no valid mxc:// URI */
+	return address != NULL ? g_strndup(address, strcspn(address, "#")) : NULL;
+}
+
+gchar *
+lattice_convert_media_address(
+	MatrixMediaInfo *info
+){
+	const gchar *url = matrix_media_info_get_url(info);
+	JsonObject *file = matrix_media_info_is_encrypted(info) ? matrix_media_info_get_encrypted_file(info) : NULL;
+	g_autoptr(JsonNode) node = NULL;
+	g_autofree gchar *digest = NULL;
+	gchar *json;
+
+	if (url == NULL || file == NULL)
+		return g_strdup(url);
+	/* the whole file object: key, iv and hash */
+	node = json_node_new(JSON_NODE_OBJECT);
+	json_node_set_object(node, file);
+	json = json_to_string(node, FALSE);
+	digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, json, -1);
+	matrix_secure_free_string(json);
+	return g_strdup_printf("%s#k=%.32s", url, digest);
+}
+
 /* Fills body, formatted body, reply and media from an m.room.message. */
 static void
 fill_message(
@@ -416,10 +445,11 @@ fill_message(
 	info = matrix_message_event_get_media_info(message);
 	if (info != NULL)
 	{
+		g_autofree gchar *address = lattice_convert_media_address(info);
 		gint64 size;
 
 		size = matrix_media_info_get_size(info);
-		lattice_event_data_set_media(data, matrix_media_info_get_url(info), matrix_media_info_get_mimetype(info),
+		lattice_event_data_set_media(data, address, matrix_media_info_get_mimetype(info),
 		                             size > 0 ? (guint64)size : 0,
 		                             (guint)MAX(matrix_media_info_get_width(info), 0),
 		                             (guint)MAX(matrix_media_info_get_height(info), 0),

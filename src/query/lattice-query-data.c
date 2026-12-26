@@ -28,6 +28,7 @@
 #include "query/lattice-query-private.h"
 #include "account/lattice-account-private.h"
 #include "core/lattice-app-groups-private.h"
+#include "bridge/lattice-event-convert-private.h"
 
 #include <string.h>
 
@@ -313,7 +314,7 @@ demo_row(
 	const gchar *event_type;
 	const gchar *msgtype;
 	const gchar *mimetype;
-	const gchar *mxc;
+	g_autofree gchar *mxc = NULL;
 
 	msgtype = kind_msgtype(lattice_timeline_item_get_kind(item), &event_type);
 	if (msgtype == NULL || lattice_timeline_item_get_event_id(item) == NULL ||
@@ -326,7 +327,7 @@ demo_row(
 	matrix_indexed_event_set_msgtype(row, *msgtype != '\0' ? msgtype : NULL);
 	matrix_indexed_event_set_body(row, lattice_timeline_item_get_body(item));
 	mimetype = lattice_timeline_item_get_media_mimetype(item);
-	mxc = lattice_timeline_item_get_media_mxc(item);
+	mxc = lattice_convert_media_uri(lattice_timeline_item_get_media_mxc(item));
 	if (mimetype != NULL || mxc != NULL)
 		matrix_indexed_event_set_media(row, mxc, mimetype, lattice_timeline_item_get_media_filename(item),
 		                               (gint64)lattice_timeline_item_get_media_size(item) > 0

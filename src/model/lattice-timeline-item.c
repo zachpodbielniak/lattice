@@ -588,7 +588,11 @@ lattice_timeline_item_class_init(
 	/**
 	 * LatticeTimelineItem:media-mxc:
 	 *
-	 * The media URI, or %NULL.
+	 * The media address, or %NULL: an `mxc://` URI for
+	 * lattice_app_download_media_async().  An encrypted attachment's has
+	 * `#k=` and a digest of its key behind the URI, which is how the
+	 * download knows this message's key: pass it on as it is, and cut it
+	 * at the `#` where a plain `mxc://` URI is wanted.
 	 */
 	props[PROP_MEDIA_MXC] = g_param_spec_string("media-mxc", NULL, NULL, NULL, RO);
 	/**
@@ -764,6 +768,31 @@ render_content(
 	                   lattice_text_is_big_emoji(lattice_rich_text_get_text(self->rich)));
 }
 
+/* Whether @preview is of what the row says now: a text of some kind whose
+ * first link is the previewed one. */
+static gboolean
+preview_fits(
+	LatticeTimelineItem *self,
+	LatticeUrlPreview   *preview
+){
+	g_autofree gchar *link = NULL;
+
+	if (self->body == NULL || (self->kind != LATTICE_TIMELINE_ITEM_KIND_TEXT &&
+	    self->kind != LATTICE_TIMELINE_ITEM_KIND_NOTICE && self->kind != LATTICE_TIMELINE_ITEM_KIND_EMOTE))
+		return FALSE;
+	link = lattice_url_preview_find_link(self->body);
+	return g_strcmp0(link, lattice_url_preview_get_url(preview)) == 0;
+}
+
+/* The row's text changed: a preview of what it no longer says goes. */
+static void
+drop_stale_preview(
+	LatticeTimelineItem *self
+){
+	if (self->url_preview != NULL && !preview_fits(self, self->url_preview))
+		g_clear_object(&self->url_preview);
+}
+
 /*
  * lattice_timeline_item_load:
  *
@@ -829,6 +858,7 @@ lattice_timeline_item_load(
 		render_content(self, NULL, NULL, monospace_family);
 	else
 		render_content(self, data->body, data->formatted_body, monospace_family);
+	drop_stale_preview(self);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
 }
 
@@ -908,6 +938,7 @@ lattice_timeline_item_apply_edit(
 	if (self->edited && edit->timestamp_ms < self->edit_ts)
 		return FALSE;
 	render_content(self, edit->body, edit->formatted_body, monospace_family);
+	drop_stale_preview(self);
 	self->edited = TRUE;
 	self->edit_ts = edit->timestamp_ms;
 	/* the badge shows the weaker trust: what is on screen now came from
@@ -1533,6 +1564,9 @@ lattice_timeline_item_get_send_state(
  * lattice_timeline_item_get_media_mxc:
  * @self: a #LatticeTimelineItem
  *
+ * The address lattice_app_download_media_async() takes: see
+ * #LatticeTimelineItem:media-mxc about encrypted attachments.
+ *
  * Returns: (transfer none) (nullable): the media URI
  */
 const gchar *
@@ -1754,13 +1788,14 @@ lattice_timeline_item_get_url_preview(
 	return self->url_preview;
 }
 
-/* The model sets it; TRUE when it changed. */
+/* The model sets it; TRUE when it changed.  One that comes late, for a text
+ * that was deleted or edited meanwhile, is not taken. */
 gboolean
 lattice_timeline_item_set_url_preview(
 	LatticeTimelineItem *self,
 	LatticeUrlPreview   *preview
 ){
-	if (self->url_preview == preview)
+	if (self->url_preview == preview || (preview != NULL && !preview_fits(self, preview)))
 		return FALSE;
 	g_set_object(&self->url_preview, preview);
 	return TRUE;

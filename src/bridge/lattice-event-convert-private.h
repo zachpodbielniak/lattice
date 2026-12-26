@@ -25,6 +25,20 @@ lattice_convert_sender_name(
 	const gchar *user_id
 );
 
+/* The address of a message's media: its mxc:// URI, and for an encrypted
+ * file "#k=" and a digest of its key, so that the key this message gave is
+ * used for this message's file and no other message can replace it. */
+G_GNUC_INTERNAL gchar *
+lattice_convert_media_address(
+	MatrixMediaInfo *info
+);
+
+/* The mxc:// URI of such an address; NULL for NULL. */
+G_GNUC_INTERNAL gchar *
+lattice_convert_media_uri(
+	const gchar *address
+);
+
 G_GNUC_INTERNAL LatticeEventData *
 lattice_convert_event(
 	MatrixRoom  *room,

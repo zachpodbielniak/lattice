@@ -46,6 +46,7 @@
 #include "lattice.h"
 #include "account/lattice-account-private.h"
 #include "ipc/lattice-remote-private.h"
+#include "bridge/lattice-event-convert-private.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -603,7 +604,8 @@ typedef struct
 	gboolean                 edited;
 	gboolean                 encrypted;
 	LatticeVerification      verification;
-	gchar                   *media_mxc;
+	gchar                   *media_mxc;      /* what is written */
+	gchar                   *media_address;  /* what is downloaded */
 	gchar                   *media_mimetype;
 	gchar                   *media_filename;  /* the attachment's name (the body may be a caption) */
 	guint64                  media_size;
@@ -627,6 +629,7 @@ export_record_free(
 	g_free(r->formatted_body);
 	g_free(r->reply_to);
 	g_free(r->media_mxc);
+	g_free(r->media_address);
 	g_free(r->media_mimetype);
 	g_free(r->raw_json);
 	g_free(r->decrypted_json);
@@ -1789,7 +1792,7 @@ export_next_media(
 		}
 		if (job->account != NULL)
 		{
-			lattice_account_download_media_async(job->account, r->media_mxc, 0, 0, g_task_get_cancellable(task),
+			lattice_account_download_media_async(job->account, r->media_address, 0, 0, g_task_get_cancellable(task),
 			                                     on_media_downloaded, task);
 			return;
 		}
@@ -1886,7 +1889,8 @@ collect(
 		r->edited = lattice_timeline_item_get_edited(item);
 		r->encrypted = lattice_timeline_item_get_encrypted(item);
 		r->verification = lattice_timeline_item_get_verification(item);
-		r->media_mxc = valid_dup(lattice_timeline_item_get_media_mxc(item));
+		r->media_address = valid_dup(lattice_timeline_item_get_media_mxc(item));
+		r->media_mxc = lattice_convert_media_uri(r->media_address);
 		r->media_mimetype = valid_dup(lattice_timeline_item_get_media_mimetype(item));
 		r->media_size = lattice_timeline_item_get_media_size(item);
 		if (job->format == LATTICE_EXPORT_FORMAT_JSON)

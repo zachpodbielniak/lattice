@@ -4419,7 +4419,8 @@ on_media(
 /**
  * lattice_account_download_media_async:
  * @self: a #LatticeAccount
- * @mxc_uri: an `mxc://` URI from a timeline item, room or member
+ * @mxc_uri: an `mxc://` URI from a timeline item (as it gives it,
+ *   #LatticeTimelineItem:media-mxc), room or member
  * @thumbnail_width: a thumbnail width, or 0 for the original
  * @thumbnail_height: a thumbnail height, or 0 for the original
  * @cancellable: (nullable): a #GCancellable
@@ -4441,17 +4442,19 @@ lattice_account_download_media_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
+	/* an encrypted attachment's address has more than the URI */
+	g_autofree gchar *uri = lattice_convert_media_uri(mxc_uri);
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_download_media_async);
-	if (self->remote != NULL && mxc_uri != NULL && matrix_mxc_uri_is_valid(mxc_uri))
+	if (self->remote != NULL && uri != NULL && matrix_mxc_uri_is_valid(uri))
 	{
 		lattice_remote_account_download(self->remote, mxc_uri, thumbnail_width, thumbnail_height, task);
 		return;
 	}
-	if (self->bridge == NULL || mxc_uri == NULL || !matrix_mxc_uri_is_valid(mxc_uri))
+	if (self->bridge == NULL || uri == NULL || !matrix_mxc_uri_is_valid(uri))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an mxc:// address");
 		g_object_unref(task);
