@@ -953,7 +953,7 @@ on_space_created(
 /*
  * space_child_via:
  *
- * The server a new space names for one of its children: the room id's
+ * The server a space names for one of its children: the room id's
  * own server, or (for room ids without one, room version 12) the
  * account's.  NULL when neither is a valid server name.
  */
@@ -1309,7 +1309,8 @@ child_task(
  * @self: a #LatticeRoom that is a space
  * @child_id: the room id to add
  * @via: (nullable) (array zero-terminated=1): servers that know the
- *   room; %NULL uses the room id's own server
+ *   room; %NULL uses the room id's own server (the account's, for an id
+ *   without one: room version 12)
  * @suggested: suggest the room to the space's members
  * @cancellable: (nullable): a #GCancellable
  * @callback: completed with lattice_room_action_finish()
@@ -1360,8 +1361,15 @@ lattice_room_add_space_child_async(
 	}
 	else
 	{
-		g_autofree gchar *server = matrix_id_get_server_name(child_id);
+		g_autofree gchar *server = space_child_via(lattice_room_get_account_internal(self), child_id);
 
+		if (server == NULL)
+		{
+			json_array_unref(servers);
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "no server to reach the room by");
+			g_object_unref(task);
+			return;
+		}
 		json_array_add_string_element(servers, server);
 	}
 	content = json_object_new();

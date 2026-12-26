@@ -1191,21 +1191,6 @@ lattice_notification_settings_remove_keyword_async(
 	run_next(task);
 }
 
-/* A plausible room id: `!`, printable ASCII, bounded. */
-static gboolean
-valid_room_id(
-	const gchar *room_id
-){
-	const gchar *p;
-
-	if (room_id == NULL || room_id[0] != '!' || strlen(room_id) > 255 || strchr(room_id, ':') == NULL)
-		return FALSE;
-	for (p = room_id; *p != '\0'; p++)
-		if ((guchar)*p <= 0x20 || (guchar)*p >= 0x7f)
-			return FALSE;
-	return TRUE;
-}
-
 /**
  * lattice_notification_settings_set_room_level_async: (finish-func finish)
  * @self: a #LatticeNotificationSettings
@@ -1244,7 +1229,7 @@ lattice_notification_settings_set_room_level_async(
 	                                "level", 's', lattice_room_notification_level_to_string(level), NULL))
 		return;
 	task = edit_task(self, cancellable, callback, user_data, lattice_notification_settings_set_room_level_async);
-	if (!valid_room_id(room_id) || (guint)level > LATTICE_ROOM_NOTIFICATION_MUTE)
+	if (!matrix_id_is_valid_room_id(room_id) || (guint)level > LATTICE_ROOM_NOTIFICATION_MUTE)
 	{
 		fail_task(task, LATTICE_ERROR_INVALID, "invalid room or level");
 		return;

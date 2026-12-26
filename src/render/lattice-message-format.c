@@ -1230,7 +1230,7 @@ lattice_permalink_for_room(
 		escaped = g_uri_escape_string(alias, "#:", FALSE);
 		return g_strdup_printf("https://matrix.to/#/%s", escaped);
 	}
-	if (room_id == NULL || room_id[0] != '!' || strchr(room_id, ':') == NULL || !g_utf8_validate(room_id, -1, NULL))
+	if (room_id == NULL || room_id[0] != '!' || room_id[1] == '\0' || !g_utf8_validate(room_id, -1, NULL))
 		return NULL;
 	escaped = g_uri_escape_string(room_id, "!:", FALSE);
 	out = g_string_new("https://matrix.to/#/");

@@ -574,6 +574,14 @@ test_children(
 	request = th_last_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/!space:mock.test/state/m.space.child/");
 	g_assert_nonnull(strstr(request->body, "[\"mock.test\"]"));
 
+	/* a room of version 12 has none in its id: the account's */
+	add_child_id = "!Zm9vYmFy";
+	g_assert_true(run_action(space, start_add, &error));
+	request = th_last_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/!space:mock.test/state/m.space.child/!Zm9vYmFy");
+	g_assert_nonnull(request);
+	g_assert_nonnull(strstr(request->body, "[\"mock.test\"]"));
+	add_child_id = "!deep:mock.test";
+
 	g_assert_true(run_action(space, start_remove, &error));
 	g_assert_no_error(error);
 	request = th_last_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/!space:mock.test/state/m.space.child/");

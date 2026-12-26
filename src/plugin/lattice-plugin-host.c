@@ -187,7 +187,7 @@ lattice_plugin_host_register_command(
 	return lattice_plugin_manager_add_command(manager, plugin, name, clean, error);
 }
 
-/* a room id: `!opaque:server`, printable, no whitespace, at most 255 bytes */
+/* a room id: `!opaque:server` or `!opaque` (room version 12), printable, no whitespace, at most 255 bytes */
 static gboolean
 valid_room_id(
 	const gchar *room_id
@@ -195,7 +195,7 @@ valid_room_id(
 	const gchar *p;
 
 	if (room_id == NULL || room_id[0] != '!' || strlen(room_id) > LATTICE_PLUGIN_ROOM_ID_MAX ||
-	    strchr(room_id, ':') == NULL || room_id[1] == ':')
+	    room_id[1] == '\0' || room_id[1] == ':')
 		return FALSE;
 	for (p = room_id; *p != '\0'; p++)
 	{

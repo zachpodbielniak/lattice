@@ -48,6 +48,13 @@ test_permalink(void)
 	g_assert_cmpstr(bad_alias, ==, "https://matrix.to/#/!r:example.org?via=example.org");
 	/* the event link is unchanged by the shared code */
 	g_assert_cmpstr(event, ==, "https://matrix.to/#/!r:example.org/$e?via=example.org&via=home.org&via=third.org");
+	/* a room of version 12 has no server in its id: the users' are named */
+	{
+		g_autofree gchar *v12 = lattice_permalink_for_room("!opaque", NULL, users);
+
+		g_assert_cmpstr(v12, ==, "https://matrix.to/#/!opaque?via=home.org&via=example.org&via=third.org");
+	}
+	g_assert_null(lattice_permalink_for_room("!", NULL, NULL));
 	g_assert_null(lattice_permalink_for_room("not a room", NULL, NULL));
 	g_assert_null(lattice_permalink_for_room(NULL, NULL, NULL));
 }
