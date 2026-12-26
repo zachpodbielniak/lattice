@@ -2361,6 +2361,40 @@ test_send_later_server(void)
 	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
 	TH_WAIT_UNTIL(f.th->delayed->len == 0);
 
+	/* cancelled before the server said that it has it: it lets it go too */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/");
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "changed my mind", in_two_hours, &error));
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1);
+	g_clear_pointer(&text, g_free);
+	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/") == puts + 1);
+	TH_WAIT_UNTIL(f.th->delayed->len == 0);
+
+	/* the server does not do it: the message is listed again and says so,
+	 * because it will be sent at its time */
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "still there", in_two_hours, &error));
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 && lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
+	f.th->delayed_down = TRUE;
+	g_clear_pointer(&text, g_free);
+	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 &&
+	              lattice_scheduled_message_get_state(scheduled_at(&f, 0)) == LATTICE_SCHEDULED_STATE_FAILED);
+	g_assert_nonnull(strstr(lattice_scheduled_message_get_error(scheduled_at(&f, 0)), "will be sent at its time"));
+	g_assert_true(lattice_app_send_scheduled_now(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)),
+	                                             &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 &&
+	              lattice_scheduled_message_get_state(scheduled_at(&f, 0)) == LATTICE_SCHEDULED_STATE_FAILED &&
+	              strstr(lattice_scheduled_message_get_error(scheduled_at(&f, 0)), "not sent now") != NULL);
+	g_assert_cmpuint(f.th->delayed->len, ==, 1);
+	f.th->delayed_down = FALSE;
+	g_clear_pointer(&text, g_free);
+	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 0 && f.th->delayed->len == 0);
+
 	/* composer.send_later.server never: kept here even so */
 	g_assert_true(lattice_config_set_string(f.config, "composer.send_later.server", "never", &error));
 	g_assert_true(lattice_chat_controller_schedule_text(controller, "kept here", in_two_hours, &error));

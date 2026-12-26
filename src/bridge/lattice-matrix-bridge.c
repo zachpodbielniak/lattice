@@ -3515,7 +3515,7 @@ on_controller_gone(
 	g_ptr_array_remove(self->controllers, where);
 }
 
-static void send_message(RoomBridge *rb, LatticeEventData *data);
+static gboolean send_message(RoomBridge *rb, LatticeEventData *data, GError **error);
 static JsonObject *mention_content(RoomBridge *rb, const LatticeEventData *data, const gchar *body);
 static void report(LatticeMatrixBridge *self, const gchar *what, const GError *error);
 
@@ -3622,8 +3622,33 @@ lattice_matrix_bridge_send_scheduled_internal(
 
 		lattice_event_data_set_txn_id(data, txn);
 	}
-	send_message(rb, data);
-	return TRUE;
+	/* a refusal has no row to be shown at: the caller keeps the message */
+	return send_message(rb, data, error);
+}
+
+gboolean
+lattice_matrix_bridge_crypto_starting_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+	LatticeCryptoState state;
+
+	if (rb == NULL || self->security == NULL || !matrix_room_is_encrypted(rb->room))
+		return FALSE;
+	state = lattice_security_center_get_crypto_state(self->security);
+	return state == LATTICE_CRYPTO_STATE_STARTING;
+}
+
+void
+lattice_matrix_bridge_report_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *what,
+	const gchar         *why
+){
+	g_autoptr(GError) error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, why);
+
+	report(self, what, error);
 }
 
 /*
@@ -4583,11 +4608,13 @@ mention_content(
  * send_message:
  *
  * Sends a message: the matrix echo is mapped to @txn while the call runs.
+ * What matrix-glib refuses is a failed row, when there is one, and FALSE.
  */
-static void
+static gboolean
 send_message(
-	RoomBridge       *rb,
-	LatticeEventData *data
+	RoomBridge        *rb,
+	LatticeEventData  *data,
+	GError           **failure
 ){
 	LatticeMatrixBridge *self;
 	g_autoptr(MatrixEvent) echo = NULL;
@@ -4674,7 +4701,8 @@ send_message(
 	if (echo == NULL)
 	{
 		fail_echo(rb, data->txn_id, error);
-		return;
+		g_propagate_error(failure, g_steal_pointer(&error));
+		return FALSE;
 	}
 	/* the echo was mapped when it entered the timeline; make sure */
 	if (matrix_event_get_transaction_id(echo) != NULL &&
@@ -4683,6 +4711,7 @@ send_message(
 		g_hash_table_insert(self->txn_map, g_strdup(matrix_event_get_transaction_id(echo)), g_strdup(data->txn_id));
 		g_hash_table_replace(self->echoes, g_strdup(data->txn_id), g_object_ref(echo));
 	}
+	return TRUE;
 }
 
 /* ── forwarding ──────────────────────────────────────────────────────── */
@@ -5353,7 +5382,7 @@ on_outgoing(
 		fail_echo(rb, data->txn_id, error);
 	}
 	else
-		send_message(rb, data);
+		send_message(rb, data, NULL);
 }
 
 /* LatticeChatController::discard: cancel what matrix-glib still holds. */

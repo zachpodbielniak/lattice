@@ -58,6 +58,8 @@ While messages wait, a *Scheduled (N)* button appears beside Send; it opens the 
 Every waiting message of the account, earliest first, as "tomorrow 09:00 · on the server · good morning" ("kept by lattice", "due while lattice was closed", or why it failed). Choose one, then:
 
 - *Send now*: lattice sends one it keeps; for one on the server it asks the server to send it now.
+- What the server holds is gone only when the server agrees. If it does not answer, or refuses, to cancel a message or to send it now, the message is listed again with the reason, because it will be sent at its time. The same goes for a message cancelled in the moment it was handed over.
+- A message for an encrypted room whose time comes while encryption is still starting waits for it. One that cannot be sent stays in the list with the reason.
 - *Edit*: cancels it and puts its text back in the composer of its room, to change and schedule again.
 - *Cancel*: never send it (the server forgets it too).
 
@@ -96,7 +98,7 @@ matrix-glib (0.16.0) provides =matrix_client_send_delayed_event_async()=, =matri
 * Tests
 
 - =tests/test-when.c=: every time form against a fixed now, the message after it, the refusals, =lattice_when_describe()=.
-- =/bridge/send-later-server= (=tests/test-bridge.c=): a homeserver advertising MSC4140 gets the message with the delay, it is listed "on the server", cancel and send now reach the server, a command and a time under a minute are refused, =composer.send_later.server: never= keeps it here.
+- =/bridge/send-later-server= (=tests/test-bridge.c=): a homeserver advertising MSC4140 gets the message with the delay, it is listed "on the server", cancel and send now reach the server, a message cancelled while it is handed over is cancelled on the server too, one the server does not cancel or send is listed again with the reason, a command and a time under a minute are refused, =composer.send_later.server: never= keeps it here.
 - =/bridge/send-later-local=: =/later 1h /me ...= is parsed and kept here as an emote, the list is earliest first, send now goes into the room, cancel returns the text, an unknown id is refused.
 - =/bridge/scheduled-messages-command= (=tests/test-bridge.c=): =M-x scheduled-messages= (what GTK's "Scheduled (N)" button runs) on an empty list says how to schedule; with three kept, Edit cancels the first and hands its text to the composer, Cancel drops the second without sending, Send now sends the third.
 - =/e2ee/send-later-quit= (=tests/test-e2ee.c=): a message scheduled just before quitting comes back after a restart. The list is written when the account stops (=lattice_account_stop_sync()=, which every quit goes through), not only when the account is finally freed: before 0.46.18 a list changed less than 200 ms before quitting, with anything still holding the account, was never written and the message was lost (this test fails without the fix: no message comes back).

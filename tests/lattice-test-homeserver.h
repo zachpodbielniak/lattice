@@ -75,6 +75,7 @@ typedef struct
 	gboolean        hold_posts;    /* keep the next POST /rooms/... back, then refuse it (th_release_post()) */
 	SoupServerMessage *held_post;  /* that request, paused, answered 403 */
 	GPtrArray      *delayed;       /* MSC4140: delay ids the server holds */
+	gboolean                    delayed_down;    /* MSC4140: cancel and send now are answered 500 */
 	GPtrArray      *daemons;       /* LATTICE_TEST_DAEMON: ThDaemon, one per account store */
 } ThServer;
 
@@ -458,6 +459,11 @@ th_delayed_handler(
 		g_string_append(out, "]}");
 		th_respond(msg, 200, out->str);
 		g_string_free(out, TRUE);
+		return;
+	}
+	if (th->delayed_down)
+	{
+		th_respond(msg, 500, "{\"errcode\":\"M_UNKNOWN\",\"error\":\"not now\"}");
 		return;
 	}
 	if (g_str_has_prefix(request->path, prefix))
