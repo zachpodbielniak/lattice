@@ -15,8 +15,11 @@
  * plugin only reads the providers' JSON.
  *
  * At most four requests are in flight per plugin: a fifth provider waits
- * in storage ("wait:<picker>") until an answer frees a slot.  What a
- * request was for is kept under its id ("req:<id>": the picker, the
+ * in storage ("wait:<picker>") until an answer frees a slot.  A new
+ * search closes the picker before it but not that one's requests, so the
+ * count ("inflight") goes on over searches, and any answer, also one for
+ * a closed picker, starts what the open one ("picker") waits for.  What
+ * a request was for is kept under its id ("req:<id>": the picker, the
  * provider, the page it asked for); the words searched for under
  * "q:<picker>".  Nothing else is kept.
  */
@@ -162,8 +165,14 @@ fn ask(picker: str, provider: str, page: str) {
 	storage_set("req:${id}", "${picker}\n${provider}\n${page}");
 }
 
-/* an answer came: the next waiting request of @picker goes out */
-fn next_waiting(picker: str) {
+/* the picker of the last search, "" before the first */
+fn open_picker() -> own str {
+	return storage_get("picker") ?? "".dup();
+}
+
+/* an answer came, so a slot is free: the open picker's next waiting request goes out */
+fn next_waiting() {
+	let picker = open_picker();
 	let waiting = storage_get("wait:${picker}") ?? "".dup();
 	if waiting == "" {
 		return;
@@ -195,6 +204,8 @@ fn next_waiting(picker: str) {
 
 fn plugin_register() {
 	register_command("gif-search", "Search GIFs and send one: /gif-search penguins");
+	/* a plugin starts with no request running: a count left by the last run would hold slots for good */
+	set_inflight(0);
 }
 
 fn on_command(ev: Event) -> own ?str {
@@ -215,9 +226,12 @@ fn on_command(ev: Event) -> own ?str {
 
 	/* a picker in this room; an earlier one of ours closes */
 	let picker = media_picker_open("GIFs: ${query}");
+	let before = open_picker();
+	storage_delete("q:${before}");
+	storage_delete("wait:${before}");
+	storage_set("picker", picker);
 	storage_set("q:${picker}", query);
 	storage_delete("wait:${picker}");
-	set_inflight(0);
 	for p in providers {
 		media_picker_group(picker, group_of(p));
 	}
@@ -383,10 +397,15 @@ fn on_http_response(ev: Event) -> own ?str {
 	let provider = parts[1].dup();
 	let group = group_of(provider);
 
+	/* first, so a refused picture cannot leave a tab waiting */
+	next_waiting();
+	/* a search since closed that picker: lattice takes nothing for it */
+	if picker != open_picker() {
+		return none;
+	}
 	let p = problem(ev.args, ev.body);
 	if p != "" {
 		media_picker_done(picker, group, p, "");
-		next_waiting(picker);
 		return none;
 	}
 	var got = "".dup();
@@ -414,6 +433,5 @@ fn on_http_response(ev: Event) -> own ?str {
 		next = "".dup();
 	}
 	media_picker_done(picker, group, status, next);
-	next_waiting(picker);
 	return none;
 }

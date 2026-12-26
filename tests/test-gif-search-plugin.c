@@ -14,6 +14,8 @@
  *   - GifSnap's preview is the GIF itself (its preview_url is a still);
  *   - all five at once: the fifth waits for a free request slot, then
  *     arrives;
+ *   - a second search while the first is being answered: its tabs fill as
+ *     the old requests free their slots;
  *   - paging per provider: GifSnap's next_page, GifJif's cursor, GIPHY's
  *     offset, Klipy's page;
  *   - the results and rating settings reach the query string, and the
@@ -623,6 +625,36 @@ test_all_at_once(void)
 
 /* paging: each provider's own token */
 static void
+test_search_again(void)
+{
+	Fixture f = { 0 };
+	LatticeMediaPicker *picker;
+	g_auto(GStrv) groups = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *said = NULL;
+	guint i;
+
+	if (!fixture_setup(&f))
+		return;
+	set_providers(&f, "gifsnap gifjif urgif giphy klipy", TRUE);
+	/* four requests are out when the second search starts */
+	g_assert_true(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/gif-search cats", &said, &error));
+	g_assert_no_error(error);
+	picker = search(&f, "/gif-search dogs");
+	groups = lattice_media_picker_dup_groups(picker);
+	g_assert_cmpuint(g_strv_length(groups), ==, 5);
+	for (i = 0; groups[i] != NULL; i++)
+		g_assert_cmpuint(count(picker, groups[i]), ==, 2);
+	/* the first search's fifth provider was never asked */
+	g_assert_cmpuint(f.mock->log->len, ==, 9);
+	/* and the count came back down: all four slots are there again */
+	picker = search(&f, "/gif-search birds");
+	g_assert_cmpuint(count(picker, "Klipy"), ==, 2);
+	expect_state(f.plugins, "gif-search", LATTICE_PLUGIN_STATE_LOADED);
+	fixture_teardown(&f);
+}
+
+static void
 test_paging(void)
 {
 	Fixture f = { 0 };
@@ -777,6 +809,7 @@ main(
 	g_test_add_func("/gif-search/each-provider", test_each_provider);
 	g_test_add_func("/gif-search/gifsnap-preview-plays", test_gifsnap_preview_plays);
 	g_test_add_func("/gif-search/all-at-once", test_all_at_once);
+	g_test_add_func("/gif-search/search-again", test_search_again);
 	g_test_add_func("/gif-search/paging", test_paging);
 	g_test_add_func("/gif-search/query", test_query);
 	g_test_add_func("/gif-search/failures", test_failures);
