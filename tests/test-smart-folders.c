@@ -820,6 +820,128 @@ test_account_watch(void)
 	th_server_free(th);
 }
 
+/* @events in @room_id for the account of @token, @user having joined it */
+static void
+push_room(
+	ThServer    *th,
+	const gchar *token,
+	const gchar *user,
+	const gchar *batch,
+	const gchar *room_id,
+	const gchar *events
+){
+	g_autofree gchar *body = NULL;
+
+	body = g_strdup_printf("{\"next_batch\":\"%s\",\"rooms\":{\"join\":{\"%s\":{\"state\":{\"events\":["
+	                       "{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\","
+	                       "\"event_id\":\"$c%s\",\"origin_server_ts\":1,\"content\":{\"room_version\":\"11\"}},"
+	                       "{\"type\":\"m.room.member\",\"state_key\":\"%s\",\"sender\":\"%s\","
+	                       "\"event_id\":\"$j%s\",\"origin_server_ts\":3,\"content\":{\"membership\":\"join\"}}]},"
+	                       "\"timeline\":{\"events\":[%s]}}}}}", batch, room_id, batch, user, user, batch, events);
+	th_push_sync(th, token, body);
+	TH_WAIT_UNTIL(th_sync_idle(th, token));
+}
+
+/* the rows of @query, their first column joined by spaces */
+static gchar *
+first_column(
+	LatticeApp  *app,
+	const gchar *query
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeQueryResult) result = NULL;
+	GString *out = g_string_new(NULL);
+	guint r;
+
+	result = lattice_query_engine_run_sync(lattice_app_get_query_engine(app), query, NULL, &error);
+	g_assert_no_error(error);
+	for (r = 0; r < lattice_query_result_get_n_rows(result); r++)
+		g_string_append_printf(out, "%s%s", r > 0 ? " " : "", lattice_query_result_get_cell(result, r, 0));
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * Two accounts, one of the rooms shared: a message is one row, once in a
+ * count and in a limit; what either account sent is the user's own; and a
+ * watch's notification names the account that has the room.
+ */
+static void
+test_two_accounts(void)
+{
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(TestNotifier) notifier = g_object_new(TEST_TYPE_NOTIFIER, NULL);
+	g_autoptr(LatticeAccount) alice = NULL;
+	g_autoptr(LatticeAccount) bob = NULL;
+	g_autofree gchar *dir = th_fresh_dir();
+	g_autoptr(GError) error = NULL;
+	LatticeAccountManager *manager = lattice_app_get_accounts(app);
+	LatticeSmartFolders *folders;
+	LatticeSmartFolder *deploys;
+
+	lattice_app_set_notifier(app, LATTICE_NOTIFIER(notifier));
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	alice = th_login(th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	bob = th_login(th, manager, TH_BOB, "battery staple", TH_BOB_TOKEN);
+	lattice_account_manager_set_active(manager, TH_ALICE, NULL);
+	folders = lattice_app_get_smart_folders(app);
+	lattice_smart_folders_set_watch_interval(folders, 0);
+	deploys = lattice_smart_folders_add(folders, "Deploys", DEPLOYS, &error);
+	g_assert_no_error(error);
+	g_assert_true(lattice_smart_folders_set_watch(folders, "deploys", TRUE, FALSE, &error));
+	TH_WAIT_UNTIL(!lattice_smart_folders_get_busy(folders));
+
+	/* the same three messages for both, one of them from each account */
+	{
+		g_autofree gchar *a = message("@carol:mock.test", "$s1", soon(1), "deploy one");
+		g_autofree gchar *b = message(TH_BOB, "$s2", soon(2), "deploy two");
+		g_autofree gchar *c = message(TH_ALICE, "$s3", soon(3), "deploy three");
+		g_autofree gchar *events = g_strjoin(",", a, b, c, NULL);
+
+		push_room(th, TH_BOB_TOKEN, TH_BOB, "b1", MAIN_ROOM, events);
+		push_room(th, TH_ALICE_TOKEN, TH_ALICE, "a1", MAIN_ROOM, events);
+	}
+	{
+		g_autofree gchar *ids = first_column(app, "messages | sort ts | fields event_id");
+		g_autofree gchar *limited = first_column(app, "messages | limit 2 | fields event_id");
+		g_autofree gchar *counted = first_column(app, "messages | summarize n = count()");
+		g_autofree gchar *mine = first_column(app, "messages | filter mine | sort ts | fields event_id");
+		g_autofree gchar *accounts = first_column(app, "messages | dedup account | fields account");
+
+		g_assert_cmpstr(ids, ==, "$s1 $s2 $s3");
+		g_assert_cmpstr(limited, ==, "$s3 $s2");
+		g_assert_cmpstr(counted, ==, "3");
+		g_assert_cmpstr(mine, ==, "$s2 $s3");
+		g_assert_cmpstr(accounts, ==, TH_ALICE);
+	}
+	TH_WAIT_UNTIL(notifier->watch->len >= 1 && !lattice_smart_folders_get_busy(folders));
+	th_spin(100);
+	g_assert_cmpuint(notifier->watch->len, ==, 1);
+	g_assert_nonnull(watched(notifier, "$s1"));
+	g_assert_cmpstr(lattice_notification_get_account_id(watched(notifier, "$s1")), ==, TH_ALICE);
+	TH_WAIT_UNTIL(lattice_smart_folder_get_unread(deploys) == 1);
+
+	/* a match in a room only bob has */
+	{
+		g_autofree gchar *a = message("@carol:mock.test", "$o1", soon(1), "deploy four");
+		g_autofree gchar *b = message("@carol:mock.test", "$x9", soon(1), "lunch");
+
+		push_room(th, TH_BOB_TOKEN, TH_BOB, "b2", "!bobs:mock.test", a);
+		push_room(th, TH_ALICE_TOKEN, TH_ALICE, "a2", MAIN_ROOM, b);
+	}
+	TH_WAIT_UNTIL(notifier->watch->len >= 2 && !lattice_smart_folders_get_busy(folders));
+	g_assert_nonnull(watched(notifier, "$o1"));
+	g_assert_cmpstr(lattice_notification_get_account_id(watched(notifier, "$o1")), ==, TH_BOB);
+
+	lattice_account_manager_stop_all(manager);
+	g_clear_object(&alice);
+	g_clear_object(&bob);
+	g_clear_object(&app);
+	th_server_free(th);
+}
+
 int
 main(
 	int    argc,
@@ -834,5 +956,6 @@ main(
 	g_test_add_func("/smart-folders/room-list-section", test_room_list_section);
 	g_test_add_func("/smart-folders/demo-rows", test_demo_rows);
 	g_test_add_func("/smart-folders/account-watch", test_account_watch);
+	g_test_add_func("/smart-folders/two-accounts", test_two_accounts);
 	return g_test_run();
 }

@@ -1634,6 +1634,25 @@ own_user_id(
 	return account != NULL ? lattice_account_get_user_id(account) : NULL;
 }
 
+/*
+ * account_of_room:
+ *
+ * The user id of the account that has @room_id: a folder's query covers
+ * every signed-in account, and a notification is opened and withdrawn by
+ * its account and room, so the active account's id would not do.
+ */
+static const gchar *
+account_of_room(
+	LatticeSmartFolders *self,
+	const gchar         *room_id
+){
+	LatticeAccount *account = NULL;
+
+	if (self->app != NULL && lattice_app_get_accounts(self->app) != NULL)
+		account = lattice_account_manager_find_room_account(lattice_app_get_accounts(self->app), room_id);
+	return account != NULL ? lattice_account_get_user_id(account) : own_user_id(self);
+}
+
 /* a cell of @row in column @name, cleaned to one line, or NULL */
 static gchar *
 cell_line(
@@ -1714,7 +1733,7 @@ notify_matches(
 			body = g_strdup_printf("%s in %s%s%s", sender, room, text != NULL ? ": " : "", text != NULL ? text : "");
 		else
 			body = g_strdup(text != NULL ? text : "New match");
-		notification = lattice_notification_new(own_user_id(self), room_id, event_id, folder->name, body,
+		notification = lattice_notification_new(account_of_room(self, room_id), room_id, event_id, folder->name, body,
 		                                         LATTICE_NOTIFICATION_REASON_WATCH);
 		lattice_notification_set_sound(notification, sound);
 		if (!lattice_notifier_show(notifier, notification, &error))
@@ -1726,7 +1745,7 @@ notify_matches(
 		g_autoptr(GError) error = NULL;
 		g_autofree gchar *body = g_strdup_printf("and %u more", more);
 
-		notification = lattice_notification_new(own_user_id(self), last_room, NULL, folder->name, body,
+		notification = lattice_notification_new(account_of_room(self, last_room), last_room, NULL, folder->name, body,
 		                                         LATTICE_NOTIFICATION_REASON_WATCH);
 		lattice_notification_set_sound(notification, FALSE);
 		if (!lattice_notifier_show(notifier, notification, &error))
