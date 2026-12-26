@@ -2444,6 +2444,11 @@ lattice_lrg_dialog_clear(
 );
 
 void
+lattice_lrg_dialog_focus(
+	LatticeLrgBackend *self
+);
+
+void
 lattice_lrg_dialog_back(
 	LatticeLrgBackend *self
 );
@@ -2538,6 +2543,12 @@ lattice_lrg_is_locked(
 void
 lattice_lrg_lock_changed(
 	LatticeLrgBackend *self
+);
+
+gboolean
+lattice_lrg_lock_gate(
+	LatticeLrgBackend *self,
+	LrgCanvasInput    *input
 );
 
 void

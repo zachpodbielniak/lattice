@@ -663,6 +663,61 @@ test_looking(void)
 	live_clear(&l);
 }
 
+/* The library's test clock: the machine slept for @us. */
+void lattice_app_lock_add_suspended_internal(LatticeAppLock *self, gint64 us);
+
+/* The machine slept past the lock's time: what wakes it closes the lock and
+ * goes nowhere, whether a key, a button or a touch. */
+static void
+test_lock_after_sleep(void)
+{
+	Live l = { 0 };
+	LrgCanvasInput input;
+	LatticeAppLock *lock;
+
+	if (no_font())
+		return;
+	live_ready(&l);
+	lock = lattice_app_get_app_lock(l.c.app);
+	pin(&l);
+	g_assert_true(lattice_config_set_boolean(l.c.config, "security.app_lock", TRUE, NULL));
+	lattice_app_lock_report_activity(lock);
+	lrg_text_area_insert(l.c.self->pane->entry, "half a thought");
+
+	/* a short one changes nothing, and nothing of the input is lost */
+	lattice_app_lock_add_suspended_internal(lock, 30 * G_USEC_PER_SEC);
+	lrg_canvas_input_init(&input);
+	lrg_canvas_input_add_key(&input, GRL_KEY_ENTER);
+	g_assert_false(lattice_lrg_lock_gate(l.c.self, &input));
+	g_assert_cmpuint(input.n_keys, ==, 1);
+	g_assert_false(lattice_app_lock_get_locked(lock));
+
+	lattice_app_lock_add_suspended_internal(lock, (gint64)(lattice_app_lock_get_timeout(lock) + 1) * 60 * G_USEC_PER_SEC);
+	input.buttons_down = input.buttons_pressed = LRG_CANVAS_BUTTON_MASK(GRL_MOUSE_BUTTON_LEFT);
+	input.wheel_y = 3.0f;
+	input.pointer_x = 700.0f;
+	g_assert_true(lattice_lrg_lock_gate(l.c.self, &input));
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_cmpint(l.c.self->page, ==, LRG_PAGE_LOCK);
+	g_assert_cmpuint(input.n_keys, ==, 0);
+	g_assert_cmpuint(input.n_chars, ==, 0);
+	g_assert_cmpuint(input.n_touches, ==, 0);
+	g_assert_cmpuint(input.buttons_down | input.buttons_pressed, ==, 0);
+	g_assert_cmpfloat(input.wheel_y, ==, 0.0f);
+	/* closed already: the lock's page gets what is typed */
+	lrg_canvas_input_add_key(&input, GRL_KEY_ENTER);
+	g_assert_false(lattice_lrg_lock_gate(l.c.self, &input));
+	g_assert_cmpuint(input.n_keys, ==, 1);
+	/* and nothing of the room is laid out behind it */
+	g_hash_table_remove_all(l.c.self->labels);
+	frames(&l.c, 1280, 800, 3);
+	g_assert_false(drew(&l.c, "Kitchen"));
+	fill(&l.c, "1234-secret");
+	LIVE_UNTIL(&l, l.c.self->page == LRG_PAGE_NONE);
+	g_assert_cmpstr(lrg_text_area_get_text(l.c.self->pane->entry), ==, "half a thought");
+	live_clear(&l);
+}
+
 /* A notification takes the place of one of the same room and account, never
  * that of a call (the only sign of an open microphone) or another account's. */
 static void
@@ -1808,6 +1863,7 @@ main(
 	g_test_add_func("/lrgui-live/call-server", test_call_server);
 	g_test_add_func("/lrgui-live/call-around-proxy", test_call_around_proxy);
 	g_test_add_func("/lrgui-live/held", test_held);
+	g_test_add_func("/lrgui-live/lock-after-sleep", test_lock_after_sleep);
 	g_test_add_func("/lrgui-live/notifications-apart", test_notifications_apart);
 	g_test_add_func("/lrgui-live/call-outlives-window", test_call_outlives_window);
 	g_test_add_func("/lrgui-live/lock", test_lock);

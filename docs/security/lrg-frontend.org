@@ -29,6 +29,8 @@ The microphone opens on its button and on =/voice=, and closes when the recordin
 
 A menu, a picker, a picture and a recording close with it. While locked the panels are not laid out, not blurred behind the page, not there: only the scene and the lock page are drawn. Textures of avatars and pictures are dropped from the graphics card's memory, and none is loaded until it opens. No particle tells that something arrived. Keys reach the lock's entry and nothing else; no command, no minibuffer, no other page. Nothing is marked as read. =/lrgui/lock= checks each of these.
 
+The time the machine slept counts. Whether the lock is due is asked on every turn of the loop, before keys, buttons, touches, an input method's text or dropped files are looked at and before a frame is drawn (=lattice_lrg_lock_gate()=): what wakes the machine closes the lock and goes nowhere, and the rooms are not on screen first (=/lrgui-live/lock-after-sleep=).
+
 * What is asked, and of whom
 
 "Send anyway" counts for the conversation, and for the thing, the question was about. If another room opened meanwhile, the answer sends nothing.

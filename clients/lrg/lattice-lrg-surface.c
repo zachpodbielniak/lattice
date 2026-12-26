@@ -579,6 +579,7 @@ lattice_lrg_surface_run(
 	{
 		LrgCanvasInput input;
 		gboolean active;
+		gboolean dropped;
 		guint dispatched = 0;
 		guint wait;
 		gdouble now;
@@ -621,9 +622,21 @@ lattice_lrg_surface_run(
 		input.buttons_released |= loop.held & ~input.buttons_down;
 		look_for_user(&loop);
 		active = is_active(&loop, &input);
+		/* the first event after a sleep may close the lock: before the
+		 * input method types, and before a frame is drawn */
+		dropped = lattice_lrg_lock_gate(self, &input);
+		if (dropped)
+		{
+			input.buttons_released = loop.held;
+			/* what the method has goes into no entry, the lock's neither */
+			lrg_canvas_set_focused_widget(self->canvas, NULL);
+			active = TRUE;
+		}
 		/* what an input method types is no key, and no less typed */
 		if (loop.method != NULL && lrg_input_method_update(loop.method, self->canvas, self->scale))
 			active = TRUE;
+		if (dropped)
+			lattice_lrg_dialog_focus(self);
 		now = GetTime();
 		if (active)
 		{
