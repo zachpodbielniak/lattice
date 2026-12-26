@@ -87,8 +87,7 @@ struct _LatticeLrgNotifier
 	GObject            parent_instance;
 	LatticeLrgBackend *backend;
 	GDBusConnection   *bus;
-	GHashTable        *shown;       /* room id -> the daemon's id, to replace it */
-	GHashTable        *accounts;    /* room id -> whose notification that is */
+	GHashTable        *shown;       /* shown_key() -> the daemon's id, to replace it */
 	guint              clicks;      /* listening for a click on one */
 };
 
@@ -100,9 +99,24 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeLrgNotifier, lattice_lrg_notifier, G_TYPE_O
 typedef struct
 {
 	LatticeLrgNotifier *self;
-	gchar              *room;
-	gchar              *account;
+	gchar              *key;    /* shown_key(), or NULL */
 } Shown;
+
+/*
+ * shown_key:
+ *
+ * What a notification takes the place of: one of the same account and room.
+ * That of a call names no account (lattice_lrg_call_hidden_changed()), so a
+ * message in its room never covers the only sign of an open microphone; and
+ * two accounts in one room keep theirs apart.
+ */
+static gchar *
+shown_key(
+	const gchar *account_id,
+	const gchar *room_id
+){
+	return room_id != NULL ? g_strdup_printf("%s\n%s", account_id != NULL ? account_id : "", room_id) : NULL;
+}
 
 static void
 on_notified(
@@ -117,15 +131,11 @@ on_notified(
 	if (reply != NULL)
 	{
 		g_variant_get(reply, "(u)", &id);
-		if (s->room != NULL)
-		{
-			g_hash_table_insert(s->self->shown, g_strdup(s->room), GUINT_TO_POINTER(id));
-			g_hash_table_insert(s->self->accounts, g_strdup(s->room), g_strdup(s->account));
-		}
+		if (s->key != NULL)
+			g_hash_table_insert(s->self->shown, g_strdup(s->key), GUINT_TO_POINTER(id));
 	}
 	g_object_unref(s->self);
-	g_free(s->room);
-	g_free(s->account);
+	g_free(s->key);
 	g_free(s);
 }
 
@@ -147,19 +157,26 @@ notifier_show(
 	const gchar *room = lattice_notification_get_room_id(notification);
 	g_autofree gchar *text = g_markup_escape_text(body != NULL ? body : "New message", -1);
 	static const gchar *actions[] = { "default", "Open", NULL };
+	const gchar *account_id = lattice_notification_get_account_id(notification);
+	LatticeAccount *active = self->backend != NULL && self->backend->app != NULL
+	                         ? lattice_app_get_active_account(self->backend->app) : NULL;
+	g_autofree gchar *key = shown_key(account_id, room);
 	GVariantBuilder hints;
 	guint replaces;
 	Shown *s;
 
-	/* nothing new to somebody who sees it arrive */
-	if (self->backend != NULL && lattice_lrg_shows_room(self->backend->pane, room))
+	/* nothing new to somebody who sees it arrive; another account's, of the
+	 * same room, is not what they see */
+	if (self->backend != NULL &&
+	    (account_id == NULL || active == NULL || g_strcmp0(lattice_account_get_user_id(active), account_id) == 0) &&
+	    lattice_lrg_shows_room(self->backend->pane, room))
 		return TRUE;
 	if (self->bus == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "there is no session bus");
 		return FALSE;
 	}
-	replaces = room != NULL ? GPOINTER_TO_UINT(g_hash_table_lookup(self->shown, room)) : 0;
+	replaces = key != NULL ? GPOINTER_TO_UINT(g_hash_table_lookup(self->shown, key)) : 0;
 	g_variant_builder_init(&hints, G_VARIANT_TYPE("a{sv}"));
 	g_variant_builder_add(&hints, "{sv}", "desktop-entry", g_variant_new_string("org.lattice.Client"));
 	g_variant_builder_add(&hints, "{sv}", "suppress-sound",
@@ -168,8 +185,7 @@ notifier_show(
 	g_variant_builder_add(&hints, "{sv}", "urgency", g_variant_new_byte(1));
 	s = g_new0(Shown, 1);
 	s->self = g_object_ref(self);
-	s->room = g_strdup(room);
-	s->account = g_strdup(lattice_notification_get_account_id(notification));
+	s->key = g_steal_pointer(&key);
 	g_dbus_connection_call(self->bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
 	                       "org.freedesktop.Notifications", "Notify",
 	                       g_variant_new("(sus@s@s@as@a{sv}i)", "lattice", replaces, "org.lattice.Client",
@@ -186,12 +202,12 @@ notifier_withdraw(
 	const gchar     *room_id
 ){
 	LatticeLrgNotifier *self = LATTICE_LRG_NOTIFIER(notifier);
-	guint id = room_id != NULL ? GPOINTER_TO_UINT(g_hash_table_lookup(self->shown, room_id)) : 0;
+	g_autofree gchar *key = shown_key(account_id, room_id);
+	guint id = key != NULL ? GPOINTER_TO_UINT(g_hash_table_lookup(self->shown, key)) : 0;
 
-	(void)account_id;
 	if (id == 0 || self->bus == NULL)
 		return;
-	g_hash_table_remove(self->shown, room_id);
+	g_hash_table_remove(self->shown, key);
 	g_dbus_connection_call(self->bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
 	                       "org.freedesktop.Notifications", "CloseNotification", g_variant_new("(u)", id), NULL,
 	                       G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL, NULL);
@@ -215,7 +231,6 @@ lattice_lrg_notifier_finalize(
 		g_dbus_connection_signal_unsubscribe(self->bus, self->clicks);
 	g_clear_object(&self->bus);
 	g_clear_pointer(&self->shown, g_hash_table_unref);
-	g_clear_pointer(&self->accounts, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_lrg_notifier_parent_class)->finalize(object);
 }
 
@@ -231,7 +246,6 @@ lattice_lrg_notifier_init(
 	LatticeLrgNotifier *self
 ){
 	self->shown = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-	self->accounts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 }
 
 /* Brings the window up at a room of an account; that account is the one
@@ -271,7 +285,7 @@ on_clicked(
 ){
 	LatticeLrgNotifier *self = user_data;
 	GHashTableIter iter;
-	gpointer room;
+	gpointer key;
 	gpointer known;
 	const gchar *action;
 	guint id;
@@ -287,13 +301,12 @@ on_clicked(
 	if (g_strcmp0(action, "default") != 0)
 		return;
 	g_hash_table_iter_init(&iter, self->shown);
-	while (g_hash_table_iter_next(&iter, &room, &known))
+	while (g_hash_table_iter_next(&iter, &key, &known))
 		if (GPOINTER_TO_UINT(known) == id)
 		{
-			g_autofree gchar *opened = g_strdup(room);
-			g_autofree gchar *account = g_strdup(g_hash_table_lookup(self->accounts, room));
+			g_auto(GStrv) parts = g_strsplit(key, "\n", 2);
 
-			show_room(self->backend, account, opened);
+			show_room(self->backend, *parts[0] != '\0' ? parts[0] : NULL, parts[1]);
 			return;
 		}
 }

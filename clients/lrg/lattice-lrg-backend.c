@@ -380,14 +380,15 @@ lattice_lrg_set_focused(
 	lattice_lrg_wake(self);
 }
 
-/* Whether somebody is looking at @room_id. */
+/* Whether somebody is looking at @room_id; nobody does with the window in
+ * the tray, although it had the keyboard until this turn of the loop. */
 gboolean
 lattice_lrg_shows_room(
 	LatticeLrgPane    *pane,
 	const gchar       *room_id
 ){
 	LatticeLrgBackend *self = pane->self;
-	return self->focused && !lattice_lrg_is_locked(self) && room_id != NULL && g_strcmp0(pane->room_id, room_id) == 0;
+	return self->focused && !self->hidden && !lattice_lrg_is_locked(self) && room_id != NULL && g_strcmp0(pane->room_id, room_id) == 0;
 }
 
 /* Shows a room; NULL closes the one that is open. */
