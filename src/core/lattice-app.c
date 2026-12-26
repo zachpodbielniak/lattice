@@ -16,6 +16,7 @@
 
 #include "lattice.h"
 #include "plugin/lattice-media-picker-private.h"
+#include "account/lattice-account-private.h"
 #include "ai/lattice-ai-private.h"
 #include "config/lattice-config-private.h"
 #include "core/lattice-app-groups-private.h"
