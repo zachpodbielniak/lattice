@@ -1263,6 +1263,22 @@ send_text_again(
 	return lattice_web_composer_and_timeline(self, room_id, thread, data, error != NULL ? error->message : "not sent");
 }
 
+/* The slash commands this page draws itself: /threads. */
+static gboolean
+on_room_command(
+	LatticeChatController *controller,
+	const gchar           *command,
+	const gchar           *argument,
+	gpointer               user_data
+){
+	(void)controller;
+	(void)argument;
+	if (g_strcmp0(command, "threads") != 0)
+		return FALSE;
+	*(gboolean *)user_data = TRUE;
+	return TRUE;
+}
+
 /* POST /send: what Send means, decided by LatticeChatController. */
 static HtmxResponse *
 handle_send(
@@ -1280,6 +1296,9 @@ handle_send(
 	g_autofree gchar *asks = NULL;
 	g_autofree gchar *sid = NULL;
 	g_autoptr(GError) error = NULL;
+	gboolean threads = FALSE;
+	gboolean sent;
+	gulong command_id;
 
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
@@ -1291,7 +1310,21 @@ handle_send(
 	if (controller == NULL)
 		return not_found();
 	body = htmx_request_get_form_value(request, "body");
-	if (!lattice_chat_controller_send_text(controller, body != NULL ? body : "", &feedback, &error))
+	command_id = g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), &threads);
+	sent = lattice_chat_controller_send_text(controller, body != NULL ? body : "", &feedback, &error);
+	g_signal_handler_disconnect(controller, command_id);
+	if (threads)
+	{
+		/* the list takes the chat pane's place, not the composer's */
+		HtmxResponse *response;
+
+		lattice_app_set_typing(self->app, room_id, FALSE);
+		lattice_web_widgets_hide(self);
+		response = lattice_web_html(lattice_web_render_threads(self, room_id));
+		(void)htmx_response_retarget(response, "#chat");
+		return response;
+	}
+	if (!sent)
 	{
 		/* refused: the text stays in the composer, with the reason, or with
 		 * the question and its "Send anyway" */

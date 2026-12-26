@@ -1046,6 +1046,12 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@! grep -q 'needs a signed-in account' $(SMOKE_TMP)/paste.txt \
 		|| { echo "tui-smoke: a pasted line was run as a command" >&2; exit 1; }
+	# /threads opens the threads overlay
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text '/threads' --keys 'Enter Enter' \
+		--expect 'Threads' --expect '3 replies' $(SMOKE_TMP)/threads.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
 	# the room info's Invite leaves a typed message alone and says so, on the
 	# whole status line; an edit left for another room has its text again
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text 'half written' --keys 'Escape' --keys 'I' --keys 'i' \

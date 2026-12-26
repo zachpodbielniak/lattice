@@ -186,7 +186,7 @@ A POLL row shows the question, then one button per answer: the own vote marked (
 
 ** Threads
 
-The room header links "Threads" (=GET /threads=: =lattice_app_get_threads()=, refreshed from the server on open, most recent activity first; the library's preview and description, unread ones bold). A root message with replies shows the library's description ("3 replies · Dana Kim: …"), which opens the thread. The thread pane (=GET /thread=) shows =lattice_app_get_thread_timeline()= with a composer that replies in it (=lattice_app_get_thread_controller()=) and "Back to the room"; opening it marks the thread read.
+The room header links "Threads" (=GET /threads=: =lattice_app_get_threads()=, refreshed from the server on open, most recent activity first; the library's preview and description, unread ones bold). A root message with replies shows the library's description ("3 replies · Dana Kim: …"), which opens the thread. The thread pane (=GET /thread=) shows =lattice_app_get_thread_timeline()= with a composer that replies in it (=lattice_app_get_thread_controller()=) and "Back to the room"; opening it marks the thread read. =/threads= in the composer opens the same list.
 
 Every action of a thread pane names its root: the composer holds a hidden =thread= field (=#thread-id=) and every button includes it (=hx-include="#composer-text, #thread-id"=). The routes take it only if the library has that thread in that room (=request_thread()=), else the action goes to the room. A thread's timeline is watched like a room's, and its changes push a =timeline= event for the room, which the open pane (same =data-room=) refreshes on. =/media= also finds an event in the room's threads, so images in thread replies load.
 

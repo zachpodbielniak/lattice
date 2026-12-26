@@ -1039,6 +1039,11 @@ lattice_gtk_threads_room_changed(
 );
 
 void
+lattice_gtk_threads_open_list(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_threads_toggle(
 	LatticeGtkBackend *self
 );

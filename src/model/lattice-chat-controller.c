@@ -186,6 +186,8 @@ static const struct
 	{ "space", BUILTIN_ROOM_ARG, "Show one space's rooms: /space name|all (terminal)" },
 	{ "sticker", BUILTIN_ROOM, "Send a sticker: /sticker name (no name: the picker, or the list)" },
 	{ "delpack", BUILTIN_ROOM, "Delete this room's image pack: /delpack [state key] (needs the power to change it)" },
+	{ "threads", BUILTIN_ROOM, "This room's threads" },
+	{ "thread", BUILTIN_ROOM, "Reply in a thread on the newest message (terminal; elsewhere: the message's own menu)" },
 	{ "voice", BUILTIN_ROOM, "Record a voice message (terminal; GTK: the microphone button)" },
 	{ "play", BUILTIN_ROOM, "Play the newest voice message, or stop (terminal)" },
 	{ "acl", BUILTIN_ROOM, "Edit the room's server ACL (terminal; GTK: Room settings)" },
@@ -1661,6 +1663,7 @@ lattice_chat_controller_send_text(
 		case BUILTIN_ROOM_ARG:
 		case BUILTIN_ROOM:
 		{
+			static const gchar *const views[] = { "directory", "export", "sticker", "thread", "threads", NULL };
 			gboolean handled;
 
 			if (lookup_builtin(name) == BUILTIN_ROOM_ARG && *args == '\0')
@@ -1678,14 +1681,14 @@ lattice_chat_controller_send_text(
 			if (!handled)
 			{
 				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
-				            "/%s needs a signed-in account", name);
+				            g_strv_contains(views, name) ? "/%s is not available here" : "/%s needs a signed-in account",
+				            name);
 				return FALSE;
 			}
-			/* the frontend draws the directory, the sticker picker, runs
+			/* the frontend draws the directory, the threads, the sticker picker, runs
 			 * exports and the call commands (lattice_call_run_command())
 			 * itself; the rest wait on the server */
-			if (feedback != NULL && g_strcmp0(name, "directory") != 0 && g_strcmp0(name, "export") != 0 &&
-			    g_strcmp0(name, "sticker") != 0 && !lattice_call_is_command(name))
+			if (feedback != NULL && !g_strv_contains(views, name) && !lattice_call_is_command(name))
 				*feedback = g_strdup_printf("/%s: working on it", name);
 			return TRUE;
 		}

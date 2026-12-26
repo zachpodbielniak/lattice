@@ -446,6 +446,7 @@ send_line(
 	text = g_strdup(self->line->str);
 	cursor = self->cursor;
 	lattice_tui_composer_set_text(self, "");
+	lattice_tui_set_status(self, NULL);
 	if (!lattice_chat_controller_send_text(controller, text, &feedback, &error))
 	{
 		if (self->controller == controller && self->line->len == 0)
@@ -468,7 +469,9 @@ send_line(
 	if (editing && self->controller == controller && lattice_chat_controller_get_editing(controller) == NULL &&
 	    self->line->len == 0)
 		lattice_tui_composer_end_edit(self);
-	lattice_tui_set_status(self, feedback);
+	/* without one, a command (/thread) may have said something itself */
+	if (feedback != NULL)
+		lattice_tui_set_status(self, feedback);
 	lattice_tui_timeline_bottom(self);
 }
 

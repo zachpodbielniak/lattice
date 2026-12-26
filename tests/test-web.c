@@ -1062,6 +1062,14 @@ test_threads(void)
 		g_assert_nonnull(strstr(chat->body, "/thread?room=%21lattice-dev%3Alattice.demo&amp;root=%24dev-11"));
 		g_assert_cmpuint(list->status, ==, 200);
 		g_assert_nonnull(strstr(list->body, "Threads in Lattice Dev"));
+		/* /threads shows the same, in the chat's place */
+		{
+			g_autoptr(Reply) typed = post_csrf("/send", "room=%21lattice-dev%3Alattice.demo&body=%2Fthreads");
+
+			g_assert_cmpuint(typed->status, ==, 200);
+			g_assert_nonnull(strstr(typed->body, "Threads in Lattice Dev"));
+			g_assert_cmpstr(soup_message_headers_get_one(typed->headers, "HX-Retarget"), ==, "#chat");
+		}
 		g_assert_nonnull(strstr(list->body, "/thread?room=%21lattice-dev%3Alattice.demo&amp;root=%24dev-11"));
 	}
 	{

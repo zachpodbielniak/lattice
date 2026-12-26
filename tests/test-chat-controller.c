@@ -537,6 +537,18 @@ test_room_commands(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
 	g_clear_error(&error);
 	g_assert_cmpuint(seen->len, ==, 3);
+
+	/* the threads are the frontend's to show: no "working on it" */
+	g_clear_pointer(&feedback, g_free);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/threads", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_null(feedback);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/thread", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_null(feedback);
+	g_assert_cmpuint(seen->len, ==, 5);
+	g_assert_cmpstr(seen->pdata[3], ==, "threads|");
+	g_assert_cmpstr(seen->pdata[4], ==, "thread|");
 	g_assert_cmpuint(f.sent->len, ==, 0);
 	fixture_clear(&f);
 }

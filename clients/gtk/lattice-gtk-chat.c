@@ -511,6 +511,11 @@ on_room_command(
 		lattice_gtk_export_show(self, lattice_chat_controller_get_room_id(controller));
 		return TRUE;
 	}
+	if (g_strcmp0(command, "threads") == 0)
+	{
+		lattice_gtk_threads_open_list(self);
+		return TRUE;
+	}
 	if (g_strcmp0(command, "space") == 0)
 	{
 		lattice_gtk_spaces_command(self, argument);
