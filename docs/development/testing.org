@@ -213,6 +213,8 @@ Alice on the mock with =tests/fixtures/spaces-sync.json= (a space with a child r
 | Test path | Checks |
 |-----------+--------|
 | =/spaces/filter-nested= | the room list's space filter follows sub-spaces; a cycle terminates; a "space" the list does not hold pulls nothing in; unread totals per space and overall; =_list_spaces()=, =_list_in_space()= direct and nested |
+| =/spaces/filter-mesh= | forty spaces naming each other as parents, invited and joined: each question is answered in linear work |
+| =/spaces/filter-invited= | an invited space files nothing under a joined one until it is joined itself; the nesting is worked out again after a change; eight levels, not nine |
 | =/spaces/demo= | the demo's three spaces, a room in the project through the Upstream sub-space, the demo hierarchy with the suggested unjoined room |
 | =/spaces/hierarchy-parse= | hostile hierarchy JSON: control and bidi characters cleaned, a non-mxc avatar and a bad alias dropped, negative counts, wrong types, invalid room ids and servers, a removed child (no =via=), duplicates, a paging token with a control character; non-JSON, an array, no room list, =NULL= |
 | =/spaces/bridge= | the bridge files rooms under spaces (nested through =!sub=), the filter, =lattice_room_get_space_children()=, =MANAGE_SPACE= for the space admin only |

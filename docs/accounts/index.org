@@ -217,7 +217,7 @@ The same operations are slash commands in every composer (=LatticeChatController
 
 * Spaces
 
-A space is a room of type =m.space= whose =m.space.child= events name its rooms. The bridge files every room under the spaces that list it and the spaces it names as parents (=LatticeRoomData.spaces=); =LatticeRoomListModel= follows sub-spaces when it filters (=lattice_room_list_model_set_space()=, =_room_in_space()=, at most 8 levels, cycles stop, only spaces the list holds count, so a stranger's space cannot pull rooms in). =_list_spaces()= gives the joined spaces for a sidebar or switcher, =_get_space_unread()= the unread total of a space's rooms (sub-spaces included), =_list_in_space(direct)= and =_list_rooms()= snapshots for pickers.
+A space is a room of type =m.space= whose =m.space.child= events name its rooms. The bridge files every room under the spaces that list it and the spaces it names as parents (=LatticeRoomData.spaces=); =LatticeRoomListModel= follows sub-spaces when it filters (=lattice_room_list_model_set_space()=, =_room_in_space()=, at most 8 levels, each space visited once however they are nested, and only through spaces the account has joined: an invited space may show in the space it names, but nothing is filed through it, so a stranger's space cannot pull rooms in or give the filter work to do). =_list_spaces()= gives the joined spaces for a sidebar or switcher, =_get_space_unread()= the unread total of a space's rooms (sub-spaces included), =_list_in_space(direct)= and =_list_rooms()= snapshots for pickers.
 
 =lattice-space.h=:
 

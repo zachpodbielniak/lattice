@@ -122,6 +122,101 @@ test_filter_nested(void)
 	g_assert_cmpuint(g_list_model_get_n_items(all), ==, 3); /* !a, !sub, !b */
 }
 
+/* A room or space with several parents. */
+static void
+add_room_in(
+	LatticeRoomListModel *model,
+	const gchar          *id,
+	LatticeRoomFlags      flags,
+	gchar               **spaces
+){
+	g_autoptr(LatticeRoomData) data = lattice_room_data_new(id, id);
+
+	lattice_room_data_set_flags(data, flags);
+	lattice_room_data_set_spaces(data, (const gchar * const *)spaces);
+	lattice_room_data_set_counts(data, 1, 0);
+	lattice_room_list_model_update_room(model, data);
+}
+
+/*
+ * Forty spaces that all name each other as parents (a stranger's
+ * invitations can say so): a walk without a record of where it has been
+ * takes 39^8 steps for one question and never ends here.  Invited
+ * spaces take no part at all; joined ones are walked once each.
+ */
+static void
+test_filter_mesh(void)
+{
+	const LatticeRoomFlags kinds[] = {
+		LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE,
+		LATTICE_ROOM_FLAGS_SPACE
+	};
+	guint k;
+
+	for (k = 0; k < G_N_ELEMENTS(kinds); k++)
+	{
+		g_autoptr(LatticeRoomListModel) model = lattice_room_list_model_new();
+		g_autoptr(GListModel) list = NULL;
+		g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
+		guint i;
+
+		for (i = 0; i < 40; i++)
+			g_ptr_array_add(ids, g_strdup_printf("!mesh%u", i));
+		g_ptr_array_add(ids, NULL);
+		add_room(model, "!joined", LATTICE_ROOM_FLAGS_SPACE, NULL, 0);
+		add_room(model, "!home", LATTICE_ROOM_FLAGS_NONE, "!joined", 2);
+		for (i = 0; i < 40; i++)
+			add_room_in(model, ids->pdata[i], kinds[k], (gchar **)ids->pdata);
+		add_room_in(model, "!room", LATTICE_ROOM_FLAGS_NONE, (gchar **)ids->pdata);
+
+		lattice_room_list_model_set_space(model, "!joined");
+		g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(model)), ==, 1);
+		g_assert_cmpuint(lattice_room_list_model_get_space_unread(model, "!joined"), ==, 2);
+		list = lattice_room_list_model_list_in_space(model, "!joined", FALSE);
+		g_assert_cmpuint(g_list_model_get_n_items(list), ==, 1);
+		g_assert_false(lattice_room_list_model_room_in_space(model, "!room", "!joined"));
+		g_assert_true(lattice_room_list_model_room_in_space(model, "!room", "!mesh39"));
+	}
+}
+
+/*
+ * An invited space that says it belongs to a joined one shows there
+ * itself, but carries nothing in; once joined it does.  Eight levels of
+ * sub-spaces are followed, the ninth is not.
+ */
+static void
+test_filter_invited(void)
+{
+	g_autoptr(LatticeRoomListModel) model = lattice_room_list_model_new();
+	guint i;
+
+	add_room(model, "!top", LATTICE_ROOM_FLAGS_SPACE, NULL, 0);
+	add_room(model, "!inv", LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE, "!top", 0);
+	add_room(model, "!r", LATTICE_ROOM_FLAGS_NONE, "!inv", 4);
+	g_assert_true(lattice_room_list_model_room_in_space(model, "!inv", "!top"));
+	g_assert_false(lattice_room_list_model_room_in_space(model, "!r", "!top"));
+	g_assert_cmpuint(lattice_room_list_model_get_space_unread(model, "!top"), ==, 0);
+	/* what was worked out before does not outlive the change */
+	add_room(model, "!inv", LATTICE_ROOM_FLAGS_SPACE, "!top", 0);
+	g_assert_true(lattice_room_list_model_room_in_space(model, "!r", "!top"));
+	g_assert_cmpuint(lattice_room_list_model_get_space_unread(model, "!top"), ==, 4);
+	g_assert_true(lattice_room_list_model_remove_room(model, "!inv"));
+	g_assert_false(lattice_room_list_model_room_in_space(model, "!r", "!top"));
+
+	add_room(model, "!l0", LATTICE_ROOM_FLAGS_SPACE, NULL, 0);
+	for (i = 1; i <= 9; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("!l%u", i);
+		g_autofree gchar *up = g_strdup_printf("!l%u", i - 1);
+		g_autofree gchar *in = g_strdup_printf("!in%u", i);
+
+		add_room(model, id, LATTICE_ROOM_FLAGS_SPACE, up, 0);
+		add_room(model, in, LATTICE_ROOM_FLAGS_NONE, id, 0);
+	}
+	g_assert_true(lattice_room_list_model_room_in_space(model, "!in8", "!l0"));
+	g_assert_false(lattice_room_list_model_room_in_space(model, "!in9", "!l0"));
+}
+
 static void
 test_demo_spaces(void)
 {
@@ -592,6 +687,8 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/spaces/filter-nested", test_filter_nested);
+	g_test_add_func("/spaces/filter-mesh", test_filter_mesh);
+	g_test_add_func("/spaces/filter-invited", test_filter_invited);
 	g_test_add_func("/spaces/demo", test_demo_spaces);
 	g_test_add_func("/spaces/mark-all-read", test_mark_all_read);
 	g_test_add_func("/spaces/hierarchy-parse", test_hierarchy_parse);
