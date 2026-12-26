@@ -136,7 +136,7 @@ Frontends: GTK asks with an =AdwAlertDialog= ("Join Through <host>" / "Use My Se
 2. The user agrees: =lattice_call_confirm_direct_media()=, then the frontend checks again (the encryption question may follow) and joins.  The user does not agree: do nothing.
 3. The answer is for this call only, forgotten when it ends (left or failed), and there is no option that gives it for good.
 
-GTK and libregnum ask "Connect without your proxy?" with the library's message under it, from the buttons, from =/call= and when a call is answered; Cancel is the default (=/lrgui-live/call-around-proxy=).
+GTK, libregnum and the terminal ask "Connect without your proxy?" with the library's message under it, from the buttons, from =/call= and when a call is answered; Cancel is the default (=/lrgui-live/call-around-proxy=).
 
 A call without media (=lattice_call_set_media_enabled(call, FALSE)=) asks nothing.  With a daemon the client asks, and tells the daemon with the join.
 
