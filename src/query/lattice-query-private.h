@@ -73,6 +73,7 @@ typedef struct
 {
 	MatrixIndexedEvent *event;
 	const gchar        *account;   /* owned by the context's room table */
+	gboolean            own_store; /* the row came from that account's own index */
 } LatticeQueryHit;
 
 /*
@@ -132,6 +133,12 @@ G_GNUC_INTERNAL const gchar *
 lattice_query_context_member_name_internal(
 	LatticeQueryContext *self,
 	const gchar         *room_id,
+	const gchar         *user_id
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_query_context_is_own_internal(
+	LatticeQueryContext *self,
 	const gchar         *user_id
 );
 
