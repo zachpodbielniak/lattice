@@ -1951,6 +1951,19 @@ test_server_search(void)
 	g_assert_nonnull(strstr(request->body, "\"search_term\":\"steak\""));
 	g_assert_nonnull(strstr(request->body, "\"rooms\":[\"!main:mock.test\"]"));
 
+	/* the query pane (what "search the server too" opens) asks as well: it
+	 * is a query, not words to look for in local messages */
+	{
+		g_autoptr(LatticeQueryPane) pane = lattice_query_pane_new(lattice_app_get_query_engine(f.app));
+
+		lattice_query_pane_set_text(pane, "server_messages | filter contains(body, \"steak\")");
+		lattice_query_pane_run(pane);
+		TH_WAIT_UNTIL(lattice_query_pane_get_state(pane) != LATTICE_QUERY_PANE_RUNNING);
+		g_assert_cmpint(lattice_query_pane_get_state(pane), ==, LATTICE_QUERY_PANE_DONE);
+		g_assert_cmpuint(lattice_query_result_get_n_rows(lattice_query_pane_get_result(pane)), ==, 1);
+		g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/search"), ==, 2);
+	}
+
 	/* no words: refused before anything is sent */
 	result = lattice_query_engine_run_sync(lattice_app_get_query_engine(f.app), "server_messages", NULL, &error);
 	g_assert_null(result);

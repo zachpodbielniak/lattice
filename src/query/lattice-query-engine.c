@@ -1152,8 +1152,8 @@ lattice_query_engine_save(
  * @text: what was typed
  *
  * Whether @text is a query rather than quick-search words: a source
- * (`messages`, `attachments`, `rooms`, `members`) alone or followed by
- * `|`, or `fetch ...` / `data ...`.  "messages about bacon" is words.
+ * (`messages`, `attachments`, `server_messages`, `rooms`, `members`)
+ * alone or followed by `|`, or `fetch ...` / `data ...`.  "messages about bacon" is words.
  *
  * Returns: %TRUE for LQL
  */
@@ -1161,7 +1161,7 @@ gboolean
 lattice_query_is_lql(
 	const gchar *text
 ){
-	static const gchar *const sources[] = { "messages", "attachments", "rooms", "members" };
+	static const gchar *const sources[] = { "messages", "attachments", "server_messages", "rooms", "members" };
 	guint i;
 
 	if (text == NULL)
