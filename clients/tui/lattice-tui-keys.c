@@ -319,6 +319,36 @@ cmd_search_rooms(
 		self->mode = TUI_MODE_FILTER;
 }
 
+/* review-identities: who in the room is not verified, or has a new identity */
+static void
+cmd_identities(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeTuiBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL)
+		lattice_tui_room_members_open(self);
+}
+
+/* held-messages: what an earlier run could not send */
+static void
+cmd_held(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeTuiBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL)
+		lattice_tui_held_open(self);
+}
+
 static void
 cmd_threads(
 	LatticeCommands *commands,
@@ -425,7 +455,7 @@ cmd_keyboard_quit(
 		/* leave reply or edit (an edit's text goes) */
 		lattice_chat_controller_cancel(self->controller);
 		if (editing)
-			lattice_tui_composer_set_text(self, "");
+			lattice_tui_composer_end_edit(self);
 	}
 	lattice_minibuffer_message(self->minibuffer, "Quit");
 }
@@ -514,19 +544,57 @@ on_open_query(
 	lattice_tui_query_open(user_data, query);
 }
 
+/* A file being sent: kept so that "send anyway" sends the same one. */
+typedef struct
+{
+	LatticeTuiBackend *self;   /* ref */
+	gchar             *path;
+} AttachJob;
+
+static void attach_send(LatticeTuiBackend *self, LatticeChatController *controller, gpointer data);
+
 static void
 on_attach_queued(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	g_autoptr(LatticeTuiBackend) self = user_data;
+	AttachJob *job = user_data;
+	g_autoptr(LatticeTuiBackend) self = job->self;
+	g_autofree gchar *path = job->path;
 	g_autoptr(GError) error = NULL;
 
-	if (lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error))
+	g_free(job);
+	if (lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error) || self->app == NULL)
 		return;
-	if (self->minibuffer != NULL)
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		lattice_tui_send_confirm_ask(self, LATTICE_CHAT_CONTROLLER(source), error->message, TRUE, attach_send,
+		                             g_steal_pointer(&path), g_free);
+	else if (self->minibuffer != NULL)
 		lattice_minibuffer_message(self->minibuffer, error->message);
+	lattice_tui_queue_redraw(self);
+}
+
+/* Sends the file at @data (a path) to @controller's room (TuiSendAgain):
+ * looked at on a worker thread; a refusal comes back as a message. */
+static void
+attach_send(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	gpointer               data
+){
+	AttachJob *job;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *text = NULL;
+
+	job = g_new0(AttachJob, 1);
+	job->self = g_object_ref(self);
+	job->path = g_strdup(data);
+	lattice_chat_controller_send_attachment_async(controller, job->path, NULL, NULL, on_attach_queued, job);
+	name = g_path_get_basename(data);
+	text = g_strdup_printf("Sending %s", name);
+	if (self->minibuffer != NULL)
+		lattice_minibuffer_message(self->minibuffer, text);
 	lattice_tui_queue_redraw(self);
 }
 
@@ -537,20 +605,11 @@ on_attach_file(
 	gpointer         user_data
 ){
 	LatticeTuiBackend *self = user_data;
-	g_autofree gchar *name = NULL;
-	g_autofree gchar *text = NULL;
 
 	(void)commands;
-	if (self->controller == NULL)
-		return;
-	/* the terminal has no attachment strip: the file goes at once (looked
-	 * at on a worker thread; a refusal comes back as a message) */
-	lattice_chat_controller_send_attachment_async(self->controller, path, NULL, NULL, on_attach_queued,
-	                                              g_object_ref(self));
-	name = g_path_get_basename(path);
-	text = g_strdup_printf("Sending %s", name);
-	lattice_minibuffer_message(self->minibuffer, text);
-	lattice_tui_queue_redraw(self);
+	/* the terminal has no attachment strip: the file goes at once */
+	if (self->controller != NULL)
+		attach_send(self, self->controller, (gpointer)path);
 }
 
 static void
@@ -574,7 +633,11 @@ on_composer_text(
 	LatticeTuiBackend *self = user_data;
 
 	(void)commands;
-	lattice_tui_composer_set_text(self, text);
+	/* the text of a message the library began to edit, or a draft */
+	if (self->controller != NULL && lattice_chat_controller_get_editing(self->controller) != NULL)
+		lattice_tui_composer_begin_edit(self, text);
+	else
+		lattice_tui_composer_set_text(self, text);
 	self->mode = TUI_MODE_INSERT;
 	lattice_tui_queue_redraw(self);
 }
@@ -619,6 +682,10 @@ register_commands(
 	lattice_commands_register(c, "preferences", "Settings (every option)", cmd_overlay,
 	                          GINT_TO_POINTER(TUI_OVERLAY_SETTINGS), NULL);
 	lattice_commands_register(c, "threads", "The room's threads", cmd_threads, NULL, NULL);
+	lattice_commands_register(c, "review-identities", "Who here is not verified, or has a new identity",
+	                          cmd_identities, NULL, NULL);
+	lattice_commands_register(c, "held-messages", "Messages an earlier run did not send: send or discard them",
+	                          cmd_held, NULL, NULL);
 	lattice_commands_register(c, "edit-in-editor", "Write the message in $EDITOR (composer.editor)", cmd_editor,
 	                          NULL, NULL);
 	lattice_commands_register(c, "ai-rephrase", "AI: rephrase the composer's text", cmd_ai_rephrase, NULL, NULL);

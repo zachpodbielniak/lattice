@@ -21,12 +21,19 @@
  *                   room has a call in progress (who is in it, how to
  *                   join)
  *   the call box    an overlay for an incoming ring (a answer, d
- *                   decline, Esc later) and for the question liblattice
- *                   asks before an unencrypted call in an encrypted room
- *                   (y join unencrypted, Esc cancel) or before an
- *                   older-style call on another server's call service
- *                   (y join through it, o use my server, Esc cancel);
- *                   each answer checks again, so one may follow the other
+ *                   decline, Esc later) and for the questions liblattice
+ *                   asks before a join: an older-style call on another
+ *                   server's call service (y join through it, o use my
+ *                   server), a call whose sound would go around the proxy
+ *                   (y connect without it) and an unencrypted call in an
+ *                   encrypted room (y join unencrypted).  Enter and Esc
+ *                   say no.  Each answer checks again, so one question
+ *                   may follow the other
+ *
+ * A ring never takes the keys from somebody who is typing or answering
+ * something else (lattice_tui_can_interrupt()): the status line says so
+ * and the box opens as soon as they are done (lattice_tui_call_poll()).
+ * A box that opened by itself ignores keys for its first half second.
  */
 
 #include "lattice-tui-private.h"
@@ -36,8 +43,12 @@ typedef enum
 {
 	CALL_BOX_RING,
 	CALL_BOX_UNENCRYPTED,
-	CALL_BOX_CALL_SERVER
+	CALL_BOX_CALL_SERVER,
+	CALL_BOX_DIRECT_MEDIA    /* the sound would go around matrix.proxy */
 } CallBox;
+
+/* the most lines of a question drawn, a short terminal permitting */
+#define QUESTION_ROWS (14)
 
 static void share_screen(LatticeTuiBackend *self, LatticeCall *call, const gchar *argument);
 
@@ -48,6 +59,8 @@ typedef struct
 	CallBox            box;
 	LatticeCallIntent  intent;    /* what the confirmed join asks for */
 	gchar             *question;  /* liblattice's message */
+	gint64             shown_at;  /* monotonic µs the box opened by itself, else 0 */
+	LatticeCall       *waiting;   /* ref: rings while the user is busy, or NULL */
 } CallState;
 
 static CallState *
@@ -65,6 +78,8 @@ state_of(
 	return s;
 }
 
+static void on_ringing(GObject *object, GParamSpec *pspec, gpointer user_data);
+
 static void
 state_clear(
 	LatticeTuiBackend *self
@@ -72,8 +87,11 @@ state_clear(
 	CallState *s;
 
 	s = state_of(self);
+	/* only the box's own handler: follow() listens to the same call with
+	 * the same data, for its state, and a joined call must keep that */
 	if (s->call != NULL)
-		g_signal_handlers_disconnect_by_data(s->call, self);
+		g_signal_handlers_disconnect_by_func(s->call, on_ringing, self);
+	s->shown_at = 0;
 	g_clear_object(&s->call);
 	g_clear_pointer(&s->question, g_free);
 }
@@ -150,7 +168,7 @@ follow(
 	                        G_CALLBACK(lattice_tui_queue_redraw), self, G_CONNECT_SWAPPED);
 }
 
-static void join(LatticeTuiBackend *self, LatticeCall *call, LatticeCallIntent intent, gboolean accept);
+static void join(LatticeTuiBackend *self, LatticeCall *call, LatticeCallIntent intent, gboolean accept, gboolean late);
 
 /* A join in flight: what to ask again with if the library asks late. */
 typedef struct
@@ -175,7 +193,7 @@ on_joined(
 		/* whose call server the call uses was learned only now (nothing
 		 * was sent, the call is still idle): the question box */
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-			join(run->self, LATTICE_CALL(source), run->intent, run->accept);
+			join(run->self, LATTICE_CALL(source), run->intent, run->accept, TRUE);
 		else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 			lattice_tui_set_status(run->self, error->message);
 	}
@@ -184,13 +202,20 @@ on_joined(
 	g_free(run);
 }
 
-/* Joins (or answers), asking first when liblattice says it must. */
+/*
+ * join:
+ *
+ * Joins (or answers), asking first when liblattice says it must.  @late:
+ * the question comes by itself, after a join began, so the user may be
+ * typing by now: then only the status line says what to do.
+ */
 static void
 join(
 	LatticeTuiBackend *self,
 	LatticeCall       *call,
 	LatticeCallIntent  intent,
-	gboolean           accept
+	gboolean           accept,
+	gboolean           late
 ){
 	g_autoptr(GError) error = NULL;
 	CallState *s;
@@ -204,10 +229,22 @@ join(
 			status_later(self, error->message);
 			return;
 		}
+		if (late && (self->overlay != TUI_OVERLAY_NONE || !lattice_tui_can_interrupt(self)))
+		{
+			g_autofree gchar *text = g_strdup_printf("The call waits for an answer: %s asks again",
+			                                         accept ? "/answer" : intent == LATTICE_CALL_INTENT_VIDEO
+			                                         ? "/videocall" : "/call");
+
+			status_later(self, text);
+			return;
+		}
 		state_clear(self);
 		s = state_of(self);
 		s->call = g_object_ref(call);
-		s->box = lattice_call_get_foreign_call_server(call) != NULL ? CALL_BOX_CALL_SERVER : CALL_BOX_UNENCRYPTED;
+		/* the order liblattice asks in */
+		s->box = lattice_call_get_foreign_call_server(call) != NULL ? CALL_BOX_CALL_SERVER
+		         : lattice_call_get_asks_direct_media(call) ? CALL_BOX_DIRECT_MEDIA : CALL_BOX_UNENCRYPTED;
+		s->shown_at = late ? g_get_monotonic_time() : 0;
 		s->intent = accept ? lattice_call_get_ring_intent(call) : intent;
 		s->question = g_strdup(error->message);
 		lattice_tui_overlay_open(self, TUI_OVERLAY_CALL);
@@ -255,12 +292,12 @@ lattice_tui_call_command(
 	if ((g_strcmp0(command, "call") == 0 || g_strcmp0(command, "videocall") == 0) && !lattice_call_get_joined(call))
 	{
 		join(self, call, g_strcmp0(command, "videocall") == 0 ? LATTICE_CALL_INTENT_VIDEO
-		                                                      : LATTICE_CALL_INTENT_AUDIO, FALSE);
+		                                                      : LATTICE_CALL_INTENT_AUDIO, FALSE, FALSE);
 		return TRUE;
 	}
 	if (g_strcmp0(command, "answer") == 0 && lattice_call_get_ringing(call))
 	{
-		join(self, call, LATTICE_CALL_INTENT_AUDIO, TRUE);
+		join(self, call, LATTICE_CALL_INTENT_AUDIO, TRUE, FALSE);
 		return TRUE;
 	}
 	if (g_strcmp0(command, "screenshare") == 0)
@@ -293,12 +330,28 @@ on_ringing(
 		return;
 	/* answered elsewhere, declined, missed or hung up */
 	state_clear(self);
-	if (self->overlay == TUI_OVERLAY_CALL)
-		lattice_tui_overlay_close(self);
+	lattice_tui_overlay_dismiss(self, TUI_OVERLAY_CALL);
 	lattice_tui_queue_redraw(self);
 }
 
-/* LatticeApp::incoming-call: the box, unless another box is open. */
+/* The box for @call's ring, which nobody pressed a key for. */
+static void
+ring_show(
+	LatticeTuiBackend *self,
+	LatticeCall       *call
+){
+	CallState *s;
+
+	state_clear(self);
+	s = state_of(self);
+	s->call = g_object_ref(call);
+	s->box = CALL_BOX_RING;
+	s->shown_at = g_get_monotonic_time();
+	g_signal_connect(call, "notify::ringing", G_CALLBACK(on_ringing), self);
+	lattice_tui_overlay_open(self, TUI_OVERLAY_CALL);
+}
+
+/* LatticeApp::incoming-call: the box, unless the user is busy. */
 static void
 on_incoming_call(
 	LatticeApp  *app,
@@ -306,27 +359,51 @@ on_incoming_call(
 	gpointer     user_data
 ){
 	LatticeTuiBackend *self;
-	CallState *s;
 	g_autofree gchar *text = NULL;
 
 	(void)app;
 	self = user_data;
 	follow(self, call);
-	text = lattice_call_dup_summary(call);
-	if (self->overlay != TUI_OVERLAY_NONE && self->overlay != TUI_OVERLAY_CALL)
+	beep();
+	if (self->overlay != TUI_OVERLAY_NONE || !lattice_tui_can_interrupt(self))
 	{
-		/* something else is open: say it on the status line (/answer works) */
+		/* typing, or something else is open: the status line says it, and
+		 * the box opens when that is done */
+		text = lattice_call_dup_summary(call);
 		lattice_tui_set_status(self, text);
+		g_set_object(&state_of(self)->waiting, call);
 		return;
 	}
-	state_clear(self);
+	ring_show(self, call);
+}
+
+/**
+ * lattice_tui_call_poll:
+ * @self: the backend
+ *
+ * After every batch of keys: opens the box of a call that rang while the
+ * user was busy, once they no longer are.  A ring that ended meanwhile is
+ * dropped.
+ */
+void
+lattice_tui_call_poll(
+	LatticeTuiBackend *self
+){
+	CallState *s;
+	g_autoptr(LatticeCall) call = NULL;
+
 	s = state_of(self);
-	s->call = g_object_ref(call);
-	s->box = CALL_BOX_RING;
-	g_signal_connect(call, "notify::ringing", G_CALLBACK(on_ringing), self);
-	lattice_tui_overlay_open(self, TUI_OVERLAY_CALL);
-	beep();
-	lattice_tui_queue_redraw(self);
+	if (s->waiting == NULL)
+		return;
+	if (!lattice_call_get_ringing(s->waiting))
+	{
+		g_clear_object(&s->waiting);
+		return;
+	}
+	if (self->overlay != TUI_OVERLAY_NONE || !lattice_tui_can_interrupt(self))
+		return;
+	call = g_steal_pointer(&s->waiting);
+	ring_show(self, call);
 }
 
 /*
@@ -357,6 +434,7 @@ lattice_tui_call_stop(
 		lattice_app_leave_calls(self->app);
 	}
 	state_clear(self);
+	g_clear_object(&state_of(self)->waiting);
 	g_free(g_object_steal_data(G_OBJECT(self), "lattice-tui-call"));
 }
 
@@ -507,10 +585,13 @@ lattice_tui_call_draw(
 		                      A_BOLD, PAIR_SUCCESS);
 		return;
 	}
-	lattice_tui_draw_box(self, &y, &x, &h, &w, s->box == CALL_BOX_CALL_SERVER
-	                                           ? "\xe2\x9a\xa0 Join through another call server?"
-	                                           : "\xe2\x9a\xa0 Join without encryption?");
 	{
+		static const gchar *const titles[] = {
+			[CALL_BOX_RING] = "",
+			[CALL_BOX_UNENCRYPTED] = "\xe2\x9a\xa0 Join without encryption?",
+			[CALL_BOX_CALL_SERVER] = "\xe2\x9a\xa0 Join through another call server?",
+			[CALL_BOX_DIRECT_MEDIA] = "\xe2\x9a\xa0 Connect without your proxy?"
+		};
 		g_autoptr(GPtrArray) wrapped = g_ptr_array_new_with_free_func(lattice_tui_line_free);
 		g_autoptr(GPtrArray) segs = g_ptr_array_new();
 		TuiSeg seg;
@@ -520,16 +601,19 @@ lattice_tui_call_draw(
 		seg.attr = A_NORMAL;
 		seg.pair = PAIR_POPUP;
 		g_ptr_array_add(segs, &seg);
-		lattice_tui_wrap(wrapped, segs, w - 6, 0, 0);
-		for (i = 0; i < wrapped->len && i < 4; i++)
+		/* the whole question: what is asked is at its end */
+		lattice_tui_wrap(wrapped, segs, MAX(MIN(w, self->cols - 2) - 6, 8), 0, 0);
+		h = MAX(h, (gint)MIN(wrapped->len, (guint)QUESTION_ROWS) + 5);
+		lattice_tui_draw_box(self, &y, &x, &h, &w, titles[s->box]);
+		for (i = 0; i < wrapped->len && (gint)i < h - 4; i++)
 			lattice_tui_draw_line(g_ptr_array_index(wrapped, i), y + 2 + (gint)i, x + 3, w - 6);
 	}
-	if (s->box == CALL_BOX_CALL_SERVER)
-		lattice_tui_draw_text(y + h - 2, x + 3, w - 6, "y join through it \xc2\xb7 o use my server \xc2\xb7 Esc cancel",
-		                      A_BOLD, PAIR_WARNING);
-	else
-		lattice_tui_draw_text(y + h - 2, x + 3, w - 6, "y join unencrypted \xc2\xb7 Esc cancel", A_BOLD,
-		                      PAIR_WARNING);
+	lattice_tui_draw_text(y + h - 2, x + 3, w - 6,
+	                      s->box == CALL_BOX_CALL_SERVER
+	                      ? "y join through it \xc2\xb7 o use my server \xc2\xb7 Enter, Esc cancel"
+	                      : s->box == CALL_BOX_DIRECT_MEDIA
+	                      ? "y connect without it \xc2\xb7 Enter, Esc cancel"
+	                      : "y join unencrypted \xc2\xb7 Enter, Esc cancel", A_BOLD, PAIR_WARNING);
 }
 
 /*
@@ -548,6 +632,20 @@ lattice_tui_call_key(
 	g_autoptr(GError) error = NULL;
 
 	s = state_of(self);
+	/* a box that opened by itself: a key meant for something else neither
+	 * answers nor declines */
+	if (s->shown_at != 0)
+	{
+		if (g_get_monotonic_time() - s->shown_at < TUI_GRACE_USEC)
+			return TRUE;
+		s->shown_at = 0;
+	}
+	/* Enter on the keypad says no too, as Enter does below */
+	if (function_key && ch == KEY_ENTER)
+	{
+		function_key = FALSE;
+		ch = '\r';
+	}
 	if (function_key || s->call == NULL)
 	{
 		if (s->call == NULL)
@@ -562,7 +660,7 @@ lattice_tui_call_key(
 			state_clear(self);
 			lattice_tui_overlay_close(self);
 			lattice_tui_open_room(self, lattice_call_get_room_id(call));
-			join(self, call, LATTICE_CALL_INTENT_AUDIO, TRUE);
+			join(self, call, LATTICE_CALL_INTENT_AUDIO, TRUE, FALSE);
 		}
 		else if (ch == 'd' || ch == 'D')
 		{
@@ -591,10 +689,12 @@ lattice_tui_call_key(
 		lattice_tui_overlay_close(self);
 		if (box == CALL_BOX_CALL_SERVER)
 			lattice_call_confirm_call_server(call);
+		else if (box == CALL_BOX_DIRECT_MEDIA)
+			lattice_call_confirm_direct_media(call);
 		else
 			lattice_call_confirm_unencrypted(call);
 		/* checks again: the next question may follow */
-		join(self, call, intent, accept);
+		join(self, call, intent, accept, FALSE);
 	}
 	else if (s->box == CALL_BOX_CALL_SERVER && (ch == 'o' || ch == 'O'))
 	{
@@ -604,9 +704,9 @@ lattice_tui_call_key(
 		state_clear(self);
 		lattice_tui_overlay_close(self);
 		lattice_call_use_own_call_server(call);
-		join(self, call, intent, accept);
+		join(self, call, intent, accept, FALSE);
 	}
-	else if (ch == 27 || ch == 'n' || ch == 'N' || ch == 'q')
+	else if (ch == 27 || ch == 'n' || ch == 'N' || ch == 'q' || ch == '\r' || ch == '\n')
 	{
 		state_clear(self);
 		lattice_tui_overlay_close(self);

@@ -1035,6 +1035,26 @@ tui-smoke: $(BIN_TARGET)
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))-ai/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))-ai/.local/share \
 		LATTICE_AI_SMOKE_ECHO=1 $(abspath $(BIN_TARGET)) --demo --backend tui; \
 	else echo 'tui-smoke: AI checks need make AI=1 tui-smoke'; fi
+	# a paste of several lines is one text: no line is sent by itself, none
+	# is run as a command (/directory would say it needs an account); Enter
+	# sends it, as one message
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --paste 'pasted first\n/directory\npasted last\n' \
+		--expect 'pasted first' --keys 'Enter' --keys 'Escape' --expect 'pasted last' \
+		$(SMOKE_TMP)/paste.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	@! grep -q 'needs a signed-in account' $(SMOKE_TMP)/paste.txt \
+		|| { echo "tui-smoke: a pasted line was run as a command" >&2; exit 1; }
+	# a room with an unverified session: the question, "y" sends it anyway;
+	# M-x review-identities: the member whose identity changed
+	tools/lattice-tui-capture.sh --size 120x36 --keys '/' --text 'Bob' --keys 'Enter' --keys 'i' \
+		--text 'to bob anyway' --keys 'Enter' --expect 'y send anyway' --keys 'y' --keys 'Escape' \
+		--keys 'M-x' --text 'review-identities' --keys 'Enter' --expect 'identity changed' \
+		$(SMOKE_TMP)/unverified.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'a' --expect 'In call (video' \
 		--keys 'i' --text '/mute' --keys 'Enter Enter' --expect 'You [muted]' \
 		--keys 'Escape i' --text '/screenshare' --keys 'Enter Enter' --expect 'You are sharing your' \

@@ -1617,10 +1617,4 @@ void      lattice_tui_settings_request(LatticeTuiBackend *self, const gchar *key
 
 G_END_DECLS
 
-void
-lattice_tui_send_confirm_open(
-	LatticeTuiBackend *self,
-	const gchar       *message
-);
-
 #endif /* LATTICE_TUI_PRIVATE_H */

@@ -274,6 +274,20 @@ on_tui_stopped(
 	lattice_tui_queue_redraw(self);
 }
 
+static void on_tui_sent(LatticeVoiceRecorder *recorder, const GError *error, gpointer user_data);
+
+/* "Send anyway" (TuiSendAgain): the recording that was refused (@data
+ * only says which), in the same room. */
+static void
+send_voice_again(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	gpointer               data
+){
+	if (self->voice_recorder != NULL && self->voice_recorder == data && self->voice_preview)
+		lattice_voice_recorder_send_async(self->voice_recorder, controller, on_tui_sent, self);
+}
+
 /* the voice message was queued (or refused) */
 static void
 on_tui_sent(
@@ -283,7 +297,20 @@ on_tui_sent(
 ){
 	LatticeTuiBackend *self = user_data;
 
-	(void)recorder;
+	/* unverified sessions: the recording stays until they are answered for */
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) && self->controller != NULL)
+	{
+		if (self->overlay == TUI_OVERLAY_NONE)
+		{
+			lattice_tui_send_confirm_ask(self, self->controller, error->message, FALSE, send_voice_again, recorder,
+			                             NULL);
+			self->send_shown_at = g_get_monotonic_time();
+		}
+		else
+			lattice_tui_set_status(self, error->message);
+		lattice_tui_queue_redraw(self);
+		return;
+	}
 	if (error != NULL)
 		lattice_tui_set_status(self, error->message);
 	voice_close(self);
@@ -339,6 +366,9 @@ lattice_tui_voice_status(
 	if (self->voice_recorder == NULL)
 		return NULL;
 	time = lattice_voice_format_duration(lattice_voice_recorder_get_duration(self->voice_recorder));
+	/* a reason nothing was sent shows until the next key */
+	if (self->voice_preview && self->status != NULL)
+		return NULL;
 	if (self->voice_preview)
 		return g_strdup_printf("Voice message %s \xc2\xb7 p listen \xc2\xb7 Enter send \xc2\xb7 Esc discard ", time);
 	meter = g_string_new(NULL);

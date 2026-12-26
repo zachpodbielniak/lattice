@@ -5,7 +5,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Usage: lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]...
-#                               [--mouse COL,ROW]... [--expect TEXT]... OUT -- COMMAND [ARGS...]
+#                               [--mouse COL,ROW]... [--paste TEXT]... [--expect TEXT]...
+#                               OUT -- COMMAND [ARGS...]
 #
 # Starts COMMAND in a detached tmux session on a private server socket
 # (tmux -L lattice-capture-<pid>, no user tmux.conf), waits until it has
@@ -13,7 +14,8 @@
 # then runs the --keys (tmux key names, space-separated) and --text
 # (literal text) steps in the order given, and --mouse steps (a left
 # click at a 1-based column and row, sent as the X10 mouse sequence a
-# terminal reports), saving the pane after each
+# terminal reports) and --paste steps (a bracketed paste of TEXT, "\n" is
+# a line's end), saving the pane after each
 # step, writes those snapshots and the final pane as plain text to OUT,
 # kills that private server and nothing else, then checks every
 # --expect string is somewhere in OUT.
@@ -25,12 +27,13 @@
 #   tools/lattice-tui-capture.sh --type 'hello' --expect 'hello' out.txt -- build/release/lattice --demo -b tui
 #   tools/lattice-tui-capture.sh --keys 'Escape S' --expect 'Sync timeout' out.txt -- build/release/lattice --demo -b tui
 #   tools/lattice-tui-capture.sh --mouse 5,8 out.txt -- build/release/lattice --demo -b tui
+#   tools/lattice-tui-capture.sh --keys i --paste 'one\ntwo' out.txt -- build/release/lattice --demo -b tui
 
 set -euo pipefail
 
 usage () {
 	echo 'lattice-tui-capture.sh requires an output file and a command'
-	echo 'lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]... [--mouse COL,ROW]... [--expect TEXT]... OUT -- COMMAND [ARGS...]'
+	echo 'lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]... [--mouse COL,ROW]... [--paste TEXT]... [--expect TEXT]... OUT -- COMMAND [ARGS...]'
 	exit 2
 }
 
@@ -69,6 +72,7 @@ main () {
 			--keys) steps+=("k:${2}"); shift 2 ;;
 			--text) steps+=("t:${2}"); shift 2 ;;
 			--mouse) steps+=("m:${2}"); shift 2 ;;
+			--paste) steps+=("p:${2}"); shift 2 ;;
 			--) shift; break ;;
 			-*) usage ;;
 			*) out="${1}"; shift ;;
@@ -136,6 +140,14 @@ main () {
 				done
 				;;
 			t:*) tmux -L "${socket}" send-keys -t capture -l -- "${step#t:}" ;;
+			p:*)
+				# a bracketed paste (if the program asked for them), as a
+				# terminal sends it: "\n" in the argument is a line's end
+				local pasted
+				printf -v pasted '%b' "${step#p:}"
+				tmux -L "${socket}" set-buffer -b capture -- "${pasted}"
+				tmux -L "${socket}" paste-buffer -p -d -b capture -t capture
+				;;
 			m:*)
 				# X10 mouse: ESC [ M, then button, column and row, each
 				# plus 32 (1-based column and row): press, then release

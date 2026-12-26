@@ -11,7 +11,8 @@
  *                 u recovery key, p passphrase, R restore (a text
  *                 progress bar while it runs; C cancels it), b backup on,
  *                 s set up recovery, X reset, v verify, n rename,
- *                 d sign out the selected session; o keeps receiving
+ *                 d sign out the selected session; K stores the backup's
+ *                 key in the secret storage; o keeps receiving
  *                 keys while offline (security.dehydrated_device, asks
  *                 first), L links a new device (sign in with QR), M
  *                 opens account settings (lattice-tui-qr-login.c)
@@ -23,7 +24,10 @@
  *                 PGM...); liblattice decodes it (zbar, binary mode) and
  *                 checks it.  A terminal has no camera.
  *   send confirm  the library's "unverified sessions" message: y send
- *                 anyway, v room info (to verify), Esc keep the text
+ *                 anyway, v who they are (room info, where v verifies),
+ *                 Esc keep the text.  The answer is for the one thing
+ *                 that was refused, in the room it was for
+ *                 (lattice_tui_send_confirm_ask())
  *
  * Secrets typed here (recovery key, passphrase) are masked on screen and
  * wiped from the line editor as soon as they are handed to the library.
@@ -39,10 +43,6 @@
 #include <sys/stat.h>
 
 #define EDIT_MAX (512)
-
-/* keys are ignored this long after a request opens the prompt by itself,
- * so a keystroke meant for something else neither accepts nor declines */
-#define VERIFY_GRACE_USEC (500 * G_TIME_SPAN_MILLISECOND)
 
 static gboolean
 is_enter(
@@ -64,20 +64,30 @@ set_ov_status(
 
 /* ── following the active account ────────────────────────────────────── */
 
-/*
- * verify_can_interrupt:
+/**
+ * lattice_tui_can_interrupt:
+ * @self: the backend
  *
- * Whether an incoming verification may take over the screen now: nothing
- * else is open (or only the security overlay, not mid-entry) and the user
- * is not typing (the filter, or a composer that holds text).  Otherwise
- * the request waits for lattice_tui_verify_poll().
+ * Whether something that comes by itself (a verification request, a
+ * ringing call, a question about a message) may take over the screen and
+ * the keys now: nothing else is open (or only the security overlay, with
+ * nothing asked or shown once), the client is on screen (no lock page, no
+ * external editor) and the user is not typing (a prompt, a key sequence,
+ * the filter, a voice message, or a composer that holds text).  Otherwise
+ * it waits: lattice_tui_poll_waiting().
  */
-static gboolean
-verify_can_interrupt(
+gboolean
+lattice_tui_can_interrupt(
 	LatticeTuiBackend *self
 ){
+	if (lattice_tui_lock_hides(self) || self->lock_setting || self->help || self->voice_recorder != NULL)
+		return FALSE;
+	if (self->minibuffer != NULL && lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		return FALSE;
+	if (self->keymap != NULL && lattice_keymap_get_pending(self->keymap) != NULL)
+		return FALSE;
 	if (self->overlay == TUI_OVERLAY_SECURITY)
-		return !self->ov_editing;
+		return !self->ov_editing && self->ov_confirm == NULL && self->recovery_key == NULL;
 	if (self->overlay != TUI_OVERLAY_NONE)
 		return FALSE;
 	if (self->mode == TUI_MODE_FILTER)
@@ -87,15 +97,36 @@ verify_can_interrupt(
 	return TRUE;
 }
 
-/* Whether @session has ended (verified or cancelled). */
-static gboolean
-verify_is_final(
-	LatticeVerificationSession *session
+/* Lets go of the followed verification (it goes on, or has ended). */
+static void
+verify_drop(
+	LatticeTuiBackend *self
 ){
-	LatticeVerificationState state;
+	if (self->verify != NULL)
+		g_signal_handlers_disconnect_by_data(self->verify, self);
+	g_clear_object(&self->verify);
+}
 
-	state = lattice_verification_session_get_state(session);
-	return state == LATTICE_VERIFICATION_STATE_DONE || state == LATTICE_VERIFICATION_STATE_CANCELLED;
+/* The newest verification still in progress (transfer full), or NULL. */
+static LatticeVerificationSession *
+verify_newest(
+	LatticeTuiBackend *self
+){
+	GListModel *sessions;
+	guint n;
+
+	if (self->security == NULL)
+		return NULL;
+	sessions = lattice_security_center_get_sessions(self->security);
+	for (n = g_list_model_get_n_items(sessions); n > 0; n--)
+	{
+		LatticeVerificationSession *s = g_list_model_get_item(sessions, n - 1);
+
+		if (!lattice_verification_session_is_finished(s))
+			return s;
+		g_object_unref(s);
+	}
+	return NULL;
 }
 
 /* Opens the prompt for the waiting request by itself, with a grace period. */
@@ -115,7 +146,9 @@ verify_show_now(
  * Someone asks to verify us.  Like Element and the GTK frontend, the
  * prompt opens at once, unless the user is in the middle of something:
  * then the status line says so and the prompt opens as soon as they are
- * done (lattice_tui_verify_poll()).
+ * done (lattice_tui_verify_poll()).  A verification that is still going
+ * on is one of those things: it keeps its place, so the emoji compared
+ * and the "they match" pressed are always the same session's.
  */
 static void
 on_requested(
@@ -125,10 +158,12 @@ on_requested(
 ){
 	LatticeTuiBackend *self = user_data;
 
-	if (self->verify != NULL && self->verify != session)
-		g_signal_handlers_disconnect_by_data(self->verify, self);
-	g_set_object(&self->verify, session);
-	if (verify_can_interrupt(self))
+	if (self->verify != NULL && lattice_verification_session_is_finished(self->verify) &&
+	    self->overlay != TUI_OVERLAY_VERIFY)
+		verify_drop(self);
+	if (self->verify == NULL)
+		self->verify = g_object_ref(session);
+	if (self->verify == session && lattice_tui_can_interrupt(self))
 	{
 		verify_show_now(self);
 		return;
@@ -151,15 +186,43 @@ void
 lattice_tui_verify_poll(
 	LatticeTuiBackend *self
 ){
-	if (!self->verify_pending)
+	/* a new recovery key nobody has seen yet comes first: nothing else
+	 * will ever show it */
+	if (self->recovery_key != NULL && self->overlay == TUI_OVERLAY_NONE && lattice_tui_can_interrupt(self))
+	{
+		lattice_tui_security_open(self);
+		self->recovery_shown_at = g_get_monotonic_time();
 		return;
-	if (self->verify == NULL || verify_is_final(self->verify))
+	}
+	if (!self->verify_pending || !lattice_tui_can_interrupt(self))
+		return;
+	/* the one before it is done: the next that waits */
+	if (self->verify != NULL && lattice_verification_session_is_finished(self->verify))
+		verify_drop(self);
+	if (self->verify == NULL)
+		self->verify = verify_newest(self);
+	if (self->verify == NULL)
 	{
 		self->verify_pending = FALSE;
 		return;
 	}
-	if (verify_can_interrupt(self))
-		verify_show_now(self);
+	verify_show_now(self);
+}
+
+/**
+ * lattice_tui_poll_waiting:
+ * @self: the backend
+ *
+ * After every batch of keys, and when the client is on screen again: what
+ * waited for the user to be done opens now, one thing at a time.
+ */
+void
+lattice_tui_poll_waiting(
+	LatticeTuiBackend *self
+){
+	lattice_tui_verify_poll(self);
+	lattice_tui_call_poll(self);
+	lattice_tui_held_poll(self);
 }
 
 /* LATTICE_TUI_VERIFY_REQUEST: Alice asks (the demo security center only). */
@@ -255,6 +318,10 @@ lattice_tui_security_follow(
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
 	g_clear_object(&self->security);
+	/* another account: its verification is not this one's */
+	verify_drop(self);
+	self->verify_pending = FALSE;
+	lattice_tui_overlay_dismiss(self, TUI_OVERLAY_VERIFY);
 	if (security == NULL)
 		return;
 	self->security = g_object_ref(security);
@@ -276,14 +343,12 @@ lattice_tui_security_stop(
 ){
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
-	if (self->verify != NULL)
-		g_signal_handlers_disconnect_by_data(self->verify, self);
 	g_clear_object(&self->security);
-	g_clear_object(&self->verify);
+	verify_drop(self);
 	if (self->recovery_key != NULL)
 		lattice_secret_free(g_steal_pointer(&self->recovery_key));
 	g_clear_pointer(&self->sec_device, g_free);
-	g_clear_pointer(&self->send_confirm, g_free);
+	lattice_tui_send_confirm_drop(self);
 }
 
 /* ── operations ──────────────────────────────────────────────────────── */
@@ -317,14 +382,26 @@ on_setup(
 	g_autoptr(GError) error = NULL;
 	gchar *key;
 
+	/* a key that was made comes back whatever failed after it: it opens
+	 * the account's secret storage, and nothing else shows it again */
 	key = lattice_security_center_setup_recovery_finish(LATTICE_SECURITY_CENTER(source), result, &error);
 	if (key == NULL)
 		set_ov_status(self, error->message);
+	else if (self->app == NULL)
+		lattice_secret_free(key);
 	else
 	{
 		if (self->recovery_key != NULL)
 			lattice_secret_free(self->recovery_key);
 		self->recovery_key = key;
+		/* the page comes by itself: a key meant for something else must
+		 * not say "I saved it" */
+		self->recovery_shown_at = g_get_monotonic_time();
+		if (self->overlay != TUI_OVERLAY_SECURITY)
+		{
+			lattice_tui_set_status(self, "Your new recovery key is ready: press E (Alt+E) to see it");
+			lattice_tui_verify_poll(self);
+		}
 		lattice_tui_queue_redraw(self);
 	}
 	g_object_unref(self);
@@ -383,23 +460,9 @@ lattice_tui_verify_open(
 	/* never a finished one (finding #9: V reopened a cancelled request
 	 * while a new one waited): the newest verification still in progress */
 	if (self->verify != NULL && lattice_verification_session_is_finished(self->verify))
-	{
-		g_signal_handlers_disconnect_by_data(self->verify, self);
-		g_clear_object(&self->verify);
-	}
-	if (self->verify == NULL && self->security != NULL)
-	{
-		GListModel *sessions = lattice_security_center_get_sessions(self->security);
-		guint n = g_list_model_get_n_items(sessions);
-
-		while (n > 0 && self->verify == NULL)
-		{
-			g_autoptr(LatticeVerificationSession) s = g_list_model_get_item(sessions, --n);
-
-			if (!lattice_verification_session_is_finished(s))
-				self->verify = g_object_ref(s);
-		}
-	}
+		verify_drop(self);
+	if (self->verify == NULL)
+		self->verify = verify_newest(self);
 	if (self->verify == NULL && self->security != NULL && lattice_app_get_demo(self->app))
 		self->verify = lattice_security_center_verify_device(self->security, "@alice:lattice.demo", "ALICEPHONE",
 		                                                     NULL);
@@ -415,24 +478,39 @@ lattice_tui_verify_open(
 	lattice_tui_overlay_open(self, TUI_OVERLAY_VERIFY);
 }
 
-static void
-start_verify(
+/*
+ * lattice_tui_start_verify:
+ *
+ * Asks for a verification and shows it: @device_id of @user_id, or, with
+ * @room_id and no device, @user_id by a request in that room.
+ */
+void
+lattice_tui_start_verify(
 	LatticeTuiBackend *self,
+	const gchar       *room_id,
 	const gchar       *user_id,
 	const gchar       *device_id
 ){
 	g_autoptr(GError) error = NULL;
 	LatticeVerificationSession *session;
 
-	session = lattice_security_center_verify_device(self->security, user_id, device_id, &error);
+	lattice_tui_security_follow(self);
+	if (self->security == NULL)
+	{
+		set_ov_status(self, "Sign in to verify somebody");
+		return;
+	}
+	session = device_id != NULL ? lattice_security_center_verify_device(self->security, user_id, device_id, &error)
+	                            : lattice_security_center_verify_user(self->security, room_id, user_id, &error);
 	if (session == NULL)
 	{
 		set_ov_status(self, error->message);
 		return;
 	}
-	if (self->verify != NULL)
-		g_signal_handlers_disconnect_by_data(self->verify, self);
-	g_clear_object(&self->verify);
+	/* one that waits is asked about after this one */
+	if (self->verify != NULL && self->verify != session && !lattice_verification_session_is_finished(self->verify))
+		self->verify_pending = TRUE;
+	verify_drop(self);
 	self->verify = session;
 	g_signal_connect_swapped(self->verify, "notify::state", G_CALLBACK(lattice_tui_queue_redraw), self);
 	self->verify_decimals = FALSE;
@@ -462,19 +540,102 @@ lattice_tui_security_open(
 }
 
 /**
- * lattice_tui_send_confirm_open:
+ * lattice_tui_send_confirm_drop:
  * @self: the backend
- * @message: the library's %LATTICE_ERROR_NEEDS_CONFIRMATION message
  *
- * Asks before sending into a room with unverified sessions.
+ * Forgets the "unverified sessions" question and what it would send.
  */
 void
-lattice_tui_send_confirm_open(
-	LatticeTuiBackend *self,
-	const gchar       *message
+lattice_tui_send_confirm_drop(
+	LatticeTuiBackend *self
 ){
-	g_free(self->send_confirm);
-	self->send_confirm = g_strdup(message);
+	gpointer data = g_steal_pointer(&self->send_data);
+	GDestroyNotify destroy = self->send_data_free;
+
+	if (self->send_controller != NULL)
+		g_clear_signal_handler(&self->send_changed_id, self->send_controller);
+	g_clear_object(&self->send_controller);
+	g_clear_pointer(&self->send_confirm, g_free);
+	self->send_again = NULL;
+	self->send_data_free = NULL;
+	self->send_shown_at = 0;
+	if (data != NULL && destroy != NULL)
+		destroy(data);
+}
+
+/* The room's unverified sessions are others now: the question is too, and
+ * a "y" on its way was for the one before. */
+static void
+on_send_unverified_changed(
+	GObject    *controller,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeTuiBackend *self = user_data;
+	const gchar *text = lattice_chat_controller_get_unverified(LATTICE_CHAT_CONTROLLER(controller));
+
+	(void)pspec;
+	if (text != NULL)
+	{
+		g_free(self->send_confirm);
+		self->send_confirm = g_strdup(text);
+	}
+	self->send_shown_at = g_get_monotonic_time();
+	lattice_tui_queue_redraw(self);
+}
+
+/**
+ * lattice_tui_send_confirm_ask:
+ * @self: the backend
+ * @controller: the room's (or thread's) controller that refused
+ * @message: the library's %LATTICE_ERROR_NEEDS_CONFIRMATION message
+ * @late: whether the refusal came by itself, some time after the key
+ * @again: sends the very thing that was refused, once more
+ * @data: (transfer full): what @again sends
+ * @destroy: frees @data
+ *
+ * Asks before sending into a room with unverified sessions.  "y" accepts
+ * the sessions the question names, in @controller's room, and calls
+ * @again once.  When @late and the user is busy, only the status line
+ * says that nothing was sent.
+ */
+void
+lattice_tui_send_confirm_ask(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *message,
+	gboolean               late,
+	TuiSendAgain           again,
+	gpointer               data,
+	GDestroyNotify         destroy
+){
+	/* the room's sessions as they are now (a held message is refused
+	 * without its controller being asked) */
+	if (lattice_chat_controller_get_unverified(controller) == NULL)
+		g_signal_emit_by_name(controller, "check-trust");
+	if (lattice_chat_controller_get_unverified(controller) == NULL ||
+	    (late && (self->overlay != TUI_OVERLAY_NONE || !lattice_tui_can_interrupt(self))))
+	{
+		g_autofree gchar *text = g_strdup_printf("Not sent: %s", message);
+
+		lattice_tui_set_status(self, text);
+		/* its last message ("Sending ...") lies over the status line */
+		if (self->minibuffer != NULL &&
+		    lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT)
+			lattice_minibuffer_message(self->minibuffer, text);
+		if (destroy != NULL)
+			destroy(data);
+		return;
+	}
+	lattice_tui_send_confirm_drop(self);
+	self->send_confirm = g_strdup(lattice_chat_controller_get_unverified(controller));
+	self->send_controller = g_object_ref(controller);
+	self->send_changed_id = g_signal_connect(controller, "notify::unverified", G_CALLBACK(on_send_unverified_changed),
+	                                         self);
+	self->send_again = again;
+	self->send_data = data;
+	self->send_data_free = destroy;
+	self->send_shown_at = late ? g_get_monotonic_time() : 0;
 	lattice_tui_overlay_open(self, TUI_OVERLAY_SEND_CONFIRM);
 }
 
@@ -495,9 +656,12 @@ pair_row(
 
 static const gchar *
 backup_text(
-	LatticeKeyBackupState state
+	LatticeSecurityCenter *security
 ){
-	switch (state)
+	/* on, but nothing else than this session can open it */
+	if (lattice_security_center_get_backup_key_storage(security) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED)
+		return "\xe2\x9a\xa0 on, but its key is only on this session, not in your secret storage: K stores it";
+	switch (lattice_security_center_get_key_backup(security))
 	{
 	case LATTICE_KEY_BACKUP_NONE: return "off";
 	case LATTICE_KEY_BACKUP_UNTRUSTED: return "a backup exists but is not trusted";
@@ -566,11 +730,17 @@ draw_security(
 	/* the recovery key, once */
 	if (self->recovery_key != NULL)
 	{
+		const gchar *warning = lattice_security_center_get_recovery_warning(s);
+
 		lattice_tui_draw_text(y + 3, x + 2, w - 4, "Your recovery key \xe2\x80\x94 shown only this once:", A_BOLD,
 		                      PAIR_POPUP);
-		lattice_tui_draw_text(y + 5, x + 4, w - 8, self->recovery_key, A_BOLD, PAIR_ACCENT);
-		lattice_tui_draw_text(y + 7, x + 2, w - 4, "Write it down or store it in a password manager. Anyone with it "
-		                      "can read your messages; lattice keeps no copy.", A_NORMAL, PAIR_POPUP);
+		/* on a narrow terminal it takes more lines: never cut */
+		row = lattice_tui_draw_rows(y + 5, x + 4, w - 8, 4, self->recovery_key, A_BOLD, PAIR_ACCENT) + 1;
+		row = lattice_tui_draw_rows(row, x + 2, w - 4, 4, "Write it down or store it in a password manager. Anyone with it "
+		                "can read your messages; lattice keeps no copy.", A_NORMAL, PAIR_POPUP) + 1;
+		/* a step after the key was made failed: what, beside the key */
+		if (warning != NULL)
+			(void)lattice_tui_draw_rows(row, x + 2, w - 4, MAX(1, y + h - 3 - row), warning, A_BOLD, PAIR_WARNING);
 		lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "y I saved it (the key is wiped from memory)", A_BOLD,
 		                      PAIR_WARNING);
 		return;
@@ -593,7 +763,9 @@ draw_security(
 	pair_row(row++, x + 2, w - 4, "Fingerprint", lattice_security_center_get_fingerprint(s), PAIR_POPUP_DIM);
 	pair_row(row++, x + 2, w - 4, "Recovery", lattice_security_center_get_has_secret_storage(s)
 	         ? "set up (X resets it)" : "not set up (s sets it up)", PAIR_POPUP);
-	pair_row(row++, x + 2, w - 4, "Key backup", backup_text(lattice_security_center_get_key_backup(s)), PAIR_POPUP);
+	pair_row(row++, x + 2, w - 4, "Key backup", backup_text(s),
+	         lattice_security_center_get_backup_key_storage(s) == LATTICE_BACKUP_KEY_STORAGE_NOT_STORED
+	         ? PAIR_WARNING : PAIR_POPUP);
 	if (lattice_security_center_is_restoring(s))
 	{
 		g_autofree gchar *line = restore_line(s);
@@ -677,7 +849,7 @@ draw_security(
 		                      : lattice_security_center_get_status_text(s), A_NORMAL, PAIR_POPUP);
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_editing ? "Enter confirm \xc2\xb7 Esc cancel"
 	                      : "j/k \xc2\xb7 v verify \xc2\xb7 f fingerprint \xc2\xb7 B block \xc2\xb7 n rename \xc2\xb7 d sign out \xc2\xb7 u/p key/passphrase "
-	                        "\xc2\xb7 R restore \xc2\xb7 b backup \xc2\xb7 s/X recovery \xc2\xb7 o offline \xc2\xb7 L link device "
+	                        "\xc2\xb7 R restore \xc2\xb7 b/K backup \xc2\xb7 s/X recovery \xc2\xb7 o offline \xc2\xb7 L link device "
 	                        "\xc2\xb7 M account \xc2\xb7 Esc", A_NORMAL, PAIR_POPUP_DIM);
 }
 
@@ -797,33 +969,17 @@ static void
 draw_send_confirm(
 	LatticeTuiBackend *self
 ){
-	g_autoptr(GPtrArray) wrapped = NULL;
-	g_autoptr(GPtrArray) segs = NULL;
+	const gchar *text = self->send_confirm != NULL ? self->send_confirm : "";
 	gint y;
 	gint x;
 	gint h;
 	gint w;
-	guint i;
 
 	w = 72;
-	h = 10;
+	h = MAX(10, lattice_tui_count_rows(text, MIN(w, self->cols - 2) - 4) + 6);
 	lattice_tui_draw_box(self, &y, &x, &h, &w, "\xe2\x9a\xa0 Unverified sessions in this room");
-	segs = g_ptr_array_new();
-	{
-		TuiSeg *seg = g_new0(TuiSeg, 1);
-
-		seg->text = g_strdup(self->send_confirm != NULL ? self->send_confirm : "");
-		seg->attr = A_NORMAL;
-		seg->pair = PAIR_POPUP;
-		g_ptr_array_add(segs, seg);
-	}
-	wrapped = g_ptr_array_new_with_free_func(lattice_tui_line_free);
-	lattice_tui_wrap(wrapped, segs, w - 4, 0, 0);
-	g_free(((TuiSeg *)segs->pdata[0])->text);
-	g_free(segs->pdata[0]);
-	for (i = 0; i < wrapped->len && i < 4; i++)
-		lattice_tui_draw_line(g_ptr_array_index(wrapped, i), y + 3 + (gint)i, x + 2, w - 4);
-	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "y send anyway \xc2\xb7 v verify (room info) \xc2\xb7 Esc cancel",
+	(void)lattice_tui_draw_rows(y + 3, x + 2, w - 4, h - 6, text, A_NORMAL, PAIR_POPUP);
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "y send anyway \xc2\xb7 v who, and verify \xc2\xb7 Esc cancel",
 	                      A_BOLD, PAIR_WARNING);
 }
 
@@ -926,10 +1082,14 @@ security_key(
 	/* the shown recovery key: only "saved" dismisses it */
 	if (self->recovery_key != NULL)
 	{
+		if (g_get_monotonic_time() - self->recovery_shown_at < TUI_GRACE_USEC)
+			return;
 		if (!function_key && (ch == 'y' || ch == 'Y'))
 		{
 			lattice_secret_free(g_steal_pointer(&self->recovery_key));
-			set_ov_status(self, "Recovery is set up");
+			set_ov_status(self, lattice_security_center_get_recovery_warning(self->security) != NULL
+			                    ? lattice_security_center_get_recovery_warning(self->security)
+			                    : "Recovery is set up");
 		}
 		return;
 	}
@@ -1025,6 +1185,11 @@ security_key(
 	case 'b':
 		lattice_security_center_enable_backup_async(self->security, NULL, on_op, g_object_ref(self));
 		break;
+	case 'K':
+		/* it asks for the recovery key when the storage is not open here */
+		set_ov_status(self, "Storing the backup's key in your secret storage\xe2\x80\xa6");
+		lattice_security_center_store_backup_key_async(self->security, NULL, on_op, g_object_ref(self));
+		break;
 	case 'o':
 	{
 		LatticeConfig *config = lattice_app_get_config(self->app);
@@ -1052,7 +1217,8 @@ security_key(
 		return;
 	case 'v':
 		if (device != NULL && !lattice_device_get_is_current(device))
-			start_verify(self, lattice_device_get_user_id(device), lattice_device_get_device_id(device));
+			lattice_tui_start_verify(self, NULL, lattice_device_get_user_id(device),
+			                         lattice_device_get_device_id(device));
 		break;
 	case 'n':
 		if (device != NULL)
@@ -1187,7 +1353,7 @@ verify_key(
 	/* a prompt that opened by itself ignores keys for a moment */
 	if (self->verify_shown_at != 0)
 	{
-		if (g_get_monotonic_time() - self->verify_shown_at < VERIFY_GRACE_USEC)
+		if (g_get_monotonic_time() - self->verify_shown_at < TUI_GRACE_USEC)
 			return;
 		self->verify_shown_at = 0;
 	}
@@ -1197,8 +1363,7 @@ verify_key(
 	if (ch == 27 || ch == 'q')
 	{
 		lattice_verification_session_cancel(v);
-		g_signal_handlers_disconnect_by_data(v, self);
-		g_clear_object(&self->verify);
+		verify_drop(self);
 		lattice_tui_overlay_close(self);
 		return;
 	}
@@ -1230,22 +1395,45 @@ send_confirm_key(
 	wint_t             ch,
 	gboolean           function_key
 ){
+	if (self->send_controller == NULL)
+	{
+		lattice_tui_overlay_close(self);
+		return;
+	}
+	/* a question that came, or changed, by itself */
+	if (self->send_shown_at != 0)
+	{
+		if (g_get_monotonic_time() - self->send_shown_at < TUI_GRACE_USEC)
+			return;
+		self->send_shown_at = 0;
+	}
 	if (function_key)
 		return;
 	if (ch == 'y' || ch == 'Y')
 	{
+		g_autoptr(LatticeChatController) controller = g_object_ref(self->send_controller);
+		TuiSendAgain again = self->send_again;
+		gpointer data = g_steal_pointer(&self->send_data);
+		GDestroyNotify destroy = self->send_data_free;
+
+		/* used once, whatever comes of it */
+		lattice_tui_send_confirm_drop(self);
 		lattice_tui_overlay_close(self);
-		if (self->controller != NULL)
-		{
-			lattice_chat_controller_accept_unverified(self->controller);
-			/* the composer still holds the text: send it again */
-			lattice_tui_composer_key(self, '\r', FALSE, FALSE);
-		}
+		lattice_chat_controller_accept_unverified(controller);
+		again(self, controller, data);
+		if (destroy != NULL)
+			destroy(data);
 	}
 	else if (ch == 'v' || ch == 'V')
-		lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO);
+	{
+		lattice_tui_send_confirm_drop(self);
+		lattice_tui_room_members_open(self);
+	}
 	else if (ch == 27 || ch == 'n' || ch == 'q')
+	{
+		lattice_tui_send_confirm_drop(self);
 		lattice_tui_overlay_close(self);
+	}
 }
 
 /**
