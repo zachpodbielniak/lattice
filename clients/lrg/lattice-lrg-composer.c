@@ -467,6 +467,7 @@ on_unverified_answer(
 ){
 	g_autoptr(LatticeChatController) asked = g_steal_pointer(&self->unverified_for);
 	g_autoptr(LatticeSticker) sticker = g_steal_pointer(&self->unverified_sticker);
+	g_autofree gchar *sessions = g_steal_pointer(&self->unverified_key);
 	LatticeLrgPane *pane = lattice_lrg_pane_with(self, asked);
 
 	(void)user_data;
@@ -478,7 +479,8 @@ on_unverified_answer(
 		lattice_lrg_set_status(self, "Not sent: another conversation is open now");
 		return;
 	}
-	lattice_chat_controller_accept_unverified(pane->controller);
+	/* with somebody else there by now, sending asks anew */
+	(void)lattice_chat_controller_accept_unverified_seen(pane->controller, sessions);
 	/* what was asked about, not what happens to be written */
 	if (sticker != NULL)
 		lattice_lrg_send_sticker(pane, sticker);
@@ -495,6 +497,8 @@ lattice_lrg_composer_ask_unverified(
 	LatticeLrgBackend *self = pane->self;
 	g_clear_object(&self->unverified_sticker);
 	g_set_object(&self->unverified_for, pane->controller);
+	g_free(self->unverified_key);
+	self->unverified_key = g_strdup(lattice_chat_controller_get_unverified_key(pane->controller));
 	lattice_lrg_ask(self, "Send to unverified devices?", why, "Send anyway", on_unverified_answer, NULL);
 }
 

@@ -41,6 +41,7 @@ struct _LatticeWebConfirm
 	gchar                 *mode;         /* what the composer was replying to or editing */
 	gchar                 *from;         /* "composer", "upload" or "page": what the button swaps */
 	LatticeChatController *controller;   /* ref: who refused */
+	gchar                 *sessions;     /* the unverified ones the question names */
 	gulong                 changed_id;
 	gint64                 made_at;      /* monotonic µs */
 	LatticeWebSendAgain    again;
@@ -75,6 +76,7 @@ confirm_free(
 	g_free(c->thread);
 	g_free(c->mode);
 	g_free(c->from);
+	g_free(c->sessions);
 	g_free(c);
 }
 
@@ -99,7 +101,8 @@ on_unverified_changed(
  * @thread: (nullable): the thread
  *
  * The user agreed to send to the room's unverified sessions, and what
- * they agreed to goes out next.
+ * they agreed to goes out next.  Only the sessions the question named: with
+ * others in the room by now, that is refused and asks anew.
  */
 void
 lattice_web_confirm_agree(
@@ -110,7 +113,7 @@ lattice_web_confirm_agree(
 	LatticeChatController *controller = lattice_web_controller_for(self, room_id, thread);
 
 	if (controller != NULL)
-		lattice_chat_controller_accept_unverified(controller);
+		(void)lattice_chat_controller_accept_unverified_seen(controller, self->agreed);
 }
 
 /**
@@ -190,6 +193,7 @@ lattice_web_confirm_ask(
 	c->mode = composer_mode(controller);
 	c->from = g_strdup(from);
 	c->controller = g_object_ref(controller);
+	c->sessions = g_strdup(lattice_chat_controller_get_unverified_key(controller));
 	c->made_at = g_get_monotonic_time();
 	c->again = again;
 	c->data = data;
@@ -287,7 +291,9 @@ handle_send_anyway(
 		return out_of_date(self, request, room_id, thread);
 	}
 	g_clear_signal_handler(&c->changed_id, c->controller);
+	self->agreed = c->sessions;
 	response = c->again(self, request, room_id, thread, sid, TRUE, c->data);
+	self->agreed = NULL;
 	confirm_free(c);
 	return response;
 }

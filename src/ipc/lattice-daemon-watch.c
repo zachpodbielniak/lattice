@@ -1358,6 +1358,17 @@ on_rooms_known(
 
 /* ── controllers ─────────────────────────────────────────────────────── */
 
+/* What names the room's unverified sessions to a client: a hash, as the
+ * list itself is long in a large room.  NULL: nothing asks. */
+gchar *
+lattice_daemon_unverified_key_internal(
+	LatticeChatController *controller
+){
+	const gchar *key = lattice_chat_controller_get_unverified_key(controller);
+
+	return key != NULL ? g_compute_checksum_for_string(G_CHECKSUM_SHA256, key, -1) : NULL;
+}
+
 /* The room's unverified sessions changed: who writes there must know. */
 static void
 on_unverified(
@@ -1368,11 +1379,13 @@ on_unverified(
 	LatticeWatch *self = user_data;
 	LatticeChatController *controller = LATTICE_CHAT_CONTROLLER(object);
 	JsonObject *params = params_new(self);
+	g_autofree gchar *key = lattice_daemon_unverified_key_internal(controller);
 
 	(void)pspec;
 	lattice_ipc_set_string(params, "room", lattice_chat_controller_get_room_id(controller));
 	lattice_ipc_set_string(params, "thread", lattice_chat_controller_get_thread_root(controller));
 	lattice_ipc_set_string(params, "description", lattice_chat_controller_get_unverified(controller));
+	lattice_ipc_set_string(params, "key", key);
 	lattice_daemon_broadcast_internal(self->daemon, "room.unverified", params);
 }
 

@@ -556,6 +556,7 @@ lattice_tui_send_confirm_drop(
 		g_clear_signal_handler(&self->send_changed_id, self->send_controller);
 	g_clear_object(&self->send_controller);
 	g_clear_pointer(&self->send_confirm, g_free);
+	g_clear_pointer(&self->send_sessions, g_free);
 	self->send_again = NULL;
 	self->send_data_free = NULL;
 	self->send_shown_at = 0;
@@ -579,6 +580,8 @@ on_send_unverified_changed(
 	{
 		g_free(self->send_confirm);
 		self->send_confirm = g_strdup(text);
+		g_free(self->send_sessions);
+		self->send_sessions = g_strdup(lattice_chat_controller_get_unverified_key(LATTICE_CHAT_CONTROLLER(controller)));
 	}
 	self->send_shown_at = g_get_monotonic_time();
 	lattice_tui_queue_redraw(self);
@@ -629,6 +632,7 @@ lattice_tui_send_confirm_ask(
 	}
 	lattice_tui_send_confirm_drop(self);
 	self->send_confirm = g_strdup(lattice_chat_controller_get_unverified(controller));
+	self->send_sessions = g_strdup(lattice_chat_controller_get_unverified_key(controller));
 	self->send_controller = g_object_ref(controller);
 	self->send_changed_id = g_signal_connect(controller, "notify::unverified", G_CALLBACK(on_send_unverified_changed),
 	                                         self);
@@ -1415,11 +1419,12 @@ send_confirm_key(
 		TuiSendAgain again = self->send_again;
 		gpointer data = g_steal_pointer(&self->send_data);
 		GDestroyNotify destroy = self->send_data_free;
+		g_autofree gchar *sessions = g_steal_pointer(&self->send_sessions);
 
 		/* used once, whatever comes of it */
 		lattice_tui_send_confirm_drop(self);
 		lattice_tui_overlay_close(self);
-		lattice_chat_controller_accept_unverified(controller);
+		(void)lattice_chat_controller_accept_unverified_seen(controller, sessions);
 		again(self, controller, data);
 		if (destroy != NULL)
 			destroy(data);

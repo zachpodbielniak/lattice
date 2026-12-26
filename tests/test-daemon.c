@@ -933,11 +933,18 @@ test_trust_gate(void)
 		                                 "\"text\",\"txn_id\":\"t1\",\"body\":\"sneaked past\"}}");
 		g_autofree gchar *wrong = raw_ask(&raw, 4, "chat.accept_unverified",
 		                                  "{\"room\":\"" E2_ROOM "\",\"unverified\":\"something else\"}");
+		LatticeChatController *here = lattice_app_get_chat_controller(side.app, E2_ROOM);
+		g_autofree gchar *reads_the_same = g_strdup_printf("{\"room\":\"" E2_ROOM "\",\"unverified\":\"%s\","
+		                                                   "\"unverified_key\":\"0123\"}",
+		                                                   lattice_chat_controller_get_unverified(here));
+		/* the right words, for other sessions */
+		g_autofree gchar *others = raw_ask(&raw, 5, "chat.accept_unverified", reads_the_same);
 
 		g_assert_nonnull(strstr(plain, "not verified"));
 		g_assert_nonnull(strstr(sent, "\"error\""));
 		g_assert_nonnull(strstr(sent, "not verified"));
 		g_assert_nonnull(strstr(wrong, "\"error\""));
+		g_assert_nonnull(strstr(others, "\"error\""));
 	}
 	g_assert_cmpuint(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/" E2_ROOM "/send/"), ==, 0);
 	raw_close(&raw);
@@ -950,7 +957,13 @@ test_trust_gate(void)
 	g_assert_false(lattice_chat_controller_send_text(controller, "asked first", NULL, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
 	g_clear_error(&error);
-	lattice_chat_controller_accept_unverified(controller);
+	{
+		g_autofree gchar *asked = g_strdup(lattice_chat_controller_get_unverified_key(controller));
+
+		/* the daemon's name for them, not their description */
+		g_assert_cmpstr(asked, !=, lattice_chat_controller_get_unverified(controller));
+		g_assert_true(lattice_chat_controller_accept_unverified_seen(controller, asked));
+	}
 	g_assert_true(lattice_chat_controller_send_text(controller, "asked first", NULL, &error));
 	g_assert_no_error(error);
 	timeline = lattice_app_get_timeline(c.app, E2_ROOM);

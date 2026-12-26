@@ -35,6 +35,7 @@ typedef struct
 	gboolean              loading;
 	gboolean              opening;  /* its rows are on their way, in several parts */
 	gchar                *unverified; /* what to ask before sending, or NULL */
+	gchar                *unverified_key; /* the daemon's name for those sessions; NULL from an older one */
 	gboolean              encrypted;
 	GPtrArray            *games;    /* LatticeGame: whose moves are sent here */
 } Timeline;
@@ -170,6 +171,7 @@ timeline_free(
 	g_free(t->room_id);
 	g_free(t->root_id);
 	g_free(t->unverified);
+	g_free(t->unverified_key);
 	g_free(t);
 }
 
@@ -497,6 +499,18 @@ lattice_remote_account_get_rooms(
 
 /* ── timelines ───────────────────────────────────────────────────────── */
 
+/* The daemon names the sessions; an older one only describes them, and then
+ * the description stands for them (another set mostly reads differently).
+ * Either way it checks what is accepted. */
+static void
+set_unverified(
+	LatticeChatController *controller,
+	const Timeline        *t
+){
+	lattice_chat_controller_set_unverified(controller, t->unverified != NULL && t->unverified_key != NULL
+	                                                   ? t->unverified_key : t->unverified, t->unverified);
+}
+
 /* The controllers of @t's room and thread learn what it says about them. */
 static void
 tell_controllers(
@@ -513,9 +527,7 @@ tell_controllers(
 		    g_strcmp0(lattice_chat_controller_get_thread_root(c), t->root_id) != 0)
 			continue;
 		lattice_chat_controller_set_encrypted(c, t->encrypted);
-		/* the description stands for the sessions: another set reads
-		 * differently, and the daemon checks what was accepted */
-		lattice_chat_controller_set_unverified(c, t->unverified, t->unverified);
+		set_unverified(c, t);
 	}
 }
 
@@ -621,6 +633,8 @@ on_timeline_opened(
 		t->encrypted = lattice_ipc_get_bool(reply, "encrypted");
 		g_free(t->unverified);
 		t->unverified = g_strdup(lattice_ipc_get_string(reply, "unverified"));
+		g_free(t->unverified_key);
+		t->unverified_key = g_strdup(lattice_ipc_get_string(reply, "unverified_key"));
 		tell_controllers(self, t);
 		if (t->root_id == NULL)
 			set_typing(self, t->room_id, lattice_ipc_get_string(reply, "typing"));
@@ -1623,7 +1637,7 @@ on_check_trust(
 	                            lattice_chat_controller_get_thread_root(controller));
 
 	if (t != NULL)
-		lattice_chat_controller_set_unverified(controller, t->unverified, t->unverified);
+		set_unverified(controller, t);
 }
 
 static void
@@ -1633,8 +1647,14 @@ on_unverified_accepted(
 	gpointer               user_data
 ){
 	JsonObject *params = controller_params(controller);
+	Timeline *t = find_timeline(user_data, lattice_chat_controller_get_room_id(controller),
+	                            lattice_chat_controller_get_thread_root(controller));
 
-	lattice_ipc_set_string(params, "unverified", key);
+	/* @key is the daemon's own name for them, or (set_unverified()) their
+	 * description from one that gives none */
+	lattice_ipc_set_string(params, "unverified", t != NULL ? t->unverified : key);
+	if (t == NULL || t->unverified_key != NULL)
+		lattice_ipc_set_string(params, "unverified_key", key);
 	lattice_remote_account_tell(user_data, "chat.accept_unverified", params);
 }
 
@@ -1775,6 +1795,8 @@ lattice_remote_account_event(
 		{
 			g_free(t->unverified);
 			t->unverified = g_strdup(lattice_ipc_get_string(params, "description"));
+			g_free(t->unverified_key);
+			t->unverified_key = g_strdup(lattice_ipc_get_string(params, "key"));
 			tell_controllers(self, t);
 		}
 	}

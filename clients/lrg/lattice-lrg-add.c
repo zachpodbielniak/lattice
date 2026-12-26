@@ -28,6 +28,7 @@ typedef struct
 	GPtrArray             *answers;    /* the last one is empty: for the next */
 	gboolean               hidden;
 	guint                  votes;
+	gchar                 *sessions;   /* the unverified ones the question names */
 } Poll;
 
 static void
@@ -38,6 +39,7 @@ poll_free(
 
 	g_object_unref(p->controller);
 	g_free(p->question);
+	g_free(p->sessions);
 	g_ptr_array_unref(p->answers);
 	g_free(p);
 }
@@ -128,7 +130,7 @@ on_poll_anyway(
 	(void)self;
 	if (!yes)
 		return;
-	lattice_chat_controller_accept_unverified(((Poll *)form->data)->controller);
+	(void)lattice_chat_controller_accept_unverified_seen(((Poll *)form->data)->controller, ((Poll *)form->data)->sessions);
 	poll_act(form, "create");
 }
 
@@ -151,7 +153,11 @@ poll_act(
 	                                      p->hidden ? LATTICE_POLL_KIND_UNDISCLOSED : LATTICE_POLL_KIND_DISCLOSED, p->votes, &error))
 		lattice_lrg_close_form(form);
 	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		g_free(p->sessions);
+		p->sessions = g_strdup(lattice_chat_controller_get_unverified_key(p->controller));
 		lattice_lrg_ask_full(form, "Send to unverified devices?", error->message, "Send anyway", on_poll_anyway, form, NULL);
+	}
 	else
 		lattice_lrg_form_say(form, error->message);
 }
@@ -208,6 +214,7 @@ typedef struct
 	gchar                 *what;
 	gboolean               live;
 	guint                  minutes;
+	gchar                 *sessions;   /* the unverified ones the question names */
 } Place;
 
 static void
@@ -220,6 +227,7 @@ place_free(
 	g_object_unref(p->controller);
 	g_free(p->where);
 	g_free(p->what);
+	g_free(p->sessions);
 	g_free(p);
 }
 
@@ -289,7 +297,7 @@ on_place_anyway(
 	(void)self;
 	if (!yes)
 		return;
-	lattice_chat_controller_accept_unverified(((Place *)form->data)->controller);
+	(void)lattice_chat_controller_accept_unverified_seen(((Place *)form->data)->controller, ((Place *)form->data)->sessions);
 	place_act(form, "send");
 }
 
@@ -319,7 +327,11 @@ place_act(
 	if (sent)
 		lattice_lrg_close_form(form);
 	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		g_free(p->sessions);
+		p->sessions = g_strdup(lattice_chat_controller_get_unverified_key(p->controller));
 		lattice_lrg_ask_full(form, "Send to unverified devices?", error->message, "Send anyway", on_place_anyway, form, NULL);
+	}
 	else
 		lattice_lrg_form_say(form, error->message);
 }
@@ -605,6 +617,7 @@ typedef struct
 {
 	LatticeLrgForm *form;
 	gchar          *when;
+	gchar          *sessions;   /* the unverified ones the question names */
 } LaterAsk;
 
 static void
@@ -612,6 +625,7 @@ later_ask_free(
 	gpointer data
 ){
 	g_free(((LaterAsk *)data)->when);
+	g_free(((LaterAsk *)data)->sessions);
 	g_free(data);
 }
 
@@ -627,7 +641,7 @@ on_later_anyway(
 	(void)self;
 	if (yes)
 	{
-		lattice_chat_controller_accept_unverified(ask->form->data);
+		(void)lattice_chat_controller_accept_unverified_seen(ask->form->data, ask->sessions);
 		later_at(ask->form, ask->when);
 	}
 	later_ask_free(ask);
@@ -671,6 +685,7 @@ later_at(
 
 			ask->form = form;
 			ask->when = g_strdup(when);
+			ask->sessions = g_strdup(lattice_chat_controller_get_unverified_key(controller));
 			lattice_lrg_ask_full(form, "Send to unverified devices?", error->message, "Send anyway", on_later_anyway, ask,
 			                     later_ask_free);
 			return;

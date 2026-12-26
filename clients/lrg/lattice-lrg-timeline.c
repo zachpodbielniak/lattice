@@ -1400,6 +1400,7 @@ typedef struct
 {
 	LatticeChatController *controller;
 	gchar                 *txn;
+	gchar                 *sessions;   /* the unverified ones the question names */
 } RetryAsk;
 
 static void
@@ -1410,6 +1411,7 @@ retry_ask_free(
 
 	g_object_unref(ask->controller);
 	g_free(ask->txn);
+	g_free(ask->sessions);
 	g_free(ask);
 }
 
@@ -1425,7 +1427,7 @@ on_retry_anyway(
 
 	if (yes && !lattice_lrg_is_locked(self))
 	{
-		lattice_chat_controller_accept_unverified(ask->controller);
+		(void)lattice_chat_controller_accept_unverified_seen(ask->controller, ask->sessions);
 		if (!lattice_chat_controller_retry(ask->controller, ask->txn, &error))
 			lattice_lrg_set_status(self, error->message);
 	}
@@ -1458,6 +1460,7 @@ act(
 
 			ask->controller = g_object_ref(pane->controller);
 			ask->txn = g_strdup(txn);
+			ask->sessions = g_strdup(lattice_chat_controller_get_unverified_key(pane->controller));
 			lattice_lrg_ask_text(self, "Send to unverified devices?", error->message, "Send anyway", on_retry_anyway, ask,
 			                     retry_ask_free);
 			g_clear_error(&error);

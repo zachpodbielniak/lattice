@@ -336,6 +336,11 @@ m_timeline_open(
 
 		json_object_set_boolean_member(object, "encrypted", lattice_chat_controller_get_encrypted(controller));
 		lattice_ipc_set_string(object, "unverified", lattice_chat_controller_get_unverified(controller));
+		{
+			g_autofree gchar *sessions = lattice_daemon_unverified_key_internal(controller);
+
+			lattice_ipc_set_string(object, "unverified_key", sessions);
+		}
 		if (thread == NULL)
 		{
 			g_autofree gchar *typing = lattice_account_get_typing_label(lattice_watch_get_account(watch), room);
@@ -877,7 +882,10 @@ m_chat_location(
 		refuse(call, LATTICE_ERROR_FAILED, "the location could not be shared");
 }
 
-/* "Send anyway": only for the sessions the user was told of. */
+/* "Send anyway": only for the sessions the user was told of.  Two sets can
+ * read the same (one of somebody's sessions went, another came): a client
+ * that sends the key it was given is held to it, one that knows only the
+ * description to that. */
 static void
 m_chat_accept_unverified(
 	LatticePeer    *peer,
@@ -886,6 +894,8 @@ m_chat_accept_unverified(
 	JsonObject     *params
 ){
 	LatticeChatController *controller = controller_of(watch, call, params);
+	const gchar *key = lattice_ipc_get_string(params, "unverified_key");
+	g_autofree gchar *key_now = NULL;
 	const gchar *now;
 
 	(void)peer;
@@ -893,7 +903,9 @@ m_chat_accept_unverified(
 		return;
 	g_signal_emit_by_name(controller, "check-trust");
 	now = lattice_chat_controller_get_unverified(controller);
-	if (now != NULL && g_strcmp0(now, lattice_ipc_get_string(params, "unverified")) != 0)
+	key_now = lattice_daemon_unverified_key_internal(controller);
+	if (now != NULL && (key != NULL ? g_strcmp0(key_now, key) != 0
+	                                : g_strcmp0(now, lattice_ipc_get_string(params, "unverified")) != 0))
 	{
 		refuse(call, LATTICE_ERROR_NEEDS_CONFIRMATION, now);
 		return;

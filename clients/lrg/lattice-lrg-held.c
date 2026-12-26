@@ -24,6 +24,7 @@ typedef struct
 	gchar             *room_id;
 	guint              n_messages;
 	guint              n_maybe_sent;
+	gchar             *sessions;     /* the unverified ones a question about it names */
 } HeldRoom;
 
 static void
@@ -35,6 +36,7 @@ held_room_free(
 	g_object_unref(h->self);
 	g_object_unref(h->account);
 	g_free(h->room_id);
+	g_free(h->sessions);
 	g_free(h);
 }
 
@@ -164,7 +166,7 @@ on_unverified(
 
 	if (controller != NULL)
 	{
-		lattice_chat_controller_accept_unverified(controller);
+		(void)lattice_chat_controller_accept_unverified_seen(controller, h->sessions);
 		if (!lattice_account_send_held(h->account, h->room_id, &error))
 			lattice_lrg_set_status(self, error->message);
 	}
@@ -204,6 +206,14 @@ send_room(
 	lattice_lrg_close_forms(self);
 	(void)lattice_account_manager_set_active(lattice_app_get_accounts(self->app), lattice_account_get_user_id(about->account), NULL);
 	lattice_lrg_open_room(self, about->room_id);
+	controller = lattice_app_get_chat_controller(self->app, about->room_id);
+	if (controller != NULL)
+	{
+		/* held messages are refused without their controller being asked */
+		if (lattice_chat_controller_get_unverified_key(controller) == NULL)
+			g_signal_emit_by_name(controller, "check-trust");
+		about->sessions = g_strdup(lattice_chat_controller_get_unverified_key(controller));
+	}
 	lattice_lrg_ask_text(self, "Send to unverified devices?", error->message, "Send anyway", on_unverified, about, held_room_free);
 }
 

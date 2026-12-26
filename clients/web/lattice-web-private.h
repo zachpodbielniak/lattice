@@ -201,6 +201,7 @@ struct _LatticeWebBackend
 	gchar           *focus_event;      /* the next chat pane scrolls to this message */
 
 	GPtrArray       *confirms;         /* LatticeWebConfirm: the open "Send anyway" questions */
+	const gchar     *agreed;           /* while one is answered: the sessions it named */
 	GListModel      *held;             /* the followed account's held rooms (ref), or NULL */
 	gchar           *gate_state;       /* the gate the open pages were told of last */
 };

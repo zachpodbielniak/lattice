@@ -377,6 +377,7 @@ struct _LatticeTuiBackend
 	gboolean                sec_reset;     /* setup: a reset */
 	gchar                  *sec_device;    /* the device a confirmation is about */
 	gchar                  *send_confirm;  /* the library's unverified-session message */
+	gchar                  *send_sessions; /* the sessions it names (lattice_chat_controller_get_unverified_key()) */
 	LatticeChatController  *send_controller; /* ref: who refused, and sends when the answer is y */
 	gulong                  send_changed_id;
 	TuiSendAgain            send_again;

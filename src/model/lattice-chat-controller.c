@@ -3137,14 +3137,69 @@ lattice_chat_controller_get_unverified(
 }
 
 /**
+ * lattice_chat_controller_get_unverified_key:
+ * @self: a #LatticeChatController
+ *
+ * What a question about the room's unverified sessions is about: keep it
+ * with the question, and give it to
+ * lattice_chat_controller_accept_unverified_seen() with the answer.
+ *
+ * Returns: (nullable): while sending needs confirmation, the opaque string
+ *   naming the unverified sessions; %NULL otherwise
+ */
+const gchar *
+lattice_chat_controller_get_unverified_key(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return lattice_chat_controller_get_unverified(self) != NULL ? self->unverified_key : NULL;
+}
+
+/**
+ * lattice_chat_controller_accept_unverified_seen:
+ * @self: a #LatticeChatController
+ * @key: (nullable): lattice_chat_controller_get_unverified_key() from when
+ *   the user was asked
+ *
+ * The user chose "send anyway" for the sessions the question named.  They
+ * are accepted as lattice_chat_controller_accept_unverified() does, but
+ * only while they are the room's unverified sessions: when another one came
+ * in while the question was open, nothing is accepted, and sending again
+ * is refused with the new list.  The room is looked at anew first
+ * (::check-trust).
+ *
+ * Returns: %FALSE when the sessions are others now
+ */
+gboolean
+lattice_chat_controller_accept_unverified_seen(
+	LatticeChatController *self,
+	const gchar           *key
+){
+	const gchar *now;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_signal_emit(self, signals[SIGNAL_CHECK_TRUST], 0);
+	now = lattice_chat_controller_get_unverified_key(self);
+	if (now == NULL)
+		return TRUE;
+	if (g_strcmp0(now, key) != 0)
+		return FALSE;
+	lattice_chat_controller_accept_unverified(self);
+	return TRUE;
+}
+
+/**
  * lattice_chat_controller_accept_unverified:
  * @self: a #LatticeChatController
  *
- * The user chose "send anyway": the room's current unverified sessions
- * are accepted, here at once and, through ::unverified-accepted, by the
- * sync bridge for the account (they do not ask again after a restart).
- * A session that appears later asks again.  Send the message again
- * afterwards.
+ * The room's current unverified sessions are accepted, here at once and,
+ * through ::unverified-accepted, by the sync bridge for the account (they
+ * do not ask again after a restart).  A session that appears later asks
+ * again.  Send the message again afterwards.
+ *
+ * This accepts whatever is there now, also a session that joined after the
+ * user was asked: the answer to a question goes to
+ * lattice_chat_controller_accept_unverified_seen().
  */
 void
 lattice_chat_controller_accept_unverified(
