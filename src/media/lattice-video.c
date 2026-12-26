@@ -1730,7 +1730,9 @@ thumbnail_session(
 	g_clear_object(&thumb_session);
 	g_free(thumb_proxy);
 	thumb_proxy = g_strdup(proxy);
-	thumb_session = soup_session_new_with_options("timeout", 20, "user-agent", "lattice", NULL);
+	/* idle-timeout 0: libsoup's idle timer can fire just as a request takes
+	 * the pooled connection, which then hangs or aborts (as matrix-glib) */
+	thumb_session = soup_session_new_with_options("timeout", 20, "idle-timeout", 0, "user-agent", "lattice", NULL);
 	if (proxy != NULL && *proxy != '\0')
 	{
 		g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(proxy, NULL);
@@ -2242,7 +2244,7 @@ open_range(
 	g_clear_object(&self->body);
 	if (self->session == NULL)
 	{
-		self->session = soup_session_new_with_options("timeout", 20, NULL);
+		self->session = soup_session_new_with_options("timeout", 20, "idle-timeout", 0, NULL);
 		if (self->proxy != NULL)
 		{
 			g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(self->proxy, NULL);
