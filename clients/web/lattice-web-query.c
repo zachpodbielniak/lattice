@@ -95,7 +95,7 @@ on_revealed(
 	                               at >= 0 ? NULL : "That message could not be loaded.");
 	rooms = lattice_web_render_rooms(job->self, job->room_id, TRUE);
 	response = lattice_web_html(g_strconcat(chat, rooms, NULL));
-	htmx_response_complete(job->deferred, response);
+	lattice_web_complete(job->self, job->deferred, response);
 	open_job_free(job);
 }
 
@@ -647,7 +647,7 @@ on_quick_done(
 		}
 	}
 	response = lattice_web_html(finish(box));
-	htmx_response_complete(job->deferred, response);
+	lattice_web_complete(job->self, job->deferred, response);
 	quick_job_free(job);
 }
 

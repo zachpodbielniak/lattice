@@ -91,6 +91,16 @@ G_BEGIN_DECLS
 #define LATTICE_TYPE_WEB_BACKEND (lattice_web_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE, WEB_BACKEND, LatticeBackend)
 
+/* A question whose "Send anyway" sends what was refused (lattice-web-confirm.c). */
+typedef struct _LatticeWebConfirm LatticeWebConfirm;
+
+/* Sends @data, which the unverified-session gate refused, once more; the
+ * answer replaces what the question named ("from").  @agreed: the user said
+ * "Send anyway"; right before it sends (and not when it turns out that it
+ * does not) it tells the library, lattice_web_confirm_agree(). */
+typedef HtmxResponse *(*LatticeWebSendAgain)(LatticeWebBackend *self, HtmxRequest *request, const gchar *room_id,
+                                             const gchar *thread, const gchar *sid, gboolean agreed, gpointer data);
+
 struct _LatticeWebBackend
 {
 	LatticeBackend   parent_instance;
@@ -122,6 +132,7 @@ struct _LatticeWebBackend
 	GSList          *app_handlers;     /* signal ids on the app */
 	LatticeSecurityCenter *security;   /* the active account's, followed for the setup notice */
 	LatticeVerificationSession *verify; /* the verification the security pane shows (ref) */
+	guint            verify_n;         /* which one that is, counted: the buttons name it */
 	guint            idle_id;          /* the app lock's idle check */
 
 	/* accounts (outside the demo) */
@@ -129,6 +140,7 @@ struct _LatticeWebBackend
 	GObject         *notifier;         /* LatticeWebNotifier */
 	GTask           *pass_task;        /* a passphrase question waiting */
 	gboolean         pass_create;
+	gchar           *pass_description; /* what the library asks it for */
 	gchar           *pass_title;
 	gchar           *pass_error;
 	gboolean         loaded;           /* stored accounts were loaded */
@@ -187,6 +199,10 @@ struct _LatticeWebBackend
 	gsize            max_upload;       /* web.max_upload_mb, bytes */
 
 	gchar           *focus_event;      /* the next chat pane scrolls to this message */
+
+	GPtrArray       *confirms;         /* LatticeWebConfirm: the open "Send anyway" questions */
+	GListModel      *held;             /* the followed account's held rooms (ref), or NULL */
+	gchar           *gate_state;       /* the gate the open pages were told of last */
 };
 
 /* lattice-web-backend.c */
@@ -219,6 +235,81 @@ const gchar *
 lattice_web_request_csrf(
 	LatticeWebBackend *self,
 	HtmxRequest       *request
+);
+
+gchar *
+lattice_web_request_sid(
+	LatticeWebBackend *self,
+	HtmxRequest       *request
+);
+
+gchar *
+lattice_web_gate_state(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_next_verification(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_complete(
+	LatticeWebBackend *self,
+	HtmxResponse      *deferred,
+	HtmxResponse      *response
+);
+
+/* lattice-web-confirm.c */
+gchar *
+lattice_web_confirm_ask(
+	LatticeWebBackend   *self,
+	const gchar         *sid,
+	const gchar         *room_id,
+	const gchar         *thread,
+	const gchar         *from,
+	const GError        *error,
+	LatticeWebSendAgain  again,
+	gpointer             data,
+	GDestroyNotify       destroy
+);
+
+void
+lattice_web_confirm_agree(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread
+);
+
+void
+lattice_web_confirm_drop_all(
+	LatticeWebBackend *self
+);
+
+GPtrArray *
+lattice_web_confirm_new_list(void);
+
+void
+lattice_web_held_follow(
+	LatticeWebBackend *self
+);
+
+guint
+lattice_web_held_count(
+	LatticeWebBackend *self
+);
+
+HtmxButton *
+lattice_web_identity_button(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *user_id
+);
+
+void
+lattice_web_confirm_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
 );
 
 HtmxResponse *
@@ -255,7 +346,16 @@ gchar *
 lattice_web_render_timeline(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
-	const gchar       *thread
+	const gchar       *thread,
+	const gchar       *at
+);
+
+gchar *
+lattice_web_render_mode(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	gboolean           oob
 );
 
 gchar *
@@ -274,6 +374,7 @@ lattice_web_render_composer_at(
 	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice,
+	const gchar       *asks,
 	gint               cursor
 );
 
@@ -463,6 +564,24 @@ lattice_web_composer_and_timeline(
 	const gchar       *notice
 );
 
+HtmxResponse *
+lattice_web_composer_asks(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *draft,
+	const gchar       *asks
+);
+
+HtmxResponse *
+lattice_web_upload_answer(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *notice,
+	const gchar       *asks
+);
+
 gchar *
 lattice_web_attachment_disposition(
 	const gchar *name
@@ -587,7 +706,8 @@ lattice_web_animate_max(
 gchar *
 lattice_web_render_picker(
 	LatticeWebBackend *self,
-	const gchar       *group
+	const gchar       *group,
+	const gchar       *asks
 );
 
 void

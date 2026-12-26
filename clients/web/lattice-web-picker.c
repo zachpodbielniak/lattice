@@ -67,13 +67,15 @@ preview_url(
 /*
  * lattice_web_render_picker:
  *
- * The picker pane: tabs, the group's pictures, its status, More.  An
- * empty pane ("no picker open") when there is none.
+ * The picker pane: tabs, the group's pictures, its status, More, and
+ * above them @asks, a question's HTML (lattice_web_confirm_ask()) or
+ * %NULL.  An empty pane ("no picker open") when there is none.
  */
 gchar *
 lattice_web_render_picker(
 	LatticeWebBackend *self,
-	const gchar       *group
+	const gchar       *group,
+	const gchar       *asks
 ){
 	g_auto(GStrv) groups = NULL;
 	HtmxDiv *body;
@@ -91,6 +93,14 @@ lattice_web_render_picker(
 	body = htmx_div_new();
 	htmx_element_set_id(HTMX_ELEMENT(body), "picker");
 	htmx_element_set_attribute(HTMX_ELEMENT(body), "data-picker", id);
+	if (asks != NULL)
+	{
+		HtmxDiv *holder = htmx_div_new();
+
+		/* our own markup, built through htmx-glib */
+		htmx_node_set_html_content(HTMX_NODE(holder), asks);
+		lattice_web_adopt(body, holder);
+	}
 
 	/* the tabs: one per group */
 	tabs = htmx_div_new();
@@ -170,7 +180,7 @@ handle_picker(
 	if ((gate = lattice_web_gated(self)) != NULL)
 		return gate;
 	group = group_of(self, request);
-	return pane(lattice_web_render_picker(self, group));
+	return pane(lattice_web_render_picker(self, group, NULL));
 }
 
 typedef struct
@@ -243,10 +253,31 @@ handle_preview(
 
 typedef struct
 {
-	LatticeWebBackend *self;      /* ref */
-	HtmxResponse      *deferred;  /* ref */
-	gchar             *room_id;
+	LatticeWebBackend      *self;      /* ref */
+	HtmxResponse           *deferred;  /* ref, or NULL while it waits for "Send anyway" */
+	gchar                  *room_id;
+	gchar                  *group;     /* the tab it was picked in */
+	gchar                  *sid;       /* the browser session that picked it */
+	LatticeMediaPicker     *picker;    /* ref */
+	LatticeMediaPickerItem *item;      /* ref */
 } ChooseJob;
+
+static void
+choose_job_free(
+	ChooseJob *job
+){
+	g_object_unref(job->self);
+	g_clear_object(&job->deferred);
+	g_free(job->room_id);
+	g_free(job->group);
+	g_free(job->sid);
+	g_object_unref(job->picker);
+	g_object_unref(job->item);
+	g_free(job);
+}
+
+static HtmxResponse *choose(LatticeWebBackend *self, HtmxRequest *request, const gchar *room_id, const gchar *thread,
+                            const gchar *sid, gboolean agreed, gpointer data);
 
 static void
 on_chosen(
@@ -257,22 +288,74 @@ on_chosen(
 	ChooseJob *job = user_data;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(HtmxResponse) response = NULL;
+	g_autoptr(HtmxResponse) deferred = g_steal_pointer(&job->deferred);
+	g_autoptr(LatticeWebBackend) self = g_object_ref(job->self);
 
 	if (lattice_media_picker_choose_finish(LATTICE_MEDIA_PICKER(source), result, &error))
+	{
 		/* sent: back to the room, the picture on its way */
-		response = lattice_web_html(lattice_web_render_chat(job->self, job->room_id, NULL, NULL, NULL));
+		response = lattice_web_html(lattice_web_render_chat(self, job->room_id, NULL, NULL, NULL));
+		choose_job_free(job);
+	}
+	else if (self->app == NULL || lattice_web_needs_gate(self))
+	{
+		response = lattice_web_html(NULL);
+		choose_job_free(job);
+	}
 	else
 	{
-		g_autofree gchar *notice = g_strdup_printf("Could not send it: %s", error->message);
+		g_autofree gchar *group = g_strdup(job->group);
+		g_autofree gchar *room_id = g_strdup(job->room_id);
+		g_autofree gchar *asks = NULL;
 
-		lattice_web_set_status(job->self, notice);
-		response = lattice_web_html(lattice_web_render_picker(job->self, NULL));
+		/* somebody's session is not verified: the question keeps the job */
+		asks = lattice_web_confirm_ask(self, job->sid, room_id, NULL, "page", error, choose, job,
+		                               (GDestroyNotify)choose_job_free);
+		if (asks == NULL)
+		{
+			g_autofree gchar *notice = g_strdup_printf("Could not send it: %s", error->message);
+
+			lattice_web_set_status(self, notice);
+		}
+		/* the pictures stay, with the tab they were in */
+		response = lattice_web_html(lattice_web_render_picker(self, group, asks));
 	}
-	htmx_response_complete(job->deferred, response);
-	g_object_unref(job->self);
-	g_object_unref(job->deferred);
-	g_free(job->room_id);
-	g_free(job);
+	lattice_web_complete(self, deferred, response);
+}
+
+/* Sends the picture of the job @data, for POST /picker/choose and for its
+ * "Send anyway" (LatticeWebSendAgain); the caller keeps @data. */
+static HtmxResponse *
+choose(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *sid,
+	gboolean           agreed,
+	gpointer           data
+){
+	const ChooseJob *asked = data;
+	ChooseJob *job;
+
+	(void)request;
+	(void)thread;
+	/* closed meanwhile: there is nothing to send it with */
+	if (asked->picker != self->picker || lattice_media_picker_get_closed(asked->picker))
+		return lattice_web_html(lattice_web_render_chat(self, room_id, NULL, NULL,
+		                                                "Nothing was sent: the picker was closed."));
+	if (agreed)
+		lattice_web_confirm_agree(self, room_id, NULL);
+	job = g_new0(ChooseJob, 1);
+	job->self = g_object_ref(self);
+	job->deferred = htmx_response_new_deferred();
+	job->room_id = g_strdup(room_id);
+	job->group = g_strdup(asked->group);
+	job->sid = g_strdup(sid);
+	job->picker = g_object_ref(asked->picker);
+	job->item = g_object_ref(asked->item);
+	lattice_media_picker_choose_async(job->picker, job->item, NULL, on_chosen, job);
+	return g_object_ref(job->deferred);
 }
 
 /* POST /picker/choose (id, group, i): send that picture */
@@ -285,7 +368,8 @@ handle_choose(
 	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
 	LatticeMediaPickerItem *item;
 	HtmxResponse *gate;
-	ChooseJob *job;
+	ChooseJob asked = { NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+	g_autofree gchar *sid = NULL;
 	const gchar *index;
 	guint64 i = 0;
 
@@ -298,12 +382,11 @@ handle_choose(
 	item = lattice_media_picker_lookup(self->picker, lattice_web_param(request, "group"), (guint)i);
 	if (item == NULL)
 		return lattice_web_not_found();
-	job = g_new0(ChooseJob, 1);
-	job->self = g_object_ref(self);
-	job->deferred = htmx_response_new_deferred();
-	job->room_id = g_strdup(lattice_media_picker_get_room_id(self->picker));
-	lattice_media_picker_choose_async(self->picker, item, NULL, on_chosen, job);
-	return g_object_ref(job->deferred);
+	sid = lattice_web_request_sid(self, request);
+	asked.group = (gchar *)lattice_web_param(request, "group");
+	asked.picker = self->picker;
+	asked.item = item;
+	return choose(self, request, lattice_media_picker_get_room_id(self->picker), NULL, sid, FALSE, &asked);
 }
 
 /* POST /picker/more (id, group): the plugin's next page */
@@ -326,7 +409,7 @@ handle_more(
 	group = group_of(self, request);
 	if (group != NULL && !lattice_media_picker_load_more(self->picker, group, &error))
 		lattice_web_set_status(self, error->message);
-	return pane(lattice_web_render_picker(self, group));
+	return pane(lattice_web_render_picker(self, group, NULL));
 }
 
 /* POST /picker/close: closes it; back to its room */

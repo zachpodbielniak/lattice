@@ -871,6 +871,21 @@ test_media(void)
 	}
 }
 
+/* The form of a step (@action) of the verification the pane shows now,
+ * or, with @off, of another one. */
+static gchar *
+verification_step(
+	const gchar *action,
+	guint        off
+){
+	g_autoptr(Reply) pane = request("GET", "/security?part=1", NULL, TRUE, NULL);
+	const gchar *at = strstr(pane->body, "&quot;n&quot;:&quot;");
+
+	g_assert_nonnull(at);
+	return g_strdup_printf("action=%s&n=%" G_GUINT64_FORMAT, action,
+	                       g_ascii_strtoull(at + strlen("&quot;n&quot;:&quot;"), NULL, 10) + off);
+}
+
 /*
  * Security & Privacy: the sidebar announces the waiting request; the
  * pane walks it through accept, emoji and match; one of our sessions
@@ -913,27 +928,43 @@ test_security(void)
 		g_assert_nonnull(strstr(pane->body, "wants to verify you"));
 	}
 
+	/* a step names the verification its button was drawn for: without the
+	 * name, or with another's, nothing moves */
+	{
+		g_autofree gchar *other = verification_step("accept", 1);
+		g_autoptr(Reply) unnamed = post_csrf("/verification", "action=accept");
+		g_autoptr(Reply) stale = post_csrf("/verification", other);
+
+		g_assert_nonnull(strstr(unnamed->body, "wants to verify you"));
+		g_assert_nonnull(strstr(stale->body, "wants to verify you"));
+	}
+
 	/* accept, compare emoji, they match */
 	{
-		g_autoptr(Reply) a = post_csrf("/verification", "action=accept");
+		g_autofree gchar *accept = verification_step("accept", 0);
+		g_autofree gchar *sas = verification_step("sas", 0);
+		g_autofree gchar *junk = verification_step("launch-missiles", 0);
+		g_autofree gchar *match = verification_step("match", 0);
+		g_autoptr(Reply) a = post_csrf("/verification", accept);
 		g_autoptr(Reply) b = NULL;
 		g_autoptr(Reply) c = NULL;
 		g_autoptr(Reply) bad = NULL;
 
 		g_assert_cmpuint(a->status, ==, 200);
 		g_assert_nonnull(strstr(a->body, "Compare emoji"));
-		b = post_csrf("/verification", "action=sas");
+		b = post_csrf("/verification", sas);
 		g_assert_nonnull(strstr(b->body, "sas-emoji"));
 		g_assert_nonnull(strstr(b->body, "They match"));
-		bad = post_csrf("/verification", "action=launch-missiles");
+		bad = post_csrf("/verification", junk);
 		g_assert_cmpuint(bad->status, ==, 404);
-		c = post_csrf("/verification", "action=match");
+		c = post_csrf("/verification", match);
 		g_assert_nonnull(strstr(c->body, "Verified"));
 		g_assert_nonnull(strstr(c->body, "Close"));
 	}
 	{
-		g_autoptr(Reply) closed = post_csrf("/verification", "action=close");
-		g_autoptr(Reply) again = post_csrf("/verification", "action=accept");
+		g_autofree gchar *close = verification_step("close", 0);
+		g_autoptr(Reply) closed = post_csrf("/verification", close);
+		g_autoptr(Reply) again = post_csrf("/verification", close);
 
 		g_assert_null(strstr(closed->body, "Verify Alice Chen"));
 		/* nothing to act on any more */
@@ -945,11 +976,13 @@ test_security(void)
 		g_autoptr(Reply) v = post_csrf("/verify", "device=LAPTOPOLD");
 		g_autoptr(Reply) bad = post_csrf("/verify", "device=");
 		g_autoptr(Reply) cancel = NULL;
+		g_autofree gchar *step = NULL;
 
 		g_assert_cmpuint(v->status, ==, 200);
 		g_assert_nonnull(strstr(v->body, "They match"));
 		g_assert_cmpuint(bad->status, ==, 404);
-		cancel = post_csrf("/verification", "action=cancel");
+		step = verification_step("cancel", 0);
+		cancel = post_csrf("/verification", step);
 		g_assert_nonnull(strstr(cancel->body, "Close"));
 	}
 }
@@ -1305,13 +1338,15 @@ test_panes_guarded(void)
 	                                      "/source?room=%21weekend%3Alattice.demo&event=%24w-1",
 	                                      "/forward?room=%21weekend%3Alattice.demo&event=%24w-1",
 	                                      "/poll/new?room=%21weekend%3Alattice.demo",
-	                                      "/export?room=%21weekend%3Alattice.demo", "/export/download?id=00", NULL };
+	                                      "/export?room=%21weekend%3Alattice.demo", "/export/download?id=00",
+	                                      "/held", "/gate", NULL };
 	static const gchar *const posts[] = { "/dashboard/add", "/dashboard/move", "/dashboard/remove", "/dashboard/board",
 	                                      "/room/info/add", "/room/info/remove", "/room/info/pin", "/widget/activate",
 	                                      "/query/run", "/query/cancel", "/query/history", "/query/save",
 	                                      "/query/pin", "/query/open", "/ai/run", "/ai/confirm", "/ai/stop",
 	                                      "/ai/insert", "/pin", "/forward", "/report", "/remove", "/upload",
-	                                      "/poll/create", "/export", "/retry-decrypt", "/query/folder", NULL };
+	                                      "/poll/create", "/export", "/retry-decrypt", "/query/folder",
+	                                      "/send/anyway", "/held", "/retry", "/discard", "/identity", "/read", NULL };
 	static const gchar form[] = "room=%21weekend%3Alattice.demo&event=%24w-1&q=hike&feature=summarize&step=0"
 	                            "&answer=accept&name=x&board=home&type=matrix.inbox&question=q&answers=a%0Ab&format=org";
 	guint i;
@@ -1802,6 +1837,9 @@ test_message_actions(void)
 	}
 }
 
+/* the room upload() sends to */
+static const gchar *upload_room = "!weekend:lattice.demo";
+
 /* POST a multipart body (a file and fields) with the session and token. */
 static guint
 upload(
@@ -1817,7 +1855,7 @@ upload(
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *url = g_strconcat(server.origin, "/upload", NULL);
 
-	soup_multipart_append_form_string(multipart, "room", "!weekend:lattice.demo");
+	soup_multipart_append_form_string(multipart, "room", upload_room);
 	soup_multipart_append_form_string(multipart, "caption", "a caption");
 	if (csrf_field != NULL)
 		soup_multipart_append_form_string(multipart, "_csrf", csrf_field);
@@ -1849,7 +1887,7 @@ test_upload(void)
 	/* 20 KiB: over max_request_kb (16), under max_upload_mb (1) */
 	status = upload("notes.txt", twenty, TRUE, NULL, &body);
 	g_assert_cmpuint(status, ==, 200);
-	g_assert_nonnull(strstr(body, "id=\"composer\""));
+	g_assert_nonnull(strstr(body, "id=\"upload-notice\""));
 	{
 		g_autofree gchar *timeline = wait_for("/timeline?room=%21weekend%3Alattice.demo", "notes.txt");
 
@@ -1896,6 +1934,374 @@ test_upload(void)
 		g_autoptr(Reply) r = post_csrf("/upload", "room=%21weekend%3Alattice.demo");
 
 		g_assert_cmpuint(r->status, ==, 404);
+	}
+}
+
+/*
+ * test_upload_keeps_text:
+ *
+ * What comes back after a file holds the line under the form, the
+ * timeline and the reply banner, never the composer: a message may be
+ * half written while a large file is on its way.
+ */
+static void
+test_upload_keeps_text(void)
+{
+	g_autoptr(GBytes) bytes = g_bytes_new_static("a file", 6);
+	g_autofree gchar *sent = NULL;
+	g_autofree gchar *refused = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) chat = get("/chat?room=%21weekend%3Alattice.demo");
+
+		g_assert_nonnull(strstr(chat->body, "hx-target=\"#upload-notice\""));
+		g_assert_nonnull(strstr(chat->body, "id=\"upload-notice\""));
+		g_assert_nonnull(strstr(chat->body, "id=\"composer-mode\""));
+	}
+	g_assert_cmpuint(upload("kept.txt", bytes, TRUE, NULL, &sent), ==, 200);
+	g_assert_cmpuint(upload(NULL, NULL, TRUE, NULL, &refused), ==, 200);
+	g_assert_null(strstr(sent, "id=\"composer-text\""));
+	g_assert_null(strstr(sent, "id=\"composer\""));
+	g_assert_nonnull(strstr(sent, "id=\"timeline\""));
+	g_assert_nonnull(strstr(sent, "id=\"composer-mode\""));
+	g_assert_null(strstr(refused, "id=\"composer-text\""));
+	g_assert_nonnull(strstr(refused, "Choose a file to send."));
+}
+
+/* ── "send anyway" ───────────────────────────────────────────────────── */
+
+#define BOB_ROOM "room=%21dm-bob%3Alattice.demo"
+
+/* The number of the question in @html (NULL when it asks nothing). */
+static gchar *
+nonce_of(
+	const gchar *html
+){
+	const gchar *at = strstr(html, "&quot;nonce&quot;:&quot;");
+	const gchar *end;
+
+	if (at == NULL)
+		return NULL;
+	at += strlen("&quot;nonce&quot;:&quot;");
+	end = strstr(at, "&quot;");
+	g_assert_nonnull(end);
+	return g_strndup(at, (gsize)(end - at));
+}
+
+/* Sends "body=@body" to Bob's room, which has an unverified session; the
+ * question's number. */
+static gchar *
+ask_text(
+	const gchar *body
+){
+	g_autofree gchar *form = g_strconcat(BOB_ROOM "&body=", body, NULL);
+	g_autoptr(Reply) r = post_csrf("/send", form);
+	gchar *nonce = nonce_of(r->body);
+
+	g_assert_cmpuint(r->status, ==, 200);
+	g_assert_nonnull(strstr(r->body, "Send anyway"));
+	g_assert_nonnull(strstr(r->body, "hx-post=\"/send/anyway\""));
+	/* the text stays in the box */
+	g_assert_nonnull(strstr(r->body, body));
+	g_assert_nonnull(nonce);
+	return nonce;
+}
+
+/* POST /send/anyway with @nonce and @fields; what comes back must say that
+ * nothing was sent, and Bob's room must not hold @text. */
+static void
+refuse_anyway(
+	const gchar *nonce,
+	const gchar *fields,
+	const gchar *text
+){
+	g_autofree gchar *form = g_strdup_printf("nonce=%s&%s", nonce, fields);
+	g_autoptr(Reply) r = post_csrf("/send/anyway", form);
+	g_autoptr(Reply) timeline = get("/timeline?" BOB_ROOM);
+
+	g_assert_cmpuint(r->status, ==, 200);
+	g_assert_nonnull(strstr(r->body, "Nothing was sent"));
+	g_assert_null(strstr(timeline->body, text));
+}
+
+/*
+ * test_send_anyway:
+ *
+ * A room with an unverified session: the refusal is a question with
+ * "Send anyway", which sends what was refused and only that: bound to the
+ * text, the room and the browser session, and good for one use.  The
+ * same for a poll and a file, whose copies wait on the server.
+ */
+static void
+test_send_anyway(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+	/* the CSRF token as ever, and the number is spent by a wrong try */
+	{
+		g_autofree gchar *nonce = ask_text("anyway-room");
+		g_autofree gchar *form = g_strconcat("nonce=", nonce, "&" BOB_ROOM "&from=composer", NULL);
+		g_autoptr(Reply) no_token = request("POST", "/send/anyway", form, TRUE, NULL);
+
+		g_assert_cmpuint(no_token->status, ==, 403);
+		/* another room */
+		refuse_anyway(nonce, "room=%21weekend%3Alattice.demo&from=composer", "anyway-room");
+		refuse_anyway(nonce, BOB_ROOM "&from=composer", "anyway-room");
+	}
+	/* a number nobody was given */
+	refuse_anyway("00000000000000000000000000000000", BOB_ROOM "&from=composer", "anyway-room");
+	/* the text in the box is another one by now: it is kept, not sent */
+	{
+		g_autofree gchar *nonce = ask_text("anyway-first");
+		g_autofree gchar *form = g_strconcat("nonce=", nonce, "&" BOB_ROOM "&from=composer&body=anyway-other", NULL);
+		g_autoptr(Reply) r = post_csrf("/send/anyway", form);
+		g_autoptr(Reply) timeline = get("/timeline?" BOB_ROOM);
+
+		g_assert_nonnull(strstr(r->body, "Nothing was sent"));
+		g_assert_nonnull(strstr(r->body, "anyway-other"));
+		g_assert_null(strstr(timeline->body, "anyway-first"));
+		g_assert_null(strstr(timeline->body, "anyway-other"));
+	}
+}
+
+/*
+ * test_send_anyway_agreed:
+ *
+ * Another browser session cannot use a question's number; the one that
+ * was asked can, once.  A refused poll keeps what was typed.  (The room
+ * agrees from here on: this runs after /web/send-anyway.)
+ */
+static void
+test_send_anyway_agreed(void)
+{
+	g_autoptr(GBytes) bytes = g_bytes_new_static("for bob", 7);
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *file_nonce = NULL;
+	g_autofree gchar *other_nonce = NULL;
+	g_autofree gchar *nonce = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	/* another session, with its own cookie and token */
+	{
+		g_autofree gchar *asked = ask_text("anyway-session");
+		g_autofree gchar *cookie = g_steal_pointer(&server.cookie);
+		g_autofree gchar *csrf = g_steal_pointer(&server.csrf);
+
+		ensure_session();
+		g_assert_cmpstr(server.cookie, !=, cookie);
+		refuse_anyway(asked, BOB_ROOM "&from=composer", "anyway-session");
+		g_free(server.cookie);
+		g_free(server.csrf);
+		server.cookie = g_steal_pointer(&cookie);
+		server.csrf = g_steal_pointer(&csrf);
+	}
+	/* a refused poll (one answer): the form comes back as it was filled in.
+	 * The library asks nothing about unverified sessions for a poll. */
+	{
+		g_autoptr(Reply) r = post_csrf("/poll/create", BOB_ROOM "&question=Anyway-poll&answers=Only-one"
+		                                               "&kind=undisclosed&max=2");
+
+		g_assert_nonnull(strstr(r->body, "value=\"Anyway-poll\""));
+		g_assert_nonnull(strstr(r->body, "Only-one"));
+		g_assert_nonnull(strstr(r->body, "selected=\"selected\""));
+		g_assert_nonnull(strstr(r->body, "value=\"2\""));
+	}
+	/* a message waits, and a file */
+	other_nonce = ask_text("anyway-other-question");
+	upload_room = "!dm-bob:lattice.demo";
+	g_assert_cmpuint(upload("anyway-file.txt", bytes, TRUE, NULL, &file), ==, 200);
+	upload_room = "!weekend:lattice.demo";
+	file_nonce = nonce_of(file);
+	g_assert_nonnull(file_nonce);
+	g_assert_nonnull(strstr(file, "id=\"upload-notice\""));
+	g_assert_null(strstr(file, "id=\"composer-text\""));
+
+	/* the file, as it was asked about */
+	{
+		g_autofree gchar *form = g_strconcat("nonce=", file_nonce, "&" BOB_ROOM "&from=upload", NULL);
+		g_autoptr(Reply) r = post_csrf("/send/anyway", form);
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_null(strstr(r->body, "Nothing was sent"));
+		g_free(wait_for("/timeline?" BOB_ROOM, "anyway-file.txt"));
+		refuse_anyway(file_nonce, BOB_ROOM "&from=upload", "no-such-text");
+	}
+	/* agreeing closed the other question: it is asked anew, or not at all */
+	refuse_anyway(other_nonce, BOB_ROOM "&from=composer", "anyway-other-question");
+	{
+		g_autoptr(Reply) r = post_csrf("/send", BOB_ROOM "&body=anyway-after");
+
+		nonce = nonce_of(r->body);
+		g_assert_null(nonce);
+		g_free(wait_for("/timeline?" BOB_ROOM, "anyway-after"));
+	}
+}
+
+/* A new identity: the member list says so, "I understand" is guarded. */
+static void
+test_identity(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) page = get("/room-settings?" BOB_ROOM);
+		g_autoptr(Reply) other = post_csrf("/identity", BOB_ROOM "&user=%40nobody%3Alattice.demo");
+		g_autoptr(Reply) no_user = post_csrf("/identity", BOB_ROOM);
+		g_autoptr(Reply) no_room = post_csrf("/identity", "room=%21nowhere%3Aevil.example&user=%40bob%3Alattice.demo");
+
+		g_assert_nonnull(strstr(page->body, "identity changed"));
+		g_assert_nonnull(strstr(other->body, "Their identity did not change."));
+		g_assert_cmpuint(no_user->status, ==, 404);
+		g_assert_cmpuint(no_room->status, ==, 404);
+	}
+}
+
+/* Whether the room list shows a badge on @name's row. */
+static gboolean
+has_badge(
+	const gchar *name
+){
+	g_autoptr(Reply) rooms = get("/rooms");
+	const gchar *at = strstr(rooms->body, name);
+	const gchar *end;
+
+	g_assert_nonnull(at);
+	end = strstr(at, "</li>");
+	g_assert_nonnull(end);
+	return g_strstr_len(at, end - at, "class=\"badge") != NULL;
+}
+
+/*
+ * test_read:
+ *
+ * Fetching the timeline reads nothing (a page in a background tab does
+ * that too); POST /read, which the script sends when the newest message
+ * is on a visible page, does.
+ */
+static void
+test_read(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+	g_assert_true(has_badge("Matrix HQ"));
+	{
+		g_autoptr(Reply) rows = get("/timeline?room=%21hq%3Amatrix.org");
+
+		g_assert_cmpuint(rows->status, ==, 200);
+		g_assert_true(has_badge("Matrix HQ"));
+	}
+	{
+		g_autoptr(Reply) none = post_csrf("/read", "room=%21nowhere%3Aevil.example");
+		g_autoptr(Reply) r = post_csrf("/read", "room=%21hq%3Amatrix.org");
+
+		g_assert_cmpuint(none->status, ==, 404);
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_false(has_badge("Matrix HQ"));
+	}
+}
+
+/*
+ * test_open_old_message:
+ *
+ * A search result older than the newest 200 rows: the pane shows the
+ * messages around it, stays there when it refreshes, and links to the
+ * newest ones.
+ */
+static void
+test_open_old_message(void)
+{
+	guint i;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	for (i = 0; i < 205; i++)
+	{
+		g_autofree gchar *form = g_strdup_printf("room=%%21weekend%%3Alattice.demo&body=filler-%u", i);
+		g_autoptr(Reply) r = post_csrf("/send", form);
+
+		g_assert_cmpuint(r->status, ==, 200);
+	}
+	{
+		g_autoptr(Reply) newest = get("/timeline?room=%21weekend%3Alattice.demo");
+		g_autoptr(Reply) opened = post_csrf("/query/open", "room=%21weekend%3Alattice.demo&event=%24w-1");
+		g_autoptr(Reply) refreshed = get("/timeline?room=%21weekend%3Alattice.demo&at=%24w-1");
+
+		g_assert_null(strstr(newest->body, "data-event=\"$w-1\""));
+		g_assert_null(strstr(newest->body, "data-window"));
+		g_assert_nonnull(strstr(newest->body, "filler-204"));
+		g_assert_nonnull(strstr(opened->body, "data-event=\"$w-1\""));
+		g_assert_nonnull(strstr(opened->body, "data-window=\"1\""));
+		g_assert_nonnull(strstr(opened->body, "To the newest messages"));
+		g_assert_nonnull(strstr(opened->body, "&amp;at="));
+		g_assert_nonnull(strstr(refreshed->body, "data-event=\"$w-1\""));
+		g_assert_null(strstr(refreshed->body, "filler-204"));
+	}
+}
+
+/*
+ * test_edit_comes_back:
+ *
+ * An edit left by going to another room: the banner is still there when
+ * the room is opened again, and so is the message's text (an empty box
+ * would replace the message with whatever is typed next).
+ */
+static void
+test_edit_comes_back(void)
+{
+	g_autofree gchar *own = NULL;
+	g_autofree gchar *event = NULL;
+	g_autofree gchar *form = NULL;
+	const gchar *at;
+	const gchar *end;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) r = post_csrf("/send", "room=%21weekend%3Alattice.demo&body=edit-me-later");
+	}
+	/* confirmed by the demo's server: it has an event id, and Edit */
+	{
+		gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+		while (event == NULL && g_get_monotonic_time() < until)
+		{
+			g_free(own);
+			own = wait_for("/timeline?room=%21weekend%3Alattice.demo", "edit-me-later");
+			at = g_strrstr_len(own, strstr(own, "edit-me-later") - own, "data-event=\"");
+			g_assert_nonnull(at);
+			at += strlen("data-event=\"");
+			end = strchr(at, '"');
+			event = g_strndup(at, (gsize)(end - at));
+			if (g_strstr_len(end, -1, "/edit") == NULL)
+			{
+				g_clear_pointer(&event, g_free);
+				g_usleep(100 * 1000);
+			}
+		}
+	}
+	g_assert_nonnull(event);
+	{
+		g_autofree gchar *field = pair("event", event);
+		g_autoptr(Reply) edit = NULL;
+		g_autoptr(Reply) other = NULL;
+		g_autoptr(Reply) back = NULL;
+		g_autoptr(Reply) cancel = NULL;
+
+		form = g_strconcat("room=%21weekend%3Alattice.demo&", field, NULL);
+		edit = post_csrf("/edit", form);
+		g_assert_nonnull(strstr(edit->body, "Editing"));
+		other = get("/chat?room=%21dm-alice%3Alattice.demo");
+		g_assert_null(strstr(other->body, "Editing"));
+		back = get("/chat?room=%21weekend%3Alattice.demo");
+		at = strstr(back->body, "id=\"composer\"");
+		g_assert_nonnull(at);
+		g_assert_nonnull(strstr(at, "Editing"));
+		g_assert_nonnull(strstr(at, "edit-me-later"));
+		cancel = post_csrf("/cancel", "room=%21weekend%3Alattice.demo");
+		g_assert_null(strstr(cancel->body, "edit-me-later"));
 	}
 }
 
@@ -1986,6 +2392,10 @@ test_room_groups(void)
 {
 	g_autoptr(Reply) list = request("GET", "/rooms", NULL, TRUE, NULL);
 	g_autofree gchar *form = pair("key", "m.lowpriority");
+	g_autoptr(Reply) gate = request("GET", "/gate", NULL, TRUE, NULL);
+
+	/* the page is not behind a gate, and says so to its script */
+	g_assert_cmpstr(gate->body, ==, "open");
 
 	g_assert_cmpuint(list->status, ==, 200);
 	g_assert_nonnull(strstr(list->body, "\xe2\x96\xbe Favourites"));
@@ -2111,8 +2521,9 @@ test_ai_stream(void)
 	reader.cookie = g_strdup(server.cookie);
 	reader.url = g_strconcat(server.origin, "/events", NULL);
 	thread = g_thread_new("events", event_reader_run, &reader);
-	/* the stream is open before anything happens */
+	/* the stream is open before anything happens; it starts with the gate */
 	g_usleep(300 * 1000);
+	g_assert_true(event_reader_wait(&reader, "event: gate"));
 
 	event = first_event("room=%21dm-alice%3Alattice.demo");
 	escaped = g_uri_escape_string(event, NULL, FALSE);
@@ -2392,6 +2803,13 @@ main(
 	g_test_add_func("/web/ai-stop", test_ai_stop);
 	g_test_add_func("/web/message-actions", test_message_actions);
 	g_test_add_func("/web/upload", test_upload);
+	g_test_add_func("/web/upload-keeps-text", test_upload_keeps_text);
+	g_test_add_func("/web/send-anyway", test_send_anyway);
+	g_test_add_func("/web/send-anyway-agreed", test_send_anyway_agreed);
+	g_test_add_func("/web/identity", test_identity);
+	g_test_add_func("/web/read", test_read);
+	g_test_add_func("/web/edit-comes-back", test_edit_comes_back);
+	g_test_add_func("/web/open-old-message", test_open_old_message);
 	g_test_add_func("/web/polls-and-export", test_polls_and_export);
 	g_test_add_func("/web/picker", test_picker);
 	g_test_add_func("/web/logout", test_logout);

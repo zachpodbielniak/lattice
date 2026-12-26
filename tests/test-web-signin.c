@@ -91,9 +91,11 @@ read_line_with(
 	return NULL;
 }
 
+/* @extra: more lines of the config's security section, or "" */
 static gboolean
 run_start(
-	Run *run
+	Run         *run,
+	const gchar *extra
 ){
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
@@ -129,10 +131,13 @@ run_start(
 		}
 		config = g_build_filename(home, "web-signin.yaml", NULL);
 	}
-	g_assert_true(g_file_set_contents(config,
-	                                  "matrix:\n  allow_insecure_loopback: true\n"
-	                                  "security:\n  secret_backend: passphrase\n"
-	                                  "web:\n  port: 0\n", -1, NULL));
+	{
+		g_autofree gchar *yaml = g_strdup_printf("matrix:\n  allow_insecure_loopback: true\n"
+		                                         "web:\n  port: 0\n"
+		                                         "security:\n  secret_backend: passphrase\n%s", extra);
+
+		g_assert_true(g_file_set_contents(config, yaml, -1, NULL));
+	}
 	run->web = g_subprocess_launcher_spawn(launcher, &error, LATTICE_TEST_BIN, "--standalone", "--backend", "web", "-c", config,
 	                                       NULL);
 	g_assert_no_error(error);
@@ -396,7 +401,7 @@ test_sso(void)
 	g_test_skip("web frontend not built (WEB=0)");
 	return;
 #endif
-	if (!run_start(&run))
+	if (!run_start(&run, ""))
 	{
 		run_stop(&run);
 		g_test_skip("lattice did not start its web frontend");
@@ -452,7 +457,7 @@ test_sso_cancel(void)
 	g_test_skip("web frontend not built (WEB=0)");
 	return;
 #endif
-	if (!run_start(&run))
+	if (!run_start(&run, ""))
 	{
 		run_stop(&run);
 		g_test_skip("lattice did not start its web frontend");
@@ -471,6 +476,121 @@ test_sso_cancel(void)
 	run_stop(&run);
 }
 
+/* The page's data-gate: which gate it shows. */
+static gchar *
+gate_of(
+	const gchar *html
+){
+	const gchar *at = strstr(html, "data-gate=\"");
+	const gchar *end;
+
+	g_assert_nonnull(at);
+	at += strlen("data-gate=\"");
+	end = strchr(at, '"');
+	g_assert_nonnull(end);
+	return g_strndup(at, (gsize)(end - at));
+}
+
+/*
+ * test_locked:
+ *
+ * The app lock closes over the sign-in page (one idle minute, the
+ * shortest there is, so this test waits that long).  Behind it no
+ * sign-in route does anything, and what the page shows is named by GET
+ * /gate, so the script loads the page again only for another gate: not
+ * for a refused route, but for a wrong passphrase.
+ */
+static void
+test_locked(void)
+{
+	static const gchar *const routes[][2] = {
+		{ "/signin/options", "server=" },
+		{ "/signin", "server=&user=&password=" },
+		{ "/signin/sso", "idp=" },
+		{ "/signin/qr", "x=1" },
+		{ "/signin/qr/code", "code=xx" },
+		{ "/signin/qr/cancel", "x=1" },
+		{ "/signin/cancel", "x=1" },
+		{ "/passphrase", "passphrase=guess" }
+	};
+	Run run = { 0 };
+	g_autofree gchar *options = NULL;
+	g_autofree gchar *waiting = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *form_gate = NULL;
+	g_autofree gchar *locked = NULL;
+	g_autofree gchar *locked_gate = NULL;
+	guint i;
+
+#ifndef LATTICE_TEST_WEB
+	g_test_skip("web frontend not built (WEB=0)");
+	return;
+#endif
+	if (!run_start(&run, "  app_lock: true\n  app_lock_timeout: 1\n"))
+	{
+		run_stop(&run);
+		g_test_skip("lattice did not start its web frontend");
+		return;
+	}
+	session_and_store(&run);
+	options = find_options(&run);
+	/* the store's passphrase is what opens the lock */
+	g_assert_cmpuint(post_form(&run, "/signin/sso", "idp="), ==, 303);
+	waiting = after_choice(&run, "/login/sso/redirect?redirectUrl=");
+	g_assert_cmpuint(post_form(&run, "/signin/cancel", "x=1"), ==, 303);
+	form = wait_for_page(&run, "Continue with single sign-on");
+	form_gate = gate_of(form);
+	{
+		g_autofree gchar *now = page(&run, "/gate");
+
+		g_assert_cmpstr(now, ==, form_gate);
+	}
+
+	/* nobody does anything: looking at the page is not activity */
+	for (i = 0; i < 100 && locked == NULL; i++)
+	{
+		g_autofree gchar *html = page(&run, "/");
+
+		if (strstr(html, "lattice is locked") != NULL)
+			locked = g_steal_pointer(&html);
+		else
+			g_usleep(G_USEC_PER_SEC);
+	}
+	g_assert_nonnull(locked);
+	g_assert_null(strstr(locked, "/signin"));
+	locked_gate = gate_of(locked);
+	g_assert_cmpstr(locked_gate, !=, form_gate);
+
+	/* the sign-in routes: refused, and nothing changed behind the lock */
+	for (i = 0; i < G_N_ELEMENTS(routes); i++)
+	{
+		g_autofree gchar *now = NULL;
+
+		g_assert_cmpuint(post_form(&run, routes[i][0], routes[i][1]), ==, 303);
+		now = page(&run, "/gate");
+		g_assert_cmpstr(now, ==, locked_gate);
+	}
+	/* a wrong passphrase is another page: it says so */
+	g_assert_cmpuint(post_form(&run, "/unlock", "secret=wrong"), ==, 303);
+	{
+		g_autofree gchar *html = wait_for_page(&run, "class=\"error\"");
+		g_autofree gchar *wrong = gate_of(html);
+
+		g_assert_nonnull(strstr(html, "lattice is locked"));
+		g_assert_cmpstr(wrong, !=, locked_gate);
+	}
+	g_assert_cmpuint(post_form(&run, "/unlock", "secret=web+signin+test"), ==, 303);
+	{
+		g_autofree gchar *html = wait_for_page(&run, "Continue with single sign-on");
+		g_autofree gchar *open = gate_of(html);
+
+		/* the form as it was: no refused route left a word on it */
+		g_assert_null(strstr(html, "Fill in the homeserver"));
+		g_assert_cmpstr(open, ==, form_gate);
+	}
+	run_stop(&run);
+}
+
 int
 main(
 	int    argc,
@@ -479,5 +599,6 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/web-signin/sso", test_sso);
 	g_test_add_func("/web-signin/sso-cancel", test_sso_cancel);
+	g_test_add_func("/web-signin/locked", test_locked);
 	return g_test_run();
 }
