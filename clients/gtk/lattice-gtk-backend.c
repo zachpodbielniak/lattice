@@ -2128,6 +2128,64 @@ send_report(
  * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1), after the screenshot: the pane
  * an image was pasted in closes (another room opened beside it first, as
  * the last pane never closes) and the pasted file must still be there,
+/*
+ * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1): what waits in @chat's composer
+ * belongs to its room.  Another room is opened in the pane: the attached
+ * file, a text too long for the drafts and an edit must not be there, and
+ * all of them must be back with the room.
+ */
+static void
+smoke_waits_in_its_room(
+	LatticeGtkBackend *self,
+	LatticeGtkChat    *chat
+){
+	g_autofree gchar *home = g_strdup(chat->room_id);
+	g_autofree gchar *away = NULL;
+	g_autofree gchar *lengthy = g_strnfill(LATTICE_DRAFT_MAX_BYTES + 10, 'x');
+	g_autofree gchar *there = NULL;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *edited_there = NULL;
+	g_autofree gchar *edited = NULL;
+	g_autofree gchar *own = NULL;
+	guint files_there;
+	guint i;
+
+	for (i = 0; away == NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->room_selection)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(self->room_selection), i);
+		const gchar *id = lattice_room_list_item_get_room_id(room);
+
+		if (id != NULL && lattice_gtk_tiles_find(self, id) == NULL)
+			away = g_strdup(id);
+	}
+	lattice_gtk_composer_set_text(chat, lengthy);
+	lattice_gtk_chat_open_room(chat, away);
+	files_there = chat->attachments->len;
+	there = lattice_gtk_composer_get_text(chat);
+	lattice_gtk_chat_open_room(chat, home);
+	back = lattice_gtk_composer_get_text(chat);
+	g_print("gui-smoke: files wait in their room: %s (%u there, %u back)\n",
+	        files_there == 0 && chat->attachments->len == 1 ? "yes" : "no", files_there, chat->attachments->len);
+	g_print("gui-smoke: a text too long for the drafts waits in its room: %s\n",
+	        strcmp(there, lengthy) != 0 && strcmp(back, lengthy) == 0 ? "yes" : "no");
+
+	lattice_gtk_composer_set_text(chat, "the draft before");
+	if (lattice_chat_controller_start_edit_last(chat->controller, &own))
+	{
+		lattice_gtk_composer_begin_edit(chat, own);
+		lattice_gtk_composer_set_text(chat, "half an edit");
+		lattice_gtk_chat_open_room(chat, away);
+		edited_there = g_strdup(lattice_draft_store_get(lattice_app_get_drafts(self->app), home));
+		lattice_gtk_chat_open_room(chat, home);
+		edited = lattice_gtk_composer_get_text(chat);
+	}
+	g_print("gui-smoke: an edit waits in its room, and the draft is what was there before: %s\n",
+	        g_strcmp0(edited_there, "the draft before") == 0 && g_strcmp0(edited, "half an edit") == 0 &&
+	        lattice_chat_controller_get_editing(chat->controller) != NULL ? "yes" : "no");
+	lattice_chat_controller_cancel(chat->controller);
+	lattice_gtk_composer_set_text(chat, "");
+}
+
  * whole, once the I/O thread has run what the close queued.  It used to be
  * wiped with its pane while its upload could still be reading it.
  */
@@ -2152,6 +2210,7 @@ paste_outlives_pane_report(
 	if (!g_file_get_contents(path, &before, &before_len, NULL))
 	{
 		g_print("gui-smoke: a paste outlives its pane: untested (the pasted file is unreadable)\n");
+	smoke_waits_in_its_room(self, pasted_in);
 		g_application_quit(G_APPLICATION(self->adw_app));
 		return G_SOURCE_REMOVE;
 	}

@@ -390,6 +390,20 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: a paste outlives its pane' "${send_log}"
+	# what waits in a composer (a file, a text too long for the drafts, an
+	# edit) is not in the room opened after it, and is back with its own
+	local waits
+	for waits in 'files wait in their room' 'a text too long for the drafts waits in its room' \
+		'an edit waits in its room, and the draft is what was there before'
+	do
+		if ! grep -q "^gui-smoke: ${waits}: yes" "${send_log}"
+		then
+			grep '^gui-smoke:' "${send_log}" >&2
+			echo "gui-smoke: ${waits}: failed" >&2
+			exit 1
+		fi
+		grep "^gui-smoke: ${waits}" "${send_log}"
+	done
 	# C-c ': the keymap sends the draft to $VISUAL (edit-in-editor), and
 	# the edited text comes back
 	if ! grep -q "^gui-smoke: C-c ' handled" "${send_log}" ||

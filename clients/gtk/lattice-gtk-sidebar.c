@@ -1109,7 +1109,7 @@ lattice_gtk_sidebar_bind(
 	LatticeGtkBackend *self
 ){
 	LatticeRoomListModel *rooms;
-	g_autofree gchar *account = NULL;
+	gboolean another;
 
 	rooms = lattice_app_get_rooms(self->app);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
@@ -1119,6 +1119,9 @@ lattice_gtk_sidebar_bind(
 	self->groups_changed_id = 0;
 	g_clear_object(&self->rooms);
 	self->rooms = g_object_ref(rooms);
+	/* another account's list (or none): what is open writes as the account
+	 * before, whether this one is in the room or not */
+	another = self->rooms != NULL && self->rooms != rooms;
 	/* the same rooms as a GtkSectionModel: a header over each group */
 	g_clear_object(&self->room_sections);
 	self->room_sections = lattice_gtk_room_sections_new(rooms);
@@ -1131,13 +1134,13 @@ lattice_gtk_sidebar_bind(
 	lattice_gtk_room_groups_refresh(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
 	                                 lattice_room_list_model_get_n_rooms(rooms) > 0 ? "rooms" : "empty");
-	(void)account;
 	lattice_gtk_sidebar_update_status(self);
 	lattice_gtk_spaces_bind(self);
 
-	/* the open rooms belong to the previous list: their panes close if
-	 * they are gone (another account) */
-	lattice_gtk_tiles_drop_gone(self, rooms);
+	if (another)
+		lattice_gtk_tiles_close_all(self);
+	else
+		lattice_gtk_tiles_drop_gone(self, rooms);
 	if (self->chat != NULL && self->chat->room_id != NULL)
 		on_rooms_changed(G_LIST_MODEL(rooms), 0, 0, 0, self);
 }

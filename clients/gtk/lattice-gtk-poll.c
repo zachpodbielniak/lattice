@@ -94,16 +94,16 @@ on_end_response(
 	const gchar    *response,
 	gpointer        user_data
 ){
-	LatticeGtkChat *chat;
+	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(dialog), "lattice-target");
 	g_autoptr(GError) error = NULL;
 	const gchar *poll_id;
 
-	chat = user_data;
-	if (g_strcmp0(response, "end") != 0 || chat->controller == NULL)
+	(void)user_data;
+	if (g_strcmp0(response, "end") != 0 || !lattice_gtk_target_check(target))
 		return;
 	poll_id = g_object_get_data(G_OBJECT(dialog), "lattice-poll");
-	if (!lattice_chat_controller_end_poll(chat->controller, poll_id, &error))
-		lattice_gtk_toast(chat->backend, error->message);
+	if (!lattice_chat_controller_end_poll(target->controller, poll_id, &error))
+		lattice_gtk_target_toast(target, error->message);
 }
 
 static void
@@ -121,7 +121,10 @@ on_end_clicked(
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-poll",
 	                       g_strdup(g_object_get_data(G_OBJECT(button), "lattice-poll")), g_free);
-	g_signal_connect(dialog, "response", G_CALLBACK(on_end_response), chat);
+	/* the pane may close, or show another room, before the answer */
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-target", lattice_gtk_target_new(chat),
+	                       (GDestroyNotify)lattice_gtk_target_free);
+	g_signal_connect(dialog, "response", G_CALLBACK(on_end_response), NULL);
 	adw_dialog_present(dialog, chat->backend->window);
 }
 
@@ -558,14 +561,14 @@ lattice_gtk_live_bar_bind(
 
 typedef struct
 {
-	LatticeGtkChat *chat;
-	AdwDialog      *dialog;
-	GtkWidget      *question;
-	GtkWidget      *answers_group;
-	GPtrArray      *answers;     /* AdwEntryRow (owned by the group) */
-	GtkWidget      *add_button;
-	GtkWidget      *hidden;
-	GtkWidget      *max;
+	LatticeGtkTarget *target;      /* the room the poll is for */
+	AdwDialog        *dialog;
+	GtkWidget        *question;
+	GtkWidget        *answers_group;
+	GPtrArray        *answers;     /* AdwEntryRow (owned by the group) */
+	GtkWidget        *add_button;
+	GtkWidget        *hidden;
+	GtkWidget        *max;
 } PollDialog;
 
 static void
@@ -575,6 +578,7 @@ poll_dialog_free(
 	PollDialog *pd;
 
 	pd = data;
+	lattice_gtk_target_free(pd->target);
 	g_ptr_array_unref(pd->answers);
 	g_free(pd);
 }
@@ -628,14 +632,15 @@ on_poll_create(
 			g_ptr_array_add(texts, (gpointer)text);
 	}
 	g_ptr_array_add(texts, NULL);
-	if (pd->chat->controller == NULL ||
-	    !lattice_chat_controller_send_poll(pd->chat->controller, gtk_editable_get_text(GTK_EDITABLE(pd->question)),
+	if (!lattice_gtk_target_check(pd->target))
+		return;
+	if (!lattice_chat_controller_send_poll(pd->target->controller, gtk_editable_get_text(GTK_EDITABLE(pd->question)),
 	                                       (const gchar * const *)texts->pdata,
 	                                       adw_switch_row_get_active(ADW_SWITCH_ROW(pd->hidden))
 	                                       ? LATTICE_POLL_KIND_UNDISCLOSED : LATTICE_POLL_KIND_DISCLOSED,
 	                                       (guint)adw_spin_row_get_value(ADW_SPIN_ROW(pd->max)), &error))
 	{
-		lattice_gtk_toast(pd->chat->backend, error != NULL ? error->message : "No room is open");
+		lattice_gtk_target_toast(pd->target, error->message);
 		return;
 	}
 	adw_dialog_close(pd->dialog);
@@ -660,8 +665,10 @@ lattice_gtk_poll_dialog(
 	GtkWidget *group;
 	guint i;
 
+	if (chat->controller == NULL)
+		return;
 	pd = g_new0(PollDialog, 1);
-	pd->chat = chat;
+	pd->target = lattice_gtk_target_new(chat);
 	pd->answers = g_ptr_array_new();
 	pd->dialog = adw_dialog_new();
 	adw_dialog_set_title(pd->dialog, "New poll");
@@ -720,14 +727,14 @@ lattice_gtk_poll_dialog(
 
 typedef struct
 {
-	LatticeGtkChat  *chat;
-	AdwDialog       *dialog;
-	GtkWidget       *coords;
-	GtkWidget       *description;
-	GtkWidget       *live;
-	GtkWidget       *minutes;
-	GtkWidget       *locate;
-	LatticeLocator  *locator;      /* the desktop's location portal */
+	LatticeGtkTarget *target;      /* the room the location is for */
+	AdwDialog        *dialog;
+	GtkWidget        *coords;
+	GtkWidget        *description;
+	GtkWidget        *live;
+	GtkWidget        *minutes;
+	GtkWidget        *locate;
+	LatticeLocator   *locator;     /* the desktop's location portal */
 } ShareDialog;
 
 static void
@@ -738,6 +745,7 @@ share_dialog_free(
 
 	sd = data;
 	lattice_locator_free(sd->locator);
+	lattice_gtk_target_free(sd->target);
 	g_free(sd);
 }
 
@@ -761,7 +769,7 @@ on_located(
 	if (coordinates != NULL)
 		gtk_editable_set_text(GTK_EDITABLE(sd->coords), coordinates);
 	else
-		lattice_gtk_toast(sd->chat->backend, "Your location is not available; enter coordinates instead");
+		lattice_gtk_target_toast(sd->target, "Your location is not available; enter coordinates instead");
 }
 
 /* "Use my location": the portal, street accuracy, one position. */
@@ -796,7 +804,7 @@ on_share_send(
 	description = gtk_editable_get_text(GTK_EDITABLE(sd->description));
 	if (description != NULL && *description == '\0')
 		description = NULL;
-	if (sd->chat->controller == NULL)
+	if (!lattice_gtk_target_check(sd->target))
 		return;
 	if (adw_switch_row_get_active(ADW_SWITCH_ROW(sd->live)))
 	{
@@ -808,23 +816,23 @@ on_share_send(
 			location = lattice_location_parse_coordinates(coords, NULL, &error);
 			if (location == NULL)
 			{
-				lattice_gtk_toast(sd->chat->backend, error->message);
+				lattice_gtk_target_toast(sd->target, error->message);
 				return;
 			}
 		}
 		ok = lattice_chat_controller_start_live_location(
-			sd->chat->controller, description,
+			sd->target->controller, description,
 			(gint64)adw_spin_row_get_value(ADW_SPIN_ROW(sd->minutes)) * 60 * 1000, location, &error);
 	}
 	else
 	{
 		location = lattice_location_parse_coordinates(gtk_editable_get_text(GTK_EDITABLE(sd->coords)), description,
 		                                              &error);
-		ok = location != NULL && lattice_chat_controller_share_location(sd->chat->controller, location, &error);
+		ok = location != NULL && lattice_chat_controller_share_location(sd->target->controller, location, &error);
 	}
 	if (!ok)
 	{
-		lattice_gtk_toast(sd->chat->backend, error->message);
+		lattice_gtk_target_toast(sd->target, error->message);
 		return;
 	}
 	adw_dialog_close(sd->dialog);
@@ -848,8 +856,10 @@ lattice_gtk_location_dialog(
 	GtkWidget *page;
 	GtkWidget *group;
 
+	if (chat->controller == NULL)
+		return;
 	sd = g_new0(ShareDialog, 1);
-	sd->chat = chat;
+	sd->target = lattice_gtk_target_new(chat);
 	sd->dialog = adw_dialog_new();
 	adw_dialog_set_title(sd->dialog, "Share location");
 	adw_dialog_set_content_width(sd->dialog, 440);

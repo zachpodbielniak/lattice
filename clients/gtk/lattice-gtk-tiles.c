@@ -575,8 +575,31 @@ lattice_gtk_tiles_drop_gone(
 		if (self->panes->len > 1)
 			lattice_gtk_tiles_close(self, chat);
 		else
+		{
 			lattice_gtk_chat_open_room(chat, NULL);
+			lattice_gtk_threads_follow_pane(self);
+		}
 	}
+}
+
+/**
+ * lattice_gtk_tiles_close_all:
+ * @self: the backend
+ *
+ * The room list is another account's now: every pane closes, the rooms both
+ * accounts are in too, as a pane writes as the account it was opened with.
+ */
+void
+lattice_gtk_tiles_close_all(
+	LatticeGtkBackend *self
+){
+	if (self->panes == NULL)
+		return;
+	while (self->panes->len > 1)
+		lattice_gtk_tiles_close(self, g_ptr_array_index(self->panes, self->panes->len - 1));
+	if (self->panes->len > 0)
+		lattice_gtk_chat_open_room(g_ptr_array_index(self->panes, 0), NULL);
+	lattice_gtk_threads_reset(self);
 }
 
 /**

@@ -468,6 +468,37 @@ lattice_gtk_threads_get_chat(
 	return threads->thread_chat;
 }
 
+/**
+ * lattice_gtk_threads_get_pane:
+ * @self: the backend
+ *
+ * Returns: (transfer none) (nullable): the pane threads open in, whatever
+ *   it shows now
+ */
+LatticeGtkChat *
+lattice_gtk_threads_get_pane(
+	LatticeGtkBackend *self
+){
+	return self->threads != NULL ? self->threads->thread_chat : NULL;
+}
+
+/**
+ * lattice_gtk_threads_reset:
+ * @self: the backend
+ *
+ * The rooms are another account's: the thread closes, and the list and the
+ * room info let go of the room.
+ */
+void
+lattice_gtk_threads_reset(
+	LatticeGtkBackend *self
+){
+	if (self->threads == NULL)
+		return;
+	lattice_gtk_chat_close_room(self->threads->thread_chat);
+	lattice_gtk_threads_room_changed(self, NULL);
+}
+
 void
 lattice_gtk_threads_close(
 	LatticeGtkBackend *self

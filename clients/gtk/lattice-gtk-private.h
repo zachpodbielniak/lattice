@@ -306,7 +306,7 @@ struct _LatticeGtkChat
 	gint                       completion_active;
 	LatticeComposerCompletion *completion;
 	GtkWidget                 *chips;
-	GPtrArray                 *attachments;     /* local paths */
+	GPtrArray                 *attachments;     /* ref: the open conversation's files (lattice-gtk-composer.c) */
 	gchar                     *room_placeholder; /* "Message <room>": the placeholder without attachments */
 	GtkTextView               *text;
 	GtkTextBuffer             *buffer;          /* ref: outlives the window for the last draft */
@@ -314,8 +314,6 @@ struct _LatticeGtkChat
 	gulong                     spelling_id;     /* changed::composer.spellcheck */
 	gboolean                   composer_bound;
 	gulong                     drafts_loaded_id; /* waiting for the drafts file, while bound */
-	gboolean                   attachments_sending; /* the attachments are on their way out */
-	GHashTable                *attachment_sizes;    /* path -> guint64*: sizes, found off the UI thread */
 	gboolean                   widgets_gone;    /* the window was destroyed */
 	GtkWidget                 *voice_button;    /* the microphone, or NULL (no GStreamer) */
 	GObject                   *alive;           /* held only by the chat: async callbacks keep a GWeakRef to it */
@@ -777,6 +775,11 @@ lattice_gtk_keys_init(
 );
 
 void
+lattice_gtk_tiles_close_all(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_keys_free(
 	LatticeGtkBackend *self
 );
@@ -1058,6 +1061,16 @@ lattice_gtk_chat_update_welcome(
 
 GObject *
 lattice_gtk_threads_get_split(
+LatticeGtkChat *
+lattice_gtk_threads_get_pane(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_reset(
+	LatticeGtkBackend *self
+);
+
 	LatticeGtkBackend *self
 );
 
@@ -1089,6 +1102,70 @@ lattice_gtk_mark_all_seen(
 
 void
 lattice_gtk_chat_open_room(
+/*
+ * LatticeGtkTarget:
+ *
+ * The conversation an action was started for: a dialog, a file chooser, a
+ * recording, files on their way out.  Whatever answers it later acts on
+ * @controller (one per account and room, or thread) and never on what a
+ * pane shows by then; the pane itself may be gone.
+ */
+typedef struct
+{
+	LatticeGtkBackend     *backend;     /* ref */
+	LatticeChatController *controller;  /* ref */
+	GWeakRef               account;     /* LatticeAccount: signed in when it was started */
+	gboolean               demo;        /* no account: the demo */
+} LatticeGtkTarget;
+
+LatticeGtkTarget *
+lattice_gtk_target_new(
+	LatticeGtkChat *chat
+);
+
+LatticeGtkTarget *
+lattice_gtk_target_copy(
+	LatticeGtkTarget *target
+);
+
+void
+lattice_gtk_target_free(
+	LatticeGtkTarget *target
+);
+
+gboolean
+lattice_gtk_target_check(
+	LatticeGtkTarget *target
+);
+
+LatticeGtkChat *
+lattice_gtk_target_get_pane(
+	LatticeGtkTarget *target
+);
+
+void
+lattice_gtk_target_toast(
+	LatticeGtkTarget *target,
+	const gchar      *text
+);
+
+LatticeGtkChat *
+lattice_gtk_pane_showing(
+	LatticeGtkBackend     *self,
+	LatticeChatController *controller
+);
+
+void
+lattice_gtk_chat_close_room(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_begin_edit(
+	LatticeGtkChat *chat,
+	const gchar    *text
+);
+
 	LatticeGtkChat *chat,
 	const gchar    *room_id
 );
@@ -2202,6 +2279,11 @@ lattice_gtk_tray_call_rings(
 	LatticeGtkBackend *self,
 	gboolean           rings
 );
+void
+lattice_gtk_voice_room_changed(
+	LatticeGtkChat *chat
+);
+
 
 void
 lattice_gtk_tray_start(

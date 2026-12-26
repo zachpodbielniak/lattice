@@ -181,6 +181,32 @@ class Drive(object):
         self.check("Weekend plans selected in the room list", open_room(self.app, "Weekend plans"))
         self.check("Weekend plans opened (its last message shows)", shows(self.app, "In! I'll bring snacks", 8.0))
 
+    def poll_keeps_its_room(self) -> None:
+        """A poll begun in one room goes there, although another room was opened under its dialog."""
+        self.check("Lattice Dev selected again", open_room(self.app, "Lattice Dev"))
+        self.check("Lattice Dev opened again", shows(self.app, "Which code name", 8.0))
+        button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "New poll")
+        if not self.check("new poll button found", button is not None):
+            return
+        press(button)
+        create: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Create")
+        if not self.check("the poll dialog opened", create is not None):
+            return
+        texts: dict[str, str] = {"Question": "Which room is this for?", "Answer 1": "This one", "Answer 2": "Another"}
+        for title, text in texts.items():
+            entry: Optional[Atspi.Accessible] = find(self.app, "text", lambda s, t=title: s == t)
+            if not self.check(f"the poll's {title} entry found", entry is not None):
+                return
+            Atspi.EditableText.set_text_contents(entry, text)
+        self.check("another room opened under the dialog", open_room(self.app, "Weekend plans"))
+        self.check("Weekend plans shows under the dialog", shows(self.app, "In! I'll bring snacks", 8.0))
+        press(create)
+        self.check("the poll dialog closed", self.wait_gone(
+            lambda: find(self.app, "button", lambda s: s == "Create", 0.3) is not None))
+        self.check("the poll is not in the room opened since", not shows(self.app, texts["Question"], 2.0))
+        self.check("Lattice Dev selected to look for the poll", open_room(self.app, "Lattice Dev"))
+        self.check("the poll is in the room it was begun in", shows(self.app, texts["Question"], 8.0))
+
     def dashboard(self) -> None:
         """lattice opens on the dashboard: its widgets show, and a widget can be added."""
         self.check("the dashboard shows at start (Unread rooms)", shows(self.app, "Unread rooms", 10.0))
@@ -368,6 +394,7 @@ def main() -> int:
     drive.threads()
     drive.room_info()
     drive.switch_room()
+    drive.poll_keeps_its_room()
     # before room settings, whose dialog stays open over the window
     drive.gif_always()
     drive.room_settings()

@@ -23,6 +23,12 @@
  * the local echo.  On TRUE the composer clears; on FALSE the text stays
  * and the error is a toast.  Drafts are kept per room in
  * LatticeDraftStore, saved on room switch and on quit.
+ *
+ * What waits in the composer belongs to the conversation it was started
+ * for: attached files, an edit and the text it replaced, and text too long
+ * for the draft store stay with the LatticeChatController (one per account
+ * and room), not with the pane, and files being read, pasted or sent hold a
+ * LatticeGtkTarget.
  */
 
 #include "lattice-gtk-private.h"
@@ -35,6 +41,14 @@
 #include <string.h>
 
 #define COMPLETION_ROWS (8)
+
+/* Kept with a conversation's controller: what was being written when an edit
+ * began, the edit itself while its room is not open, and text that is no
+ * draft on disk (a thread's, or longer than the drafts file takes) */
+#define BEFORE_EDIT "lattice-gtk-before-edit"
+#define EDIT_TEXT   "lattice-gtk-edit-text"
+#define KEPT_TEXT   "lattice-gtk-kept-text"
+#define STRIP       "lattice-gtk-files"
 
 /* ── text helpers ────────────────────────────────────────────────────── */
 
@@ -85,6 +99,38 @@ lattice_gtk_composer_focus(
 	LatticeGtkChat *chat
 ){
 	gtk_widget_grab_focus(GTK_WIDGET(chat->text));
+}
+
+/**
+ * lattice_gtk_composer_begin_edit:
+ * @chat: a pane whose controller has just started an edit
+ * @text: the message's text
+ *
+ * @text takes the place of what was being written, which comes back when
+ * the edit is sent or left.
+ */
+void
+lattice_gtk_composer_begin_edit(
+	LatticeGtkChat *chat,
+	const gchar    *text
+){
+	GObject *controller = G_OBJECT(chat->controller);
+
+	/* from one edit to the next: what is there is not a draft */
+	if (g_object_get_data(controller, BEFORE_EDIT) == NULL)
+		g_object_set_data_full(controller, BEFORE_EDIT, buffer_text(chat), g_free);
+	lattice_gtk_composer_set_text(chat, text);
+}
+
+/* The edit is over: what was being written before it is back. */
+static void
+end_edit(
+	LatticeGtkChat *chat
+){
+	g_autofree gchar *before = g_object_steal_data(G_OBJECT(chat->controller), BEFORE_EDIT);
+
+	g_object_set_data(G_OBJECT(chat->controller), EDIT_TEXT, NULL);
+	lattice_gtk_composer_set_text(chat, before);
 }
 
 /* ── completion ──────────────────────────────────────────────────────── */
@@ -257,7 +303,8 @@ on_mode_changed(
 /*
  * lattice_gtk_composer_cancel:
  *
- * Escape: leaves edit mode (clearing the edited text) or reply mode.
+ * Escape: leaves edit mode (what was written before the edit is back) or
+ * reply mode.
  *
  * Returns: %TRUE if there was a mode to leave
  */
@@ -274,7 +321,7 @@ lattice_gtk_composer_cancel(
 		return FALSE;
 	lattice_chat_controller_cancel(chat->controller);
 	if (editing)
-		lattice_gtk_composer_set_text(chat, "");
+		end_edit(chat);
 	return TRUE;
 }
 
@@ -290,6 +337,55 @@ on_banner_close(
 /* ── attachments ─────────────────────────────────────────────────────── */
 
 static void chips_rebuild(LatticeGtkChat *chat);
+
+/* The files that wait in one conversation, kept with its controller: a pane
+ * shows another one's when it opens another room */
+typedef struct
+{
+	GPtrArray  *files;    /* gchar*: local paths */
+	GHashTable *sizes;    /* path -> guint64*, found off the UI thread */
+	gboolean    sending;  /* some are on their way out */
+} Strip;
+
+static void
+strip_free(
+	gpointer data
+){
+	Strip *strip = data;
+
+	g_ptr_array_unref(strip->files);
+	g_hash_table_unref(strip->sizes);
+	g_free(strip);
+}
+
+static Strip *
+strip_of(
+	LatticeChatController *controller
+){
+	Strip *strip = g_object_get_data(G_OBJECT(controller), STRIP);
+
+	if (strip == NULL)
+	{
+		strip = g_new0(Strip, 1);
+		strip->files = g_ptr_array_new_with_free_func(g_free);
+		strip->sizes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+		g_object_set_data_full(G_OBJECT(controller), STRIP, strip, strip_free);
+	}
+	return strip;
+}
+
+/* The chips of the open conversation (or none). */
+static void
+strip_show(
+	LatticeGtkChat        *chat,
+	LatticeChatController *controller
+){
+	g_ptr_array_unref(chat->attachments);
+	chat->attachments = controller != NULL ? g_ptr_array_ref(strip_of(controller)->files)
+	                                       : g_ptr_array_new_with_free_func(g_free);
+	if (!chat->widgets_gone)
+		chips_rebuild(chat);
+}
 
 /*
  * placeholder_update:
@@ -364,7 +460,8 @@ chips_rebuild(
 		g_autofree gchar *name = g_filename_display_basename(path);
 		g_autofree gchar *size = NULL;
 		g_autofree gchar *label_text = NULL;
-		const guint64 *known = g_hash_table_lookup(chat->attachment_sizes, path);
+		const guint64 *known = chat->controller != NULL ? g_hash_table_lookup(strip_of(chat->controller)->sizes, path)
+		                                                : NULL;
 		GtkWidget *chip;
 		GtkWidget *label;
 		GtkWidget *remove;
@@ -406,60 +503,19 @@ chips_rebuild(
 	placeholder_update(chat);
 }
 
-static void
-on_files_chosen(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	LatticeGtkChat *chat;
-	g_autoptr(GListModel) files = NULL;
-	g_autoptr(GError) error = NULL;
-	guint i;
-
-	chat = user_data;
-	files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source), result, &error);
-	if (files == NULL)
-		return;
-	for (i = 0; i < g_list_model_get_n_items(files); i++)
-	{
-		g_autoptr(GFile) file = g_list_model_get_item(files, i);
-		g_autofree gchar *path = g_file_get_path(file);
-
-		if (path != NULL)
-			g_ptr_array_add(chat->attachments, g_steal_pointer(&path));
-	}
-	chips_rebuild(chat);
-}
-
-static void
-on_attach_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
-	LatticeGtkChat *chat;
-	g_autoptr(GtkFileDialog) dialog = NULL;
-
-	(void)button;
-	chat = user_data;
-	dialog = gtk_file_dialog_new();
-	gtk_file_dialog_set_title(dialog, "Attach files");
-	gtk_file_dialog_open_multiple(dialog, GTK_WINDOW(chat->backend->window), NULL, on_files_chosen, chat);
-}
-
-/* a file on its way into the strip: checked off the UI thread */
+/* a file on its way into the strip of the conversation it was chosen,
+ * pasted or dropped in: checked off the UI thread */
 typedef struct
 {
-	LatticeGtkChat *chat;
-	GWeakRef        alive;  /* the composer's text view */
-	gchar          *path;
+	LatticeGtkTarget *target;
+	gchar            *path;
 } AttachCheck;
 
 static void
 attach_check_free(
 	AttachCheck *check
 ){
-	g_weak_ref_clear(&check->alive);
+	lattice_gtk_target_free(check->target);
 	g_free(check->path);
 	g_free(check);
 }
@@ -471,66 +527,113 @@ on_attach_checked(
 	gpointer      user_data
 ){
 	AttachCheck *check = user_data;
-	g_autoptr(GtkWidget) alive = g_weak_ref_get(&check->alive);
 	g_autoptr(GFileInfo) info = NULL;
 	g_autoptr(GError) error = NULL;
+	LatticeGtkChat *chat;
+	Strip *strip;
 	guint64 *size;
 
 	info = g_file_query_info_finish(G_FILE(source), result, &error);
-	if (alive == NULL)
-	{
-		attach_check_free(check);
-		return;
-	}
 	if (info == NULL || g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
 	{
 		g_autofree gchar *name = g_filename_display_basename(check->path);
 		g_autofree gchar *text = g_strdup_printf("%s is not a file that can be sent", name);
 
-		lattice_gtk_toast(check->chat->backend, text);
+		lattice_gtk_target_toast(check->target, text);
 		attach_check_free(check);
 		return;
 	}
 	size = g_new(guint64, 1);
 	*size = (guint64)g_file_info_get_size(info);
-	g_hash_table_replace(check->chat->attachment_sizes, g_strdup(check->path), size);
-	g_ptr_array_add(check->chat->attachments, g_steal_pointer(&check->path));
-	chips_rebuild(check->chat);
+	strip = strip_of(check->target->controller);
+	g_hash_table_replace(strip->sizes, g_strdup(check->path), size);
+	g_ptr_array_add(strip->files, g_steal_pointer(&check->path));
+	chat = lattice_gtk_target_get_pane(check->target);
+	if (chat != NULL)
+		chips_rebuild(chat);
+	else
+		lattice_gtk_target_toast(check->target, "The file waits in the room it was attached in");
 	attach_check_free(check);
 }
 
-/* @path joins the strip once it is known to be a regular file (and its
+/* @path joins @target's strip once it is known to be a regular file (and its
  * size, for the chip), asked of the disk asynchronously */
 static void
 attach_checked(
-	LatticeGtkChat *chat,
-	const gchar    *path
+	LatticeGtkTarget *target,
+	const gchar      *path
 ){
-	g_autoptr(GFile) file = g_file_new_for_path(path);
+	g_autoptr(GFile) file = NULL;
 	AttachCheck *check;
 
+	if (target->controller == NULL)
+		return;
+	file = g_file_new_for_path(path);
 	check = g_new0(AttachCheck, 1);
-	check->chat = chat;
-	g_weak_ref_init(&check->alive, chat->text);
+	check->target = lattice_gtk_target_copy(target);
 	check->path = g_strdup(path);
 	g_file_query_info_async(file, G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
 	                        G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, NULL, on_attach_checked, check);
 }
 
+static void
+on_files_chosen(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkTarget *target = user_data;
+	g_autoptr(GListModel) files = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source), result, &error);
+	for (i = 0; files != NULL && i < g_list_model_get_n_items(files); i++)
+	{
+		g_autoptr(GFile) file = g_list_model_get_item(files, i);
+		g_autofree gchar *path = g_file_get_path(file);
+
+		if (path != NULL)
+			attach_checked(target, path);
+	}
+	lattice_gtk_target_free(target);
+}
+
+static void
+on_attach_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	g_autoptr(GtkFileDialog) dialog = NULL;
+
+	(void)button;
+	if (chat->controller == NULL)
+		return;
+	dialog = gtk_file_dialog_new();
+	gtk_file_dialog_set_title(dialog, "Attach files");
+	gtk_file_dialog_open_multiple(dialog, GTK_WINDOW(chat->backend->window), NULL, on_files_chosen,
+	                              lattice_gtk_target_new(chat));
+}
+
 /*
  * lattice_gtk_composer_attach_path:
  *
- * Adds @path to the attachment strip once the disk says it is a regular
- * file (asked off the UI thread).
+ * Adds @path to the open conversation's attachments once the disk says it is
+ * a regular file (asked off the UI thread).
  */
 void
 lattice_gtk_composer_attach_path(
 	LatticeGtkChat *chat,
 	const gchar    *path
 ){
-	if (path == NULL || *path == '\0')
+	LatticeGtkTarget *target;
+
+	if (path == NULL || *path == '\0' || chat->controller == NULL)
 		return;
-	attach_checked(chat, path);
+	target = lattice_gtk_target_new(chat);
+	attach_checked(target, path);
+	lattice_gtk_target_free(target);
 }
 
 /* a pasted image's pixels, encoded and written on a worker thread */
@@ -608,8 +711,7 @@ on_pasted(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	AttachCheck *check = user_data;
-	g_autoptr(GtkWidget) alive = g_weak_ref_get(&check->alive);
+	LatticeGtkTarget *target = user_data;
 	PasteJob *job = g_task_get_task_data(G_TASK(result));
 	g_autoptr(GError) error = NULL;
 	gchar *dir;
@@ -618,24 +720,23 @@ on_pasted(
 	dir = g_task_propagate_pointer(G_TASK(result), &error);
 	if (dir == NULL)
 	{
-		if (alive != NULL)
-			lattice_gtk_toast(check->chat->backend, error->message);
-		attach_check_free(check);
+		lattice_gtk_target_toast(target, error->message);
+		lattice_gtk_target_free(target);
 		return;
 	}
-	if (alive == NULL)
+	if (target->backend->window == NULL || target->backend->closing)
 	{
-		/* the chat is gone: nothing will send it */
+		/* the frontend is gone: nothing will send it */
 		lattice_file_wipe_dir_async(dir, NULL, NULL, NULL);
 		g_free(dir);
-		attach_check_free(check);
+		lattice_gtk_target_free(target);
 		return;
 	}
 	/* the directory lives as long as the frontend (backend->pasted_dirs):
 	 * the pane may close while the upload still reads the file */
-	lattice_gtk_keep_pasted_dir(check->chat->backend, dir);
-	lattice_gtk_composer_attach_path(check->chat, job->path);
-	attach_check_free(check);
+	lattice_gtk_keep_pasted_dir(target->backend, dir);
+	attach_checked(target, job->path);
+	lattice_gtk_target_free(target);
 }
 
 /*
@@ -649,18 +750,17 @@ on_pasted(
  * was pasted in (lattice_gtk_keep_pasted_dir()), and is wiped when the
  * frontend closes.
  */
-gboolean
-lattice_gtk_composer_attach_texture(
-	LatticeGtkChat  *chat,
-	GdkTexture      *texture,
-	GError         **error
+static gboolean
+attach_texture(
+	LatticeGtkTarget  *target,
+	GdkTexture        *texture,
+	GError           **error
 ){
 	g_autoptr(GdkTextureDownloader) downloader = NULL;
 	g_autoptr(GTask) task = NULL;
-	AttachCheck *check;
 	PasteJob *job;
 
-	if (texture == NULL)
+	if (texture == NULL || target->controller == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the pasted image could not be read");
 		return FALSE;
@@ -671,21 +771,31 @@ lattice_gtk_composer_attach_texture(
 	downloader = gdk_texture_downloader_new(texture);
 	gdk_texture_downloader_set_format(downloader, GDK_MEMORY_R8G8B8A8);
 	job->rgba = gdk_texture_downloader_download_bytes(downloader, &job->stride);
-	check = g_new0(AttachCheck, 1);
-	check->chat = chat;
-	g_weak_ref_init(&check->alive, chat->text);
-	task = g_task_new(NULL, NULL, on_pasted, check);
+	task = g_task_new(NULL, NULL, on_pasted, lattice_gtk_target_copy(target));
 	g_task_set_task_data(task, job, paste_job_free);
 	g_task_run_in_thread(task, paste_thread);
 	return TRUE;
+}
+
+gboolean
+lattice_gtk_composer_attach_texture(
+	LatticeGtkChat  *chat,
+	GdkTexture      *texture,
+	GError         **error
+){
+	LatticeGtkTarget *target = lattice_gtk_target_new(chat);
+	gboolean ok = attach_texture(target, texture, error);
+
+	lattice_gtk_target_free(target);
+	return ok;
 }
 
 /* Attaches the local files of a file list (each checked off the UI
  * thread); returns how many were local files. */
 static guint
 attach_files(
-	LatticeGtkChat *chat,
-	GSList         *files
+	LatticeGtkTarget *target,
+	GSList           *files
 ){
 	GSList *l;
 	guint n = 0;
@@ -696,7 +806,7 @@ attach_files(
 
 		if (path != NULL)
 		{
-			attach_checked(chat, path);
+			attach_checked(target, path);
 			n++;
 		}
 	}
@@ -704,40 +814,14 @@ attach_files(
 }
 
 /*
- * Clipboard reads finish after the paste started, and the pane may have
- * closed (its chat freed) by then: each read holds a weak reference to
- * the chat (lattice_gtk_chat_weak_init()), never the bare pointer.
+ * Clipboard reads finish after the paste started, and by then the pane may
+ * have closed or show another room: each read holds the conversation it was
+ * pasted in, never the bare pane.
+ *
+ * A paste that turned out to be no file and no image: the text, as GTK
+ * would have pasted it (dropped when the room was left: the clipboard
+ * still has it).
  */
-static GWeakRef *
-paste_ref_new(
-	LatticeGtkChat *chat
-){
-	GWeakRef *ref = g_new0(GWeakRef, 1);
-
-	lattice_gtk_chat_weak_init(chat, ref);
-	return ref;
-}
-
-static void
-paste_ref_free(
-	GWeakRef *ref
-){
-	g_weak_ref_clear(ref);
-	g_free(ref);
-}
-
-/* The chat @ref points at, if it and its widgets are still there. */
-static LatticeGtkChat *
-paste_ref_chat(
-	GWeakRef *ref
-){
-	LatticeGtkChat *chat = lattice_gtk_chat_weak_get(ref);
-
-	return chat != NULL && !chat->widgets_gone ? chat : NULL;
-}
-
-/* A paste that turned out to be no file and no image: the text, as GTK
- * would have pasted it. */
 static void
 on_paste_text(
 	GObject      *source,
@@ -745,14 +829,14 @@ on_paste_text(
 	gpointer      user_data
 ){
 	g_autofree gchar *text = NULL;
-	GWeakRef *ref = user_data;
+	LatticeGtkTarget *target = user_data;
 	LatticeGtkChat *chat;
 
 	text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
-	chat = paste_ref_chat(ref);
+	chat = lattice_gtk_target_get_pane(target);
 	if (text != NULL && chat != NULL)
 		gtk_text_buffer_insert_at_cursor(chat->buffer, text, -1);
-	paste_ref_free(ref);
+	lattice_gtk_target_free(target);
 }
 
 static void
@@ -761,23 +845,16 @@ on_paste_files(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	GWeakRef *ref = user_data;
-	LatticeGtkChat *chat;
+	LatticeGtkTarget *target = user_data;
 	const GValue *value;
 
 	value = gdk_clipboard_read_value_finish(GDK_CLIPBOARD(source), result, NULL);
-	chat = paste_ref_chat(ref);
-	if (chat == NULL)
-	{
-		paste_ref_free(ref);
-		return;
-	}
 	/* links (a browser's "Copy link" offers a URI list too) paste as
-	 * text; the text read takes the reference over */
-	if (value == NULL || attach_files(chat, g_value_get_boxed(value)) == 0)
-		gdk_clipboard_read_text_async(GDK_CLIPBOARD(source), NULL, on_paste_text, ref);
+	 * text; the text read takes the target over */
+	if (value == NULL || attach_files(target, g_value_get_boxed(value)) == 0)
+		gdk_clipboard_read_text_async(GDK_CLIPBOARD(source), NULL, on_paste_text, target);
 	else
-		paste_ref_free(ref);
+		lattice_gtk_target_free(target);
 }
 
 static void
@@ -788,16 +865,12 @@ on_paste_texture(
 ){
 	g_autoptr(GdkTexture) texture = NULL;
 	g_autoptr(GError) error = NULL;
-	GWeakRef *ref = user_data;
-	LatticeGtkChat *chat;
+	LatticeGtkTarget *target = user_data;
 
 	texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), result, &error);
-	chat = paste_ref_chat(ref);
-	paste_ref_free(ref);
-	if (chat == NULL)
-		return;
-	if (texture == NULL || !lattice_gtk_composer_attach_texture(chat, texture, &error))
-		lattice_gtk_toast(chat->backend, error != NULL ? error->message : "the pasted image could not be read");
+	if (texture == NULL || !attach_texture(target, texture, &error))
+		lattice_gtk_target_toast(target, error != NULL ? error->message : "the pasted image could not be read");
+	lattice_gtk_target_free(target);
 }
 
 /*
@@ -823,6 +896,8 @@ on_paste_clipboard(
 	g_autoptr(GdkContentFormats) formats = NULL;
 	gboolean text;
 
+	if (chat->controller == NULL)
+		return;
 	clipboard = gtk_widget_get_clipboard(GTK_WIDGET(view));
 	offered = gdk_clipboard_get_formats(clipboard);
 	formats = gdk_content_formats_union_deserialize_gtypes(gdk_content_formats_ref(offered));
@@ -834,13 +909,13 @@ on_paste_clipboard(
 	{
 		g_signal_stop_emission_by_name(view, "paste-clipboard");
 		gdk_clipboard_read_value_async(clipboard, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, NULL, on_paste_files,
-		                               paste_ref_new(chat));
+		                               lattice_gtk_target_new(chat));
 		return;
 	}
 	if (!text && gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE))
 	{
 		g_signal_stop_emission_by_name(view, "paste-clipboard");
-		gdk_clipboard_read_texture_async(clipboard, NULL, on_paste_texture, paste_ref_new(chat));
+		gdk_clipboard_read_texture_async(clipboard, NULL, on_paste_texture, lattice_gtk_target_new(chat));
 	}
 }
 
@@ -859,10 +934,16 @@ on_drop(
 	(void)target;
 	(void)x;
 	(void)y;
-	if (chat->room_id == NULL)
+	if (chat->controller == NULL)
 		return FALSE;
 	if (G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST))
-		return attach_files(chat, g_value_get_boxed(value)) > 0;
+	{
+		LatticeGtkTarget *dropped = lattice_gtk_target_new(chat);
+		guint n = attach_files(dropped, g_value_get_boxed(value));
+
+		lattice_gtk_target_free(dropped);
+		return n > 0;
+	}
 	if (G_VALUE_HOLDS(value, GDK_TYPE_TEXTURE))
 	{
 		if (lattice_gtk_composer_attach_texture(chat, g_value_get_object(value), &error))
@@ -926,7 +1007,11 @@ send_text(
 			lattice_gtk_toast(chat->backend, error->message);
 		return;
 	}
-	lattice_gtk_composer_set_text(chat, "");
+	/* an edit went: what was written before it is back */
+	if (lattice_chat_controller_get_editing(chat->controller) == NULL)
+		end_edit(chat);
+	else
+		lattice_gtk_composer_set_text(chat, "");
 	lattice_app_set_typing(chat->backend->app, chat->room_id, FALSE);
 	if (feedback != NULL)
 		lattice_gtk_toast(chat->backend, feedback);
@@ -1138,25 +1223,26 @@ later_menu_button(
  * AttachSend:
  * The attachments on their way out, one after another: liblattice looks
  * at each file on a worker thread, so the composer waits for each answer
- * here instead of on the disk.  @alive goes NULL with the composer.
+ * here instead of on the disk.  They go to the conversation Send was
+ * pressed in, whatever the pane shows meanwhile.
  */
 typedef struct
 {
-	LatticeGtkChat *chat;
-	GWeakRef        alive;     /* the composer's text view */
-	GPtrArray      *paths;     /* gchar*, the files when Send was pressed */
-	guint           next;      /* the file being sent */
-	gchar          *caption;   /* (nullable) one file with a caption */
-	gboolean        single;    /* one file: the text is its caption */
+	LatticeGtkTarget *target;
+	GPtrArray        *paths;    /* gchar*, the files when Send was pressed */
+	guint             next;     /* the file being sent */
+	gchar            *text;     /* what was written when Send was pressed */
+	gboolean          single;   /* one file: the text is its caption */
+	gboolean          caption;  /* and there is one */
 } AttachSend;
 
 static void
 attach_send_free(
 	AttachSend *send
 ){
-	g_weak_ref_clear(&send->alive);
+	lattice_gtk_target_free(send->target);
 	g_ptr_array_unref(send->paths);
-	g_free(send->caption);
+	g_free(send->text);
 	g_free(send);
 }
 
@@ -1166,8 +1252,58 @@ static void
 attach_send_next(
 	AttachSend *send
 ){
-	lattice_chat_controller_send_attachment_async(send->chat->controller, g_ptr_array_index(send->paths, send->next),
-	                                              send->caption, NULL, on_attachment_sent, send);
+	lattice_chat_controller_send_attachment_async(send->target->controller, g_ptr_array_index(send->paths, send->next),
+	                                              send->caption ? send->text : NULL, NULL, on_attachment_sent, send);
+}
+
+/* The files are out: the text that went with them (one file's caption) or
+ * goes after them.  Only what was written when Send was pressed: anything
+ * typed since is the next message and stays. */
+static void
+attach_send_text(
+	AttachSend *send
+){
+	LatticeGtkBackend *self = send->target->backend;
+	LatticeChatController *controller = send->target->controller;
+	LatticeGtkChat *chat = lattice_gtk_target_get_pane(send->target);
+	const gchar *room_id = lattice_chat_controller_get_room_id(controller);
+	g_autofree gchar *now = chat != NULL ? buffer_text(chat) : NULL;
+
+	if (send->single && !send->caption)
+		return;
+	if (chat != NULL)
+	{
+		if (strcmp(now, send->text) != 0)
+		{
+			if (!send->single && send->text[0] != '\0')
+				lattice_gtk_toast(self, "The files are sent; the text was changed meanwhile and is still here");
+			return;
+		}
+		if (!send->single)
+		{
+			send_text(chat);
+			return;
+		}
+		completion_hide(chat);
+		lattice_gtk_composer_set_text(chat, "");
+		lattice_app_set_typing(self->app, room_id, FALSE);
+		return;
+	}
+	/* another room is open: a caption went, so it is no draft any more; the
+	 * text after several files waits there as the draft it is */
+	if (send->single && self->app != NULL)
+	{
+		if (g_strcmp0(g_object_get_data(G_OBJECT(controller), KEPT_TEXT), send->text) == 0)
+			g_object_set_data(G_OBJECT(controller), KEPT_TEXT, NULL);
+		if (lattice_chat_controller_get_thread_root(controller) == NULL &&
+		    g_strcmp0(lattice_draft_store_get(lattice_app_get_drafts(self->app), room_id), send->text) == 0)
+		{
+			(void)lattice_draft_store_set(lattice_app_get_drafts(self->app), room_id, NULL, NULL);
+			lattice_draft_store_save_in_background(lattice_app_get_drafts(self->app));
+		}
+	}
+	else if (send->text[0] != '\0')
+		lattice_gtk_target_toast(send->target, "The files are sent; the text waits in their room");
 }
 
 static void
@@ -1177,59 +1313,43 @@ on_attachment_sent(
 	gpointer      user_data
 ){
 	AttachSend *send = user_data;
-	g_autoptr(GtkWidget) alive = g_weak_ref_get(&send->alive);
-	LatticeGtkChat *chat = send->chat;
+	LatticeGtkTarget *target = send->target;
+	Strip *strip = strip_of(target->controller);
+	LatticeGtkChat *chat;
 	g_autoptr(GError) error = NULL;
+	guint at;
 	gboolean ok;
 
 	ok = lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error);
-	/* the composer is gone, or shows another room now: nothing to update */
-	if (alive == NULL || chat->controller != LATTICE_CHAT_CONTROLLER(source))
-	{
-		attach_send_free(send);
-		return;
-	}
-	if (!ok && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-	{
-		/* unverified sessions: keep what is left and ask first */
-		chat->attachments_sending = FALSE;
-		if (chat->attachments->len >= send->next)
-			g_ptr_array_remove_range(chat->attachments, 0, send->next);
-		chips_rebuild(chat);
-		lattice_gtk_unverified_confirm(chat, error->message, lattice_gtk_composer_send);
-		attach_send_free(send);
-		return;
-	}
-	if (!ok)
-		lattice_gtk_toast(chat->backend, error->message);
-	if (send->single)
-	{
-		chat->attachments_sending = FALSE;
-		if (ok)
-		{
-			g_ptr_array_set_size(chat->attachments, 0);
-			chips_rebuild(chat);
-			if (send->caption != NULL)
-			{
-				completion_hide(chat);
-				lattice_gtk_composer_set_text(chat, "");
-				lattice_app_set_typing(chat->backend->app, chat->room_id, FALSE);
-			}
-		}
-		attach_send_free(send);
-		return;
-	}
+	/* what went leaves the strip; what did not stays, to try again, and so
+	 * does what was attached meanwhile */
+	if (ok && g_ptr_array_find_with_equal_func(strip->files, g_ptr_array_index(send->paths, send->next), g_str_equal,
+	                                           &at))
+		g_ptr_array_remove_index(strip->files, at);
 	send->next++;
-	if (send->next < send->paths->len)
+	if (ok && send->next < send->paths->len && lattice_gtk_target_check(target))
 	{
 		attach_send_next(send);
 		return;
 	}
-	chat->attachments_sending = FALSE;
-	g_ptr_array_set_size(chat->attachments, 0);
-	chips_rebuild(chat);
+	strip->sending = FALSE;
+	chat = lattice_gtk_target_get_pane(target);
+	if (chat != NULL)
+		chips_rebuild(chat);
+	if (ok && send->next >= send->paths->len)
+		attach_send_text(send);
+	else if (!ok && chat != NULL && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		/* unverified sessions: what is left is kept; ask first */
+		lattice_gtk_unverified_confirm(chat, error->message, lattice_gtk_composer_send);
+	else if (!ok)
+	{
+		g_autofree gchar *text = chat != NULL ? g_strdup(error->message)
+		                                      : g_strdup_printf("Files wait in the room they were sent in: %s",
+		                                                        error->message);
+
+		lattice_gtk_target_toast(target, text);
+	}
 	attach_send_free(send);
-	send_text(chat);
 }
 
 /*
@@ -1243,45 +1363,40 @@ static void
 send_now(
 	LatticeGtkChat *chat
 ){
-	g_autofree gchar *text = NULL;
 	AttachSend *send;
+	Strip *strip;
 	const gchar *p;
 	guint i;
 
 	if (chat->controller == NULL)
 		return;
-	if (chat->attachments_sending)
+	strip = strip_of(chat->controller);
+	if (strip->sending)
+	{
+		lattice_gtk_toast(chat->backend, "The files before this are still being read");
 		return;
-	if (chat->attachments->len == 0)
+	}
+	if (strip->files->len == 0)
 	{
 		send_text(chat);
 		return;
 	}
 	/*
 	 * One attachment: what was typed is its caption (spec v1.10), one
-	 * event, unless it is a command.  Several: each file on its own, then
-	 * the text as a message.
+	 * event, unless it is a command or an edit.  Several: each file on its
+	 * own, then the text as a message.
 	 */
 	send = g_new0(AttachSend, 1);
-	send->chat = chat;
-	g_weak_ref_init(&send->alive, chat->text);
+	send->target = lattice_gtk_target_new(chat);
 	send->paths = g_ptr_array_new_with_free_func(g_free);
-	for (i = 0; i < chat->attachments->len; i++)
-		g_ptr_array_add(send->paths, g_strdup(g_ptr_array_index(chat->attachments, i)));
-	text = buffer_text(chat);
-	if (chat->attachments->len == 1 && text[0] != '/')
-	{
-		send->single = TRUE;
-		for (p = text; *p != '\0'; p = g_utf8_next_char(p))
-		{
-			if (!g_unichar_isspace(g_utf8_get_char(p)))
-			{
-				send->caption = g_strdup(text);
-				break;
-			}
-		}
-	}
-	chat->attachments_sending = TRUE;
+	for (i = 0; i < strip->files->len; i++)
+		g_ptr_array_add(send->paths, g_strdup(g_ptr_array_index(strip->files, i)));
+	send->text = buffer_text(chat);
+	send->single = strip->files->len == 1 && send->text[0] != '/' &&
+	               lattice_chat_controller_get_editing(chat->controller) == NULL;
+	for (p = send->text; send->single && !send->caption && *p != '\0'; p = g_utf8_next_char(p))
+		send->caption = !g_unichar_isspace(g_utf8_get_char(p));
+	strip->sending = TRUE;
 	attach_send_next(send);
 }
 
@@ -1337,50 +1452,26 @@ on_sticker_clicked(
 /* ── the external editor (composer.editor, Ctrl+G) ───────────────────── */
 
 /*
- * EditorJob: the editor may run for minutes, and the pane may close (its
- * chat freed by lattice_gtk_tiles_close()) meanwhile.  The job holds a
- * weak reference to the chat and a strong one to the backend, so an
- * editor exiting after the pane went still keeps the text as the room's
- * draft and touches no freed memory.
+ * EditorJob: the editor may run for minutes, and the pane may close or show
+ * another room meanwhile.  The job holds the conversation, so the text comes
+ * back to it wherever it is open then, or is kept with it.
  */
 typedef struct
 {
-	GWeakRef           chat;     /* LatticeGtkChat (lattice_gtk_chat_weak_init()) */
-	LatticeGtkBackend *backend;  /* ref */
-	gchar             *room_id;  /* the room the draft belongs to */
+	LatticeGtkTarget *target;
+	gchar            *before;  /* what the editor was given */
 } EditorJob;
 
 static void
 editor_job_free(
 	EditorJob *job
 ){
-	g_weak_ref_clear(&job->chat);
-	g_object_unref(job->backend);
-	g_free(job->room_id);
+	lattice_gtk_target_free(job->target);
+	g_free(job->before);
 	g_free(job);
 }
 
-/* The edited text kept as @room_id's draft (the pane is elsewhere or gone). */
-static void
-editor_keep_draft(
-	LatticeGtkBackend *backend,
-	const gchar       *room_id,
-	const gchar       *text
-){
-	g_autoptr(GError) save_error = NULL;
-	LatticeDraftStore *drafts;
-
-	if (backend->app == NULL)
-		return;
-	drafts = lattice_app_get_drafts(backend->app);
-	if (!lattice_draft_store_set(drafts, room_id, text, &save_error))
-		lattice_gtk_toast(backend, save_error->message);
-	else
-	{
-		lattice_draft_store_save_in_background(drafts);
-		lattice_gtk_toast(backend, "The edited text was kept as that room's draft");
-	}
-}
+static gboolean keep_text(LatticeGtkBackend *self, LatticeChatController *controller, const gchar *text);
 
 static void
 on_editor_done(
@@ -1391,27 +1482,34 @@ on_editor_done(
 	EditorJob *job = user_data;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
+	LatticeGtkTarget *target = job->target;
 	LatticeGtkChat *chat;
 
+	(void)source;
 	text = lattice_editor_edit_finish(result, &error);
-	chat = lattice_gtk_chat_weak_get(&job->chat);
-	/* the pane closed (or the window went) while the editor ran: the
-	 * text is not lost, it becomes the room's draft */
-	if (chat == NULL || chat->widgets_gone)
-	{
-		if (text != NULL && job->backend->window != NULL)
-			editor_keep_draft(job->backend, job->room_id, text);
-		editor_job_free(job);
-		return;
-	}
+	chat = lattice_gtk_target_get_pane(target);
 	if (text == NULL)
-		lattice_gtk_toast(chat->backend, error->message);
-	else if (g_strcmp0(chat->room_id, job->room_id) == 0)
-		lattice_gtk_composer_set_text(chat, text);
-	else
-		/* the user moved on: the text becomes that room's draft */
-		editor_keep_draft(chat->backend, job->room_id, text);
-	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), TRUE);
+		lattice_gtk_target_toast(target, error->message);
+	else if (chat != NULL)
+	{
+		g_autofree gchar *now = buffer_text(chat);
+		/* left and opened again, and written in meanwhile: both are kept */
+		g_autofree gchar *both = *now != '\0' && strcmp(now, job->before) != 0 ? g_strconcat(text, "\n", now, NULL)
+		                                                                       : g_strdup(text);
+
+		lattice_gtk_composer_set_text(chat, both);
+	}
+	else if (target->backend->app != NULL && target->backend->window != NULL)
+	{
+		/* the pane closed, or the user moved on: the text is not lost, it
+		 * becomes the room's draft (or the edit it is) */
+		if (lattice_chat_controller_get_editing(target->controller) != NULL)
+			g_object_set_data_full(G_OBJECT(target->controller), EDIT_TEXT, g_strdup(text), g_free);
+		else if (keep_text(target->backend, target->controller, text))
+			lattice_gtk_target_toast(target, "The edited text was kept as that room's draft");
+	}
+	if (chat != NULL)
+		gtk_widget_set_sensitive(GTK_WIDGET(chat->text), TRUE);
 	editor_job_free(job);
 }
 
@@ -1422,17 +1520,15 @@ edit_externally(
 	LatticeGtkChat *chat
 ){
 	EditorJob *job;
-	g_autofree gchar *text = NULL;
 
-	if (chat->room_id == NULL)
+	/* one place at a time to write it in */
+	if (chat->controller == NULL || !gtk_widget_get_sensitive(GTK_WIDGET(chat->text)))
 		return;
 	job = g_new0(EditorJob, 1);
-	lattice_gtk_chat_weak_init(chat, &job->chat);
-	job->backend = g_object_ref(chat->backend);
-	job->room_id = g_strdup(chat->room_id);
-	text = buffer_text(chat);
+	job->target = lattice_gtk_target_new(chat);
+	job->before = buffer_text(chat);
 	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), FALSE);
-	lattice_editor_edit_async(lattice_app_get_config(chat->backend->app), text, NULL, on_editor_done, job);
+	lattice_editor_edit_async(lattice_app_get_config(chat->backend->app), job->before, NULL, on_editor_done, job);
 }
 
 /**
@@ -1585,7 +1681,7 @@ on_key_pressed(
 
 			if (lattice_chat_controller_start_edit_last(chat->controller, &text))
 			{
-				lattice_gtk_composer_set_text(chat, text);
+				lattice_gtk_composer_begin_edit(chat, text);
 				return TRUE;
 			}
 		}
@@ -1650,6 +1746,53 @@ on_buffer_changed(
 
 /* ── binding to a room ───────────────────────────────────────────────── */
 
+/*
+ * keep_text:
+ *
+ * @text is what is written in @controller's conversation: a room's goes to
+ * the drafts on disk.  A thread's (the drafts are kept by room), and one
+ * longer than the drafts file takes, stays with its controller while lattice
+ * runs, and the user is told that it is not on disk.
+ *
+ * Returns: whether it is kept as a draft (or was nothing)
+ */
+static gboolean
+keep_text(
+	LatticeGtkBackend     *self,
+	LatticeChatController *controller,
+	const gchar           *text
+){
+	LatticeDraftStore *drafts = lattice_app_get_drafts(self->app);
+	const gchar *told = g_object_get_data(G_OBJECT(controller), KEPT_TEXT);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *line = NULL;
+
+	if (text != NULL && *text == '\0')
+		text = NULL;
+	if (lattice_chat_controller_get_thread_root(controller) != NULL)
+	{
+		g_object_set_data_full(G_OBJECT(controller), KEPT_TEXT, g_strdup(text), g_free);
+		return TRUE;
+	}
+	/* the drafts are still being read: nothing here is not an empty one */
+	if (text == NULL && !lattice_draft_store_get_loaded(drafts))
+		return TRUE;
+	if (lattice_draft_store_set(drafts, lattice_chat_controller_get_room_id(controller), text, &error))
+	{
+		g_object_set_data(G_OBJECT(controller), KEPT_TEXT, NULL);
+		lattice_draft_store_save_in_background(drafts);
+		return TRUE;
+	}
+	if (g_strcmp0(told, text) != 0)
+	{
+		g_object_set_data_full(G_OBJECT(controller), KEPT_TEXT, g_strdup(text), g_free);
+		line = g_strdup_printf("%s: the text stays in its room until lattice quits", error->message);
+		if (self->window != NULL && !self->closing)
+			lattice_gtk_toast(self, line);
+	}
+	return FALSE;
+}
+
 /* the drafts file came in: an untouched composer shows the room's draft */
 static void
 on_drafts_loaded(
@@ -1663,7 +1806,7 @@ on_drafts_loaded(
 	g_signal_handler_disconnect(drafts, chat->drafts_loaded_id);
 	chat->drafts_loaded_id = 0;
 	if (!chat->composer_bound || chat->thread_root != NULL || chat->room_id == NULL ||
-	    gtk_text_buffer_get_char_count(chat->buffer) != 0)
+	    lattice_chat_controller_get_editing(chat->controller) != NULL || gtk_text_buffer_get_char_count(chat->buffer) != 0)
 		return;
 	lattice_gtk_composer_set_text(chat, lattice_draft_store_get(LATTICE_DRAFT_STORE(drafts), chat->room_id));
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(chat->buffer) == 0);
@@ -1683,8 +1826,12 @@ lattice_gtk_composer_bind(
 	LatticeDraftStore *drafts;
 	g_autofree gchar *placeholder = NULL;
 	const gchar *title;
+	const gchar *draft;
+	GObject *controller = G_OBJECT(chat->controller);
 
 	app = chat->backend->app;
+	/* an editor may have the text of the conversation before */
+	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), TRUE);
 	lattice_chat_controller_update_completion(chat->controller, chat->completion);
 	lattice_composer_completion_set_members(chat->completion, lattice_app_get_members(app, chat->room_id));
 	lattice_composer_completion_set_rooms(chat->completion, G_LIST_MODEL(lattice_app_get_rooms(app)));
@@ -1702,18 +1849,28 @@ lattice_gtk_composer_bind(
 		placeholder = g_strdup_printf("Message %s", title != NULL ? title : "");
 	g_free(chat->room_placeholder);
 	chat->room_placeholder = g_steal_pointer(&placeholder);
-	placeholder_update(chat);
+	strip_show(chat, chat->controller);
 
 	drafts = lattice_app_get_drafts(app);
 	chat->composer_bound = TRUE;
-	/* drafts are the room's; a thread composer starts empty */
-	lattice_gtk_composer_set_text(chat, chat->thread_root != NULL ? "" : lattice_draft_store_get(drafts, chat->room_id));
+	/* drafts on disk are the room's; a thread's text stays with it */
+	draft = g_object_get_data(controller, KEPT_TEXT);
+	if (draft == NULL && chat->thread_root == NULL)
+		draft = lattice_draft_store_get(drafts, chat->room_id);
+	/* an edit that was left for another room goes on */
+	if (lattice_chat_controller_get_editing(chat->controller) != NULL && g_object_get_data(controller, EDIT_TEXT) != NULL)
+	{
+		g_object_set_data_full(controller, BEFORE_EDIT, g_strdup(draft != NULL ? draft : ""), g_free);
+		draft = g_object_get_data(controller, EDIT_TEXT);
+	}
+	lattice_gtk_composer_set_text(chat, draft);
 	/* the drafts file is still being read (off the UI thread): the
 	 * room's draft comes in when it is */
 	if (chat->thread_root == NULL && !lattice_draft_store_get_loaded(drafts) && chat->drafts_loaded_id == 0)
 		chat->drafts_loaded_id = g_signal_connect(drafts, "notify::loaded", G_CALLBACK(on_drafts_loaded), chat);
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(chat->buffer) == 0);
 	completion_hide(chat);
+	lattice_gtk_voice_room_changed(chat);
 }
 
 /* stop waiting for the drafts file */
@@ -1730,27 +1887,25 @@ drafts_wait_stop(
  * lattice_gtk_composer_save_draft:
  *
  * Keeps what was typed as the room's draft and writes it on the I/O
- * thread; the composer stays as it is (the window is being hidden).  A
- * thread's composer keeps no draft (drafts are per room), and an edit in
- * progress is none.
+ * thread; the composer stays as it is (the window is being hidden).  An
+ * edit in progress waits with its room instead, and the draft is what was
+ * there before it.
  */
 void
 lattice_gtk_composer_save_draft(
 	LatticeGtkChat *chat
 ){
 	g_autofree gchar *text = NULL;
-	g_autoptr(GError) error = NULL;
-	LatticeDraftStore *drafts;
 
-	if (!chat->composer_bound || chat->controller == NULL || chat->room_id == NULL || chat->thread_root != NULL)
+	if (!chat->composer_bound || chat->controller == NULL || chat->room_id == NULL)
 		return;
 	text = buffer_text(chat);
 	if (lattice_chat_controller_get_editing(chat->controller) != NULL)
-		g_clear_pointer(&text, g_free);
-	drafts = lattice_app_get_drafts(chat->backend->app);
-	if (!lattice_draft_store_set(drafts, chat->room_id, text, &error))
-		g_warning("draft: %s", error->message);
-	lattice_draft_store_save_in_background(drafts);
+	{
+		g_object_set_data_full(G_OBJECT(chat->controller), EDIT_TEXT, g_steal_pointer(&text), g_free);
+		text = g_strdup(g_object_get_data(G_OBJECT(chat->controller), BEFORE_EDIT));
+	}
+	(void)keep_text(chat->backend, chat->controller, text);
 }
 
 /*
@@ -1776,8 +1931,12 @@ lattice_gtk_composer_unbind(
 	chat->edit_notify_id = 0;
 
 	lattice_gtk_composer_set_text(chat, "");
+	strip_show(chat, NULL);
 	if (!chat->widgets_gone)
+	{
 		completion_hide(chat);
+		lattice_gtk_voice_room_changed(chat);
+	}
 }
 
 /* ── building ────────────────────────────────────────────────────────── */

@@ -117,17 +117,18 @@ on_remove_response(
 	const gchar    *response,
 	gpointer        user_data
 ){
-	LatticeGtkChat *chat = user_data;
+	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(dialog), "lattice-target");
 	g_autoptr(GError) error = NULL;
 	GtkEditable *reason = g_object_get_data(G_OBJECT(dialog), "lattice-reason");
 	g_autofree gchar *text = NULL;
 
-	if (g_strcmp0(response, "remove") != 0 || chat->controller == NULL)
+	(void)user_data;
+	if (g_strcmp0(response, "remove") != 0 || !lattice_gtk_target_check(target))
 		return;
 	text = g_strstrip(g_strdup(reason != NULL ? gtk_editable_get_text(reason) : ""));
-	if (!lattice_chat_controller_redact(chat->controller, g_object_get_data(G_OBJECT(dialog), "lattice-event"),
+	if (!lattice_chat_controller_redact(target->controller, g_object_get_data(G_OBJECT(dialog), "lattice-event"),
 	                                    *text != '\0' ? text : NULL, &error))
-		lattice_gtk_toast(chat->backend, error->message);
+		lattice_gtk_target_toast(target, error->message);
 }
 
 /* Remove asks first, with an optional reason (it goes with the redaction,
@@ -158,7 +159,10 @@ ask_remove(
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-event", g_strdup(lattice_timeline_item_get_event_id(item)),
 	                       g_free);
 	g_object_set_data(G_OBJECT(dialog), "lattice-reason", reason);
-	g_signal_connect(dialog, "response", G_CALLBACK(on_remove_response), chat);
+	/* the pane may close, or show another room, before the answer */
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-target", lattice_gtk_target_new(chat),
+	                       (GDestroyNotify)lattice_gtk_target_free);
+	g_signal_connect(dialog, "response", G_CALLBACK(on_remove_response), NULL);
 	adw_dialog_present(dialog, chat->backend->window);
 }
 
@@ -216,11 +220,12 @@ on_copy_link(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	LatticeGtkChat *chat = user_data;
+	/* the backend: the dialog may outlive the pane */
+	LatticeGtkBackend *self = user_data;
 	const gchar *link = g_object_get_data(G_OBJECT(button), "lattice-link");
 
-	gdk_clipboard_set_text(gtk_widget_get_clipboard(chat->backend->window), link);
-	lattice_gtk_toast(chat->backend, "Link copied");
+	gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)), link);
+	lattice_gtk_toast(self, "Link copied");
 }
 
 /* a permalink to the message (matrix.to), as a QR code and a link */
@@ -274,7 +279,7 @@ show_share(
 	gtk_widget_add_css_class(copy, "pill");
 	gtk_widget_set_halign(copy, GTK_ALIGN_CENTER);
 	g_object_set_data_full(G_OBJECT(copy), "lattice-link", g_strdup(link), g_free);
-	g_signal_connect(copy, "clicked", G_CALLBACK(on_copy_link), chat);
+	g_signal_connect(copy, "clicked", G_CALLBACK(on_copy_link), chat->backend);
 	gtk_box_append(GTK_BOX(box), copy);
 
 	dialog = adw_alert_dialog_new("Share message", "Anyone in the room can open it with this link.");
@@ -290,7 +295,7 @@ show_share(
 
 typedef struct
 {
-	LatticeGtkChat      *chat;
+	LatticeGtkTarget    *from;     /* the conversation it is forwarded from */
 	LatticeTimelineItem *item;     /* ref */
 	AdwDialog           *dialog;   /* weak */
 	GtkWidget           *list;
@@ -305,6 +310,7 @@ forward_free(
 ){
 	Forward *f = data;
 
+	lattice_gtk_target_free(f->from);
 	g_object_unref(f->item);
 	g_free(f->to_room);
 	g_free(f->to_name);
@@ -333,16 +339,30 @@ forward_to(
 	Forward  *f,
 	gboolean  confirmed
 ){
-	LatticeGtkChat *chat = f->chat;
-	LatticeChatController *target = lattice_app_get_chat_controller(chat->backend->app, f->to_room);
+	LatticeGtkBackend *self = f->from->backend;
+	LatticeChatController *target;
+	g_autoptr(LatticeAccount) account = NULL;
 	g_autoptr(GError) error = NULL;
 
-	if (target == NULL)
+	if (!lattice_gtk_target_check(f->from))
+		return;
+	/* the rooms listed are of the account that was active then */
+	account = g_weak_ref_get(&f->from->account);
+	if (!f->from->demo && lattice_app_get_active_account(self->app) != account)
 	{
-		lattice_gtk_toast(chat->backend, "That room cannot be written to");
+		lattice_gtk_toast(self, "Not forwarded: another account is in use now");
+		if (f->dialog != NULL)
+			adw_dialog_close(f->dialog);
 		return;
 	}
-	if (!lattice_chat_controller_forward(target, f->item, chat->room_id, confirmed, &error))
+	target = lattice_app_get_chat_controller(self->app, f->to_room);
+	if (target == NULL)
+	{
+		lattice_gtk_toast(self, "That room cannot be written to");
+		return;
+	}
+	if (!lattice_chat_controller_forward(target, f->item, lattice_chat_controller_get_room_id(f->from->controller),
+	                                     confirmed, &error))
 	{
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 		{
@@ -354,16 +374,16 @@ forward_to(
 			adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(ask), "cancel");
 			adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(ask), "cancel");
 			g_signal_connect(ask, "response", G_CALLBACK(on_forward_confirmed), f);
-			adw_dialog_present(ask, chat->backend->window);
+			adw_dialog_present(ask, self->window);
 			return;
 		}
-		lattice_gtk_toast(chat->backend, error->message);
+		lattice_gtk_toast(self, error->message);
 		return;
 	}
 	{
 		g_autofree gchar *text = g_strdup_printf("Forwarded to %s", f->to_name);
 
-		lattice_gtk_toast(chat->backend, text);
+		lattice_gtk_toast(self, text);
 	}
 	if (f->dialog != NULL)
 		adw_dialog_close(f->dialog);
@@ -449,7 +469,7 @@ show_forward(
 	guint i;
 
 	f = g_new0(Forward, 1);
-	f->chat = chat;
+	f->from = lattice_gtk_target_new(chat);
 	f->item = g_object_ref(item);
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
 	gtk_widget_set_margin_start(box, 12);
@@ -576,7 +596,7 @@ message_action(
 
 		if (lattice_chat_controller_start_edit(chat->controller, event_id, &text))
 		{
-			lattice_gtk_composer_set_text(chat, text);
+			lattice_gtk_composer_begin_edit(chat, text);
 			lattice_gtk_composer_focus(chat);
 		}
 	}
