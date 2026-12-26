@@ -195,7 +195,7 @@ Everything =lattice --standalone= does works through the daemon. These run somew
 
 * Tests
 
-- =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why.
+- =make test-through-daemon= (=tools/lattice-test-daemon.sh=) runs the feature tests again with a daemon between them and the account. A case that looks inside the account's own Matrix client cannot, and is listed there as skipped, with why. A test that starts lattice again on the same store gets a client of the daemon that is still running, as a real start would: the store's lock lets nobody else sign its accounts in beside it.
 - =tests/test-daemon.c=, =/daemon/host/*=: a bare client plays, edits the dashboard, sets options and plugins, and sees a media picker open, fill and close (=/daemon/host/picker=).
 - =tests/test-daemon-calls.c=: a call's pictures, which paths a client opens, hanging up, a window that closes while another client shows the call (=/daemon-calls/leave-calls=), and whose recording it is (=/daemon-calls/recorder=).
 - =tests/test-daemon-notify.c=: a notification service on a private bus gets one of every kind, a mention among them: none is critical.

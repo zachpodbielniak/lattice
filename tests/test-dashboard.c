@@ -974,6 +974,7 @@ test_unsaved_at_quit(void)
 		th_spin(200);
 		lattice_account_manager_stop_all(manager);
 		g_clear_object(&app);
+		th_leave_daemon(th);
 		th_spin(200);
 		lattice_io_flush();
 
@@ -991,11 +992,17 @@ test_unsaved_at_quit(void)
 			             "{\"id\":\"tv\",\"name\":\"TV\",\"widgets\":[]}]}}]}}";
 
 			if (through_daemon)
+			{
+				/* the daemon has it before anybody connects again */
 				th_push_sync(th, TH_ALICE_TOKEN, batch);
+				TH_WAIT_UNTIL(th_sync_idle(th, TH_ALICE_TOKEN));
+			}
 			else
 				g_queue_push_tail(&queue->bodies, g_strdup(batch));
 		}
 		app = start_again(th, config, dir, G_OBJECT(secrets));
+		/* a client of the same daemon, not a second lattice on its store */
+		g_assert_true(!through_daemon || lattice_app_get_daemon_client(app) != NULL);
 		dashboard = lattice_app_get_dashboard(app);
 		if (round == 0)
 		{

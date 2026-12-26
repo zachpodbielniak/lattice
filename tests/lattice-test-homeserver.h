@@ -45,7 +45,7 @@ typedef struct
 	LatticeApp          *app;
 	LatticeDaemon       *daemon;
 	LatticeDaemonClient *client;
-	gpointer             manager;   /* whose client it is */
+	gpointer             manager;   /* whose client it is: weak, another manager may get its address */
 } ThDaemon;
 
 typedef struct
@@ -904,7 +904,8 @@ th_attach(
 	GAsyncResult *result = NULL;
 
 	g_clear_object(&d->client);
-	d->manager = manager;
+	g_clear_weak_pointer(&d->manager);
+	g_set_weak_pointer(&d->manager, G_OBJECT(manager));
 	d->client = lattice_daemon_client_attach_accounts(manager, "test", LATTICE_DAEMON_CLIENT_WINDOW, NULL, &error);
 	g_assert_no_error(error);
 	g_assert_nonnull(d->client);
@@ -921,6 +922,7 @@ th_daemon_free(
 ){
 	ThDaemon *d = data;
 
+	g_clear_weak_pointer(&d->manager);
 	lattice_daemon_shutdown(d->daemon);
 	g_clear_object(&d->client);
 	g_clear_object(&d->daemon);
@@ -976,6 +978,23 @@ th_use_daemon(
 	g_assert_true(lattice_daemon_start(d->daemon, &error));
 	g_assert_no_error(error);
 	th_attach(d, manager);
+}
+
+/* The daemons' clients whose lattice is gone hang up, as a program that
+ * quits does; the daemons stay.  Without a daemon this does nothing. */
+G_GNUC_UNUSED static void
+th_leave_daemon(
+	ThServer *th
+){
+	guint i;
+
+	for (i = 0; th->daemons != NULL && i < th->daemons->len; i++)
+	{
+		ThDaemon *d = th->daemons->pdata[i];
+
+		if (d->manager == NULL)
+			g_clear_object(&d->client);
+	}
 }
 
 /* Signs @user in with a password and waits for the first sync. */
