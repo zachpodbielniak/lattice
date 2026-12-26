@@ -820,6 +820,70 @@ test_account_watch(void)
 	th_server_free(th);
 }
 
+static void
+on_failed(
+	LatticeAccount *account,
+	const gchar    *message,
+	gpointer        user_data
+){
+	(void)account;
+	g_assert_nonnull(strstr(message, "smart folders"));
+	(*(guint *)user_data)++;
+}
+
+/* a refused write is told to the user and tried again; what was written
+ * before it, coming back late, takes nothing away */
+static void
+test_save_retry(void)
+{
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autofree gchar *dir = th_fresh_dir();
+	g_autofree gchar *echo = NULL;
+	LatticeAccountManager *manager = lattice_app_get_accounts(app);
+	LatticeSmartFolders *folders;
+	const MockRequest *request;
+	guint failed = 0;
+
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	account = th_login(th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	folders = lattice_app_get_smart_folders(app);
+	g_signal_connect(account, "action-failed", G_CALLBACK(on_failed), &failed);
+	g_assert_nonnull(lattice_smart_folders_add(folders, "One", DEPLOYS, NULL));
+	TH_WAIT_UNTIL(th_count_prefix(th, "PUT", FOLDERS_PATH) == 1);
+	request = th_last_prefix(th, "PUT", FOLDERS_PATH);
+	echo = g_strdup_printf("{\"next_batch\":\"f1\",\"account_data\":{\"events\":[{\"type\":\""
+	                       LATTICE_SMART_FOLDERS_EVENT "\",\"content\":%s}]}}", request->body);
+	th_spin(100);
+
+	th->fail_account_data = 1;
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "could not store the smart folders*");
+	g_assert_nonnull(lattice_smart_folders_add(folders, "Two", DEPLOYS, NULL));
+	TH_WAIT_UNTIL(failed == 1);
+	g_test_assert_expected_messages();
+	th_push_sync(th, TH_ALICE_TOKEN, echo);
+	TH_WAIT_UNTIL(th_sync_idle(th, TH_ALICE_TOKEN));
+	th_spin(50);
+	g_assert_nonnull(lattice_smart_folders_lookup(folders, "two"));
+	TH_WAIT_UNTIL(th_count_prefix(th, "PUT", FOLDERS_PATH) == 3);
+	request = th_last_prefix(th, "PUT", FOLDERS_PATH);
+	g_assert_nonnull(strstr(request->body, "\"Two\""));
+	th_spin(100);
+	th_push_sync(th, TH_ALICE_TOKEN, echo);
+	TH_WAIT_UNTIL(th_sync_idle(th, TH_ALICE_TOKEN));
+	th_spin(50);
+	g_assert_nonnull(lattice_smart_folders_lookup(folders, "two"));
+	g_assert_cmpuint(failed, ==, 1);
+
+	lattice_account_manager_stop_all(manager);
+	g_clear_object(&account);
+	g_clear_object(&app);
+	th_server_free(th);
+}
+
 /* @events in @room_id for the account of @token, @user having joined it */
 static void
 push_room(
@@ -957,5 +1021,6 @@ main(
 	g_test_add_func("/smart-folders/demo-rows", test_demo_rows);
 	g_test_add_func("/smart-folders/account-watch", test_account_watch);
 	g_test_add_func("/smart-folders/two-accounts", test_two_accounts);
+	g_test_add_func("/smart-folders/save-retry", test_save_retry);
 	return g_test_run();
 }

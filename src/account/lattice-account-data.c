@@ -30,6 +30,7 @@ enum
 	SIGNAL_CHANGED,
 	SIGNAL_STORE_CHANGED,
 	SIGNAL_INDEXED,
+	SIGNAL_SYNCED,
 	N_SIGNALS
 };
 
@@ -41,7 +42,8 @@ gboolean
 lattice_account_data_is_ours(
 	const gchar *type_or_key
 ){
-	return type_or_key != NULL && (g_strv_contains(ours, type_or_key) || g_str_has_prefix(type_or_key, "lattice.smart_folders."));
+	return type_or_key != NULL && (g_strv_contains(ours, type_or_key) || g_str_has_prefix(type_or_key, "lattice.smart_folders.") ||
+	                               g_str_has_prefix(type_or_key, "lattice.unsaved."));
 }
 
 static void
@@ -77,6 +79,8 @@ lattice_account_data_class_init(
 	                                             NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 	signals[SIGNAL_INDEXED] = g_signal_new("indexed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
 	                                       NULL, G_TYPE_NONE, 0);
+	signals[SIGNAL_SYNCED] = g_signal_new("synced", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+	                                      NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -348,6 +352,16 @@ lattice_account_data_emit_indexed(
 	LatticeAccountData *self
 ){
 	g_signal_emit(self, signals[SIGNAL_INDEXED], 0);
+	/* all a daemon tells its clients of a batch */
+	if (self->client == NULL)
+		lattice_account_data_emit_synced(self);
+}
+
+void
+lattice_account_data_emit_synced(
+	LatticeAccountData *self
+){
+	g_signal_emit(self, signals[SIGNAL_SYNCED], 0);
 }
 
 void

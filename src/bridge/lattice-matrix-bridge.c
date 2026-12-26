@@ -2998,6 +2998,8 @@ on_synced(
 		}
 		self->live = TRUE;
 	}
+	if (self->account != NULL && lattice_account_get_data_internal(self->account) != NULL)
+		lattice_account_data_emit_synced(lattice_account_get_data_internal(self->account));
 }
 
 /*

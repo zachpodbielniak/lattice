@@ -74,6 +74,9 @@ typedef struct
 	SoupServerMessage *held_send;  /* that send, paused */
 	gboolean        hold_posts;    /* keep the next POST /rooms/... back, then refuse it (th_release_post()) */
 	SoupServerMessage *held_post;  /* that request, paused, answered 403 */
+	guint           fail_account_data; /* answer this many account data writes with 403 */
+	gboolean        hold_account_data; /* keep the next one's answer back (th_release_account_data()) */
+	SoupServerMessage *held_account_data; /* that write, paused */
 	GPtrArray      *delayed;       /* MSC4140: delay ids the server holds */
 	gboolean                    delayed_down;    /* MSC4140: cancel and send now are answered 500 */
 	GPtrArray      *daemons;       /* LATTICE_TEST_DAEMON: ThDaemon, one per account store */
@@ -499,6 +502,44 @@ th_release_post(
 	g_clear_object(&th->held_post);
 }
 
+/* Lets the held account data write answer. */
+static G_GNUC_UNUSED void
+th_release_account_data(
+	ThServer *th
+){
+	if (th->held_account_data == NULL)
+		return;
+	soup_server_message_unpause(th->held_account_data);
+	g_clear_object(&th->held_account_data);
+}
+
+/* PUT /user/...: tags and account data. */
+static void
+th_user_put_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th = user_data;
+	gboolean ours = strstr(request->path, "/account_data/org.lattice.") != NULL;
+
+	(void)mock;
+	if (ours && th->fail_account_data > 0)
+	{
+		th->fail_account_data--;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"not now\"}");
+		return;
+	}
+	th_respond(msg, 200, "{}");
+	if (ours && th->hold_account_data)
+	{
+		th->hold_account_data = FALSE;
+		soup_server_message_pause(msg);
+		th->held_account_data = g_object_ref(msg);
+	}
+}
+
 /* POST /rooms/...: read markers, leave, invite, kick, ban, receipts. */
 static void
 th_rooms_post_handler(
@@ -730,7 +771,7 @@ th_server_new(
 	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/logout", 200, "{}", NULL, NULL);
 	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/user/*", 200, "{\"filter_id\":\"f1\"}",
 	                             NULL, NULL);
-	mock_homeserver_add_response(th->mock, "PUT", "/_matrix/client/v3/user/*", 200, "{}", NULL, NULL);
+	mock_homeserver_add_handler(th->mock, "PUT", "/_matrix/client/v3/user/*", th_user_put_handler, th);
 	mock_homeserver_add_response(th->mock, "DELETE", "/_matrix/client/v3/user/*", 200, "{}", NULL, NULL);
 	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/profile/*", 200,
 	                             "{\"displayname\":\"Alice Liddell\"}", NULL, NULL);

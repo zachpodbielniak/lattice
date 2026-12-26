@@ -100,6 +100,13 @@ lattice_account_data_finish(
 	GError             **error
 );
 
+/* ::synced: a sync batch was taken in, the first one too, its account data
+ * before this.  In a client of the daemon it comes with ::indexed. */
+G_GNUC_INTERNAL void
+lattice_account_data_emit_synced(
+	LatticeAccountData *self
+);
+
 G_GNUC_INTERNAL void
 lattice_account_data_emit_indexed(
 	LatticeAccountData *self

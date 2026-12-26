@@ -43,7 +43,7 @@
  */
 
 #include "lattice.h"
-#include "account/lattice-account-data-private.h"
+#include "account/lattice-account-saver-private.h"
 #include "widget/lattice-widget-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "account/lattice-account-private.h"
@@ -58,7 +58,6 @@
 #define LAYOUT_MAX_ROW (1023)
 
 /* milliseconds after the last edit before the layout is written */
-#define SAVE_DELAY_MS (500)
 
 /* ── a stored sidebar widget ─────────────────────────────────────────── */
 
@@ -133,12 +132,10 @@ struct _LatticeDashboard
 	guint                  quiet;          /* > 0 while loading: edits are not saved */
 	gboolean               dirty;          /* an edit not saved yet */
 	gboolean               newer;          /* the stored layout is a newer format: never write */
-	guint                  save_id;
 	LatticeAccountData    *data;           /* ref, the account's; NULL: memory only */
-	gulong                 account_data_id;
+	LatticeAccountSaver   *saver;          /* the account's copy; NULL: in memory only */
 	gulong                 active_account_id;
 	gulong                 rooms_changed_id;
-	gchar                 *last_written;   /* our last write, to ignore its echo */
 };
 
 enum
@@ -1512,10 +1509,9 @@ lattice_dashboard_dispose(
 ){
 	LatticeDashboard *self = LATTICE_DASHBOARD(object);
 
-	g_clear_handle_id(&self->save_id, g_source_remove);
-	if (self->data != NULL && self->account_data_id != 0)
-		g_signal_handler_disconnect(self->data, self->account_data_id);
-	self->account_data_id = 0;
+	if (self->saver != NULL)
+		lattice_account_saver_close(self->saver);
+	g_clear_object(&self->saver);
 	g_clear_object(&self->data);
 	if (self->app != NULL)
 	{
@@ -1558,7 +1554,6 @@ lattice_dashboard_finalize(
 
 	g_clear_object(&self->boards);
 	g_free(self->active);
-	g_free(self->last_written);
 	g_ptr_array_unref(self->every_room);
 	g_hash_table_unref(self->room_templates);
 	g_hash_table_unref(self->room_lists);
@@ -1656,58 +1651,44 @@ lattice_dashboard_new(
 
 /* ── saving ──────────────────────────────────────────────────────────── */
 
-static void
-on_saved(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
+static gchar *
+saver_dup_content(
+	gpointer owner
 ){
-	LatticeDashboard *self = user_data;
+	LatticeDashboard *self = owner;
+
+	return self->newer ? NULL : lattice_dashboard_to_json(self);
+}
+
+static void
+saver_load(
+	gpointer     owner,
+	const gchar *json
+){
 	g_autoptr(GError) error = NULL;
 
-	if (!lattice_account_data_finish(LATTICE_ACCOUNT_DATA(source), result, &error))
-	{
-		g_warning("could not store the dashboards: %s", error->message);
-		g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0, error->message);
-	}
-	g_object_unref(self);
+	if (!lattice_dashboard_load_json(owner, json, &error))
+		g_warning("the dashboards stored with the account were not read: %s", error->message);
 }
 
-static gboolean
-on_save_timeout(
-	gpointer data
+static void
+saver_failed(
+	gpointer     owner,
+	const gchar *message
 ){
-	LatticeDashboard *self = data;
-	g_autofree gchar *json = NULL;
-	g_autoptr(JsonParser) parser = NULL;
-	JsonNode *root;
+	LatticeDashboard *self = owner;
+	LatticeAccount *account = self->app != NULL ? lattice_app_get_active_account(self->app) : NULL;
+	g_autofree gchar *text = g_strdup_printf("The dashboards are not stored with the account yet: %s", message);
 
-	self->save_id = 0;
-	if (self->data == NULL || self->newer)
-	{
-		self->dirty = FALSE;
-		return G_SOURCE_REMOVE;
-	}
-	json = lattice_dashboard_to_json(self);
-	if (strlen(json) > LATTICE_DASHBOARD_JSON_MAX)
-	{
-		g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0,
-		              "the dashboards are too large to store with the account; remove widgets or shorten queries");
-		return G_SOURCE_REMOVE;
-	}
-	parser = json_parser_new();
-	if (!json_parser_load_from_data(parser, json, -1, NULL) || (root = json_parser_get_root(parser)) == NULL ||
-	    !JSON_NODE_HOLDS_OBJECT(root))
-		return G_SOURCE_REMOVE;
-	self->dirty = FALSE;
-	g_free(self->last_written);
-	self->last_written = g_steal_pointer(&json);
-	lattice_account_data_set_async(self->data, LATTICE_DASHBOARD_EVENT, json_node_get_object(root), NULL,
-	                                     on_saved, g_object_ref(self));
-	return G_SOURCE_REMOVE;
+	g_signal_emit(self, signals[SIGNAL_SAVE_FAILED], 0, message);
+	/* every frontend shows this one */
+	if (account != NULL)
+		lattice_account_report_internal(account, text);
 }
 
-/* a store half a second after the last edit (memory-only: just "dirty") */
+static const LatticeAccountSaverFuncs saver_funcs = { saver_dup_content, saver_load, saver_failed };
+
+/* the account's copy follows (memory only: just "dirty") */
 static void
 schedule_save(
 	LatticeDashboard *self
@@ -1715,69 +1696,11 @@ schedule_save(
 	if (self->quiet > 0)
 		return;
 	self->dirty = TRUE;
-	if (self->data == NULL)
-		return;
-	g_clear_handle_id(&self->save_id, g_source_remove);
-	self->save_id = g_timeout_add(SAVE_DELAY_MS, on_save_timeout, self);
+	if (self->saver != NULL)
+		lattice_account_saver_edited(self->saver);
 }
 
 /* ── the account ─────────────────────────────────────────────────────── */
-
-/* the stored layout, as JSON text, or NULL when none is stored */
-static gchar *
-stored_layout(
-	LatticeDashboard *self
-){
-	JsonObject *content = self->data != NULL ? lattice_account_data_get(self->data, LATTICE_DASHBOARD_EVENT)
-	                                           : NULL;
-	g_autoptr(JsonNode) node = NULL;
-
-	if (content == NULL)
-		return NULL;
-	node = json_node_new(JSON_NODE_OBJECT);
-	json_node_set_object(node, content);
-	return json_to_string(node, FALSE);
-}
-
-/* the stored layout read again (skipping our own write echoed back) */
-static void
-reload_from_account(
-	LatticeDashboard *self
-){
-	g_autofree gchar *json = stored_layout(self);
-	g_autoptr(GError) error = NULL;
-
-	if (json == NULL)
-		return;
-	if (self->last_written != NULL)
-	{
-		g_autoptr(JsonParser) ours = json_parser_new();
-		g_autoptr(JsonParser) theirs = json_parser_new();
-
-		/* compared as JSON values, not text: the server (or the store)
-		 * may give the members back in another order */
-		if (json_parser_load_from_data(ours, self->last_written, -1, NULL) &&
-		    json_parser_load_from_data(theirs, json, -1, NULL) &&
-		    json_node_equal(json_parser_get_root(ours), json_parser_get_root(theirs)))
-			return;
-	}
-	/* an edit of ours still waiting: ours is written over it (last writer wins) */
-	if (self->dirty && self->save_id != 0)
-		return;
-	if (!lattice_dashboard_load_json(self, json, &error))
-		g_warning("the stored dashboards were not read: %s", error->message);
-}
-
-static void
-on_account_data_changed(
-	LatticeAccountData *client,
-	const gchar  *event_type,
-	gpointer      user_data
-){
-	(void)client;
-	if (g_strcmp0(event_type, LATTICE_DASHBOARD_EVENT) == 0)
-		reload_from_account(user_data);
-}
 
 /*
  * attach_account:
@@ -1803,25 +1726,21 @@ attach_account(
 	if (self->data != NULL)
 	{
 		/* an edit still waiting goes to the account it was made on */
-		if (self->save_id != 0)
-		{
-			g_source_remove(self->save_id);
-			on_save_timeout(self);
-		}
-		g_clear_signal_handler(&self->account_data_id, self->data);
+		lattice_account_saver_close(self->saver);
+		g_clear_object(&self->saver);
 		g_clear_object(&self->data);
 	}
-	g_clear_pointer(&self->last_written, g_free);
 	self->newer = FALSE;
 	self->dirty = FALSE;
 	if (client != NULL)
 	{
 		self->data = g_object_ref(client);
-		self->account_data_id = g_signal_connect(client, "changed", G_CALLBACK(on_account_data_changed), self);
+		self->saver = lattice_account_saver_new(client, LATTICE_DASHBOARD_EVENT, "the dashboards",
+		                                        LATTICE_DASHBOARD_JSON_MAX, &saver_funcs, self);
 	}
-	json = stored_layout(self);
+	json = self->saver != NULL ? lattice_account_saver_dup_stored(self->saver) : NULL;
 	if (json != NULL)
-		reload_from_account(self);
+		saver_load(self, json);
 	else
 		show_default(self);
 	self->dirty = FALSE;
@@ -2679,13 +2598,14 @@ lattice_dashboard_get_synced(
  * lattice_dashboard_get_dirty:
  * @self: a #LatticeDashboard
  *
- * Returns: whether an edit has not been stored yet (always %TRUE after an
- *   edit of a layout kept in memory)
+ * Returns: whether an edit has not been stored yet, because it is on its
+ *   way or could not be (always %TRUE after an edit of a layout kept in
+ *   memory)
  */
 gboolean
 lattice_dashboard_get_dirty(
 	LatticeDashboard *self
 ){
 	g_return_val_if_fail(LATTICE_IS_DASHBOARD(self), FALSE);
-	return self->dirty;
+	return self->saver != NULL ? lattice_account_saver_get_unsaved(self->saver) : self->dirty;
 }
