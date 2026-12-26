@@ -389,6 +389,82 @@ lattice_gtk_video_player(
 	return lattice_external_players_choose(self->video_players, lattice_app_get_config(self->app), error);
 }
 
+/* A link for the external player, while the user is asked about the proxy. */
+typedef struct
+{
+	LatticeGtkBackend     *backend;
+	LatticeExternalPlayer *player;
+	gchar                 *uri;
+	guint                  start;
+} Direct;
+
+static void
+direct_free(
+	gpointer  data,
+	GClosure *closure
+){
+	Direct *d = data;
+
+	(void)closure;
+	g_object_unref(d->backend);
+	g_object_unref(d->player);
+	g_free(d->uri);
+	g_free(d);
+}
+
+/* what became of starting @player */
+static void
+say_opened(
+	LatticeGtkBackend     *backend,
+	LatticeExternalPlayer *player,
+	const GError          *error
+){
+	g_autofree gchar *name = lattice_external_player_describe(player);
+	g_autofree gchar *text = error != NULL ? g_strdup(error->message) : g_strdup_printf("Opening in %s", name);
+
+	lattice_gtk_toast(backend, text);
+}
+
+static void
+on_direct_answer(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	Direct *d = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)dialog;
+	if (strcmp(response, "open") != 0)
+		return;
+	(void)lattice_external_player_launch_direct(d->player, d->uri, d->start, &error);
+	say_opened(d->backend, d->player, error);
+}
+
+/* The player would go around matrix.proxy: only with a yes. */
+static void
+ask_direct(
+	LatticeGtkBackend     *backend,
+	LatticeExternalPlayer *player,
+	const gchar           *uri,
+	guint                  start,
+	const gchar           *why
+){
+	AdwDialog *dialog = adw_alert_dialog_new("Open without your proxy?", why);
+	Direct *d = g_new0(Direct, 1);
+
+	d->backend = g_object_ref(backend);
+	d->player = g_object_ref(player);
+	d->uri = g_strdup(uri);
+	d->start = start;
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "open", "_Open Anyway", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "open", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_signal_connect_data(dialog, "response", G_CALLBACK(on_direct_answer), d, direct_free, 0);
+	adw_dialog_present(dialog, backend->window);
+}
+
 /* the external player on a link: a page or the stream it resolved */
 static void
 open_external(
@@ -439,15 +515,11 @@ open_external(
 		start = lattice_video_info_get_start(s->info);
 	else
 		start = lattice_video_link_start(s->url);
-	if (!lattice_external_player_launch_at(player, uri, start, &error))
-		lattice_gtk_toast(s->backend, error->message);
+	if (!lattice_external_player_launch_at(player, uri, start, &error) &&
+	    g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		ask_direct(s->backend, player, uri, start, error->message);
 	else
-	{
-		g_autofree gchar *name = lattice_external_player_describe(player);
-		g_autofree gchar *text = g_strdup_printf("Opening in %s", name);
-
-		lattice_gtk_toast(s->backend, text);
-	}
+		say_opened(s->backend, player, error);
 }
 
 /* ── where it plays ──────────────────────────────────────────────────── */

@@ -86,6 +86,7 @@ struct _LatticeExternalPlayer
 	GStrv                      custom;    /* CUSTOM: argv with "%u" */
 	gboolean                   takes_pages;
 	gboolean                   dashdash;
+	LatticeConfig             *config;    /* chosen with it: matrix.proxy; NULL: none known */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeExternalPlayer, lattice_external_player, G_TYPE_OBJECT)
@@ -101,6 +102,7 @@ lattice_external_player_finalize(
 	g_free(self->program);
 	g_free(self->flatpak);
 	g_strfreev(self->custom);
+	g_clear_object(&self->config);
 	G_OBJECT_CLASS(lattice_external_player_parent_class)->finalize(object);
 }
 
@@ -375,6 +377,51 @@ on_player_exited(
 	(void)g_subprocess_wait_finish(G_SUBPROCESS(source), result, NULL);
 }
 
+/*
+ * check_proxy:
+ *
+ * A player fetches a link by itself, and there is no option every one of
+ * them has (and keeps to: a playlist, a redirect, yt-dlp inside it) that
+ * would send all of it through matrix.proxy.  So with a proxy set a link is
+ * a question to the user first.  A file is read here: nothing to ask.
+ */
+static gboolean
+check_proxy(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	GError                **error
+){
+	g_autofree gchar *proxy = self->config != NULL ? lattice_config_get_string(self->config, "matrix.proxy") : NULL;
+
+	if (proxy == NULL || *proxy == '\0' || g_path_is_absolute(uri))
+		return TRUE;
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+	            "%s connects by itself, not through your proxy (matrix.proxy): the site would see your own address.",
+	            self->name);
+	return FALSE;
+}
+
+/* the player on @uri, detached; NULL when it cannot start */
+static GSubprocess *
+spawn(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	guint                   start,
+	GError                **error
+){
+	g_auto(GStrv) argv = lattice_external_player_build_argv_at(self, uri, start, error);
+	g_autoptr(GError) local = NULL;
+	GSubprocess *process;
+
+	if (argv == NULL)
+		return NULL;
+	process = g_subprocess_newv((const gchar * const *)argv,
+	                            G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &local);
+	if (process == NULL)
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start %s: %s", self->name, local->message);
+	return process;
+}
+
 /**
  * lattice_external_player_launch:
  * @self: a #LatticeExternalPlayer
@@ -383,6 +430,11 @@ on_player_exited(
  *
  * Starts the player on @uri, detached (its output silenced; it is reaped
  * when it exits, without anybody waiting).
+ *
+ * A player connects by itself.  When it was chosen with a configuration
+ * (lattice_external_players_choose()) that has `matrix.proxy` set, a link
+ * is refused with %LATTICE_ERROR_NEEDS_CONFIRMATION, whose message says so:
+ * ask, and on a yes call lattice_external_player_launch_direct().
  *
  * Returns: %TRUE when it started
  */
@@ -403,7 +455,8 @@ lattice_external_player_launch(
  * @error: return location for a #GError
  *
  * lattice_external_player_launch() from @start, for the players that
- * take a start time (lattice_external_player_build_argv_at()).
+ * take a start time (lattice_external_player_build_argv_at()), with the
+ * same question about `matrix.proxy`.
  *
  * Returns: %TRUE when it started
  */
@@ -414,21 +467,43 @@ lattice_external_player_launch_at(
 	guint                   start,
 	GError                **error
 ){
-	g_auto(GStrv) argv = NULL;
+	g_return_val_if_fail(LATTICE_IS_EXTERNAL_PLAYER(self), FALSE);
+	g_return_val_if_fail(uri != NULL, FALSE);
+	return check_proxy(self, uri, error) && lattice_external_player_launch_direct(self, uri, start, error);
+}
+
+/**
+ * lattice_external_player_launch_direct:
+ * @self: a #LatticeExternalPlayer
+ * @uri: an http(s) link or an absolute path
+ * @start: where to start, in seconds (0: the beginning)
+ * @error: return location for a #GError
+ *
+ * lattice_external_player_launch_at() for a user who agreed that the player
+ * connects without `matrix.proxy`.  Never call it without that yes.
+ *
+ * |[<!-- language="C" -->
+ * if (!lattice_external_player_launch_at (player, uri, 0, &error) &&
+ *     g_error_matches (error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) &&
+ *     ask (error->message))
+ *   lattice_external_player_launch_direct (player, uri, 0, NULL);
+ * ]|
+ *
+ * Returns: %TRUE when it started
+ */
+gboolean
+lattice_external_player_launch_direct(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	guint                   start,
+	GError                **error
+){
 	g_autoptr(GSubprocess) process = NULL;
-	g_autoptr(GError) local = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_EXTERNAL_PLAYER(self), FALSE);
-	argv = lattice_external_player_build_argv_at(self, uri, start, error);
-	if (argv == NULL)
-		return FALSE;
-	process = g_subprocess_newv((const gchar * const *)argv,
-	                            G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &local);
+	process = spawn(self, uri, start, error);
 	if (process == NULL)
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start %s: %s", self->name, local->message);
 		return FALSE;
-	}
 	g_subprocess_wait_async(process, NULL, on_player_exited, NULL);
 	return TRUE;
 }
@@ -455,7 +530,9 @@ on_launched_exited(
  * @user_data: data for @callback
  *
  * lattice_external_player_launch() that says when the player is done,
- * so a private copy of a video message can be wiped then.
+ * so a private copy of a video message can be wiped then.  A link with
+ * `matrix.proxy` set is the same question
+ * (%LATTICE_ERROR_NEEDS_CONFIRMATION).
  */
 void
 lattice_external_player_launch_async(
@@ -466,26 +543,17 @@ lattice_external_player_launch_async(
 	gpointer               user_data
 ){
 	g_autoptr(GTask) task = NULL;
-	g_auto(GStrv) argv = NULL;
 	g_autoptr(GSubprocess) process = NULL;
 	GError *error = NULL;
 
 	g_return_if_fail(LATTICE_IS_EXTERNAL_PLAYER(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_external_player_launch_async);
-	argv = lattice_external_player_build_argv(self, uri, &error);
-	if (argv == NULL)
-	{
-		g_task_return_error(task, error);
-		return;
-	}
-	process = g_subprocess_newv((const gchar * const *)argv,
-	                            G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &error);
+	if (check_proxy(self, uri, &error))
+		process = spawn(self, uri, 0, &error);
 	if (process == NULL)
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start %s: %s", self->name,
-		                        error->message);
-		g_error_free(error);
+		g_task_return_error(task, error);
 		return;
 	}
 	g_subprocess_wait_async(process, NULL, on_launched_exited, g_object_ref(task));
@@ -871,7 +939,9 @@ lattice_external_players_detect_finish(
  *
  * The player to use: "custom" is the command; "auto" the first found;
  * an id that player (a program before a Flatpak).
- * %LATTICE_ERROR_NOT_FOUND when there is none.
+ * %LATTICE_ERROR_NOT_FOUND when there is none.  The player keeps @config,
+ * so that it asks before it goes around `matrix.proxy`
+ * (lattice_external_player_launch()).
  *
  * Returns: (transfer full) (nullable): the player
  */
@@ -894,14 +964,21 @@ lattice_external_players_choose(
 	{
 		g_autofree gchar *command = lattice_config_get_string(config, "media.video.external_command");
 
-		return lattice_external_player_new_custom(command, error);
+		LatticeExternalPlayer *own = lattice_external_player_new_custom(command, error);
+
+		if (own != NULL)
+			g_set_object(&own->config, config);
+		return own;
 	}
 	for (i = 0; i < n; i++)
 	{
 		g_autoptr(LatticeExternalPlayer) p = g_list_model_get_item(found, i);
 
 		if (strcmp(want, "auto") == 0 || strcmp(want, p->id) == 0)
+		{
+			g_set_object(&p->config, config);
 			return g_steal_pointer(&p);
+		}
 	}
 	if (strcmp(want, "auto") == 0)
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
