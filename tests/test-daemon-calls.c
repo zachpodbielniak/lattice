@@ -7,7 +7,8 @@
  * the daemon's call where GStreamer would, and has to come out of a
  * client's, whole.  Also: a client that sees nothing gets none, a slow one
  * misses some and gets the last, and the daemon hangs up when the last
- * client that shows the call goes.
+ * client that shows the call goes.  A recording's file goes to the client
+ * that recorded, not to one whose request was refused before.
  */
 
 #include "lattice-test-homeserver.h"
@@ -16,6 +17,10 @@
 #include "call/lattice-call-private.h"
 #include "ipc/lattice-ipc-private.h"
 #include "ipc/lattice-remote-private.h"
+
+#ifdef LATTICE_HAVE_CALLS
+#include <gst/gst.h>
+#endif
 
 #define ROOM "!main:mock.test"
 
@@ -320,6 +325,86 @@ test_leave_calls(void)
 	fixture_clear(&f);
 }
 
+static void
+on_recording(
+	LatticeCall *call,
+	const gchar *path,
+	const gchar *message,
+	gpointer     user_data
+){
+	gchar **out = user_data;
+
+	(void)call;
+	g_assert_null(*out);
+	*out = g_strdup(path != NULL ? path : message);
+}
+
+/* A client whose recording was refused is not the recorder: another's
+ * file goes to that other one, and outlives the first. */
+static void
+test_recorder(void)
+{
+	Fixture f;
+	LatticeCall *other;
+	g_autofree gchar *to_first = NULL;
+	g_autofree gchar *to_second = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=1)");
+		return;
+	}
+	fixture_init(&f);
+	f.second = lattice_account_manager_new(f.config);
+	lattice_account_manager_set_data_dir(f.second, f.dir);
+	f.looking = lattice_daemon_client_attach_accounts(f.second, "second", LATTICE_DAEMON_CLIENT_NONE, NULL, &error);
+	g_assert_no_error(error);
+	lattice_account_manager_load_async(f.second, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL((other = lattice_account_get_call(lattice_account_manager_get_active(f.second), ROOM)) != NULL);
+	th_spin(50);
+	g_signal_connect(f.shown, "recording-finished", G_CALLBACK(on_recording), &to_first);
+	g_signal_connect(other, "recording-finished", G_CALLBACK(on_recording), &to_second);
+
+	/* nobody is in the call: refused */
+	lattice_call_start_recording_async(f.shown, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_start_recording_finish(f.shown, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_clear_object(&result);
+
+#ifdef LATTICE_HAVE_CALLS
+	/* as joining does */
+	g_assert_true(gst_init_check(NULL, NULL, NULL));
+#endif
+	/* a test tone: no microphone is opened */
+	g_setenv("LATTICE_CALL_TEST_SOURCES", "1", TRUE);
+	f.real->media_enabled = TRUE;
+	lattice_call_set_state_internal(f.real, LATTICE_CALL_STATE_CONNECTED, NULL);
+	TH_WAIT_UNTIL(lattice_call_get_joined(other));
+	lattice_call_start_recording_async(other, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_start_recording_finish(other, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(lattice_call_get_recording(other));
+	th_spin(200);
+	lattice_call_stop_recording(other);
+	TH_WAIT_UNTIL(to_second != NULL || to_first != NULL);
+	th_spin(50);
+	g_assert_null(to_first);
+	g_assert_nonnull(to_second);
+	if (!g_path_is_absolute(to_second))
+		g_error("the recording failed: %s", to_second);
+
+	g_unsetenv("LATTICE_CALL_TEST_SOURCES");
+	fixture_clear(&f);
+}
+
 int
 main(
 	int   argc,
@@ -330,5 +415,6 @@ main(
 	g_test_add_func("/daemon-calls/frame-paths", test_frame_paths);
 	g_test_add_func("/daemon-calls/hang-up", test_hang_up);
 	g_test_add_func("/daemon-calls/leave-calls", test_leave_calls);
+	g_test_add_func("/daemon-calls/recorder", test_recorder);
 	return g_test_run();
 }

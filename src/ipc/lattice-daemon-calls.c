@@ -493,7 +493,27 @@ typedef struct
 	LatticeAccount    *account; /* ref */
 	LatticeIpcCall    *asked;
 	gboolean         (*finish)(LatticeCall *, GAsyncResult *, GError **);
+	LatticeIpcLink    *recorder; /* ref, or NULL: who asked to record */
 } Pending;
+
+/*
+ * The recording @link asked for runs: it gets the file.  Only now, as one
+ * that was refused must not be the recorder of another client's.
+ */
+static void
+take_recorder(
+	OpenCall       *open,
+	LatticeCall    *call,
+	LatticeIpcLink *link
+){
+	/* gone while it started: nobody would take the file */
+	if (open == NULL || !lattice_ipc_link_get_open(link))
+	{
+		lattice_call_stop_recording(call);
+		return;
+	}
+	g_set_object(&open->recorder, link);
+}
 
 static void
 on_done(
@@ -503,12 +523,15 @@ on_done(
 ){
 	g_autofree Pending *p = user_data;
 	g_autoptr(LatticeAccount) account = p->account;
+	g_autoptr(LatticeIpcLink) recorder = p->recorder;
 	GError *error = NULL;
 	gboolean ok = p->finish(LATTICE_CALL(source), result, &error);
 	LatticeCallsWatch *watch = g_object_get_data(G_OBJECT(account), "lattice-calls-watch");
 	OpenCall *open = watch != NULL ? g_hash_table_lookup(watch->open, lattice_call_get_room_id(LATTICE_CALL(source)))
 	                               : NULL;
 
+	if (ok && recorder != NULL)
+		take_recorder(open, LATTICE_CALL(source), recorder);
 	/* what the answer is about goes first: a question about another call
 	 * server names it */
 	if (open != NULL)
@@ -630,8 +653,7 @@ lattice_calls_watch_run(
 	}
 	if (strcmp(method, "call.record") == 0)
 	{
-		if (open->recorder == NULL)
-			open->recorder = g_object_ref(peer->link);
+		p->recorder = g_object_ref(peer->link);
 		p->finish = lattice_call_start_recording_finish;
 		lattice_call_start_recording_async(call, c, on_done, p);
 		return TRUE;
