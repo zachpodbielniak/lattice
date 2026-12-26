@@ -44,6 +44,7 @@ struct _LatticeBridgeGames
 	LatticeAccount       *account;    /* not a reference: the account owns the bridge */
 	MatrixRoom           *room;       /* ref */
 	gchar                *own;
+	gchar                *session;    /* this session's name in a game */
 	LatticeTimelineModel *main;       /* the room's model, or NULL (not a reference) */
 	GHashTable           *games;      /* start event id -> LatticeGame */
 	GHashTable           *orphans;    /* start event id -> GPtrArray of MatrixEvent */
@@ -72,11 +73,15 @@ lattice_bridge_games_new(
 	const gchar    *own_user_id
 ){
 	LatticeBridgeGames *self;
+	MatrixClient *client;
 
 	self = g_new0(LatticeBridgeGames, 1);
 	self->account = account;
 	self->room = g_object_ref(room);
 	self->own = g_strdup(own_user_id);
+	client = lattice_account_get_client_internal(account);
+	self->session = lattice_game_dup_session_internal(own_user_id,
+	                                                  client != NULL ? matrix_client_get_device_id(client) : NULL);
 	self->games = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->orphans = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
 	self->unreadable = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -105,6 +110,7 @@ lattice_bridge_games_free(
 	g_hash_table_unref(self->unreadable);
 	g_object_unref(self->room);
 	g_free(self->own);
+	g_free(self->session);
 	g_free(self);
 }
 
@@ -301,6 +307,7 @@ ensure_game(
 		g_hash_table_remove(self->orphans, event_id);
 		return;
 	}
+	lattice_game_set_session_internal(game, self->session);
 	/* the room's names for the players (cleaned, one line), for the
 	 * game's status lines and results */
 	for (i = 0; i < lattice_game_get_n_players(game); i++)
@@ -391,6 +398,8 @@ lattice_bridge_games_start(
 
 	text = lattice_game_build_start(kind, players, &error);
 	content = lattice_game_json_parse(text);
+	if (content != NULL && self->session != NULL)
+		json_object_set_string_member(content, "session", self->session);
 	if (content != NULL)
 		echo = matrix_room_send_event(self->room, LATTICE_GAME_EVENT_START, content, &error);
 	if (echo == NULL)

@@ -189,6 +189,8 @@ test_bridge_start_and_orphans(void)
 	g_assert_nonnull(strstr(last_send(&f)->path, "org.lattice.game.start"));
 	g_assert_nonnull(strstr(last_send(&f)->body, "[\"@alice:mock.test\",\"@bob:mock.test\"]"));
 	g_assert_nonnull(strstr(last_send(&f)->body, "\"battleship\""));
+	/* which of the user's sessions plays, never by its device id */
+	g_assert_nonnull(strstr(last_send(&f)->body, "\"session\""));
 
 	/* refused before anything is sent */
 	before = th_count_prefix(f.th, "PUT", SEND_PREFIX);
