@@ -140,7 +140,7 @@ drive () {
 		sed -i '/^ai:/,/^[a-z]/s/^  enabled: false/  enabled: true/' "${mine}/.config/lattice/config.yaml"
 	fi
 	# what the window tells the desktop is looked at below
-	if [[ "${subject}" == frame-maximize ]]
+	if [[ "${subject}" == keys ]]
 	then
 		debug=(WAYLAND_DEBUG=client)
 	fi
@@ -156,7 +156,7 @@ drive () {
 		LATTICE_GUI_SMOKE_KEYS="${4}" LATTICE_SCREENSHOT="$(realpath -m "${out}")" \
 		"${debug[@]}" "${command[@]}" > "${log}" 2>&1 || rc=$?
 	# whose window it is: the name of its desktop entry, or the dock does not know it
-	if [[ "${subject}" == frame-maximize ]]
+	if [[ "${subject}" == keys ]]
 	then
 		if ! grep -qF 'set_app_id("org.lattice.Client.lrg2d")' "${log}" || [[ ! -f data/org.lattice.Client.lrg2d.desktop.in ]]
 		then
