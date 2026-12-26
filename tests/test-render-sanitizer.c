@@ -423,6 +423,35 @@ test_link_kept_and_anti_phishing(void)
 	g_assert_cmpstr(lattice_rich_text_get_text(mail), ==, "a@example.org");
 }
 
+/* What is unseen or reorders text (bidi overrides, C1, zero width) is
+ * percent-encoded in a target: the same address, shown as it is. */
+static void
+test_link_target_bidi(void)
+{
+	g_autoptr(LatticeRichText) rt = sanitize("<a href=\"https://evil.example/&#x202e;moc.knab&#x2066;&#x9b;\xe2\x80\x8b"
+	                                         "\xe2\x80\xa8/\xc3\xa9\">bank</a>");
+	g_autoptr(LatticeRichText) scheme = sanitize("<a href=\"java&#x200b;script:alert(1)\">x</a>");
+	const gchar *outputs[4];
+	guint i;
+
+	outputs[0] = lattice_rich_text_get_text(rt);
+	outputs[1] = lattice_rich_text_get_html(rt);
+	outputs[2] = lattice_rich_text_get_display_html(rt);
+	outputs[3] = lattice_rich_text_get_markup(rt);
+	for (i = 0; i < G_N_ELEMENTS(outputs); i++)
+	{
+		g_assert_null(strstr(outputs[i], "\xe2\x80"));
+		g_assert_null(strstr(outputs[i], "\xe2\x81"));
+		g_assert_null(strstr(outputs[i], "\xc2\x9b"));
+		/* an ordinary letter stays one */
+		g_assert_nonnull(strstr(outputs[i], "https://evil.example/%E2%80%AEmoc.knab%E2%81%A6"));
+		g_assert_nonnull(strstr(outputs[i], "/\xc3\xa9"));
+	}
+	g_assert_null(strstr(lattice_rich_text_get_html(scheme), "href"));
+	g_assert_false(lattice_html_link_is_allowed("java\xe2\x80\x8bscript:x"));
+	g_assert_true(lattice_html_link_is_allowed("https://a.example/\xff"));
+}
+
 static void
 test_attribute_injection(void)
 {
@@ -872,6 +901,7 @@ main(
 	g_test_add_func("/sanitizer/script", test_script_dropped);
 	g_test_add_func("/sanitizer/dangerous-links", test_dangerous_links);
 	g_test_add_func("/sanitizer/links", test_link_kept_and_anti_phishing);
+	g_test_add_func("/sanitizer/link-target-bidi", test_link_target_bidi);
 	g_test_add_func("/sanitizer/attribute-injection", test_attribute_injection);
 	g_test_add_func("/sanitizer/images", test_images);
 	g_test_add_func("/sanitizer/mx-reply", test_reply_fallback_dropped);
