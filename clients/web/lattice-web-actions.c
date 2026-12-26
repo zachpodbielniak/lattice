@@ -1278,7 +1278,9 @@ handle_upload(
 	job->thread = g_strdup(thread);
 	job->caption = (caption != NULL && *caption != '\0') ? g_strdup(caption) : NULL;
 	job->name = safe_name(htmx_uploaded_file_get_filename(file));
-	job->bytes = g_bytes_new(htmx_uploaded_file_get_data(file), size);
+	/* a GBytes, not a pointer to the content: g_bytes_new() would take it
+	 * without a warning and copy the memory behind the object instead */
+	job->bytes = g_bytes_ref(htmx_uploaded_file_get_data(file));
 	{
 		g_autoptr(GTask) task = g_task_new(NULL, NULL, on_upload_written, job);
 

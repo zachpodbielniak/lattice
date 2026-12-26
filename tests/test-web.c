@@ -162,6 +162,13 @@ die_with_parent(
 #endif
 }
 
+/* The server's runtime directory, where an upload waits in a private file. */
+static gchar *
+runtime_dir(void)
+{
+	return g_build_filename(g_get_tmp_dir(), "web-test-run", NULL);
+}
+
 /* Reads the printed address and token (bounded: 20 s); @extra is more
  * config (YAML sections the base config does not have), or NULL. */
 static gboolean
@@ -170,6 +177,7 @@ start_server(
 ){
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *config = NULL;
+	g_autofree gchar *runtime = NULL;
 	g_autoptr(GDataInputStream) out = NULL;
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
 	gint64 deadline;
@@ -195,6 +203,10 @@ start_server(
 	}
 	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDIN_PIPE);
 	g_subprocess_launcher_set_child_setup(launcher, die_with_parent, NULL, NULL);
+	/* its own runtime directory: assert_file_sent() reads what an upload left there */
+	runtime = runtime_dir();
+	g_assert_cmpint(g_mkdir_with_parents(runtime, 0700), ==, 0);
+	g_subprocess_launcher_setenv(launcher, "XDG_RUNTIME_DIR", runtime, TRUE);
 	/* the demo's Alice asks to verify us at start (/web/security) */
 	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_VERIFY_REQUEST", "1", TRUE);
 	/* the demo's media picker is open from the start (/web/picker) */
@@ -1881,6 +1893,38 @@ upload(
 	return soup_message_get_status(msg);
 }
 
+/*
+ * assert_file_sent:
+ *
+ * The file @name the server handed to the library holds exactly @expected:
+ * the timeline shows only the name, and once a copy of the wrong memory
+ * went out under the right name and size.
+ */
+static void
+assert_file_sent(
+	const gchar *name,
+	GBytes      *expected
+){
+	g_autofree gchar *runtime = runtime_dir();
+	g_autoptr(GDir) dir = g_dir_open(runtime, 0, NULL);
+	const gchar *entry;
+	guint found = 0;
+
+	g_assert_nonnull(dir);
+	while ((entry = g_dir_read_name(dir)) != NULL)
+	{
+		g_autofree gchar *path = g_build_filename(runtime, entry, name, NULL);
+		g_autofree gchar *data = NULL;
+		gsize length = 0;
+
+		if (!g_str_has_prefix(entry, "lattice-upload-") || !g_file_get_contents(path, &data, &length, NULL))
+			continue;
+		g_assert_cmpmem(data, length, g_bytes_get_data(expected, NULL), g_bytes_get_size(expected));
+		found++;
+	}
+	g_assert_cmpuint(found, ==, 1);
+}
+
 /* Uploads: larger than web.max_request_kb only on /upload, bounded by web.max_upload_mb. */
 static void
 test_upload(void)
@@ -1900,6 +1944,19 @@ test_upload(void)
 		g_autofree gchar *timeline = wait_for("/timeline?room=%21weekend%3Alattice.demo", "notes.txt");
 
 		g_assert_nonnull(timeline);
+	}
+	assert_file_sent("notes.txt", twenty);
+	/* every byte value, NUL first: a file is not text */
+	{
+		guint8 all[256];
+		g_autoptr(GBytes) binary = NULL;
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(all); i++)
+			all[i] = (guint8)i;
+		binary = g_bytes_new(all, sizeof(all));
+		g_assert_cmpuint(upload("all.bin", binary, TRUE, NULL, NULL), ==, 200);
+		assert_file_sent("all.bin", binary);
 	}
 	/* the same size anywhere else is refused before it is read */
 	{
@@ -1923,6 +1980,7 @@ test_upload(void)
 		status = upload("../../etc/evil.txt", twenty, FALSE, server.csrf, &answer);
 		g_assert_cmpuint(status, ==, 200);
 		g_free(wait_for("/timeline?room=%21weekend%3Alattice.demo", "evil.txt"));
+		assert_file_sent("evil.txt", twenty);
 		{
 			g_autoptr(Reply) t = get("/timeline?room=%21weekend%3Alattice.demo");
 
@@ -2134,6 +2192,7 @@ test_send_anyway_agreed(void)
 		g_assert_cmpuint(r->status, ==, 200);
 		g_assert_null(strstr(r->body, "Nothing was sent"));
 		g_free(wait_for("/timeline?" BOB_ROOM, "anyway-file.txt"));
+		assert_file_sent("anyway-file.txt", bytes);
 		refuse_anyway(file_nonce, BOB_ROOM "&from=upload", "no-such-text");
 	}
 	/* agreeing closed the other question: it is asked anew, or not at all */
