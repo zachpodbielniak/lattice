@@ -18,7 +18,7 @@ build/release/lattice --lrg --demo
 
 They are the names clawtilla uses. libregnum is not a submodule and never becomes one: it is large, and most builds do not want it. It is never detected by itself either; without =LRG_BACKEND=1= nothing looks at =LRG_DIR=, and =lattice= gains no dependency.
 
-lattice needs libregnum *0.37.3* or newer. An older one stops the compiler with a line that says so.
+lattice needs libregnum *0.37.4* or newer. An older one stops the compiler with a line that says so.
 
 From a worktree the default path points beside the worktree, so name it:
 
@@ -68,5 +68,5 @@ Switching =LRG_BACKEND= or =LRG_DIR= rebuilds what depends on it.
 |---------+------------|
 | =LRG_BACKEND=1 needs a libregnum checkout, and there is none at LRG_DIR=…= | clone it there, or pass =LRG_DIR= |
 | =lrg-yaml-check: libregnum's yaml-glib … does not descend from lattice's= | update libregnum and its submodules |
-| =clients/lrg needs libregnum 0.37.3 or newer= | update =LRG_DIR= |
+| =clients/lrg needs libregnum 0.37.4 or newer= | update =LRG_DIR= |
 | =undefined reference to= a function of a library, at the end | a package from the list above is missing; =LRG_DIR= was built with something this machine no longer has: =make -C $LRG_DIR clean= and again |

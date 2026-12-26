@@ -58,7 +58,7 @@ GNU make (4.3 or newer) and gcc only, clang on macOS ([[file:macos.org][macos.or
 | =GTK=0= or =GTK=1= | 1 if =gtk4= and =libadwaita-1= are found by pkg-config | build the GTK frontend (=-DLATTICE_HAVE_GTK=1=) |
 | =TUI=0= or =TUI=1= | 1 if =ncursesw= is found | build the terminal frontend (=-DLATTICE_HAVE_TUI=1=) |
 | =WEB=0= or =WEB=1= | 1 if =deps/htmx-glib= is checked out and =glib-compile-resources= exists | build the browser frontend (=-DLATTICE_HAVE_WEB=1=): =deps/htmx-glib= as a static archive (release, sanitizers off, lattice's hardening flags) linked into the binary only, =data/web/= compiled in as a GResource; no package beyond liblattice's own |
-| =LRG_BACKEND=1= | 0, never detected | build the libregnum frontend (=-DLATTICE_HAVE_LRG=1=) from another checkout, =LRG_DIR= (default =../libregnum=, at least 0.37.3), and link it into the binary: [[file:../frontends/lrg/building.org][building it]] |
+| =LRG_BACKEND=1= | 0, never detected | build the libregnum frontend (=-DLATTICE_HAVE_LRG=1=) from another checkout, =LRG_DIR= (default =../libregnum=, at least 0.37.4), and link it into the binary: [[file:../frontends/lrg/building.org][building it]] |
 | =WEBKIT=0= or =WEBKIT=1= | 1 if =webkitgtk-6.0= and =gtk4= are found | build =tools/lattice-web-shot.c= for =make web-smoke='s screenshot (a build tool, never linked into lattice; Fedora =webkitgtk6.0-devel=) |
 | =GIR=0= or =GIR=1= | 1 if =g-ir-scanner= exists, forced 0 under =ASAN= / =UBSAN= | build the GIR and typelib |
 | =LUA=0= or =LUA=1= | 1 if =luajit= is found by pkg-config | Lua plugins on LuaJIT (=-DLATTICE_HAVE_LUA=1=); without it Lua plugins fail with =LATTICE_ERROR_NOT_SUPPORTED= |
