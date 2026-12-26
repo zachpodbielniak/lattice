@@ -452,6 +452,13 @@ gboolean
 lattice_gtk_window_shows_room(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
+void
+lattice_gtk_show_room(
+	LatticeGtkBackend *self,
+	const gchar       *account_id,
+	const gchar       *room_id
+);
+
 );
 
 /* lattice-gtk-login.c */

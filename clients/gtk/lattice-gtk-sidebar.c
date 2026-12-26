@@ -961,7 +961,8 @@ lattice_gtk_sidebar_move(
 /*
  * lattice_gtk_sidebar_select_room:
  *
- * Selects (and so opens) @room_id if the list shows it.
+ * Selects (and so opens) @room_id.  A room the list does not show now (the
+ * filter, the selected space) opens too, with nothing selected.
  *
  * Returns: whether the room was found
  */
@@ -994,6 +995,12 @@ lattice_gtk_sidebar_select_room(
 			rooms_pick(self, i);
 			return TRUE;
 		}
+	}
+	if (self->rooms != NULL && self->chat != NULL && lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
+	{
+		lattice_gtk_chat_open_room(self->chat, room_id);
+		lattice_gtk_sidebar_follow_open_room(self);
+		return TRUE;
 	}
 	return FALSE;
 }
@@ -1112,6 +1119,9 @@ lattice_gtk_sidebar_bind(
 	gboolean another;
 
 	rooms = lattice_app_get_rooms(self->app);
+	/* another account's list (or none): what is open writes as the account
+	 * before, whether this one is in the room or not */
+	another = self->rooms != NULL && self->rooms != rooms;
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	if (self->rooms != NULL && self->groups_changed_id != 0)
@@ -1119,9 +1129,6 @@ lattice_gtk_sidebar_bind(
 	self->groups_changed_id = 0;
 	g_clear_object(&self->rooms);
 	self->rooms = g_object_ref(rooms);
-	/* another account's list (or none): what is open writes as the account
-	 * before, whether this one is in the room or not */
-	another = self->rooms != NULL && self->rooms != rooms;
 	/* the same rooms as a GtkSectionModel: a header over each group */
 	g_clear_object(&self->room_sections);
 	self->room_sections = lattice_gtk_room_sections_new(rooms);

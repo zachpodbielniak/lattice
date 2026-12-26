@@ -57,7 +57,8 @@ notification_id(
  * notifier_show:
  *
  * A desktop notification, unless the user is looking at that room in
- * the focused window.  Activating it opens the room (app.open-room).
+ * the focused window.  Activating it opens the room as the account that was
+ * notified (app.open-room).
  */
 static gboolean
 notifier_show(
@@ -68,19 +69,28 @@ notifier_show(
 	LatticeGtkNotifier *self;
 	g_autoptr(GNotification) n = NULL;
 	g_autofree gchar *id = NULL;
+	LatticeAccount *account;
 	const gchar *body;
+	const gchar *account_id;
+	const gchar *room_id;
 
 	(void)error;
 	self = LATTICE_GTK_NOTIFIER(notifier);
 	if (self->backend == NULL || self->backend->adw_app == NULL)
 		return FALSE;
-	if (lattice_gtk_window_shows_room(self->backend, lattice_notification_get_room_id(notification)))
+	account = lattice_app_get_active_account(self->backend->app);
+	/* another account can be in the same room: that is not what is seen */
+	if ((account == NULL || lattice_notification_get_account_id(notification) == NULL ||
+	     g_strcmp0(lattice_account_get_user_id(account), lattice_notification_get_account_id(notification)) == 0) &&
+	    lattice_gtk_window_shows_room(self->backend, lattice_notification_get_room_id(notification)))
 		return TRUE;
 	body = lattice_notification_get_body(notification);
 	n = g_notification_new(lattice_notification_get_title(notification));
 	g_notification_set_body(n, body != NULL ? body : "New message");
-	g_notification_set_default_action_and_target(n, "app.open-room", "s",
-	                                              lattice_notification_get_room_id(notification));
+	account_id = lattice_notification_get_account_id(notification);
+	room_id = lattice_notification_get_room_id(notification);
+	g_notification_set_default_action_and_target(n, "app.open-room", "(ss)", account_id != NULL ? account_id : "",
+	                                              room_id != NULL ? room_id : "");
 	if (lattice_notification_get_reason(notification) == LATTICE_NOTIFICATION_REASON_MENTION ||
 	    lattice_notification_get_reason(notification) == LATTICE_NOTIFICATION_REASON_HIGHLIGHT)
 		g_notification_set_priority(n, G_NOTIFICATION_PRIORITY_HIGH);
@@ -415,6 +425,49 @@ on_loaded(
 	on_rooms_changed(NULL, self);
 }
 
+/**
+ * lattice_gtk_show_room:
+ * @self: the backend
+ * @account_id: (nullable): the account the room is meant for; %NULL or empty
+ *   for the active one
+ * @room_id: the room
+ *
+ * Opens @room_id as @account_id, which becomes the active account.  A room
+ * that is not listed yet opens when it is.
+ */
+void
+lattice_gtk_show_room(
+	LatticeGtkBackend *self,
+	const gchar       *account_id,
+	const gchar       *room_id
+){
+	LatticeAccount *active = lattice_app_get_active_account(self->app);
+	LatticeGtkChat *chat;
+	g_autoptr(GError) error = NULL;
+
+	if (account_id != NULL && *account_id != '\0' &&
+	    (active == NULL || g_strcmp0(lattice_account_get_user_id(active), account_id) != 0) &&
+	    !lattice_account_manager_set_active(lattice_app_get_accounts(self->app), account_id, &error))
+	{
+		/* signed out since: the room is not opened as somebody else */
+		lattice_gtk_toast(self, error->message);
+		return;
+	}
+	if (room_id == NULL || *room_id == '\0')
+		return;
+	/* the switch is told to the list at once, whatever else follows it */
+	if (self->rooms != lattice_app_get_rooms(self->app))
+		on_rooms_changed(self->app, self);
+	chat = lattice_gtk_tiles_find(self, room_id);
+	if (chat != NULL)
+		lattice_gtk_tiles_focus(self, chat);
+	else if (!lattice_gtk_sidebar_select_room(self, room_id))
+	{
+		g_free(self->pending_room);
+		self->pending_room = g_strdup(room_id);
+	}
+}
+
 /* app.open-room: a notification was activated. */
 static void
 on_action_open_room(
@@ -423,13 +476,16 @@ on_action_open_room(
 	gpointer       user_data
 ){
 	LatticeGtkBackend *self;
+	const gchar *account_id;
+	const gchar *room_id;
 
 	(void)action;
 	self = user_data;
+	g_variant_get(param, "(&s&s)", &account_id, &room_id);
 	lattice_gtk_window_show(self, NULL);
 	/* locked: the lock page is all there is to show */
-	if (!lattice_gtk_is_locked(self))
-		lattice_gtk_sidebar_select_room(self, g_variant_get_string(param, NULL));
+	if (self->window != NULL && !lattice_gtk_is_locked(self))
+		lattice_gtk_show_room(self, account_id, room_id);
 }
 
 /*
@@ -446,7 +502,7 @@ lattice_gtk_accounts_start(
 	LatticeGtkNotifier *notifier;
 	LatticeGtkPrompt *prompt;
 	static const GActionEntry actions[] = {
-		{ "open-room", on_action_open_room, "s", NULL, NULL, { 0 } },
+		{ "open-room", on_action_open_room, "(ss)", NULL, NULL, { 0 } },
 	};
 
 	g_action_map_add_action_entries(G_ACTION_MAP(self->adw_app), actions, G_N_ELEMENTS(actions), self);

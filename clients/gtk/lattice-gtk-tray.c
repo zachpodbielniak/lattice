@@ -299,16 +299,13 @@ on_daemon_show(
 	gpointer             user_data
 ){
 	LatticeGtkBackend *self = user_data;
-	LatticeAccountManager *manager = lattice_app_get_accounts(self->app);
 
 	(void)client;
 	lattice_gtk_window_show(self, token);
 	/* locked: the lock page is all there is to show */
 	if (room_id == NULL || lattice_gtk_is_locked(self))
 		return;
-	if (account_id != NULL)
-		lattice_account_manager_set_active(manager, account_id, NULL);
-	lattice_gtk_sidebar_select_room(self, room_id);
+	lattice_gtk_show_room(self, account_id, room_id);
 }
 
 /*
