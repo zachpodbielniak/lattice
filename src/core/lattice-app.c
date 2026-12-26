@@ -2216,6 +2216,8 @@ lattice_app_get_drafts(
 		/* read on the I/O thread; :loaded turns TRUE when it is in */
 		self->drafts = lattice_draft_store_new(NULL);
 		lattice_draft_store_load_async(self->drafts, NULL, on_drafts_loaded, NULL);
+		if (self->accounts != NULL)
+			lattice_account_manager_set_drafts_internal(self->accounts, self->drafts);
 	}
 	return self->drafts;
 }

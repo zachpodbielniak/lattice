@@ -25,6 +25,7 @@
  */
 
 #include "lattice.h"
+#include "model/lattice-draft-store-private.h"
 #include "util/lattice-file-private.h"
 
 #include <string.h>
@@ -42,6 +43,8 @@ typedef struct
 	GHashTable *changes;  /* room id -> Draft; the text is NULL for one that went */
 	gchar      *all;      /* every draft in memory as a file: for one on disk that is damaged */
 	gsize       length;
+	gboolean    wipe;     /* nothing that is in the file stays */
+	gboolean    forget;   /* drafts are deleted: no file is made for that */
 } SaveJob;
 
 struct _LatticeDraftStore
@@ -55,6 +58,9 @@ struct _LatticeDraftStore
 	gboolean    loading;      /* lattice_draft_store_load_async() in flight */
 	gboolean    save_pending; /* a save asked for while loading: done after */
 	GHashTable *changed;      /* room id -> Draft: changed here and not on disk yet (text NULL: gone) */
+	GHashTable *forgotten;    /* rooms of an account deleted here: no draft of them is taken */
+	gboolean    wipe;         /* the next save leaves only what is in memory */
+	gboolean    forget;       /* ...and makes no file when there is none */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeDraftStore, lattice_draft_store, G_TYPE_OBJECT)
@@ -90,6 +96,7 @@ lattice_draft_store_finalize(
 	g_free(self->path);
 	g_hash_table_unref(self->drafts);
 	g_hash_table_unref(self->changed);
+	g_hash_table_unref(self->forgotten);
 	G_OBJECT_CLASS(lattice_draft_store_parent_class)->finalize(object);
 }
 
@@ -170,6 +177,7 @@ lattice_draft_store_init(
 ){
 	self->drafts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
 	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
+	self->forgotten = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
 
 /**
@@ -506,6 +514,10 @@ save_job_new(
 	job->all = serialize(self, &job->length);
 	job->changes = self->changed;
 	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
+	job->wipe = self->wipe;
+	job->forget = self->forget;
+	self->wipe = FALSE;
+	self->forget = FALSE;
 	self->dirty = FALSE;
 	return job;
 }
@@ -529,6 +541,8 @@ save_job_give_back(
 		g_hash_table_iter_steal(&it);
 		g_hash_table_replace(self->changed, key, value);
 	}
+	self->wipe = self->wipe || job->wipe;
+	self->forget = self->forget || job->forget;
 	self->dirty = TRUE;
 }
 
@@ -556,8 +570,24 @@ write_changes(
 	gsize length = 0;
 	gboolean ok;
 
+	if (job->forget && !g_file_test(path, G_FILE_TEST_EXISTS))
+	{
+		GHashTableIter left;
+
+		/* only what goes, and nothing is there */
+		g_hash_table_iter_init(&left, job->changes);
+		while (g_hash_table_iter_next(&left, NULL, &value) && ((Draft *)value)->text == NULL)
+			value = NULL;
+		if (g_hash_table_size(job->changes) == 0 || value == NULL)
+		{
+			lattice_file_unlock_dir_internal(lock);
+			return TRUE;
+		}
+	}
 	if (load_file(file, &damaged))
 	{
+		if (job->wipe)
+			g_hash_table_remove_all(file->drafts);
 		g_hash_table_iter_init(&it, job->changes);
 		while (g_hash_table_iter_next(&it, &key, &value))
 		{
@@ -806,7 +836,7 @@ lattice_draft_store_load_finish(
 	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
 	read = g_task_propagate_pointer(G_TASK(result), error);
 	self->loading = FALSE;
-	if (read != NULL)
+	if (read != NULL && !self->wipe)
 	{
 		/* the file's drafts, except where this session already changed one */
 		g_hash_table_iter_init(&it, read->drafts);
@@ -923,6 +953,9 @@ lattice_draft_store_set(
 	}
 	if (!valid_text(text, error))
 		return FALSE;
+	/* a composer still open in a room whose account was deleted here */
+	if (g_hash_table_contains(self->forgotten, room_id))
+		return TRUE;
 	d = g_hash_table_lookup(self->drafts, room_id);
 	if (d != NULL && strcmp(d->text, text) == 0)
 		return TRUE;
@@ -933,6 +966,49 @@ lattice_draft_store_set(
 	note_change(self, room_id, text, now);
 	enforce_room_cap(self);
 	return TRUE;
+}
+
+/*
+ * lattice_draft_store_forget_internal:
+ *
+ * An account's messages are deleted here, and its drafts with them.  They
+ * go from the file whatever it says about them (another client may have
+ * changed one later): what was typed is not to stay on the disk.
+ */
+void
+lattice_draft_store_forget_internal(
+	LatticeDraftStore   *self,
+	const gchar * const *rooms,
+	gboolean             everything
+){
+	guint i;
+
+	if (everything)
+	{
+		g_auto(GStrv) known = lattice_draft_store_list_rooms(self);
+
+		for (i = 0; known[i] != NULL; i++)
+			g_hash_table_add(self->forgotten, g_strdup(known[i]));
+		g_hash_table_remove_all(self->drafts);
+		g_hash_table_remove_all(self->changed);
+		self->wipe = TRUE;
+	}
+	for (i = 0; rooms != NULL && rooms[i] != NULL; i++)
+	{
+		g_hash_table_add(self->forgotten, g_strdup(rooms[i]));
+		g_hash_table_remove(self->drafts, rooms[i]);
+		note_change(self, rooms[i], NULL, G_MAXINT64);
+	}
+	self->forget = TRUE;
+	self->dirty = TRUE;
+	lattice_draft_store_save_in_background(self);
+}
+
+void
+lattice_draft_store_remember_internal(
+	LatticeDraftStore *self
+){
+	g_hash_table_remove_all(self->forgotten);
 }
 
 /**

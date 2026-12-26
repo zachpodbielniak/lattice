@@ -1054,7 +1054,7 @@ Final =GObject=: one Matrix account (see [[file:../accounts/index.org][accounts]
 |----------+-------|
 | =_login_password_async(user, password)=, =_login_sso_async(idp_id)=, =_login_oidc_async()= | complete with =_login_finish()=; on success the account joins the manager's list, becomes active and syncs |
 | =_restore_async()= / =_restore_finish()= | from the secret store; the account stays listed (signed out, =error= set) when it cannot |
-| =_logout_async(delete_local_data)= / =_logout_finish()= | server logout, tokens wiped, removed from the list; optionally the store, the media cache and their keys |
+| =_logout_async(delete_local_data)= / =_logout_finish()= | server logout, tokens wiped, removed from the list; optionally the store, the media cache, their keys and the drafts of its rooms |
 | =_start_sync()= / =_stop_sync()= | |
 | =_get_sync_loading()=, =_get_sync_rooms_loaded()=, =_get_sync_rooms_total()=, =_get_sync_fraction()=, =_get_sync_status()= | the first sync's progress: loading, rooms loaded of rooms expected (0 while the server has not said), 0.0 to 1.0 (-1.0 when nothing loads), the status line or =NULL=; =LATTICE_ACCOUNT_SYNC_FIRST_ROOMS= / =_BATCH_ROOMS= size the sliding sync window's steps |
 | =_get_rooms()=, =_get_timeline(room_id)=, =_get_members(room_id)=, =_get_room(room_id)= | transfer none |

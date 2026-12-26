@@ -25,6 +25,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "model/lattice-draft-store-private.h"
 #include "ipc/lattice-remote-private.h"
 #include "plugin/lattice-plugin-private.h"
 
@@ -60,6 +61,7 @@ struct _LatticeAccountManager
 	gchar                *passphrase_verifier;  /* PBKDF2 verifier, memory only */
 	LatticeDaemonClient  *daemon;               /* the daemon has the accounts; NULL without one */
 	gchar                *pending_passphrase;   /* wiped once verified or refused */
+	LatticeDraftStore    *drafts;               /* the app's, or NULL while it has none */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccountManager, lattice_account_manager, G_TYPE_OBJECT)
@@ -117,6 +119,7 @@ lattice_account_manager_dispose(
 	g_clear_object(&self->secrets);
 	g_clear_object(&self->prompt);
 	g_clear_object(&self->notifier);
+	g_clear_object(&self->drafts);
 	if (self->plugins != NULL)
 		lattice_plugin_manager_set_secret_store_func_internal(self->plugins, NULL, NULL);
 	g_clear_object(&self->plugins);
@@ -1917,7 +1920,59 @@ lattice_account_manager_new_account(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "too many accounts");
 		return NULL;
 	}
+	if (self->drafts != NULL)
+		lattice_draft_store_remember_internal(self->drafts);
 	return lattice_account_new_internal(self, homeserver, NULL);
+}
+
+void
+lattice_account_manager_set_drafts_internal(
+	LatticeAccountManager *self,
+	LatticeDraftStore     *drafts
+){
+	g_set_object(&self->drafts, drafts);
+}
+
+/*
+ * lattice_account_manager_forget_drafts_internal:
+ *
+ * The drafts file is one for all accounts and names only rooms.  A room
+ * another listed account is in keeps its draft, which may be that one's.
+ * A draft of a room nobody here is in any more cannot be told apart from
+ * another account's either, unless there is no other account.
+ */
+void
+lattice_account_manager_forget_drafts_internal(
+	LatticeAccountManager *self,
+	LatticeAccount        *account,
+	const gchar * const   *rooms
+){
+	g_autoptr(LatticeDraftStore) drafts = NULL;
+	g_autoptr(GPtrArray) gone = g_ptr_array_new();
+	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	guint others = 0;
+	guint i;
+	guint k;
+
+	for (k = 0; rooms != NULL && rooms[k] != NULL; k++)
+		g_ptr_array_add(gone, (gpointer)rooms[k]);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) other = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+		LatticeRoomListModel *list;
+
+		if (other == account || g_strcmp0(lattice_account_get_user_id(other), lattice_account_get_user_id(account)) == 0)
+			continue;
+		others++;
+		list = lattice_account_get_rooms(other);
+		for (k = gone->len; list != NULL && k > 0; k--)
+			if (lattice_room_list_model_lookup(list, gone->pdata[k - 1]) != NULL)
+				g_ptr_array_remove_index_fast(gone, k - 1);
+	}
+	g_ptr_array_add(gone, NULL);
+	/* a program that has not read the drafts still has the file */
+	drafts = self->drafts != NULL ? g_object_ref(self->drafts) : lattice_draft_store_new(NULL);
+	lattice_draft_store_forget_internal(drafts, (const gchar * const *)gone->pdata, others == 0);
 }
 
 /* A sign-in finished: list the account, make it active, save. */
@@ -2158,6 +2213,8 @@ lattice_account_manager_apply_accounts_internal(
 		if (user_id == NULL)
 			continue;
 		account = lattice_account_manager_lookup(self, user_id);
+		if (account == NULL && self->drafts != NULL)
+			lattice_draft_store_remember_internal(self->drafts);
 		account = account != NULL ? g_object_ref(account)
 			: lattice_account_new_internal(self, lattice_ipc_get_string(state, "homeserver"), user_id);
 		lattice_account_set_remote_internal(account, self->daemon);

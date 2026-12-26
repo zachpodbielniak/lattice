@@ -2953,6 +2953,7 @@ typedef struct
 	gboolean  delete_local;
 	guint     pending;
 	GError   *server_error;
+	gchar   **rooms;          /* the account's, while it still knew them */
 } LogoutData;
 
 static void
@@ -2963,7 +2964,52 @@ logout_data_free(
 
 	logout = data;
 	g_clear_error(&logout->server_error);
+	g_strfreev(logout->rooms);
 	g_free(logout);
+}
+
+/* The ids of the rooms the account is in, as far as it knows them. */
+static gchar **
+dup_room_ids(
+	LatticeAccount *self
+){
+	g_autoptr(GListModel) rooms = lattice_room_list_model_list_rooms(lattice_account_get_rooms(self));
+	g_autoptr(GStrvBuilder) ids = g_strv_builder_new();
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(rooms, i);
+
+		g_strv_builder_add(ids, lattice_room_list_item_get_room_id(room));
+	}
+	return g_strv_builder_end(ids);
+}
+
+/* A client of the daemon: it signed the account out and deleted what was
+ * here.  The daemon cleaned the drafts file; this is for what this client
+ * has in memory and would write again. */
+static void
+on_remote_logout(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeAccount *self = g_task_get_source_object(G_TASK(object));
+	gchar **rooms = user_data;
+
+	(void)pspec;
+	if (!g_task_had_error(G_TASK(object)) && self->manager != NULL)
+		lattice_account_manager_forget_drafts_internal(self->manager, self, (const gchar * const *)rooms);
+}
+
+static void
+free_room_ids(
+	gpointer  data,
+	GClosure *closure
+){
+	(void)closure;
+	g_strfreev(data);
 }
 
 /* Recursively deletes @dir (our own account directory only). */
@@ -3042,6 +3088,9 @@ logout_done(
 		gchar **dirs = g_new0(gchar *, 3);
 		g_autofree gchar *hash = lattice_account_hash_user_id(self->user_id);
 
+		/* before the files: the same thread, in order */
+		lattice_account_manager_forget_drafts_internal(self->manager, self,
+		                                               (const gchar * const *)logout->rooms);
 		dirs[0] = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
 		dirs[1] = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
 		g_task_set_task_data(wipe, dirs, (GDestroyNotify)g_strfreev);
@@ -3100,6 +3149,8 @@ clear_secrets(
 			matrix_secret_store_clear_async(secrets, self->user_id, e2ee_names[i], NULL, on_secret_cleared, task);
 		}
 	}
+	if (logout->delete_local)
+		logout->rooms = dup_room_ids(self);
 	release_client(self);
 	self->signed_in = FALSE;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
@@ -3133,7 +3184,8 @@ on_server_logout(
  * lattice_account_logout_async:
  * @self: a #LatticeAccount
  * @delete_local_data: also delete the account's store, media cache and
- *   their keys (otherwise a later sign-in reuses them)
+ *   their keys (otherwise a later sign-in reuses them), and the drafts of
+ *   its rooms but for those another listed account is in
  * @cancellable: (nullable): a #GCancellable
  * @callback: completed with lattice_account_logout_finish()
  * @user_data: data for @callback
@@ -3161,6 +3213,9 @@ lattice_account_logout_async(
 		JsonObject *params = json_object_new();
 
 		json_object_set_boolean_member(params, "delete_local", delete_local_data);
+		if (delete_local_data)
+			g_signal_connect_data(task, "notify::completed", G_CALLBACK(on_remote_logout), dup_room_ids(self),
+			                      free_room_ids, 0);
 		lattice_remote_account_run(self->remote, "account.logout", params, task);
 		return;
 	}

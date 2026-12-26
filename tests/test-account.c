@@ -626,6 +626,128 @@ test_logout(void)
 	fixture_clear(&f);
 }
 
+/* The drafts file as it is on the disk now, or NULL. */
+static gchar *
+drafts_text(void)
+{
+	g_autofree gchar *path = lattice_draft_store_get_default_path();
+	gchar *text = NULL;
+
+	lattice_io_flush();
+	(void)g_file_get_contents(path, &text, NULL, NULL);
+	return text;
+}
+
+/* Signs @account out and deletes what is here of it. */
+static void
+sign_out_and_delete(
+	LatticeAccount *account
+){
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	lattice_account_logout_async(account, TRUE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+}
+
+/* A sign-out that deletes the account's messages takes its drafts too: not
+ * those of a room another account is in, unless there is no other. */
+static void
+test_logout_drafts(void)
+{
+	static const gchar * const texts[][2] = {
+		{ "!alice:mock.test", "draft-of-alice" },
+		{ "!both:mock.test", "draft-of-both" },
+		{ "!bob:mock.test", "draft-of-bob" },
+		{ "!left:mock.test", "draft-of-nobody" }
+	};
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) alice = NULL;
+	g_autoptr(LatticeAccount) bob = NULL;
+	g_autoptr(LatticeDraftStore) drafts = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+	guint i;
+
+	fixture_init(&f, FALSE);
+	alice = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	bob = th_login(f.th, f.manager, TH_BOB, "battery staple", TH_BOB_TOKEN);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"a2\",\"rooms\":{\"join\":{\"!alice:mock.test\":{},"
+	             "\"!both:mock.test\":{}}}}");
+	th_push_sync(f.th, TH_BOB_TOKEN, "{\"next_batch\":\"b2\",\"rooms\":{\"join\":{\"!bob:mock.test\":{},"
+	             "\"!both:mock.test\":{}}}}");
+	TH_WAIT_UNTIL(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(alice)) == 2 &&
+	              lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(bob)) == 2);
+
+	drafts = lattice_draft_store_new(NULL);
+	for (i = 0; i < G_N_ELEMENTS(texts); i++)
+		g_assert_true(lattice_draft_store_set(drafts, texts[i][0], texts[i][1], &error));
+	g_assert_true(lattice_draft_store_save(drafts, &error));
+	g_assert_no_error(error);
+
+	sign_out_and_delete(alice);
+	first = drafts_text();
+	g_assert_nonnull(first);
+	g_assert_null(strstr(first, "draft-of-alice"));
+	g_assert_nonnull(strstr(first, "draft-of-both"));
+	g_assert_nonnull(strstr(first, "draft-of-bob"));
+	g_assert_nonnull(strstr(first, "draft-of-nobody"));
+
+	sign_out_and_delete(bob);
+	second = drafts_text();
+	g_assert_nonnull(second);
+	g_assert_null(strstr(second, "draft-of"));
+	fixture_clear(&f);
+}
+
+/* An open composer of the app has the draft in memory: it is not written
+ * back, and typing goes on being saved once somebody signs in again. */
+static void
+test_logout_drafts_open(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(LatticeAccount) again = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+	LatticeDraftStore *drafts;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *later = NULL;
+
+	fixture_init(&f, FALSE);
+	app = lattice_app_new(f.config);
+	/* the app's own manager */
+	lattice_account_manager_set_data_dir(lattice_app_get_accounts(app), f.dir);
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(app));
+	drafts = lattice_app_get_drafts(app);
+	TH_WAIT_UNTIL(lattice_draft_store_get_loaded(drafts));
+	account = th_login(f.th, lattice_app_get_accounts(app), "alice", "correct horse", TH_ALICE_TOKEN);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"a2\",\"rooms\":{\"join\":{\"!alice:mock.test\":{}}}}");
+	TH_WAIT_UNTIL(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(account)) == 1);
+	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "draft-in-memory", &error));
+
+	sign_out_and_delete(account);
+	g_assert_null(lattice_draft_store_get(drafts, "!alice:mock.test"));
+	/* what the composer does when its room goes */
+	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "draft-in-memory", &error));
+	lattice_draft_store_save_in_background(drafts);
+	text = drafts_text();
+	g_assert_true(text == NULL || strstr(text, "draft-in-memory") == NULL);
+
+	again = lattice_account_manager_new_account(lattice_app_get_accounts(app), th_url(f.th), &error);
+	g_assert_no_error(error);
+	g_assert_true(lattice_draft_store_set(drafts, "!alice:mock.test", "typed later", &error));
+	g_assert_true(lattice_draft_store_save(drafts, &error));
+	later = drafts_text();
+	g_assert_nonnull(strstr(later, "typed later"));
+	lattice_account_manager_stop_all(lattice_app_get_accounts(app));
+	fixture_clear(&f);
+}
+
 /* ── several accounts ────────────────────────────────────────────────── */
 
 static void
@@ -1268,6 +1390,8 @@ main(
 	g_test_add_func("/account/first-login-unlocks", test_first_login_unlocks);
 	g_test_add_func("/account/restore", test_restore);
 	g_test_add_func("/account/logout", test_logout);
+	g_test_add_func("/account/logout-drafts", test_logout_drafts);
+	g_test_add_func("/account/logout-drafts-open", test_logout_drafts_open);
 	g_test_add_func("/account/multi-account", test_multi_account);
 	g_test_add_func("/account/takeover-refused", test_takeover_refused);
 	g_test_add_func("/account/damaged-list", test_damaged_list);
