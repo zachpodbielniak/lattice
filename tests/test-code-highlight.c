@@ -10,6 +10,9 @@
  *   - /code/languages: Python, shell, JSON, YAML keys, Lisp, a diff
  *   - /code/plain: no language, an unknown one, and inline code stay
  *     plain; hostile text stays escaped; a huge block is not slow or cut
+ *   - /code/linear: hostile blocks and quotes cost work in proportion to
+ *     their size (counted, not timed), and tokens are capped
+ *   - /code/pieces: tokens across emphasis and in several blocks
  *   - /code/theme: every built-in theme colours every token; a theme's
  *     own lattice_code_keyword wins; comments are dimmed text
  *   - /code/rerender: a new render style (theme, code font) renders the
@@ -185,6 +188,91 @@ test_plain(void)
 	g_string_free(big, TRUE);
 }
 
+/* what building the text took; exported, not public */
+guint64
+lattice_rich_text_get_steps_internal(
+	LatticeRichText *self
+);
+
+/*
+ * The work of a hostile message grows with its size, not its square: a
+ * code block of single digits (a token and a gap every two bytes), and a
+ * quote whose lines change depth and are blank all the time.
+ */
+static void
+test_linear(void)
+{
+	GString *code = g_string_new("<pre><code class=\"language-c\">");
+	GString *quotes = g_string_new(NULL);
+	g_autoptr(LatticeRichText) digits = NULL;
+	g_autoptr(LatticeRichText) deep = NULL;
+	guint tokens = 0;
+	guint i;
+
+	while (code->len < 64 * 1024)
+		g_string_append(code, "1 ");
+	g_string_append(code, "</code></pre>");
+	digits = lattice_html_sanitize(code->str, (gssize)code->len, NULL);
+	g_assert_cmpuint(lattice_rich_text_get_steps_internal(digits), >, 1000);
+	g_assert_cmpuint(lattice_rich_text_get_steps_internal(digits), <=, 4 * code->len);
+	/* one block gets a bounded number of tokens, and keeps all its text */
+	for (i = 0; i < g_list_model_get_n_items(lattice_rich_text_get_spans(digits)); i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(lattice_rich_text_get_spans(digits), i);
+
+		if (lattice_text_span_get_token(span) == LATTICE_CODE_TOKEN_NUMBER)
+			tokens++;
+	}
+	g_assert_cmpuint(tokens, ==, 16384);
+	g_assert_cmpuint(strlen(lattice_rich_text_get_text(digits)), >, 60 * 1024);
+	g_assert_true(markup_ok(lattice_rich_text_get_markup(digits)));
+
+	while (quotes->len < 64 * 1024)
+		g_string_append(quotes, "<blockquote><b>a</b><br><br><br></blockquote>b<br><br>");
+	deep = lattice_html_sanitize(quotes->str, (gssize)quotes->len, NULL);
+	g_assert_cmpuint(lattice_rich_text_get_steps_internal(deep), >, 1000);
+	g_assert_cmpuint(lattice_rich_text_get_steps_internal(deep), <=, 4 * quotes->len);
+	g_string_free(code, TRUE);
+	g_string_free(quotes, TRUE);
+}
+
+/* Tokens end where they did: across emphasis inside a block, and in two
+ * blocks of one message. */
+static void
+test_pieces(void)
+{
+	g_autoptr(LatticeRichText) mixed = lattice_html_sanitize(
+		"<pre><code class=\"language-c\">/* one <b>two</b> three */ return 12;</code></pre><p>return 5</p>"
+		"<pre><code class=\"language-python\">return None</code></pre>", -1, NULL);
+	GListModel *spans = lattice_rich_text_get_spans(mixed);
+	const gchar *text = lattice_rich_text_get_text(mixed);
+	guint comment = 0;
+	guint end = 0;
+	guint keywords = 0;
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(spans); i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, i);
+
+		/* in order, never overlapping */
+		g_assert_cmpuint(lattice_text_span_get_start(span), >=, end);
+		end = lattice_text_span_get_end(span);
+		if (lattice_text_span_get_token(span) == LATTICE_CODE_TOKEN_COMMENT)
+			comment += end - lattice_text_span_get_start(span);
+		if (lattice_text_span_get_token(span) == LATTICE_CODE_TOKEN_KEYWORD)
+		{
+			g_assert_true(g_str_has_prefix(text + lattice_text_span_get_start(span), "return"));
+			g_assert_cmpuint(end - lattice_text_span_get_start(span), ==, 6);
+			keywords++;
+		}
+	}
+	g_assert_cmpuint(comment, ==, strlen("/* one two three */"));
+	g_assert_cmpuint(keywords, ==, 2);
+	g_assert_cmpint(token_of(mixed, "12"), ==, LATTICE_CODE_TOKEN_NUMBER);
+	g_assert_cmpint(token_of(mixed, "None"), ==, LATTICE_CODE_TOKEN_CONSTANT);
+}
+
 static void
 test_theme(void)
 {
@@ -262,6 +350,8 @@ main(
 	g_test_add_func("/code/c", test_c);
 	g_test_add_func("/code/languages", test_languages);
 	g_test_add_func("/code/plain", test_plain);
+	g_test_add_func("/code/linear", test_linear);
+	g_test_add_func("/code/pieces", test_pieces);
 	g_test_add_func("/code/theme", test_theme);
 	g_test_add_func("/code/rerender", test_rerender);
 	return g_test_run();

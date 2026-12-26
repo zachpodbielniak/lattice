@@ -117,7 +117,9 @@ lattice_video_link_find(
 	const gchar * const *sites
 ){
 	g_autoptr(GListModel) links = NULL;
+	guint ticks = 0;
 	guint i;
+	guint j = 0;
 
 	if (text == NULL || sites == NULL || sites[0] == NULL)
 		return NULL;
@@ -126,10 +128,9 @@ lattice_video_link_find(
 	{
 		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(links, i);
 		const gchar *url = lattice_text_span_get_link(span);
-		guint ticks = 0;
-		guint j;
 
-		for (j = 0; j < lattice_text_span_get_start(span) && text[j] != '\0'; j++)
+		/* the backticks so far: counted on from the last link */
+		for (; j < lattice_text_span_get_start(span) && text[j] != '\0'; j++)
 			if (text[j] == '`')
 				ticks++;
 		if (ticks % 2 == 1)

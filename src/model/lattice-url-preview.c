@@ -288,7 +288,9 @@ lattice_url_preview_find_link(
 	const gchar *text
 ){
 	g_autoptr(GListModel) links = NULL;
+	guint ticks = 0;
 	guint i;
+	guint j = 0;
 
 	if (text == NULL)
 		return NULL;
@@ -297,10 +299,9 @@ lattice_url_preview_find_link(
 	{
 		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(links, i);
 		const gchar *url = lattice_text_span_get_link(span);
-		guint ticks = 0;
-		guint j;
 
-		for (j = 0; j < lattice_text_span_get_start(span); j++)
+		/* the backticks so far: counted on from the last link */
+		for (; j < lattice_text_span_get_start(span); j++)
 			if (text[j] == '`')
 				ticks++;
 		if (ticks % 2 == 1 || url == NULL || g_str_has_prefix(url, "https://matrix.to/"))

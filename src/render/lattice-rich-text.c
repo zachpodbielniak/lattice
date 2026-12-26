@@ -412,6 +412,7 @@ struct _LatticeRichText
 	gchar      *markup;
 	gchar      *object_markup;  /* custom emoji as U+FFFC, or NULL without any */
 	GListStore *spans;
+	guint64     steps;  /* lattice_rich_text_get_steps_internal() */
 	gboolean    truncated;
 	GPtrArray  *block_markup;   /* quote blocks' markup, or NULL without a quote */
 	GArray     *block_depth;    /* guint: each block's quote depth */
@@ -749,6 +750,7 @@ struct _LatticeRichBuilder
 	gboolean  full;
 	GArray   *prefixes;  /* PrefixMark: where a line's prefix was written */
 	guint     heading;   /* the level HEADING runs get (lattice_rich_builder_set_heading()) */
+	guint64   steps;     /* runs, tokens and lines looked at while finishing */
 };
 
 /* A line prefix in the text: [start, start + len). */
@@ -802,30 +804,84 @@ lattice_rich_builder_mark_code(
 	g_array_append_val(builder->code, region);
 }
 
-/* Splits the run that straddles @pos (start < pos < end) in two. */
+/* Adds the piece [@from, @to) of @run, inside a token or not, to @out. */
 static void
-split_run_at(
-	LatticeRichBuilder *builder,
-	gsize               pos
+add_piece(
+	GArray    *out,
+	const Run *run,
+	gsize      from,
+	gsize      to,
+	guint      token
 ){
+	Run piece = *run;
+
+	piece.start = from;
+	piece.end = to;
+	piece.token = token;
+	piece.fg = g_strdup(run->fg);
+	piece.bg = g_strdup(run->bg);
+	piece.link = g_strdup(run->link);
+	g_array_append_val(out, piece);
+}
+
+/*
+ * apply_tokens:
+ *
+ * Splits the CODE runs at the edges of @tokens (LatticeCodeSpan, in
+ * order, never overlapping) and gives each piece inside a token its kind.
+ * The runs are in order and do not overlap either, so both lists are
+ * walked side by side once: a block of single digits is tens of
+ * thousands of tokens, and the text comes from a stranger.
+ */
+static void
+apply_tokens(
+	LatticeRichBuilder *builder,
+	GArray             *tokens
+){
+	GArray *out;
+	guint t = 0;
 	guint i;
 
+	if (tokens->len == 0)
+		return;
+	out = g_array_sized_new(FALSE, TRUE, sizeof(Run), builder->runs->len + tokens->len);
+	g_array_set_clear_func(out, run_clear);
 	for (i = 0; i < builder->runs->len; i++)
 	{
-		Run *run = &g_array_index(builder->runs, Run, i);
-		Run tail;
+		const Run *run = &g_array_index(builder->runs, Run, i);
+		gsize pos = run->start;
 
-		if (run->start >= pos || run->end <= pos)
-			continue;
-		tail = *run;
-		tail.start = pos;
-		tail.fg = g_strdup(run->fg);
-		tail.bg = g_strdup(run->bg);
-		tail.link = g_strdup(run->link);
-		run->end = pos;
-		g_array_insert_val(builder->runs, i + 1, tail);
-		return;
+		builder->steps++;
+		while (t < tokens->len && g_array_index(tokens, LatticeCodeSpan, t).end <= pos)
+		{
+			builder->steps++;
+			t++;
+		}
+		while (t < tokens->len && (run->style & LATTICE_TEXT_STYLE_CODE) != 0)
+		{
+			const LatticeCodeSpan *token = &g_array_index(tokens, LatticeCodeSpan, t);
+			gsize to = MIN(token->end, run->end);
+
+			builder->steps++;
+			if (token->start >= run->end)
+				break;
+			if (token->start > pos)
+			{
+				add_piece(out, run, pos, token->start, run->token);
+				pos = token->start;
+			}
+			add_piece(out, run, pos, to, token->token);
+			pos = to;
+			/* a token that goes on belongs to the next run too */
+			if (token->end > run->end)
+				break;
+			t++;
+		}
+		if (pos < run->end)
+			add_piece(out, run, pos, run->end, run->token);
 	}
+	g_array_unref(builder->runs);
+	builder->runs = out;
 }
 
 /*
@@ -833,12 +889,16 @@ split_run_at(
  *
  * Every marked code block, tokenised: its runs are split at the token
  * edges and each piece inside a token takes the token's kind, which the
- * markup colours from LatticeRenderStyle and the spans carry.
+ * markup colours from LatticeRenderStyle and the spans carry.  Blocks
+ * that follow each other (all but code inside code) are one pass over
+ * the runs.
  */
 static void
 apply_code(
 	LatticeRichBuilder *builder
 ){
+	g_autoptr(GArray) tokens = g_array_new(FALSE, FALSE, sizeof(LatticeCodeSpan));
+	gsize done = 0;
 	guint r;
 
 	for (r = 0; r < builder->code->len; r++)
@@ -851,24 +911,24 @@ apply_code(
 		if (region->start >= end)
 			continue;
 		spans = lattice_code_highlight(region->language, builder->text->str + region->start, end - region->start);
-		for (s = 0; spans != NULL && s < spans->len; s++)
+		if (spans == NULL)
+			continue;
+		if (region->start < done)
 		{
-			const LatticeCodeSpan *span = &g_array_index(spans, LatticeCodeSpan, s);
-			gsize from = region->start + span->start;
-			gsize to = region->start + span->end;
-			guint i;
-
-			split_run_at(builder, from);
-			split_run_at(builder, to);
-			for (i = 0; i < builder->runs->len; i++)
-			{
-				Run *run = &g_array_index(builder->runs, Run, i);
-
-				if (run->start >= from && run->end <= to && (run->style & LATTICE_TEXT_STYLE_CODE) != 0)
-					run->token = span->token;
-			}
+			apply_tokens(builder, tokens);
+			g_array_set_size(tokens, 0);
 		}
+		for (s = 0; s < spans->len; s++)
+		{
+			LatticeCodeSpan span = g_array_index(spans, LatticeCodeSpan, s);
+
+			span.start += region->start;
+			span.end += region->start;
+			g_array_append_val(tokens, span);
+		}
+		done = MAX(done, end);
 	}
+	apply_tokens(builder, tokens);
 }
 
 /*
@@ -1435,7 +1495,9 @@ typedef struct
  *
  * The markup of the text's lines [@first, @last] with the quote bars in
  * their prefixes cut out: the text and the runs are copied through a map
- * of old offsets to new ones.
+ * of old offsets to new ones.  The blocks are made in order: @run_from is
+ * the first run the next one can touch, so all of them together look at
+ * each run about once.
  */
 static gchar *
 block_markup(
@@ -1443,6 +1505,7 @@ block_markup(
 	GArray             *lines,
 	guint               first,
 	guint               last,
+	guint              *run_from,
 	const gchar        *mono
 ){
 	gsize from = g_array_index(lines, QuoteLine, first).start;
@@ -1482,13 +1545,19 @@ block_markup(
 	map[to - from] = text->len;
 
 	/* the runs over the block, moved */
-	for (r = 0; r < b->runs->len; r++)
+	while (*run_from < b->runs->len && g_array_index(b->runs, Run, *run_from).end <= from)
+	{
+		b->steps++;
+		(*run_from)++;
+	}
+	for (r = *run_from; r < b->runs->len; r++)
 	{
 		const Run *run = &g_array_index(b->runs, Run, r);
 		Run moved;
 
-		if (run->end <= from || run->start >= to)
-			continue;
+		b->steps++;
+		if (run->start >= to)
+			break;
 		moved = *run;
 		moved.start = map[MAX(run->start, from) - from];
 		moved.end = map[MIN(run->end, to) - from];
@@ -1522,6 +1591,7 @@ compute_blocks(
 	gsize pos = 0;
 	guint mark = 0;
 	gboolean any = FALSE;
+	guint run = 0;
 	guint i;
 
 	while (pos <= len)
@@ -1561,29 +1631,31 @@ compute_blocks(
 	if (!any)
 		return;
 
-	/* a blank line: its neighbours' depth when they agree, else left out */
-	for (i = 0; i < lines->len; i++)
+	/* blank lines: their neighbours' depth when they agree, else left
+	 * out; the ones that follow each other are decided together */
 	{
-		QuoteLine *line = &g_array_index(lines, QuoteLine, i);
 		gint before = -1;
-		gint after = -1;
-		guint k;
 
-		if (line->depth != -2)
-			continue;
-		for (k = i; k > 0; k--)
-			if (g_array_index(lines, QuoteLine, k - 1).depth >= 0)
+		i = 0;
+		while (i < lines->len)
+		{
+			gint depth = g_array_index(lines, QuoteLine, i).depth;
+			gint after;
+			guint k;
+
+			b->steps++;
+			if (depth != -2)
 			{
-				before = g_array_index(lines, QuoteLine, k - 1).depth;
-				break;
+				before = depth;
+				i++;
+				continue;
 			}
-		for (k = i + 1; k < lines->len; k++)
-			if (g_array_index(lines, QuoteLine, k).depth != -2)
-			{
-				after = g_array_index(lines, QuoteLine, k).depth;
-				break;
-			}
-		line->depth = (before >= 0 && before == after) ? before : -1;
+			for (k = i; k < lines->len && g_array_index(lines, QuoteLine, k).depth == -2; k++)
+				b->steps++;
+			after = (k < lines->len) ? g_array_index(lines, QuoteLine, k).depth : -1;
+			for (; i < k; i++)
+				g_array_index(lines, QuoteLine, i).depth = (before >= 0 && before == after) ? before : -1;
+		}
 	}
 
 	self->block_markup = g_ptr_array_new_with_free_func(g_free);
@@ -1603,10 +1675,17 @@ compute_blocks(
 		while (i + 1 < lines->len && g_array_index(lines, QuoteLine, i + 1).depth == d)
 			i++;
 		depth = (guint)d;
-		g_ptr_array_add(self->block_markup, block_markup(b, lines, first, i, mono));
+		g_ptr_array_add(self->block_markup, block_markup(b, lines, first, i, &run, mono));
 		g_array_append_val(self->block_depth, depth);
 		i++;
 	}
+}
+
+guint64
+lattice_rich_text_get_steps_internal(
+	LatticeRichText *self
+){
+	return self->steps;
 }
 
 /*
@@ -1679,6 +1758,7 @@ lattice_rich_builder_finish(
 	builder->text = NULL;
 	self->html = (html != NULL) ? html : g_strdup("");
 	self->truncated = truncated;
+	self->steps = builder->steps;
 	g_array_unref(builder->runs);
 	g_array_unref(builder->code);
 	g_array_unref(builder->prefixes);
