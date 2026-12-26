@@ -642,7 +642,8 @@ handle_pins(
  *
  * The rooms to forward the message into (every room of the account but
  * this one), one button each; @notice and, when the library asked for
- * it, the agreement button for @asked_to.
+ * it, the agreement button for @asked_to.  @asks: the question about
+ * unverified sessions (lattice_web_confirm_ask()).
  */
 static gchar *
 render_forward(
@@ -650,7 +651,8 @@ render_forward(
 	const gchar         *room_id,
 	LatticeTimelineItem *item,
 	const gchar         *notice,
-	const gchar         *asked_to
+	const gchar         *asked_to,
+	const gchar         *asks
 ){
 	const gchar *event_id = lattice_timeline_item_get_event_id(item);
 	HtmxDiv *part = htmx_div_new();
@@ -662,6 +664,13 @@ render_forward(
 	adopt(part, quote(item));
 	if (notice != NULL)
 		adopt(part, dress(htmx_p_new(), asked_to != NULL ? "warning" : "composer-notice", notice));
+	if (asks != NULL)
+	{
+		HtmxDiv *holder = htmx_div_new();
+
+		htmx_node_set_html_content(HTMX_NODE(holder), asks);
+		adopt(part, holder);
+	}
 	if (asked_to != NULL)
 	{
 		g_autofree gchar *vals = lattice_web_vals("room", room_id, "event", event_id, "key", asked_to, "confirmed",
@@ -709,7 +718,78 @@ handle_forward_page(
 	item = request_item(self, request, &room_id);
 	if (item == NULL)
 		return lattice_web_not_found();
-	return lattice_web_html(render_forward(self, room_id, item, NULL, NULL));
+	return lattice_web_html(render_forward(self, room_id, item, NULL, NULL, NULL));
+}
+
+/* The message "Send anyway" would forward. */
+typedef struct
+{
+	gchar   *room_id;
+	gchar   *event_id;
+	gboolean confirmed;
+} ForwardDraft;
+
+static void
+forward_draft_free(
+	gpointer data
+){
+	ForwardDraft *draft = data;
+
+	g_free(draft->room_id);
+	g_free(draft->event_id);
+	g_free(draft);
+}
+
+/*
+ * forward_into:
+ *
+ * Forwards the message @data (a ForwardDraft) into @to, for POST /forward
+ * and for its "Send anyway" (LatticeWebSendAgain).  Two questions share the
+ * library's error: an encrypted room asks about its unverified sessions,
+ * one that is not about being readable by its server.
+ */
+static HtmxResponse *
+forward_into(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *to,
+	const gchar       *thread,
+	const gchar       *sid,
+	gboolean           agreed,
+	gpointer           data
+){
+	const ForwardDraft *draft = data;
+	LatticeChatController *target = lattice_app_get_chat_controller(self->app, to);
+	LatticeTimelineItem *item = lattice_web_lookup_item(self, draft->room_id, draft->event_id);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *asks = NULL;
+	g_autofree gchar *done = NULL;
+	ForwardDraft *kept;
+
+	(void)request;
+	(void)thread;
+	if (item == NULL || target == NULL)
+		return lattice_web_not_found();
+	if (agreed)
+		lattice_web_confirm_agree(self, to, NULL);
+	if (lattice_chat_controller_forward(target, item, draft->room_id, draft->confirmed, &error))
+	{
+		done = g_strdup_printf("Forwarded to %s.", room_name(self, to));
+		return lattice_web_html(lattice_web_render_chat(self, draft->room_id, NULL, NULL, done));
+	}
+	if (lattice_chat_controller_get_encrypted(target))
+	{
+		kept = g_new0(ForwardDraft, 1);
+		kept->room_id = g_strdup(draft->room_id);
+		kept->event_id = g_strdup(draft->event_id);
+		kept->confirmed = draft->confirmed;
+		asks = lattice_web_confirm_ask(self, sid, to, NULL, "page", error, forward_into, kept, forward_draft_free);
+		return lattice_web_html(render_forward(self, draft->room_id, item, asks == NULL ? error->message : NULL, NULL,
+		                                       asks));
+	}
+	return lattice_web_html(render_forward(self, draft->room_id, item, error->message,
+	                                       g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION)
+	                                       ? to : NULL, NULL));
 }
 
 /*
@@ -730,10 +810,10 @@ handle_forward(
 	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
 	HtmxResponse *gate;
 	LatticeTimelineItem *item;
-	LatticeChatController *target;
+	ForwardDraft draft;
 	const gchar *room_id;
 	const gchar *to;
-	g_autoptr(GError) error = NULL;
+	g_autofree gchar *sid = NULL;
 
 	(void)params;
 	if ((gate = lattice_web_gated(self)) != NULL)
@@ -743,19 +823,11 @@ handle_forward(
 	if (item == NULL || to == NULL || self->rooms == NULL || lattice_room_list_model_lookup(self->rooms, to) == NULL ||
 	    g_strcmp0(to, room_id) == 0)
 		return lattice_web_not_found();
-	target = lattice_app_get_chat_controller(self->app, to);
-	if (target == NULL)
-		return lattice_web_not_found();
-	if (!lattice_chat_controller_forward(target, item, room_id, g_strcmp0(lattice_web_param(request, "confirmed"),
-	                                                                      "1") == 0, &error))
-		return lattice_web_html(render_forward(self, room_id, item, error->message,
-		                                       g_error_matches(error, LATTICE_ERROR,
-		                                                       LATTICE_ERROR_NEEDS_CONFIRMATION) ? to : NULL));
-	{
-		g_autofree gchar *done = g_strdup_printf("Forwarded to %s.", room_name(self, to));
-
-		return lattice_web_html(lattice_web_render_chat(self, room_id, NULL, NULL, done));
-	}
+	draft.room_id = (gchar *)room_id;
+	draft.event_id = (gchar *)lattice_timeline_item_get_event_id(item);
+	draft.confirmed = g_strcmp0(lattice_web_param(request, "confirmed"), "1") == 0;
+	sid = lattice_web_request_sid(self, request);
+	return forward_into(self, request, to, NULL, sid, FALSE, &draft);
 }
 
 /* ── copy as, source ─────────────────────────────────────────────────── */

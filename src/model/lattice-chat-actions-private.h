@@ -29,6 +29,15 @@ lattice_chat_controller_get_unsent_internal(
 	const gchar           **local_path
 );
 
+/* The unverified-session gate, for what is not a message of
+ * queue_message()'s: %FALSE with %LATTICE_ERROR_NEEDS_CONFIRMATION while the
+ * room holds sessions the user has not accepted. */
+G_GNUC_INTERNAL gboolean
+lattice_chat_controller_check_trust_internal(
+	LatticeChatController  *self,
+	GError                **error
+);
+
 /* A scheduled message's time came: queue the prepared @data like a typed
  * one (a new transaction id, the local echo, the unverified check). */
 G_GNUC_INTERNAL gboolean

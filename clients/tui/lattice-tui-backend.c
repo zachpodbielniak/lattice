@@ -1022,6 +1022,19 @@ next_theme(
 
 /* ── actions shared by both keymaps ──────────────────────────────────── */
 
+/* "Send anyway" (TuiSendAgain): the failed message that was asked about. */
+static void
+retry_again(
+	LatticeTuiBackend     *self,
+	LatticeChatController *controller,
+	gpointer               data
+){
+	g_autoptr(GError) error = NULL;
+
+	lattice_tui_set_status(self, lattice_chat_controller_retry(controller, data, &error) ? "sending again"
+	                                                                                     : error->message);
+}
+
 static void
 retry_failed(
 	LatticeTuiBackend *self
@@ -1038,7 +1051,13 @@ retry_failed(
 		return;
 	}
 	if (!lattice_chat_controller_retry(self->controller, lattice_timeline_item_get_txn_id(failed), &error))
-		lattice_tui_set_status(self, error->message);
+	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			lattice_tui_send_confirm_ask(self, self->controller, error->message, FALSE, retry_again,
+			                             g_strdup(lattice_timeline_item_get_txn_id(failed)), g_free);
+		else
+			lattice_tui_set_status(self, error->message);
+	}
 	else
 		lattice_tui_set_status(self, "sending again");
 }

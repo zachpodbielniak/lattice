@@ -2106,8 +2106,7 @@ test_send_anyway_agreed(void)
 		server.cookie = g_steal_pointer(&cookie);
 		server.csrf = g_steal_pointer(&csrf);
 	}
-	/* a refused poll (one answer): the form comes back as it was filled in.
-	 * The library asks nothing about unverified sessions for a poll. */
+	/* a refused poll (one answer): the form comes back as it was filled in */
 	{
 		g_autoptr(Reply) r = post_csrf("/poll/create", BOB_ROOM "&question=Anyway-poll&answers=Only-one"
 		                                               "&kind=undisclosed&max=2");
@@ -2774,6 +2773,87 @@ test_gif_autoplay_modes(void)
 	}
 }
 
+/* How often @needle is in @text. */
+static guint
+count_of(
+	const gchar *text,
+	const gchar *needle
+){
+	guint n = 0;
+
+	while ((text = strstr(text, needle)) != NULL)
+	{
+		n++;
+		text += strlen(needle);
+	}
+	return n;
+}
+
+/*
+ * A poll and a forward into a room with an unverified session: each asks,
+ * and "Send anyway" sends it once.  Agreeing lasts, so each starts the
+ * server anew; these run last.
+ */
+static void
+test_send_anyway_poll(void)
+{
+	REQUIRE_SERVER();
+	stop_server();
+	g_assert_true(start_server(NULL));
+	ensure_session();
+	{
+		g_autoptr(Reply) asked = post_csrf("/poll/create", BOB_ROOM "&question=Anyway-dinner&answers=Steak%0AEggs"
+		                                                   "&kind=disclosed&max=1");
+		g_autofree gchar *nonce = nonce_of(asked->body);
+		g_autofree gchar *form = g_strconcat("nonce=", nonce, "&" BOB_ROOM "&from=page", NULL);
+		g_autoptr(Reply) before = get("/timeline?" BOB_ROOM);
+		g_autoptr(Reply) sent = NULL;
+		g_autoptr(Reply) again = NULL;
+		g_autofree gchar *timeline = NULL;
+
+		g_assert_nonnull(nonce);
+		/* the form is still filled in */
+		g_assert_nonnull(strstr(asked->body, "value=\"Anyway-dinner\""));
+		g_assert_null(strstr(before->body, "Anyway-dinner"));
+		sent = post_csrf("/send/anyway", form);
+		g_assert_nonnull(strstr(sent->body, "Poll created."));
+		again = post_csrf("/send/anyway", form);
+		g_assert_nonnull(strstr(again->body, "Nothing was sent"));
+		timeline = wait_for("/timeline?" BOB_ROOM, "Anyway-dinner");
+		g_assert_cmpuint(count_of(timeline, "class=\"poll\""), ==,
+		                 count_of(before->body, "class=\"poll\"") + 1);
+	}
+}
+
+static void
+test_send_anyway_forward(void)
+{
+	static const gchar fields[] = "room=%21lattice-dev%3Alattice.demo&event=%24dev-02&key=%21dm-bob%3Alattice.demo";
+
+	REQUIRE_SERVER();
+	stop_server();
+	g_assert_true(start_server(NULL));
+	ensure_session();
+	{
+		g_autoptr(Reply) asked = post_csrf("/forward", fields);
+		g_autofree gchar *nonce = nonce_of(asked->body);
+		g_autofree gchar *form = g_strconcat("nonce=", nonce, "&" BOB_ROOM "&from=page", NULL);
+		g_autoptr(Reply) before = get("/timeline?" BOB_ROOM);
+		g_autoptr(Reply) sent = NULL;
+		g_autoptr(Reply) again = NULL;
+
+		g_assert_nonnull(nonce);
+		/* not the question about a room without encryption */
+		g_assert_null(strstr(asked->body, "Forward anyway"));
+		g_assert_null(strstr(before->body, "Reviews welcome"));
+		sent = post_csrf("/send/anyway", form);
+		g_assert_nonnull(strstr(sent->body, "Forwarded to "));
+		again = post_csrf("/send/anyway", form);
+		g_assert_nonnull(strstr(again->body, "Nothing was sent"));
+		g_free(wait_for("/timeline?" BOB_ROOM, "Reviews welcome"));
+	}
+}
+
 int
 main(
 	int   argc,
@@ -2822,6 +2902,8 @@ main(
 	g_test_add_func("/web/picker", test_picker);
 	g_test_add_func("/web/logout", test_logout);
 	g_test_add_func("/web/gif-autoplay-modes", test_gif_autoplay_modes);
+	g_test_add_func("/web/send-anyway-poll", test_send_anyway_poll);
+	g_test_add_func("/web/send-anyway-forward", test_send_anyway_forward);
 	status = g_test_run();
 	stop_server();
 	return status;

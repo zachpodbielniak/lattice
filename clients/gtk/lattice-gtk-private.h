@@ -1279,6 +1279,12 @@ lattice_gtk_timeline_factory_new(
 	LatticeGtkChat *chat
 );
 
+void
+lattice_gtk_retry_message(
+	LatticeGtkChat *chat,
+	const gchar    *txn_id
+);
+
 /* a factory's bind handler, run again when the bound item changes */
 typedef void (*LatticeGtkRowRebind)(GtkSignalListItemFactory *factory, GObject *object, gpointer user_data);
 
@@ -1404,6 +1410,17 @@ lattice_gtk_unverified_confirm(
 	LatticeGtkChat *chat,
 	const gchar    *message,
 	void          (*resend)(LatticeGtkChat *chat)
+);
+
+/* The same question about something that is not in the composer: @again runs
+ * once with @data after "Send anyway", whatever pane is shown by then. */
+void
+lattice_gtk_unverified_ask(
+	LatticeGtkTarget *target,
+	const gchar      *message,
+	void            (*again)(gpointer data),
+	gpointer          data,
+	GDestroyNotify    destroy
 );
 
 /* lattice-gtk-video.c */

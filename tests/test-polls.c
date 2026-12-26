@@ -281,6 +281,72 @@ on_poll_spy(
 	return TRUE;
 }
 
+/*
+ * A new poll waits for the same decision as text while a session of the room
+ * is not verified, and goes once when it is made.  Votes and the end of a
+ * poll do not ask.
+ */
+static void
+test_unverified(void)
+{
+	static const gchar * const answers[] = { "Red", "Blue", NULL };
+	g_autoptr(LatticeTimelineModel) timeline = lattice_timeline_model_new("@me:mock.test");
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(LatticeEventData) data = NULL;
+	g_autoptr(LatticePoll) poll = NULL;
+	g_autoptr(GError) error = NULL;
+	PollSpy spy = { 0 };
+
+	controller = lattice_chat_controller_new("!r:mock.test", timeline, NULL, NULL);
+	g_signal_connect(controller, "poll", G_CALLBACK(on_poll_spy), &spy);
+	data = lattice_event_data_new("$poll", "@me:mock.test", 1000, LATTICE_TIMELINE_ITEM_KIND_POLL);
+	lattice_event_data_set_body(data, "Dinner?", NULL);
+	lattice_timeline_model_append_event(timeline, data);
+	poll = lattice_poll_new("$poll", "@me:mock.test", "Dinner?", LATTICE_POLL_KIND_DISCLOSED, 1);
+	lattice_poll_add_answer(poll, "steak", "Steak");
+	lattice_poll_add_answer(poll, "bacon", "Bacon");
+	lattice_poll_set_can_end(poll, TRUE);
+	lattice_timeline_model_set_poll(timeline, poll);
+
+	lattice_chat_controller_set_unverified(controller, "@bob|PHONE", "1 session is not verified");
+	g_assert_false(lattice_chat_controller_send_poll(controller, "Colour?", answers, LATTICE_POLL_KIND_DISCLOSED, 1,
+	                                                 &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_text(controller, "/poll Colour? | Red | Blue", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_cmpuint(spy.calls, ==, 0);
+
+	/* the poll already exists: like a reaction */
+	g_assert_true(lattice_chat_controller_vote_poll(controller, "$poll", "bacon", &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(spy.calls, ==, 1);
+	g_assert_cmpuint(spy.action, ==, LATTICE_POLL_ACTION_VOTE);
+	g_assert_true(lattice_chat_controller_end_poll(controller, "$poll", &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(spy.calls, ==, 2);
+	g_assert_cmpuint(spy.action, ==, LATTICE_POLL_ACTION_END);
+
+	/* "Send anyway": once, and not again by itself */
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_cmpuint(spy.calls, ==, 2);
+	g_assert_true(lattice_chat_controller_send_poll(controller, "Colour?", answers, LATTICE_POLL_KIND_DISCLOSED, 1,
+	                                                &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(spy.calls, ==, 3);
+	g_assert_cmpstr(spy.question, ==, "Colour?");
+
+	/* another session comes: asked anew */
+	lattice_chat_controller_set_unverified(controller, "@bob|PHONE @eve|TV", "2 sessions are not verified");
+	g_assert_false(lattice_chat_controller_send_poll(controller, "Size?", answers, LATTICE_POLL_KIND_DISCLOSED, 1,
+	                                                 &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_assert_cmpuint(spy.calls, ==, 3);
+	g_free(spy.question);
+	g_strfreev(spy.ids);
+}
+
 static void
 test_controller(void)
 {
@@ -661,6 +727,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/polls/model", test_model);
 	g_test_add_func("/polls/undisclosed", test_undisclosed);
+	g_test_add_func("/polls/unverified", test_unverified);
 	g_test_add_func("/polls/selection", test_selection);
 	g_test_add_func("/polls/check-new", test_check_new);
 	g_test_add_func("/polls/controller", test_controller);

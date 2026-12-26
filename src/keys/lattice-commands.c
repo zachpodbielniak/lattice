@@ -2471,6 +2471,38 @@ forward_confirmed(
 	forward_to(data, TRUE);
 }
 
+typedef struct
+{
+	MsgAsk *ask;
+	gchar  *sessions;   /* the ones the question named */
+} ForwardAsk;
+
+static void
+forward_ask_free(
+	gpointer data
+){
+	ForwardAsk *f = data;
+
+	msg_ask_free(f->ask);
+	g_free(f->sessions);
+	g_free(f);
+}
+
+/* "Send anyway": the unverified sessions of the room it goes to are
+ * accepted, while they are the ones that were asked about; with others the
+ * forward asks again. */
+static void
+forward_accepted(
+	gpointer data
+){
+	ForwardAsk *f = data;
+	LatticeChatController *target = lattice_app_get_chat_controller(f->ask->self->app, f->ask->extra);
+
+	if (target != NULL && g_strcmp0(lattice_chat_controller_get_unverified(target), f->sessions) == 0)
+		lattice_chat_controller_accept_unverified(target);
+	forward_to(f->ask, FALSE);
+}
+
 static void
 forward_to(
 	MsgAsk   *a,
@@ -2489,6 +2521,18 @@ forward_to(
 	}
 	if (!lattice_chat_controller_forward(target, item, a->room_id, confirmed, &error))
 	{
+		/* two questions share the error; only an encrypted room asks
+		 * about its sessions */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) &&
+		    lattice_chat_controller_get_encrypted(target))
+		{
+			ForwardAsk *f = g_new0(ForwardAsk, 1);
+
+			f->ask = msg_ask_new(a->self, a->room_id, a->event_id, a->extra);
+			f->sessions = g_strdup(lattice_chat_controller_get_unverified(target));
+			ask_yes_no(a->self, error->message, forward_accepted, f, forward_ask_free);
+			return;
+		}
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 		{
 			ask_yes_no(a->self, "Forward an encrypted message into a room that is not encrypted?",

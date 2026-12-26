@@ -113,6 +113,25 @@ poll_set(
 	lattice_lrg_form_update(form);
 }
 
+static void poll_act(LatticeLrgForm *form, const gchar *id);
+static void place_act(LatticeLrgForm *form, const gchar *id);
+
+/* "Send anyway" for the poll of the form @user_data (the question goes with it). */
+static void
+on_poll_anyway(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	LatticeLrgForm *form = user_data;
+
+	(void)self;
+	if (!yes)
+		return;
+	lattice_chat_controller_accept_unverified(((Poll *)form->data)->controller);
+	poll_act(form, "create");
+}
+
 static void
 poll_act(
 	LatticeLrgForm *form,
@@ -131,6 +150,8 @@ poll_act(
 	if (lattice_chat_controller_send_poll(p->controller, p->question, (const gchar * const *)texts->pdata,
 	                                      p->hidden ? LATTICE_POLL_KIND_UNDISCLOSED : LATTICE_POLL_KIND_DISCLOSED, p->votes, &error))
 		lattice_lrg_close_form(form);
+	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		lattice_lrg_ask_full(form, "Send to unverified devices?", error->message, "Send anyway", on_poll_anyway, form, NULL);
 	else
 		lattice_lrg_form_say(form, error->message);
 }
@@ -256,6 +277,22 @@ place_set(
 	lattice_lrg_form_update(form);
 }
 
+/* "Send anyway" for the place of the form @user_data. */
+static void
+on_place_anyway(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	LatticeLrgForm *form = user_data;
+
+	(void)self;
+	if (!yes)
+		return;
+	lattice_chat_controller_accept_unverified(((Place *)form->data)->controller);
+	place_act(form, "send");
+}
+
 static void
 place_act(
 	LatticeLrgForm *form,
@@ -281,6 +318,8 @@ place_act(
 		               : lattice_chat_controller_share_location(p->controller, location, &error);
 	if (sent)
 		lattice_lrg_close_form(form);
+	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		lattice_lrg_ask_full(form, "Send to unverified devices?", error->message, "Send anyway", on_place_anyway, form, NULL);
 	else
 		lattice_lrg_form_say(form, error->message);
 }
@@ -560,6 +599,40 @@ later_fill(
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ENTRY, NULL, "when", "Or at", "18:30, fri 9:00, 2026-12-24 18:00", NULL);
 }
 
+static void later_at(LatticeLrgForm *form, const gchar *when);
+
+typedef struct
+{
+	LatticeLrgForm *form;
+	gchar          *when;
+} LaterAsk;
+
+static void
+later_ask_free(
+	gpointer data
+){
+	g_free(((LaterAsk *)data)->when);
+	g_free(data);
+}
+
+/* "Send anyway" for the message that is to go later. */
+static void
+on_later_anyway(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	LaterAsk *ask = user_data;
+
+	(void)self;
+	if (yes)
+	{
+		lattice_chat_controller_accept_unverified(ask->form->data);
+		later_at(ask->form, ask->when);
+	}
+	later_ask_free(ask);
+}
+
 /* Puts what is written away until @when. */
 static void
 later_at(
@@ -592,6 +665,16 @@ later_at(
 	text = g_strstrip(g_strdup(lrg_text_area_get_text(pane->entry)));
 	if (!lattice_chat_controller_schedule_text(controller, text, g_date_time_to_unix(at) * 1000, &error))
 	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			LaterAsk *ask = g_new0(LaterAsk, 1);
+
+			ask->form = form;
+			ask->when = g_strdup(when);
+			lattice_lrg_ask_full(form, "Send to unverified devices?", error->message, "Send anyway", on_later_anyway, ask,
+			                     later_ask_free);
+			return;
+		}
 		lattice_lrg_form_say(form, error->message);
 		return;
 	}

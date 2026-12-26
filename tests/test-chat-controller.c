@@ -860,6 +860,19 @@ test_retry(void)
 	g_assert_cmpuint(f.sent->len, ==, 2);
 	g_assert_cmpstr(last_sent(&f)->txn_id, ==, txn);
 	g_assert_cmpstr(last_sent(&f)->body, ==, "flaky network");
+
+	/* a session came since: asked about, then once more */
+	lattice_timeline_model_set_send_state(f.timeline, txn, LATTICE_SEND_STATE_FAILED);
+	lattice_chat_controller_set_unverified(f.controller, "@bob|PHONE", "1 session is not verified");
+	g_assert_false(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_cmpint(lattice_timeline_item_get_send_state(item), ==, LATTICE_SEND_STATE_FAILED);
+	g_assert_cmpuint(f.sent->len, ==, 2);
+	lattice_chat_controller_accept_unverified(f.controller);
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(f.sent->len, ==, 3);
 	fixture_clear(&f);
 }
 

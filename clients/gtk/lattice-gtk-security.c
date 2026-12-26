@@ -2010,6 +2010,22 @@ on_unverified_response(
 		lattice_gtk_room_settings_show(chat->backend, chat->room_id);
 }
 
+/* The question itself. */
+static AdwDialog *
+unverified_dialog(
+	const gchar *message
+){
+	AdwDialog *dialog = adw_alert_dialog_new("Unverified sessions in this room", NULL);
+
+	adw_alert_dialog_set_body(ADW_ALERT_DIALOG(dialog), message);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "verify", "Verify\xe2\x80\xa6",
+	                               "send", "Send anyway", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "send", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	return dialog;
+}
+
 /**
  * lattice_gtk_unverified_confirm:
  * @chat: the conversation
@@ -2025,18 +2041,99 @@ lattice_gtk_unverified_confirm(
 	const gchar    *message,
 	void          (*resend)(LatticeGtkChat *chat)
 ){
-	AdwDialog *dialog;
+	AdwDialog *dialog = unverified_dialog(message);
 
-	dialog = adw_alert_dialog_new("Unverified sessions in this room", NULL);
-	adw_alert_dialog_set_body(ADW_ALERT_DIALOG(dialog), message);
-	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "verify", "Verify\xe2\x80\xa6",
-	                               "send", "Send anyway", NULL);
-	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "send", ADW_RESPONSE_DESTRUCTIVE);
-	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
-	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_object_set_data(G_OBJECT(dialog), "lattice-resend", (gpointer)resend);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-target", lattice_gtk_target_new(chat),
 	                       (GDestroyNotify)lattice_gtk_target_free);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_unverified_response), NULL);
 	adw_dialog_present(dialog, chat->backend->window);
+}
+
+/* What lattice_gtk_unverified_ask() was asked about. */
+typedef struct
+{
+	LatticeGtkTarget *target;
+	gchar            *sessions;    /* the ones the question named */
+	void            (*again)(gpointer data);
+	gpointer          data;
+	GDestroyNotify    destroy;
+} UnverifiedAsk;
+
+static void
+unverified_ask_free(
+	gpointer data
+){
+	UnverifiedAsk *ask = data;
+
+	lattice_gtk_target_free(ask->target);
+	g_free(ask->sessions);
+	if (ask->destroy != NULL)
+		ask->destroy(ask->data);
+	g_free(ask);
+}
+
+static void
+on_unverified_ask_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	UnverifiedAsk *ask = user_data;
+	LatticeGtkBackend *self = ask->target->backend;
+	LatticeChatController *controller = ask->target->controller;
+
+	(void)dialog;
+	if (lattice_gtk_is_locked(self) || !lattice_gtk_target_check(ask->target))
+		return;
+	if (g_strcmp0(response, "verify") == 0)
+	{
+		const gchar *room_id = lattice_chat_controller_get_room_id(controller);
+
+		/* the room of that name of the account shown now may be another one */
+		if (lattice_app_get_chat_controller(self->app, room_id) == controller ||
+		    lattice_gtk_target_get_pane(ask->target) != NULL)
+			lattice_gtk_room_settings_show(self, room_id);
+		return;
+	}
+	if (g_strcmp0(response, "send") != 0)
+		return;
+	/* somebody else came in meanwhile: @again is refused and asks anew */
+	if (g_strcmp0(lattice_chat_controller_get_unverified(controller), ask->sessions) == 0)
+		lattice_chat_controller_accept_unverified(controller);
+	ask->again(ask->data);
+}
+
+/**
+ * lattice_gtk_unverified_ask:
+ * @target: the conversation that refused (copied)
+ * @message: the library's explanation (from the
+ *   %LATTICE_ERROR_NEEDS_CONFIRMATION error)
+ * @again: sends what was refused, once more
+ * @data: (transfer full): what @again gets
+ * @destroy: (nullable): frees @data
+ *
+ * lattice_gtk_unverified_confirm() for what does not lie in the composer: a
+ * poll, a place, a forward, a message that failed.  Those know their
+ * conversation themselves, so the pane may show another one by then.
+ */
+void
+lattice_gtk_unverified_ask(
+	LatticeGtkTarget *target,
+	const gchar      *message,
+	void            (*again)(gpointer data),
+	gpointer          data,
+	GDestroyNotify    destroy
+){
+	UnverifiedAsk *ask = g_new0(UnverifiedAsk, 1);
+	AdwDialog *dialog = unverified_dialog(message);
+
+	ask->target = lattice_gtk_target_copy(target);
+	ask->sessions = g_strdup(lattice_chat_controller_get_unverified(target->controller));
+	ask->again = again;
+	ask->data = data;
+	ask->destroy = destroy;
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-ask", ask, unverified_ask_free);
+	g_signal_connect(dialog, "response", G_CALLBACK(on_unverified_ask_response), ask);
+	adw_dialog_present(dialog, target->backend->window);
 }

@@ -319,6 +319,15 @@ forward_free(
 
 static void forward_to(Forward *f, gboolean confirmed);
 
+/* "Send anyway": the room of the picker (@data) that was chosen. */
+static void
+forward_again(
+	gpointer data
+){
+	if (gtk_widget_get_parent(GTK_WIDGET(data)) != NULL)
+		forward_to(g_object_get_data(G_OBJECT(data), "lattice-forward"), FALSE);
+}
+
 static void
 on_forward_confirmed(
 	AdwAlertDialog *dialog,
@@ -364,6 +373,18 @@ forward_to(
 	if (!lattice_chat_controller_forward(target, f->item, lattice_chat_controller_get_room_id(f->from->controller),
 	                                     confirmed, &error))
 	{
+		/* two questions share the error; only an encrypted room asks
+		 * about its sessions */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) && f->dialog != NULL &&
+		    lattice_chat_controller_get_encrypted(target))
+		{
+			LatticeGtkTarget *to = lattice_gtk_target_copy(f->from);
+
+			g_set_object(&to->controller, target);
+			lattice_gtk_unverified_ask(to, error->message, forward_again, g_object_ref(f->dialog), g_object_unref);
+			lattice_gtk_target_free(to);
+			return;
+		}
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
 		{
 			AdwDialog *ask = adw_alert_dialog_new("Forward to a room that is not encrypted?", error->message);
@@ -628,8 +649,7 @@ message_action(
 		                    "(Security & Privacy)");
 	else if (strcmp(action, "retry") == 0)
 	{
-		if (!lattice_chat_controller_retry(chat->controller, lattice_timeline_item_get_txn_id(item), &error))
-			lattice_gtk_toast(chat->backend, error->message);
+		lattice_gtk_retry_message(chat, lattice_timeline_item_get_txn_id(item));
 	}
 	else if (strcmp(action, "remove") == 0)
 		ask_remove(chat, item);

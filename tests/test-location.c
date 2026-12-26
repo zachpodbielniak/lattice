@@ -268,6 +268,42 @@ test_controller(void)
 	g_free(spy.description);
 }
 
+/* A position waits for the decision about unverified sessions like text;
+ * ending a live share never does. */
+static void
+test_unverified(void)
+{
+	static const gchar *const refused[] = { "/location 1,2 Home", "/location live 15", "/location update 1,2" };
+	g_autoptr(LatticeTimelineModel) timeline = lattice_timeline_model_new("@me:mock.test");
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	LocSpy spy = { 0 };
+	guint i;
+
+	controller = lattice_chat_controller_new("!r:mock.test", timeline, NULL, NULL);
+	g_signal_connect(controller, "location", G_CALLBACK(on_location_spy), &spy);
+	lattice_chat_controller_set_unverified(controller, "@bob|PHONE", "1 session is not verified");
+	for (i = 0; i < G_N_ELEMENTS(refused); i++)
+	{
+		g_assert_false(lattice_chat_controller_send_text(controller, refused[i], NULL, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+		g_clear_error(&error);
+	}
+	g_assert_cmpuint(spy.calls, ==, 0);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/location stop", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(spy.calls, ==, 1);
+	g_assert_cmpuint(spy.action, ==, LATTICE_LOCATION_ACTION_STOP_LIVE);
+
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_cmpuint(spy.calls, ==, 1);
+	g_assert_true(lattice_chat_controller_send_text(controller, refused[0], NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(spy.calls, ==, 2);
+	g_assert_cmpstr(spy.description, ==, "Home");
+	g_free(spy.description);
+}
+
 /* ── the bridge, against the mock homeserver ─────────────────────────── */
 
 typedef struct
@@ -485,6 +521,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/location/geo-uri", test_geo_uri);
 	g_test_add_func("/location/manual", test_manual);
+	g_test_add_func("/location/unverified", test_unverified);
 	g_test_add_func("/location/row-and-live-model", test_row_and_live_model);
 	g_test_add_func("/location/controller", test_controller);
 	g_test_add_func("/location/bridge", test_bridge);

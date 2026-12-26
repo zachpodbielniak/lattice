@@ -1061,18 +1061,72 @@ thread_bar(
 	return button;
 }
 
+typedef struct
+{
+	LatticeGtkTarget *target;
+	gchar            *txn_id;
+} Retry;
+
+static void
+retry_free(
+	gpointer data
+){
+	Retry *r = data;
+
+	lattice_gtk_target_free(r->target);
+	g_free(r->txn_id);
+	g_free(r);
+}
+
+static void
+retry_run(
+	gpointer data
+){
+	Retry *r = data;
+	g_autoptr(GError) error = NULL;
+	Retry *again;
+
+	if (lattice_chat_controller_retry(r->target->controller, r->txn_id, &error))
+		return;
+	if (!g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		lattice_gtk_target_toast(r->target, error->message);
+		return;
+	}
+	again = g_new0(Retry, 1);
+	again->target = lattice_gtk_target_copy(r->target);
+	again->txn_id = g_strdup(r->txn_id);
+	lattice_gtk_unverified_ask(r->target, error->message, retry_run, again, retry_free);
+}
+
+/*
+ * lattice_gtk_retry_message:
+ *
+ * Sends the failed message @txn_id of @chat's conversation again, asking
+ * about unverified sessions first.
+ */
+void
+lattice_gtk_retry_message(
+	LatticeGtkChat *chat,
+	const gchar    *txn_id
+){
+	Retry *r;
+
+	if (chat->controller == NULL)
+		return;
+	r = g_new0(Retry, 1);
+	r->target = lattice_gtk_target_new(chat);
+	r->txn_id = g_strdup(txn_id);
+	retry_run(r);
+	retry_free(r);
+}
+
 static void
 on_retry_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	LatticeGtkChat *chat;
-	g_autoptr(GError) error = NULL;
-
-	chat = user_data;
-	if (chat->controller != NULL &&
-	    !lattice_chat_controller_retry(chat->controller, g_object_get_data(G_OBJECT(button), "lattice-txn"), &error))
-		lattice_gtk_toast(chat->backend, error->message);
+	lattice_gtk_retry_message(user_data, g_object_get_data(G_OBJECT(button), "lattice-txn"));
 }
 
 static void

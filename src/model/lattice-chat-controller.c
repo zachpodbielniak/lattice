@@ -969,13 +969,16 @@ run_react(
 }
 
 /*
- * trust_gate:
+ * lattice_chat_controller_check_trust_internal:
  *
  * The unverified-session gate: asks the bridge for the room's state, then
  * refuses while the room holds sessions the user has not accepted.
+ * Everything with content of the user's passes it: messages of every kind,
+ * edits, new polls and places.  Reactions, removals, votes, the end of a
+ * poll and games do not (docs/e2ee-ux/index.org).
  */
-static gboolean
-trust_gate(
+gboolean
+lattice_chat_controller_check_trust_internal(
 	LatticeChatController  *self,
 	GError                **error
 ){
@@ -1002,7 +1005,7 @@ queue_message(
 	const gchar            *local_path,
 	GError                **error
 ){
-	if (!trust_gate(self, error))
+	if (!lattice_chat_controller_check_trust_internal(self, error))
 		return FALSE;
 	if (self->reply_to != NULL && data->reply_to == NULL)
 		lattice_event_data_set_reply(data, self->reply_to, NULL);
@@ -1847,7 +1850,7 @@ lattice_chat_controller_edit(
 	}
 	if (!check_body(text, error))
 		return FALSE;
-	if (!trust_gate(self, error))
+	if (!lattice_chat_controller_check_trust_internal(self, error))
 		return FALSE;
 	line = trimmed(text);
 	render_mentions(self, line, self->markdown, &body, &formatted, &mentions);
@@ -1970,9 +1973,9 @@ lattice_chat_controller_redact(
  *
  * Sends a failed message again: back to %LATTICE_SEND_STATE_SENDING and
  * out through #LatticeChatController::outgoing with the same transaction
- * id, so the server cannot store it twice.  A message held from an
- * earlier run (#LatticeTimelineItem:held) passes the unverified-session
- * gate again (%LATTICE_ERROR_NEEDS_CONFIRMATION).  An attachment, a voice
+ * id, so the server cannot store it twice.  It passes the
+ * unverified-session gate again (%LATTICE_ERROR_NEEDS_CONFIRMATION): a
+ * session may have come since the user was asked.  An attachment, a voice
  * message or a forward goes out as what it was: the file is read again
  * where it is.
  *
@@ -1994,8 +1997,8 @@ lattice_chat_controller_retry(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no failed message to retry");
 		return FALSE;
 	}
-	/* written in an earlier run: the room may have other sessions since */
-	if (lattice_timeline_item_get_held(item) != LATTICE_HELD_STATE_NONE && !trust_gate(self, error))
+	/* the room may have other sessions since it was written */
+	if (!lattice_chat_controller_check_trust_internal(self, error))
 		return FALSE;
 	{
 		const gchar *kept_path = NULL;

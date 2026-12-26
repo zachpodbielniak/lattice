@@ -1019,6 +1019,42 @@ send_text(
 
 /* ── send later ──────────────────────────────────────────────────────── */
 
+typedef struct
+{
+	LatticeGtkTarget *target;
+	GDateTime        *at;
+	gchar            *text;    /* what the question was about */
+} Later;
+
+static void
+later_free(
+	gpointer data
+){
+	Later *later = data;
+
+	lattice_gtk_target_free(later->target);
+	g_date_time_unref(later->at);
+	g_free(later->text);
+	g_free(later);
+}
+
+static void schedule_at(LatticeGtkChat *chat, GDateTime *at);
+
+/* "Send anyway": the text that was asked about, while it is still there. */
+static void
+schedule_again(
+	gpointer data
+){
+	Later *later = data;
+	LatticeGtkChat *chat = lattice_gtk_target_get_pane(later->target);
+	g_autofree gchar *text = chat != NULL ? buffer_text(chat) : NULL;
+
+	if (text == NULL || strcmp(g_strstrip(text), later->text) != 0)
+		lattice_gtk_target_toast(later->target, "Not scheduled: the message is another one now");
+	else
+		schedule_at(chat, later->at);
+}
+
 /*
  * schedule_at:
  *
@@ -1045,6 +1081,16 @@ schedule_at(
 	completion_hide(chat);
 	if (!lattice_chat_controller_schedule_text(chat->controller, text, g_date_time_to_unix(at) * 1000, &error))
 	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			Later *later = g_new0(Later, 1);
+
+			later->target = lattice_gtk_target_new(chat);
+			later->at = g_date_time_ref(at);
+			later->text = g_strdup(text);
+			lattice_gtk_unverified_ask(later->target, error->message, schedule_again, later, later_free);
+			return;
+		}
 		lattice_gtk_toast(chat->backend, error->message);
 		return;
 	}

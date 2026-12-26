@@ -610,6 +610,17 @@ on_add_answer(
 	add_answer_row(user_data);
 }
 
+static void on_poll_create(GtkButton *button, gpointer user_data);
+
+/* "Send anyway": the poll as the dialog (@data) has it, unless it was closed. */
+static void
+poll_create_again(
+	gpointer data
+){
+	if (gtk_widget_get_parent(GTK_WIDGET(data)) != NULL)
+		on_poll_create(NULL, g_object_get_data(G_OBJECT(data), "lattice-poll-dialog"));
+}
+
 static void
 on_poll_create(
 	GtkButton *button,
@@ -640,6 +651,12 @@ on_poll_create(
 	                                       ? LATTICE_POLL_KIND_UNDISCLOSED : LATTICE_POLL_KIND_DISCLOSED,
 	                                       (guint)adw_spin_row_get_value(ADW_SPIN_ROW(pd->max)), &error))
 	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			lattice_gtk_unverified_ask(pd->target, error->message, poll_create_again, g_object_ref(pd->dialog),
+			                           g_object_unref);
+			return;
+		}
 		lattice_gtk_target_toast(pd->target, error->message);
 		return;
 	}
@@ -788,6 +805,17 @@ on_locate_clicked(
 	lattice_locator_ask(sd->locator);
 }
 
+static void on_share_send(GtkButton *button, gpointer user_data);
+
+/* "Send anyway": the place as the dialog (@data) has it, unless it was closed. */
+static void
+share_send_again(
+	gpointer data
+){
+	if (gtk_widget_get_parent(GTK_WIDGET(data)) != NULL)
+		on_share_send(NULL, g_object_get_data(G_OBJECT(data), "lattice-share-dialog"));
+}
+
 static void
 on_share_send(
 	GtkButton *button,
@@ -832,7 +860,11 @@ on_share_send(
 	}
 	if (!ok)
 	{
-		lattice_gtk_target_toast(sd->target, error->message);
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			lattice_gtk_unverified_ask(sd->target, error->message, share_send_again, g_object_ref(sd->dialog),
+			                           g_object_unref);
+		else
+			lattice_gtk_target_toast(sd->target, error->message);
 		return;
 	}
 	adw_dialog_close(sd->dialog);

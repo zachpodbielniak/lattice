@@ -1396,6 +1396,42 @@ to_text(
 		*y -= 46.0f;
 }
 
+typedef struct
+{
+	LatticeChatController *controller;
+	gchar                 *txn;
+} RetryAsk;
+
+static void
+retry_ask_free(
+	gpointer data
+){
+	RetryAsk *ask = data;
+
+	g_object_unref(ask->controller);
+	g_free(ask->txn);
+	g_free(ask);
+}
+
+/* "Send anyway" for a message that failed. */
+static void
+on_retry_anyway(
+	LatticeLrgBackend *self,
+	gboolean           yes,
+	gpointer           user_data
+){
+	RetryAsk *ask = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (yes && !lattice_lrg_is_locked(self))
+	{
+		lattice_chat_controller_accept_unverified(ask->controller);
+		if (!lattice_chat_controller_retry(ask->controller, ask->txn, &error))
+			lattice_lrg_set_status(self, error->message);
+	}
+	retry_ask_free(ask);
+}
+
 static void
 act(
 	LatticeLrgPane      *pane,
@@ -1415,7 +1451,17 @@ act(
 		(void)lattice_chat_controller_toggle_reaction(pane->controller, id, hit->data, &error);
 		break;
 	case HIT_RETRY:
-		(void)lattice_chat_controller_retry(pane->controller, txn, &error);
+		if (!lattice_chat_controller_retry(pane->controller, txn, &error) &&
+		    g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			RetryAsk *ask = g_new0(RetryAsk, 1);
+
+			ask->controller = g_object_ref(pane->controller);
+			ask->txn = g_strdup(txn);
+			lattice_lrg_ask_text(self, "Send to unverified devices?", error->message, "Send anyway", on_retry_anyway, ask,
+			                     retry_ask_free);
+			g_clear_error(&error);
+		}
 		break;
 	case HIT_DISCARD:
 		(void)lattice_chat_controller_discard(pane->controller, txn, &error);

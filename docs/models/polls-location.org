@@ -59,6 +59,10 @@ The event converter makes a =POLL= row for a poll start (its question as the bod
 
 The controller validates and emits =::poll(action, poll, answer_ids)=: the bridge sends it, the demo plays the server; with no handler (signed out) the call fails with =LATTICE_ERROR_NOT_SUPPORTED=. A failed send is reported as =LatticeAccount::action-failed=.
 
+** Unverified sessions
+
+A new poll is text of the user's: in an encrypted room with a session nobody verified, =send_poll()= and =/poll= fail with =LATTICE_ERROR_NEEDS_CONFIRMATION= until the user agrees, as for a message ([[file:../e2ee-ux/index.org][e2ee-ux]]). So do =share_location()=, =start_live_location()= and =update_live_location()=. Votes, =/endpoll= and =/location stop= never ask. Tests: =/polls/unverified=, =/location/unverified=.
+
 * Locations
 
 ** LatticeLocation

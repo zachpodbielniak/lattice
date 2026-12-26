@@ -387,7 +387,7 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 - *Toasts* for incoming requests (Verify opens the dialog) and the *banner*: "Verify this session…" while =lattice_security_center_needs_verification()=, or "Set up recovery…" (Set up… opens Security & Privacy) while =lattice_security_center_needs_setup()= (a new account without a cross-signing identity).
 - *Shields*: the header icon (=lattice_gtk_shield_update()=: green, amber, red; hidden when not encrypted), member rows in room settings with Verify, a green shield after the time of a verified message's header, "Unverified session" / "Unknown session" / "Sender not confirmed" under messages, undecryptable messages with the reason, identity-reset cards (Verify…, I understand).
 - *Not encrypted*: a message in clear text in an encrypted room (=lattice_timeline_item_get_cleartext_warning()=) has "Not encrypted" under it, with the reason in the tooltip.
-- *Send confirmation*: =LATTICE_ERROR_NEEDS_CONFIRMATION= from the controller opens "Unverified sessions in this room" with Send anyway (accept, send again), Verify… (room members), Cancel; the composer keeps the text and the attachments not sent yet.
+- *Send confirmation*: =LATTICE_ERROR_NEEDS_CONFIRMATION= from the controller opens "Unverified sessions in this room" with Send anyway (accept, send again), Verify… (room members), Cancel; the composer keeps the text and the attachments not sent yet. A new poll, a place, a forward, a scheduled message and a retry ask the same (=lattice_gtk_unverified_ask()=); their dialog stays open, filled in, until it is answered.
 
 * Media
 
