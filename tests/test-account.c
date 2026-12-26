@@ -870,6 +870,145 @@ test_takeover_refused(void)
 	fixture_clear(&f);
 }
 
+/*
+ * The same for data that is kept after a sign-out, when nothing is listed
+ * any more: another server that names the user does not get it opened, and
+ * the server it is from does.
+ */
+static void
+test_kept_data_server(void)
+{
+	Fixture f = { 0 };
+	ThServer *evil = th_server_new(FALSE);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) first = NULL;
+	g_autoptr(LatticeAccount) other = NULL;
+	g_autoptr(LatticeAccount) again = NULL;
+	g_autoptr(GBytes) key = NULL;
+	g_autoptr(GBytes) after = NULL;
+	GAsyncResult *result = NULL;
+
+	fixture_init(&f, FALSE);
+	/* without a daemon: its answer would only add a round trip */
+	first = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	lattice_account_login_password_async(first, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(first, result, &error));
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	lattice_account_logout_async(first, FALSE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(first, result, &error));
+	g_clear_object(&result);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 0);
+	key = lookup_secret(f.manager, TH_ALICE, "lattice.store-key");
+	g_assert_nonnull(key);
+
+	other = lattice_account_manager_new_account(f.manager, th_url(evil), &error);
+	lattice_account_login_password_async(other, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(other, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_assert_nonnull(strstr(error->message, "another homeserver"));
+	g_clear_error(&error);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(mock_homeserver_count(evil->mock, "/_matrix/client/v3/logout") == 1);
+	after = lookup_secret(f.manager, TH_ALICE, "lattice.store-key");
+	g_assert_true(g_bytes_equal(key, after));
+
+	again = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	lattice_account_login_password_async(again, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(again, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	fixture_clear(&f);
+	th_server_free(evil);
+}
+
+/* The device id the last sign-in asked for, or NULL. */
+static gchar *
+login_device(
+	ThServer *th
+){
+	const MockRequest *request = th_last_prefix(th, "POST", "/_matrix/client/v3/login");
+	g_autoptr(JsonParser) parser = json_parser_new();
+
+	g_assert_nonnull(request);
+	g_assert_true(json_parser_load_from_data(parser, request->body, -1, NULL));
+	return g_strdup(json_object_get_string_member_with_default(json_node_get_object(json_parser_get_root(parser)),
+	                                                           "device_id", NULL));
+}
+
+static LatticeAccount *
+login_here(
+	Fixture     *f,
+	const gchar *user,
+	const gchar *password
+){
+	g_autoptr(GError) error = NULL;
+	LatticeAccount *account = lattice_account_manager_new_account(f->manager, th_url(f->th), &error);
+	GAsyncResult *result = NULL;
+
+	g_assert_no_error(error);
+	lattice_account_login_password_async(account, user, password, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	return account;
+}
+
+/* A session that expired (a soft logout) goes on with its device; another
+ * user's sign-in and one after a sign-out get a new one. */
+static void
+test_soft_logout_device(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) first = NULL;
+	g_autoptr(LatticeAccount) bob = NULL;
+	g_autoptr(LatticeAccount) again = NULL;
+	g_autoptr(LatticeAccount) later = NULL;
+	g_autofree gchar *none = NULL;
+	g_autofree gchar *of_bob = NULL;
+	g_autofree gchar *same = NULL;
+	g_autofree gchar *fresh = NULL;
+	GAsyncResult *result = NULL;
+
+	fixture_init(&f, FALSE);
+	first = login_here(&f, "alice", "correct horse");
+	none = login_device(f.th);
+	g_assert_null(none);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+
+	f.th->expired_token = g_strdup(TH_ALICE_TOKEN);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"s1\"}");
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(first) == LATTICE_SYNC_STATE_SIGNED_OUT);
+	g_clear_pointer(&f.th->expired_token, g_free);
+
+	bob = login_here(&f, "bob", "battery staple");
+	of_bob = login_device(f.th);
+	g_assert_null(of_bob);
+
+	again = login_here(&f, "alice", "correct horse");
+	same = login_device(f.th);
+	g_assert_cmpstr(same, ==, "ALICEDEV");
+	g_assert_true(lattice_account_manager_lookup(f.manager, TH_ALICE) == again);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 2);
+	/* no device was signed out on the way */
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/client/v3/logout"), ==, 0);
+
+	lattice_account_logout_async(again, FALSE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(again, result, &error));
+	g_clear_object(&result);
+	later = login_here(&f, "alice", "correct horse");
+	fresh = login_device(f.th);
+	g_assert_null(fresh);
+	fixture_clear(&f);
+}
+
 /* A damaged account list is reported and left alone. */
 static void
 test_damaged_list(void)
@@ -1450,6 +1589,8 @@ main(
 	g_test_add_func("/account/logout-drafts-open", test_logout_drafts_open);
 	g_test_add_func("/account/multi-account", test_multi_account);
 	g_test_add_func("/account/takeover-refused", test_takeover_refused);
+	g_test_add_func("/account/kept-data-server", test_kept_data_server);
+	g_test_add_func("/account/soft-logout-device", test_soft_logout_device);
 	g_test_add_func("/account/damaged-list", test_damaged_list);
 	g_test_add_func("/account/damaged-list-kept", test_damaged_list_kept);
 	g_test_add_func("/account/sso", test_sso);

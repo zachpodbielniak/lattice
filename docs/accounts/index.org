@@ -88,9 +88,9 @@ libregnum: =M-x accounts= ([[file:../frontends/lrg/pages.org::*Accounts][pages]]
 
 =lattice_account_restore_async()= opens the store with the stored key and restores the session from the secret store (matrix-glib validates it); rooms come back from the store before the first network answer. An account whose session is gone stays listed, signed out, with =LatticeAccount:error= set, so the user can sign in again.
 
-=lattice_account_logout_async(delete_local_data)= stops sync, logs the device out on the server (=POST /logout=), clears the session from the secret store and removes the account from the list. With =delete_local_data= the store key, the media cache key, the account directory and the media cache are deleted too, and the drafts of the account's rooms (a room another listed account is in keeps its draft; with no other account left every draft goes; an account that was signed out already since the start knows no rooms, so beside another account its drafts stay); otherwise a later sign-in of the same user reuses the store. If the server cannot be reached, the local sign-out still happens.
+=lattice_account_logout_async(delete_local_data)= stops sync, logs the device out on the server (=POST /logout=), clears the session from the secret store and removes the account from the list. With =delete_local_data= the store key, the media cache key, the account directory and the media cache are deleted too, and the drafts of the account's rooms (a room another listed account is in keeps its draft; with no other account left every draft goes; an account that was signed out already since the start knows no rooms, so beside another account its drafts stay); otherwise a later sign-in of the same user at the same homeserver reuses the store. If the server cannot be reached, the local sign-out still happens.
 
-A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) moves the account to =SIGNED_OUT= with an error asking to sign in again.
+A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) moves the account to =SIGNED_OUT= with an error asking to sign in again. When the server said it was a soft logout, a password, SSO or OAuth sign-in of that listed account asks for its old device id, so the session goes on with its keys and its verification instead of becoming a new, unverified one.
 
 * Secret backends
 
@@ -111,6 +111,7 @@ Secrets per account (all keyed by the user id):
 |------+---------+-----------|
 | =session= | the serialised =MatrixSession= (access and refresh tokens, device id, OIDC issuer and client id) | lattice at sign-in, matrix-glib on refresh |
 | =lattice.store-key= | the 32-byte SQLCipher key of the account's store | lattice at the first sign-in |
+| =lattice.homeserver= | the base URL of the homeserver the store is from; data kept after a sign-out is opened again only for that one, and a sign-in through another server that names the same user id is refused (=LATTICE_ERROR_CONFLICT=). Without the record (data of an older version) the server the user id names decides, found by discovery | lattice at sign-in and restore |
 | =media-cache-key= | the 32-byte key of the encrypted media cache | matrix-glib |
 | =e2ee-pickle-key= | the 32-byte key of the device's encrypted crypto state | matrix-glib's crypto machine |
 | =e2ee-cross-signing-master=, =-self-signing=, =-user-signing= | the cross-signing seeds this session holds | matrix-glib's crypto machine |

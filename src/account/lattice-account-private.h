@@ -22,6 +22,8 @@ G_BEGIN_DECLS
 /* The secret names lattice adds next to matrix-glib's own ("session",
  * "media-cache-key"), all keyed by the account's user id. */
 #define LATTICE_SECRET_STORE_KEY "lattice.store-key"
+/* the base URL of the homeserver the account's store came from */
+#define LATTICE_SECRET_HOMESERVER "lattice.homeserver"
 
 /* ── LatticeHomeserver ───────────────────────────────────────────────── */
 
