@@ -32,6 +32,9 @@
 #include <matrix-glib.h>
 #include <string.h>
 
+/* liblattice's own, for the tests */
+void lattice_app_lock_add_suspended_internal(LatticeAppLock *self, gint64 us);
+
 /* ── a prompt that answers the start-up passphrase ───────────────────── */
 
 #define TEST_TYPE_PROMPT (test_prompt_get_type())
@@ -287,6 +290,19 @@ test_idle(void)
 	g_assert_true(lattice_app_lock_check_idle(lock, g_get_monotonic_time() + timeout_us + 1));
 	g_assert_true(lattice_app_lock_get_locked(lock));
 	g_assert_cmpuint(notifies, ==, 1);
+
+	/* a suspended machine's time counts: the first key after it locks
+	 * instead of starting the clock again */
+	g_assert_true(unlock(lock, "2468", &error));
+	lattice_app_lock_add_suspended_internal(lock, timeout_us / 2);
+	lattice_app_lock_report_activity(lock);
+	g_assert_false(lattice_app_lock_get_locked(lock));
+	lattice_app_lock_add_suspended_internal(lock, timeout_us / 2);
+	g_assert_false(lattice_app_lock_check_idle(lock, g_get_monotonic_time()));
+	lattice_app_lock_add_suspended_internal(lock, timeout_us / 2 + G_USEC_PER_SEC);
+	lattice_app_lock_report_activity(lock);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	notifies = 1;
 
 	/* activity does not open it; unlocking does */
 	lattice_app_lock_report_activity(lock);

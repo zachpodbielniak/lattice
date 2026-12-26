@@ -34,6 +34,7 @@
 #include "account/lattice-account-private.h"
 
 #include <string.h>
+#include <time.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
@@ -62,6 +63,8 @@ struct _LatticeAppLock
 	gulong                 config_id;
 	gboolean               locked;
 	gint64                 last_activity;   /* monotonic, microseconds */
+	gint64                 last_suspended;  /* suspended_us() at last_activity */
+	gint64                 test_suspended;  /* added by the tests */
 	guint                  timer_id;
 	/* the stored app-lock secret: unknown until looked up */
 	gboolean               secret_known;
@@ -275,6 +278,61 @@ uses_passphrase(
 	return lattice_secret_backend_is_passphrase_internal(self->config);
 }
 
+/*
+ * suspended_us:
+ *
+ * How long the machine has been suspended since it started: the time
+ * that counts for the idle clock but that g_get_monotonic_time() leaves
+ * out.  Read as the difference of two clocks, so a few microseconds off;
+ * 0 where the system has no such pair.
+ */
+static gint64
+suspended_us(
+	LatticeAppLock *self
+){
+	gint64 us = 0;
+#if defined(__APPLE__)
+	/* there the monotonic clock runs on and the uptime clock stops */
+	us = (gint64)((clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1000);
+#elif defined(CLOCK_BOOTTIME)
+	struct timespec with;
+	struct timespec without;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &without) == 0 && clock_gettime(CLOCK_BOOTTIME, &with) == 0)
+		us = ((gint64)with.tv_sec - (gint64)without.tv_sec) * G_USEC_PER_SEC +
+		     ((gint64)with.tv_nsec - (gint64)without.tv_nsec) / 1000;
+#endif
+	return us + self->test_suspended;
+}
+
+/* The idle clock starts again now. */
+static void
+restart_idle(
+	LatticeAppLock *self
+){
+	self->last_activity = g_get_monotonic_time();
+	self->last_suspended = suspended_us(self);
+}
+
+/* Microseconds without activity at the monotonic time @now_us, suspended
+ * ones included. */
+static gint64
+idle_us(
+	LatticeAppLock *self,
+	gint64          now_us
+){
+	return now_us - self->last_activity + MAX(suspended_us(self) - self->last_suspended, 0);
+}
+
+/* The tests' suspend: the machine slept for @us (it can only add time). */
+void
+lattice_app_lock_add_suspended_internal(
+	LatticeAppLock *self,
+	gint64          us
+){
+	self->test_suspended += MAX(us, 0);
+}
+
 static void
 set_locked(
 	LatticeAppLock *self,
@@ -286,7 +344,7 @@ set_locked(
 	if (self->accounts != NULL)
 		lattice_account_manager_set_content_locked_internal(self->accounts, locked);
 	if (!locked)
-		self->last_activity = g_get_monotonic_time();
+		restart_idle(self);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_LOCKED]);
 	schedule_check(self);
 }
@@ -325,8 +383,8 @@ schedule_check(
 	}
 	if (!config_enabled(self) || self->locked)
 		return;
-	remaining = self->last_activity + (gint64)lattice_app_lock_get_timeout(self) * 60 * G_USEC_PER_SEC -
-	            g_get_monotonic_time();
+	remaining = (gint64)lattice_app_lock_get_timeout(self) * 60 * G_USEC_PER_SEC -
+	            idle_us(self, g_get_monotonic_time());
 	seconds = (remaining <= 0) ? 1 : (guint)MIN(remaining / G_USEC_PER_SEC + 1, CHECK_INTERVAL_S);
 	self->timer_id = g_timeout_add_seconds(seconds, on_check, self);
 }
@@ -350,7 +408,7 @@ on_config_changed(
 		 * PIN: the lock stays closed until lattice_app_lock_unlock_async()
 		 * is given the secret.
 		 */
-		self->last_activity = g_get_monotonic_time();
+		restart_idle(self);
 		if (config_enabled(self) && !self->secret_known)
 			lookup_secret(self);
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ENABLED]);
@@ -454,7 +512,7 @@ static void
 lattice_app_lock_init(
 	LatticeAppLock *self
 ){
-	self->last_activity = g_get_monotonic_time();
+	restart_idle(self);
 }
 
 /* The first lookups of a lock closed at start-up. */
@@ -810,14 +868,24 @@ lattice_app_lock_get_timeout(
  * The user did something (a key, a click, a focus change): the idle
  * clock starts again.  Cheap; frontends call it on every input event.
  * Does nothing while locked (only unlocking opens the lock).
+ *
+ * When the idle time had run out already (the first key after the machine
+ * was suspended, before the library's own timer ran) it locks instead: a
+ * frontend looks at #LatticeAppLock:locked afterwards and drops the event
+ * when the lock is closed.
  */
 void
 lattice_app_lock_report_activity(
 	LatticeAppLock *self
 ){
 	g_return_if_fail(LATTICE_IS_APP_LOCK(self));
-	if (!self->locked)
-		self->last_activity = g_get_monotonic_time();
+	if (self->locked)
+		return;
+	/* the shortest timeout is a minute: nothing to ask about before that */
+	if (idle_us(self, g_get_monotonic_time()) >= (gint64)60 * G_USEC_PER_SEC &&
+	    lattice_app_lock_check_idle(self, g_get_monotonic_time()))
+		return;
+	restart_idle(self);
 }
 
 /**
@@ -826,7 +894,8 @@ lattice_app_lock_report_activity(
  * @now_us: the monotonic time (g_get_monotonic_time()) to check at
  *
  * Locks when the lock is enabled, something can unlock it and
- * security.app_lock_timeout minutes passed since the last activity.
+ * security.app_lock_timeout minutes passed since the last activity; time
+ * the machine was suspended counts.
  * The library runs this on its own timer; frontends and tests may call
  * it, e.g. when the window regains focus.
  *
@@ -842,7 +911,7 @@ lattice_app_lock_check_idle(
 		return TRUE;
 	if (!config_enabled(self) || lattice_app_lock_get_method(self) == LATTICE_APP_LOCK_METHOD_NONE)
 		return FALSE;
-	if (now_us - self->last_activity >= (gint64)lattice_app_lock_get_timeout(self) * 60 * G_USEC_PER_SEC)
+	if (idle_us(self, now_us) >= (gint64)lattice_app_lock_get_timeout(self) * 60 * G_USEC_PER_SEC)
 		set_locked(self, TRUE);
 	return self->locked;
 }

@@ -219,6 +219,9 @@ show_locked(
 		lock = lattice_app_get_app_lock(self->app);
 		close_dialogs(self);
 		hide_other_windows(self);
+		/* nobody is recorded behind the lock: what was said waits in the
+		 * preview */
+		lattice_gtk_tiles_foreach(self, lattice_gtk_voice_stop_recording);
 		adw_status_page_set_description(ADW_STATUS_PAGE(self->lock_page),
 		                                lattice_app_lock_get_method(lock) == LATTICE_APP_LOCK_METHOD_PASSPHRASE
 		                                ? "Enter your passphrase to continue."
@@ -304,6 +307,8 @@ on_any_event(
 	gpointer                  user_data
 ){
 	LatticeGtkBackend *self = user_data;
+	LatticeAppLock *lock = lattice_app_get_app_lock(self->app);
+	gboolean was_locked = lattice_app_lock_get_locked(lock);
 
 	switch (gdk_event_get_event_type(event))
 	{
@@ -311,12 +316,13 @@ on_any_event(
 	case GDK_BUTTON_PRESS:
 	case GDK_SCROLL:
 	case GDK_TOUCH_BEGIN:
-		lattice_app_lock_report_activity(lattice_app_get_app_lock(self->app));
+		lattice_app_lock_report_activity(lock);
 		break;
 	default:
 		break;
 	}
-	return FALSE;
+	/* the first event after a suspend may have closed the lock: it goes nowhere */
+	return !was_locked && lattice_app_lock_get_locked(lock);
 }
 
 static void

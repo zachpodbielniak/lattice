@@ -985,7 +985,18 @@ guard_middleware(
 		}
 		/* a request is activity for the app lock's idle clock */
 		if (!safe && lattice_app_get_app_lock(self->app) != NULL)
-			lattice_app_lock_report_activity(lattice_app_get_app_lock(self->app));
+		{
+			LatticeAppLock *lock = lattice_app_get_app_lock(self->app);
+			gboolean was_locked = lattice_app_lock_get_locked(lock);
+
+			lattice_app_lock_report_activity(lock);
+			/* the first request after a suspend may have closed it */
+			if (!was_locked && lattice_app_lock_get_locked(lock))
+			{
+				htmx_context_set_response(context, plain_status(403, "lattice is locked"));
+				return;
+			}
+		}
 	}
 	else if (!safe && g_strcmp0(path, "/login") != 0)
 	{
