@@ -42,10 +42,10 @@
  * 0.37.0: keys and characters in their order, input methods for a prompt
  * 0.37.1: the frame of the window, text by the clipboard's reader
  * 0.37.3: the window's application id
- * 0.37.4: a long word does not freeze the window */
-#if LRG_CHECK_VERSION(0, 37, 4)
+ * 0.38.1: a long word does not freeze the window */
+#if LRG_CHECK_VERSION(0, 38, 1)
 #else
-#error "clients/lrg needs libregnum 0.37.4 or newer (LRG_DIR)"
+#error "clients/lrg needs libregnum 0.38.1 or newer (LRG_DIR)"
 #endif
 
 G_BEGIN_DECLS
