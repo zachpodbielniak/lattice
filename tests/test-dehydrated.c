@@ -508,6 +508,9 @@ test_unlock_makes_device(void)
 	party_wait_ready(alice, E2_ROOM);
 	key = setup_recovery(alice);
 	TH_WAIT_UNTIL(!lattice_security_center_get_busy(alice->security));
+	/* the batch with the account data is applied (the next poll is here):
+	 * this server does not answer an old token again */
+	TH_WAIT_UNTIL(server->polls->len > 0);
 	party_quit(server, alice, config);
 	party_wait_ready(alice, E2_ROOM);
 	TH_WAIT_UNTIL(lattice_security_center_get_has_secret_storage(alice->security));
