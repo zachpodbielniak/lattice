@@ -371,13 +371,32 @@ open_message_menu(
 		fit.other = lattice_gtk_chat_show_menu(self->chat, g_object_get_data(G_OBJECT(row), "lattice-item"), row, 60, 10);
 }
 
+/*
+ * show_locked_out:
+ *
+ * That dialog, closed, minimizes lattice and comes back.  The check closes
+ * every dialog itself, so here the answer goes nowhere.
+ */
+static void
+show_locked_out(
+	LatticeGtkBackend *self,
+	const GError      *error
+){
+	AdwDialog *dialog;
+
+	lattice_gtk_locked_out_show(self, error);
+	dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+	if (dialog != NULL)
+		g_signal_handlers_disconnect_by_data(dialog, self);
+}
+
 static void
 open_locked_out(
 	LatticeGtkBackend *self
 ){
 	g_autoptr(GError) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
 
-	lattice_gtk_locked_out_show(self, error);
+	show_locked_out(self, error);
 }
 
 static void
@@ -386,7 +405,7 @@ open_key_gone(
 ){
 	g_autoptr(GError) error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the key is gone");
 
-	lattice_gtk_locked_out_show(self, error);
+	show_locked_out(self, error);
 }
 
 static const FitStep STEPS[] =
