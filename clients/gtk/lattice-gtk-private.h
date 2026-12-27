@@ -72,6 +72,9 @@ G_BEGIN_DECLS
 #define LATTICE_GTK_RECEIPT_AVATAR  (16)
 #define LATTICE_GTK_RECEIPT_AVATARS (3)
 #define LATTICE_GTK_RECEIPT_COLUMN  (80)
+/* the same in a narrow window: two avatars, or one and a "+N" */
+#define LATTICE_GTK_RECEIPT_AVATARS_NARROW (2)
+#define LATTICE_GTK_RECEIPT_COLUMN_NARROW  (40)
 /* the image viewer: the largest side an original is decoded at, and
  * how far it zooms in (times the image's own size) */
 #define LATTICE_GTK_VIEWER_MAX_PX   (4096)
@@ -296,11 +299,14 @@ struct _LatticeGtkChat
 	gboolean                   compact;
 	gboolean                   show_avatars;
 	gboolean                   show_receipts;
+	gboolean                   narrow;         /* the split view is collapsed: a phone */
 	LatticeTimeFormat          time_format;
 
 	/* the composer */
 	GtkWidget                 *composer_clamp;
 	gint                       pane_width;      /* the conversation's width (ui.chat_width 0 follows it) */
+	GtkWidget  *composer_extra;   /* the poll, location and game buttons */
+	GtkWidget  *composer_more;    /* GtkMenuButton that holds them in a narrow window */
 	GtkWidget                 *banner_revealer;
 	GtkWidget                 *banner_icon;
 	GtkWidget                 *banner_label;
@@ -1018,6 +1024,29 @@ void
 lattice_gtk_poll_composer_buttons(
 	LatticeGtkChat *chat,
 	GtkWidget      *row
+);
+void
+lattice_gtk_timeline_narrow_changed(
+	LatticeGtkChat *chat
+);
+void
+lattice_gtk_threads_set_narrow(
+	LatticeGtkBackend *self,
+	gboolean           narrow
+);
+void
+lattice_gtk_chat_set_narrow(
+	LatticeGtkChat *chat,
+	gboolean        narrow
+);
+void
+lattice_gtk_composer_set_narrow(
+	LatticeGtkChat *chat,
+	gboolean        narrow
+);
+void
+lattice_gtk_revealer_hide_closed(
+	GtkWidget *revealer
 );
 
 /* lattice-gtk-threads.c */
@@ -2204,6 +2233,11 @@ void
 lattice_gtk_dashboard_attach(
 	LatticeGtkBackend *self,
 	GtkWidget         *bin
+);
+void
+lattice_gtk_dashboard_set_narrow(
+	LatticeGtkBackend *self,
+	gboolean           narrow
 );
 
 void

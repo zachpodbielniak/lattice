@@ -1,0 +1,19 @@
+# libredroid.yaml.in - lattice as an Android app (docs/development/android.org)
+#
+# android.mk fills in the @NAMES@ and writes the result into the build
+# folder; the paths are relative to the top of the repository.
+app:
+  name: lattice
+  id: org.lattice.Client
+  version: @VERSION@
+  icon: data/logo-256x256.png
+kind: gtk
+build:
+  system: make
+  target: @TARGET@
+  options: [ANDROID=1, ANDROID_STAGE=program, ANDROID_ARCH=@ARCH@, DEBUG=@DEBUG@]
+# the themes, which GTK's runtime unpacks into XDG_DATA_DIRS
+assets: [@ASSETS@/share]
+permissions: [network]
+adapters:
+  toolchain: @TOOLCHAIN@

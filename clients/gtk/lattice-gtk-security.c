@@ -1062,6 +1062,12 @@ setup_dialog(
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "go",
 	                                         reset ? ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	/* Enter goes on, but never resets */
+	if (!reset)
+	{
+		g_object_set(entry, "activates-default", TRUE, NULL);
+		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "go");
+	}
 	g_object_set_data(G_OBJECT(dialog), "lattice-entry", entry);
 	g_object_set_data(G_OBJECT(dialog), "lattice-reset", GINT_TO_POINTER(reset));
 	g_signal_connect(dialog, "response", G_CALLBACK(on_setup_response), view);
@@ -1151,6 +1157,9 @@ lattice_gtk_unlock_show(
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "unlock", "Unlock", NULL);
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "unlock", ADW_RESPONSE_SUGGESTED);
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "unlock");
+	g_object_set(entry, "activates-default", TRUE, NULL);
+	adw_dialog_set_focus(dialog, entry);
 	g_object_set_data(G_OBJECT(dialog), "lattice-entry", entry);
 	g_object_set_data(G_OBJECT(dialog), "lattice-check", check);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-view", view, unlock_view_free);

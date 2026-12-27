@@ -55,6 +55,7 @@ GNU make (4.3 or newer) and gcc only, clang on macOS ([[file:macos.org][macos.or
 
 | Option | Default | Effect |
 |--------+---------+--------|
+| =ANDROID=1= | 0, never detected | build the GTK frontend as an Android app in =build/{release,debug}-android-ARCH/=, with =ANDROID_ARCH=aarch64= (default) or =x86_64=: [[file:android.org][android.org]]. The other options of this table do not apply |
 | =GTK=0= or =GTK=1= | 1 if =gtk4= and =libadwaita-1= are found by pkg-config | build the GTK frontend (=-DLATTICE_HAVE_GTK=1=) |
 | =TUI=0= or =TUI=1= | 1 if =ncursesw= is found | build the terminal frontend (=-DLATTICE_HAVE_TUI=1=) |
 | =WEB=0= or =WEB=1= | 1 if =deps/htmx-glib= is checked out and =glib-compile-resources= exists | build the browser frontend (=-DLATTICE_HAVE_WEB=1=): =deps/htmx-glib= as a static archive (release, sanitizers off, lattice's hardening flags) linked into the binary only, =data/web/= compiled in as a GResource; no package beyond liblattice's own |

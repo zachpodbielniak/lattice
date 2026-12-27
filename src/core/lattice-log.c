@@ -27,6 +27,11 @@
  * the newest are dropped and counted, and the count is logged once there
  * is room.  A fatal message waits for the queue, then goes to stderr
  * directly, since the process is about to end.
+ *
+ * On Android GTK's runtime has set the one writer GLib allows, which
+ * passes everything to the system log.  There this file takes the default
+ * handler instead (g_log(), so all of lattice's own messages): the same
+ * threshold and log file, and the system log in place of stderr.
  */
 
 #include "lattice.h"
@@ -379,6 +384,26 @@ lattice_log_write(
 	push(LOG_JOB_FILE, lattice_log_format_line(domain, level, message, g_get_real_time()), NULL);
 }
 
+#ifdef __ANDROID__
+/* what GTK's runtime had set: it writes to the system log */
+static GLogFunc log_system_handler;
+
+static void
+lattice_log_handler(
+	const gchar    *domain,
+	GLogLevelFlags  level,
+	const gchar    *message,
+	gpointer        user_data
+){
+	if (!lattice_log_level_enabled(level))
+		return;
+	lattice_log_write(domain, level, message);
+	/* the process is about to end: everything before it first */
+	if ((level & (G_LOG_FLAG_FATAL | G_LOG_LEVEL_ERROR)) != 0)
+		lattice_log_flush();
+	log_system_handler(domain, level, message, user_data);
+}
+#else
 static GLogWriterOutput
 lattice_log_writer(
 	GLogLevelFlags   level,
@@ -420,6 +445,7 @@ lattice_log_writer(
 	}
 	return G_LOG_WRITER_HANDLED;
 }
+#endif
 
 /* Closes the log file.  The logger thread only. */
 static void
@@ -546,7 +572,11 @@ lattice_log_setup(
 	if (!log_installed)
 	{
 		log_installed = TRUE;
+#ifdef __ANDROID__
+		log_system_handler = g_log_set_default_handler(lattice_log_handler, NULL);
+#else
 		g_log_set_writer_func(lattice_log_writer, NULL, NULL);
+#endif
 	}
 	if (log_config != config)
 	{

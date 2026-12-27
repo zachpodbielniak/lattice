@@ -1,0 +1,100 @@
+# .forgejo/workflows/android.yml - the Android app, as a build artifact
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Runs for a version tag (v*) and by hand. It builds the arm64 APK inside
+# the image of ci/android/Containerfile and uploads it as an artifact of
+# the run; for a tag it also attaches it to the tag's release.
+#
+# Secrets (docs/development/android.org, "The Forgejo build"):
+#   RELEASE_KEYSTORE_BASE64    the release key (make ANDROID=1 keystore), base64
+#   RELEASE_KEYSTORE_PASSWORD  its password
+#   RELEASE_TOKEN              optional: write:repository; else the job's own token
+# Without the key the APK is signed by a debug key that is new in every
+# run, so it is an artifact only and never goes on a release.
+# Variable: LATTICE_ANDROID_IMAGE, to use another image.
+
+name: android
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  apk:
+    name: Android APK (aarch64)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_ANDROID_IMAGE || 'git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.9.0' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      ANDROID_MAKE: make ANDROID=1 ANDROID_TOOLCHAIN=sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      # .gitmodules names SSH addresses, which need a key even for a public
+      # repository
+      - name: Submodules over HTTPS
+        run: |
+          git config --global --add safe.directory '*'
+          git config --global --add url.https://git.podbielniak.com/.insteadOf git@git-ssh.podbielniak.com:
+          git config --global --add url.https://gitlab.com/.insteadOf git@gitlab.com:
+          git submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: The version, and the tag that must match it
+        run: |
+          VERSION="$(${ANDROID_MAKE} -s version)"
+          if [[ "${{ github.ref_type }}" == tag && "${{ github.ref_name }}" != "v${VERSION}" ]]
+          then
+            echo "tag ${{ github.ref_name }} does not match config.mk's ${VERSION}"
+            exit 1
+          fi
+          echo "VERSION=${VERSION}" >> "${GITHUB_ENV}"
+
+      - name: The release key
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [[ -z "${RELEASE_KEYSTORE_BASE64}" ]]
+          then
+            echo "::warning::RELEASE_KEYSTORE_BASE64 is not set: this APK gets a debug key and is not put on a release"
+            exit 0
+          fi
+          KEYSTORE="${RUNNER_TEMP:-/tmp}/lattice-release.p12"
+          (umask 077 && printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE}")
+          echo "ANDROID_KEYSTORE=${KEYSTORE}" >> "${GITHUB_ENV}"
+
+      - name: Build
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: ${ANDROID_MAKE} dist
+
+      - name: Check the signature and the version
+        if: env.ANDROID_KEYSTORE != ''
+        run: ${ANDROID_MAKE} verify
+
+      - name: Forget the release key
+        if: always()
+        run: |
+          if [[ -n "${ANDROID_KEYSTORE:-}" && -f "${ANDROID_KEYSTORE}" ]]
+          then
+            shred -u "${ANDROID_KEYSTORE}"
+          fi
+
+      - name: The APK as an artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: lattice-android-aarch64
+          path: build/release-android-aarch64/dist/
+          if-no-files-found: error
+
+      - name: The APK on the tag's release
+        if: github.ref_type == 'tag' && env.ANDROID_KEYSTORE != ''
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        run: ci/android/attach-release.sh "${{ github.ref_name }}" build/release-android-aarch64/dist/*

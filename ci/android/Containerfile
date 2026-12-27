@@ -1,0 +1,36 @@
+# ci/android/Containerfile - the image .forgejo/workflows/android.yml runs in
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# libredroid's toolchain image (the NDK, GTK, libadwaita and the other
+# libraries, Rust) plus libredroid itself and what a Forgejo job needs.
+# `make ANDROID=1 LIBREDROID_DIR=/path ci-image` builds it: it takes the
+# toolchain image libredroid made, and both sources from git, as committed.
+# A job then needs no podman of its own and no privileges, and compiles
+# lattice only (docs/development/android.org).
+
+ARG TOOLCHAIN
+FROM ${TOOLCHAIN}
+
+ARG LIBREDROID_COMMIT=unknown
+LABEL org.lattice.libredroid.commit=${LIBREDROID_COMMIT}
+
+# node and git are the checkout action's, jq the release step's
+# (a mirror that goes silent hangs dnf for good: give up on it, try again)
+RUN for try in 1 2 3; do \
+        timeout 180 dnf -y install --setopt=install_weak_deps=False nodejs git jq && break; \
+    done \
+ && dnf clean all && node --version && git --version && jq --version
+
+COPY src /tmp/src
+RUN make -C /tmp/src/yaml-glib all install PREFIX=/usr LIBDIR=/usr/lib64 \
+ && ldconfig \
+ && make -C /tmp/src/libredroid all install PREFIX=/usr \
+ && rm -rf /tmp/src \
+ && libredroid --version
+
+ENV ANDROID_HOME=/opt/libredroid/sdk \
+    LIBREDROID_HOME=/opt/libredroid/home
+
+WORKDIR /src

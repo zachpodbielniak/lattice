@@ -18,6 +18,11 @@
 #include <unistd.h>
 
 #include "clients.h"
+#ifdef __ANDROID__
+#include <libredroid-dirs.h>
+#include <libredroid-timezone.h>
+#include <libredroid-tls.h>
+#endif
 #ifdef LATTICE_HAVE_GST
 #include "lattice-voice-client.h"
 #endif
@@ -443,6 +448,10 @@ attach(
 	g_auto(GStrv) command = NULL;
 	g_autoptr(GError) error = NULL;
 
+#ifdef __ANDROID__
+	/* an app cannot start a program that outlives it */
+	opt_standalone = TRUE;
+#endif
 	/* the smoke test signs in by itself, with secrets in memory only */
 	if (opt_standalone || lattice_app_get_demo(app) || g_getenv("LATTICE_GUI_SMOKE") != NULL ||
 	    !lattice_config_get_boolean(lattice_app_get_config(app), "daemon.enabled"))
@@ -589,6 +598,38 @@ register_builtin_backends(
 	(void)registry;
 }
 
+#ifdef __ANDROID__
+/*
+ * android_init:
+ *
+ * What the desktop gives a program and Android does not: directories
+ * only lattice can read (before the first g_get_user_data_dir()), the
+ * phone's time zone (GLib's local time is UTC without it) and a TLS
+ * backend with the system's certificates.  Without the directories
+ * nothing may be written, so that one ends the start; without the
+ * certificates every connection fails by itself, and the demo still runs.
+ */
+static gboolean
+android_init(void)
+{
+	g_autoptr(GError) error = NULL;
+
+	if (!libredroid_use_private_dirs(&error))
+	{
+		g_critical("no private directories: %s", error->message);
+		return FALSE;
+	}
+	if (!libredroid_use_phone_time_zone(&error))
+	{
+		g_warning("no time zone: %s", error->message);
+		g_clear_error(&error);
+	}
+	if (!libredroid_tls_init(&error))
+		g_warning("no TLS: %s", error->message);
+	return TRUE;
+}
+#endif
+
 int
 main(
 	int   argc,
@@ -609,6 +650,10 @@ main(
 	guint i;
 
 	setlocale(LC_ALL, "");
+#ifdef __ANDROID__
+	if (!android_init())
+		return EXIT_FAILURE;
+#endif
 	if (argc > 1 && strcmp(argv[1], "daemon") == 0)
 		return lattice_daemon_main(argc - 1, argv + 1);
 

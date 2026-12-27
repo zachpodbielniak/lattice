@@ -1481,6 +1481,7 @@ lattice_gtk_call_banner_new(
 	g_signal_connect(chat->call_banner_return, "clicked", G_CALLBACK(on_return_clicked), chat);
 	gtk_box_append(GTK_BOX(box), chat->call_banner_return);
 	gtk_revealer_set_child(GTK_REVEALER(chat->call_banner), box);
+	lattice_gtk_revealer_hide_closed(chat->call_banner);
 	return chat->call_banner;
 }
 

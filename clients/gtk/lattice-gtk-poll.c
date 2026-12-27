@@ -284,19 +284,20 @@ location_buttons(
 	GtkWidget *map;
 	GtkWidget *copy;
 
-	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	row = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(row), 6);
 	map = gtk_button_new_with_label("Open map");
 	gtk_widget_add_css_class(map, "small");
 	gtk_widget_set_tooltip_text(map, "Opens OpenStreetMap in your browser");
 	g_object_set_data_full(G_OBJECT(map), "lattice-uri", lattice_location_dup_map_url(location), g_free);
 	g_signal_connect(map, "clicked", G_CALLBACK(on_open_map), chat);
-	gtk_box_append(GTK_BOX(row), map);
+	adw_wrap_box_append(ADW_WRAP_BOX(row), map);
 	copy = gtk_button_new_with_label("Copy geo: link");
 	gtk_widget_add_css_class(copy, "flat");
 	gtk_widget_add_css_class(copy, "small");
 	g_object_set_data_full(G_OBJECT(copy), "lattice-uri", lattice_location_dup_geo_uri(location), g_free);
 	g_signal_connect(copy, "clicked", G_CALLBACK(on_copy_geo), chat);
-	gtk_box_append(GTK_BOX(row), copy);
+	adw_wrap_box_append(ADW_WRAP_BOX(row), copy);
 	return row;
 }
 
@@ -995,6 +996,7 @@ lattice_gtk_poll_composer_buttons(
 	GtkWidget *poll;
 	GtkWidget *location;
 	GtkWidget *game;
+	GtkWidget *extra;
 
 	/* "New game" (lattice-gtk-game.c) sits with them */
 	game = gtk_button_new_from_icon_name("applications-games-symbolic");
@@ -1018,7 +1020,12 @@ lattice_gtk_poll_composer_buttons(
 	gtk_widget_set_margin_bottom(location, 6);
 	g_signal_connect(poll, "clicked", G_CALLBACK(on_poll_button), chat);
 	g_signal_connect(location, "clicked", G_CALLBACK(on_location_button), chat);
-	gtk_box_append(GTK_BOX(row), poll);
-	gtk_box_append(GTK_BOX(row), location);
-	gtk_box_append(GTK_BOX(row), game);
+	/* together, so that a narrow window can put them behind one button
+	 * (lattice_gtk_composer_set_narrow()) */
+	extra = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	gtk_box_append(GTK_BOX(extra), poll);
+	gtk_box_append(GTK_BOX(extra), location);
+	gtk_box_append(GTK_BOX(extra), game);
+	chat->composer_extra = extra;
+	gtk_box_append(GTK_BOX(row), extra);
 }

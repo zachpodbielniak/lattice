@@ -39,6 +39,10 @@ $(firstword $(LATTICE_GOALS)):
 	+@LATTICE_HANDED_OFF=1 $(LATTICE_GMAKE) --no-print-directory $(MAKECMDGOALS)
 $(filter-out $(firstword $(LATTICE_GOALS)),$(LATTICE_GOALS)):
 	@:
+else ifeq ($(ANDROID)$(ANDROID_STAGE),1)
+# ── an APK: libredroid runs this Makefile again, in its own copy ───────
+include config.mk
+include android.mk
 else
 
 include config.mk
@@ -367,8 +371,8 @@ endif
 endif
 
 .PHONY: all  ## Build deps, liblattice (static, shared, .pc, GIR) and the lattice binary
-all: check-deps $(LIB_STATIC) $(LIB_SHARED) $(PC_FILE) $(BIN_TARGET) \
-     $(if $(filter 1,$(GIR)),$(TYPELIB_FILE))
+all: check-deps $(if $(filter 1,$(ANDROID)),$(BIN_TARGET),$(LIB_STATIC) $(LIB_SHARED) $(PC_FILE) $(BIN_TARGET) \
+     $(if $(filter 1,$(GIR)),$(TYPELIB_FILE)))
 
 .PHONY: lib  ## Build liblattice only
 lib: $(LIB_STATIC) $(LIB_SHARED) $(PC_FILE)
@@ -423,7 +427,7 @@ check-deps:
 # otherwise fails at link time with undefined matrix_* symbols far from
 # the cause.
 $(YAML_GLIB_LIB): FORCE
-	$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) $(DEP_MAKEFLAGS) $(if $(filter 1,$(DARWIN)),$(YAML_GLIB_LIB:$(YAML_GLIB_DIR)/%=%),lib)
+	$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) $(DEP_MAKEFLAGS) $(if $(filter 1,$(DEPS_STATIC)),$(YAML_GLIB_LIB:$(YAML_GLIB_DIR)/%=%),lib)
 
 $(LQL_LIB): FORCE
 	$(MAKE) --no-print-directory -C $(LQL_DIR) $(LQL_MAKEFLAGS) static
@@ -440,11 +444,11 @@ $(AI_MCP_GLIB_LIB): $(AI_GLIB_LIB)
 # With the RTC library only a prerequisite-only target, make kept the time
 # it saw before the sub-make, and a change to matrix-glib's RTC code alone
 # was neither copied here nor linked (an old call library ran).
-ifeq ($(DARWIN),0)
+ifeq ($(DEPS_STATIC),0)
 $(MATRIX_GLIB_SO) $(MATRIX_GLIB_A) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_SO) $(MATRIX_GLIB_RTC_A)) &: FORCE
 	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
 else
-# macOS: the archives only (config.mk, DEP_MAKEFLAGS).  orm-glib goes first,
+# macOS and Android: the archives only (config.mk, DEPS_STATIC).  orm-glib goes first,
 # with the flags matrix-glib builds it with: its own `lib` goal would link an
 # ELF library, and matrix-glib takes an archive that exists as it is.
 # Its -Werror is tuned to gcc's warnings, not clang's: they stay warnings.

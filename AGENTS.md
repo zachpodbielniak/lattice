@@ -31,7 +31,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 
 - Secrets (access and refresh tokens, passwords, device and room keys, the store key, recovery keys and passphrases) never appear in config files, logs, `GError` messages, notifications, window titles, toasts or screenshots. The schema enforces the config side by design: there is no option that can hold a secret, and none may be added.
 - Notification text is a leak path for decrypted content: `notifications.show_content` defaults to `false`, so plaintext never reaches the notification daemon, the lock screen or its logs unless the user opts in.
-- Secret storage is libsecret by default (`security.secret_backend: libsecret`), or a start-up passphrase (`passphrase`, asked through the frontend's `LatticeSecretPrompt`) on keyring-less systems, and always on macOS (`lattice_secret_backend_is_passphrase_internal()`, which every reader of the option uses). Access and refresh tokens and the store key live only there; `accounts.yaml` holds user ids and homeservers. The encrypted local store (SQLCipher via orm-glib) is matrix-glib's, keyed with 32 random bytes from the secret store; lattice never opens a second, unencrypted store of message content. Tests search every file lattice wrote for the tokens; keep them passing.
+- Secret storage is libsecret by default (`security.secret_backend: libsecret`), or a start-up passphrase (`passphrase`, asked through the frontend's `LatticeSecretPrompt`) on keyring-less systems, and always on macOS and Android (`lattice_secret_backend_is_passphrase_internal()`, which every reader of the option uses). Access and refresh tokens and the store key live only there; `accounts.yaml` holds user ids and homeservers. The encrypted local store (SQLCipher via orm-glib) is matrix-glib's, keyed with 32 random bytes from the secret store; lattice never opens a second, unencrypted store of message content. Tests search every file lattice wrote for the tokens; keep them passing.
 - The SSO/OIDC loopback redirect listener (`src/account/lattice-loopback.c`) binds 127.0.0.1 only, uses a random path, accepts only `GET` with the exact `Host`, checks the state in constant time and closes after one accepted redirect. Never loosen any of these. Every transport lattice makes gets `matrix.proxy` (`lattice_transport_configure_internal()`); one that cannot be used blocks connecting (fail closed); never "fall back" to a direct connection.
 - Uploads go through `src/media/` (`media.strip_metadata`): an image that cannot be parsed is refused, never uploaded with its metadata.
 - Logs never contain tokens, keys or message content, at any `logging.level`, including `debug` and `-DLATTICE_DEBUG` builds.
@@ -160,7 +160,7 @@ Report suspected vulnerabilities privately to the maintainer (Zach Podbielniak).
 
 ## Build and test
 
-All builds use GNU make (4.3 or newer) and gcc; there is no meson. macOS builds with clang and Homebrew with the same commands (`make install-deps`, `make`; an old make hands the run to Homebrew's `gmake`; `Formula/lattice.rb`, `docs/development/macos.org`): `DARWIN` in `config.mk` (from `uname`, never passed) holds the differences, `src/compat/lattice-darwin.h` the missing libc calls; never an `#ifdef __APPLE__` in a submodule. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
+All builds use GNU make (4.3 or newer) and gcc; there is no meson. macOS builds with clang and Homebrew with the same commands (`make install-deps`, `make`; an old make hands the run to Homebrew's `gmake`; `Formula/lattice.rb`, `docs/development/macos.org`): `DARWIN` in `config.mk` (from `uname`, never passed) holds the differences, `src/compat/lattice-darwin.h` the missing libc calls; never an `#ifdef __APPLE__` in a submodule. Android is asked for (`ANDROID=1`, `docs/development/android.org`): `android.mk` hands this tree to libredroid, whose make runs the ordinary Makefile again with `ANDROID_STAGE=program`; GTK only, `git add` new files first. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
 
 ```sh
 git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib, deps/htmx-glib
@@ -170,6 +170,7 @@ make tests                               # build and run the hermetic suite (`ma
 make DEBUG=1 ASAN=1 UBSAN=1 tests        # debug + AddressSanitizer + UBSan (GIR off automatically)
 make gir                                 # build/release/Lattice-1.0.gir and .typelib
 make gi-check                            # exercise the typelib from python3-gobject (scratch HOME, no display)
+make ANDROID=1 [ANDROID_ARCH=x86_64] LIBREDROID_DIR=/path all  # the GTK frontend as an APK, build/release-android-aarch64/
 make deps                                # build the vendored yaml-glib, matrix-glib and (SUET=1) tallow
 make config-files                        # regenerate data/default-config.yaml and docs/configuration/options.org
 make layering-check                      # library-first rules (see above)
@@ -210,7 +211,8 @@ make help
 src/lattice.h                umbrella header (the only one consumers include)
 src/core/                    LatticeApp (composition root), lattice-error, lattice-version, lattice-types, lattice-log
                              (logging.level, logging.file)
-src/compat/                  lattice-darwin.h: libc calls macOS lacks, force-included by config.mk there only
+src/compat/                  lattice-darwin.h, lattice-android.h: libc calls macOS and Android lack, force-included by
+                             config.mk there only
 src/config/                  lattice-config-schema.c (every option: the single source of truth), LatticeConfig
 src/theme/                   LatticeTheme: palettes shared by the frontends; LatticeScene: scene files of the libregnum frontend
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
@@ -288,9 +290,10 @@ tools/lattice-embed-scenes.sh  data/scenes/*.yaml into the library
 tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless podman, 127.0.0.1) + test-synapse
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
+android.mk, data/android/    make ANDROID=1: libredroid's configuration and the APK (docs/development/android.org)
 Formula/lattice.rb           the Homebrew formula: this repository is its own tap (docs/development/macos.org)
-ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every CI job; both forges call it)
-.forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
+ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every GitLab CI job); ci/android/: the image and release step of the Android job
+.forgejo/workflows/android.yml  Forgejo Actions: the APK of a version tag;  .gitlab-ci.yml: GitLab CI (the test jobs)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local); .lrg2d.desktop.in: "Lattice (lrg2d)", with LRG_BACKEND=1
 data/logo.png                the logo (1024x1024, transparent); data/logo-256x256.png is the desktop icon
@@ -444,6 +447,7 @@ The GTK frontend is `clients/gtk/` (`lattice-gtk-private.h` lists its files; det
 
 ### Layout and drawing
 
+- **The GTK window must fit 360 px** (a phone, `ANDROID=1`). A `GtkStack` asks for its widest page and a closed sliding `GtkRevealer` for its child's width even when neither is shown: `gtk_stack_set_hhomogeneous(…, FALSE)` and `lattice_gtk_revealer_hide_closed()`. Rows of buttons go in an `AdwWrapBox`.
 - **A wrapping `GtkLabel` still reports the unwrapped string as its natural width**, and a `GtkScrolledWindow` left at `GTK_POLICY_AUTOMATIC` gives its child exactly that: one long message makes the whole timeline scroll sideways. Use `GTK_POLICY_NEVER` horizontally so the wrap actually happens; `ui.chat_width` is applied with an `AdwClamp`, not a size request.
 - **A `GtkListBox` in a `GtkScrolledWindow` fills the viewport** unless its alignment says otherwise. Use `GTK_ALIGN_START`.
 - **A size request is a floor, not a cap**, so a child in a box sets the box's width. Use an *overlay* child for something that must cost no width (timestamps in a gutter).

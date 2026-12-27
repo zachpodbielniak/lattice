@@ -82,7 +82,7 @@ Remaining:
 
 - [X] A first green =make test-integration= run against Synapse v1.166.0: all 10 cases passed (2026-12-07). It found that matrix-glib applied encrypted edits and reactions as plain messages, fixed in matrix-glib v0.3.4.
 - [X] =make test-integration= on matrix-glib v0.5.0 (2026-12-07): all 12 cases green against Synapse v1.166.0, now over simplified sliding sync (auto mode), including a thread reply and a poll vote between alice and bob; it found matrix-glib refusing edits of encrypted own messages whose remote copy replaced the echo (worked around in the bridge).
-- [X] Run =make test-integration= in CI where podman is available: the =integration= job of =.forgejo/workflows/ci.yml= and =.gitlab-ci.yml= (nightly or manual, on a runner that allows nested rootless podman; [[file:docs/development/ci.org][ci]]).
+- [X] Run =make test-integration= in CI where podman is available: the =integration= job of =.gitlab-ci.yml= (nightly or manual, on a runner that allows nested rootless podman; [[file:docs/development/ci.org][ci]]).
 - [X] Scanning QR codes: zbar in binary mode (=ZBAR=1=; =lattice_qr_decode_image()=, =_decode_gray()=, =_payload_from_scanner()=); GTK scans with the camera (GStreamer, =GST=1=) or from an image file, the terminal from an image file; =/e2ee/qr-scan= verifies end to end.
 - [X] Dehydrated devices (MSC3814, matrix-glib v0.5.0): =security.dehydrated_device= (off by default, asks before turning on) keeps a dehydrated device after cross-signing and secret storage are set up, rotates it, and rehydrates on a new sign-in when the key is available; status in both security views. Turning it off deletes the server's dehydrated device (matrix-glib v0.6.2), optionally forgetting the key.
 - [X] Device management (list, rename, delete) through matrix-glib's device API (=matrix_client_get_devices_async()= and friends).
@@ -95,7 +95,7 @@ Remaining:
 * DONE Chat export and CI
 
 - [X] Chat export in the library (=lattice_room_export_async()=): org (the notes format: a heading per day and per message, properties, bodies in example blocks), JSON (the events as received, decrypted beside them), self-contained HTML (sanitized, no remote resources) and plain text (one line per message); date ranges, state events, opt-in media in a private sibling directory; the plaintext gate for encrypted rooms; files =0600=, atomic. GTK "Export chat…" and =/export= in both frontends ([[file:docs/export/index.org][export]]).
-- [X] CI on Forgejo (=.forgejo/workflows/ci.yml=) and GitLab (=.gitlab-ci.yml=) in a Fedora image (=ci/Containerfile=), one script for both (=ci/lattice-ci.sh=): build and tests, sanitizers, the toolkit-free library, layering/docs/GIR/gi-check, screenshots, tui-smoke, gui-smoke, and the integration run ([[file:docs/development/ci.org][ci]]).
+- [X] CI on GitLab (=.gitlab-ci.yml=) in a Fedora image (=ci/Containerfile=), one script for every job (=ci/lattice-ci.sh=): build and tests, sanitizers, the toolkit-free library, layering/docs/GIR/gi-check, screenshots, tui-smoke, gui-smoke, and the integration run ([[file:docs/development/ci.org][ci]]).
 - A first green run on each forge — *not doable from a worktree*: it needs the branch pushed to the Forgejo and GitLab remotes and their runners (nested rootless podman for the integration job); pushing waits for the maintainer. Every job runs locally through =ci/lattice-ci.sh <job>= (the same script both forges call).
 
 * DONE M3 — chat buffers
