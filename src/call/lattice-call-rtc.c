@@ -1750,7 +1750,7 @@ media_init(
 	{
 		g_autoptr(GError) local_error = NULL;
 
-		ok = matrix_rtc_init(&local_error);
+		ok = lattice_call_gst_init_internal(&local_error) && matrix_rtc_init(&local_error);
 		if (!ok)
 			g_warning("calls: MatrixRTC is unavailable: %s", local_error->message);
 		g_once_init_leave(&inited, 1);

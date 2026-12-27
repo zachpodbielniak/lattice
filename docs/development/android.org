@@ -127,8 +127,9 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 |---------+------------|
 | Chat, encryption, verification, rooms, threads, search, themes, QR codes to show | built in |
 | Messages while the app is not on the screen | no: there is no background service and no push, and Android stops an app it does not show |
-| Notifications, tray | no: they need a session bus |
-| Voice and video calls, voice messages, sound, video | no: =CALLS=0=, =GST=0= |
+| Notifications, tray | no: they need a session bus. Only "In a call" is shown |
+| Voice and video calls | yes ([[*Calls][below]]), without sharing the screen. A call rings only while the app is on the screen |
+| Voice messages, sound and video files | no: =GST=0= |
 | Plugins (Lua, Tallow) | the built-in ones are in the APK, all off until you turn one on (Preferences, Plugins). A =files= scope means lattice's own folder there, as an app sees no other |
 | AI, spell checking, scanning a QR code, =.wasticker= archives | no |
 | Animated images | GIF and WebP, by Android's own decoder (=AImageDecoder=); an APNG shows its first frame. All images are decoded inside lattice's process, without glycin's sandbox |
@@ -150,6 +151,7 @@ What =config.mk= does for the second run:
 - =DEPS_STATIC=1=, as on macOS: =deps/= gives archives only, all linked into one program.
 - =LUA=1= with LuaJIT from =deps/luajit=, which is there for Android alone (elsewhere it is the system's package). Its JIT and FFI are compiled out: plugins run without them everywhere.
 - =SUET=1=: Tallow is written in Tallow, so =deps/tallow= builds its compiler for this computer first (=build/host=), and that writes the C the NDK's compiler takes. clang warns about casts and parentheses in this generated C that gcc accepts.
+- =CALLS=1= links GStreamer's plugins for calls into the program (=gst-webrtc-plugins=, libredroid's toolchain) and the NDK's camera libraries. =-Wl,--no-undefined= refuses a program with a symbol missing, which would only fail on the phone.
 - The built-in plugins and Tallow's standard library go into the APK's =share/lattice/=, which GTK's runtime unpacks into the first of =XDG_DATA_DIRS=; =lattice_plugin_data_dir_internal()= looks there.
 - No =-pie=: Android starts a program by loading it as a shared object, which libredroid's compiler wrapper links. The hardening flags stay.
 - =src/compat/lattice-android.h= is force-included into our objects for =explicit_bzero()=, which Android's libc lacks. No submodule is patched.
@@ -161,6 +163,21 @@ The layout is not Android's own: a phone is a narrow window, and the desktop sho
 The finger is no mouse either: what it does, the touch layout and Back are in [[file:../frontends/gtk.org::*Fingers (=lattice-gtk-touch.c=)][the GTK frontend]]. Two parts are Android's only: libadwaita's own answer to Back is taken out (it closed a whole dialog when a list in it was open), and a video link's card opens the page in the browser, because =yt-dlp= is not there.
 
 A new time zone of the phone counts from the app's next start.
+
+** Calls
+
+A call is the same one as on the desktop ([[file:../calls/index.org][calls]]): LiveKit, end-to-end encrypted, by matrix-glib. What is Android's is in =src/call/lattice-call-android.c= and behind =__ANDROID__= in =clients/gtk/lattice-gtk-call.c=:
+
+- *Plugins.* An app has no plugin directory. =lattice_call_gst_init_internal()= starts GStreamer and registers what is linked in; every other call to =gst_init_check()= in liblattice goes through it.
+- *Camera.* GStreamer's own Android camera plugin needs Java of its own, so =latticecamerasrc= reads the NDK's camera (=ACameraManager=, =AImageReader=): the size nearest to 960x720 at most, turned upright from the sensor's orientation and how the phone is held (=lattice_call_set_display_rotation()=, from =libredroid_display_rotation()=). A device provider lists the front and the back camera; without a choice it is the front one.
+- *Microphone and loudspeaker.* GStreamer's OpenSL ES plugin, the microphone with the preset =voice-communication=, for which phones cancel the echo of their loudspeaker.
+- *Permissions.* Android asks for the microphone, the camera (a video call, or the camera turned on) and notifications when a call starts, not before. Without the microphone there is no call; without the camera it is a voice call.
+- *Screen off.* =libredroid_call_start()= runs a foreground service of the types microphone and camera, with "In a call" in the notification shade, and keeps the processor awake; a video call keeps the screen on. =libredroid_call_stop()= ends it.
+- *Layout.* Two people are one above the other while the phone is upright; a narrow window has at most two tiles in a row.
+- *The device menu* is filled as soon as the call is joined: a menu that changes its size while Android opens it is closed at once.
+- *Screen sharing* is hidden: Android has no ScreenCast portal.
+
+To try one in the emulator (=-no-audio=, camera =emulated=), a homeserver with a LiveKit SFU on this computer is enough: =adb reverse= for its ports, and =rtc.node_ip: 10.0.2.2= in LiveKit's configuration, this computer as the emulator sees it.
 
 * Problems
 

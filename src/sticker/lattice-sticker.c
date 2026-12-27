@@ -577,7 +577,7 @@ lattice_sticker_new(
  *
  * Returns: (transfer full) (nullable): the sticker
  *
- * Since: 0.65.2
+ * Since: 0.66.0
  */
 LatticeSticker *
 lattice_sticker_new_received(

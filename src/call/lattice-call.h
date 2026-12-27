@@ -301,6 +301,11 @@ lattice_call_get_screen_sharing(
 	LatticeCall *self
 );
 
+void
+lattice_call_set_display_rotation(
+	gint degrees
+);
+
 gboolean
 lattice_call_check_screen_share(
 	LatticeCall  *self,

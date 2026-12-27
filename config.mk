@@ -269,7 +269,7 @@ ifeq ($(ANDROID),1)
     GLYCIN := 0
     ZBAR := 0
     SPELL := 0
-    CALLS := 0
+    CALLS := 1
     AI := 0
     GTK := 1
     TUI := 0
@@ -365,7 +365,10 @@ CALLS ?= $(shell pkg-config --exists $(CALLS_PKG_DEPS) 2>/dev/null && echo 1 || 
 MATRIX_GLIB_RTC_SO = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.so.0
 MATRIX_GLIB_MAKEFLAGS += RTC=$(CALLS)
 ifeq ($(CALLS),1)
-    CALLS_LIB_PKGS = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
+    # Android: the plugins are linked in, and the camera is the NDK's
+    # (src/call/lattice-call-android.c)
+    CALLS_LIB_PKGS = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0 \
+                     $(if $(filter 1,$(ANDROID)),gstreamer-base-1.0 gst-webrtc-plugins libredroid-gio)
     OPT_CFLAGS += -DLATTICE_HAVE_CALLS=1 -isystem $(MATRIX_GLIB_DIR)/src/rtc \
                   $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(CALLS_LIB_PKGS) 2>/dev/null))
     CALLS_LIBS  = $(LINK_MATRIX_RTC) $(shell pkg-config --libs $(CALLS_LIB_PKGS) 2>/dev/null)
@@ -592,7 +595,7 @@ ORM_GLIB_LIB       = $(ORM_GLIB_DIR)/build/release/liborm-glib-$(ORM_GLIB_API).a
 MATRIX_GLIB_A      = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.a
 MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
 MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/$(if $(filter 1,$(ANDROID)),$(CARGO_BUILD_TARGET)/)release/libmvz.a
-MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-ljnigraphics -llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc))
+MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-ljnigraphics -lcamera2ndk -lmediandk -lnativewindow -llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc))
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 # libregnum's archive carries yaml-glib (LRG_BACKEND=1, above)
 BIN_YAML_LIB       = $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LINK),$(YAML_GLIB_LIB))
@@ -603,12 +606,15 @@ BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
                      $(TALLOW_LINK) $(if $(filter 1,$(ANDROID)),$(LUAJIT_LIB)) $(ARCHIVES_END)
 # ld64 searches every archive again by itself and has no groups; its clang
 # takes -pie as given.  Android's program is a shared object, never -pie
-BIN_PIE            = $(if $(filter 1,$(DARWIN) $(ANDROID)),,-pie)
+comma := ,
+# Android: the program is a library there, and one with a symbol missing links
+# without a word and only fails on the phone: refused here
+BIN_PIE            = $(if $(filter 1,$(DARWIN) $(ANDROID)),$(if $(filter 1,$(ANDROID)),-Wl$(comma)--no-undefined),-pie)
 ARCHIVES_BEGIN     = $(if $(filter 1,$(DARWIN)),,-Wl,--start-group)
 ARCHIVES_END       = $(if $(filter 1,$(DARWIN)),,-Wl,--end-group)
 MATRIX_GLIB_SYSTEM_LIBS := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null)
 BIN_SYSTEM_LIBS   := $(MATRIX_GLIB_SYSTEM_LIBS) \
-                     $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) 2>/dev/null)) \
+                     $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) $(if $(filter 1,$(ANDROID)),gst-webrtc-plugins) 2>/dev/null)) \
                      $(AI_LIBS) $(LRG_SYS_LIBS)
 ifeq ($(DARWIN),1)
     # GTK: whether this login has the desktop (gtk_backend_is_available())

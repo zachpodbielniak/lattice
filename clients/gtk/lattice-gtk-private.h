@@ -249,6 +249,7 @@ struct _LatticeGtkBackend
 	GtkWidget           *incoming_accept;
 	LatticeCall         *incoming_call;    /* ref, while the card shows */
 	LatticeCall         *active_call;      /* ref: the call we joined, followed */
+	gboolean                phone_turns;     /* Android: the window's size is watched for a turned phone */
 	/* the app lock (lattice-gtk-lock.c) */
 	GtkWidget           *lock_stack;       /* "app" | "locked" */
 	GtkWidget           *lock_page;

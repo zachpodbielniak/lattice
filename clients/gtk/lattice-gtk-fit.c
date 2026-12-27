@@ -706,12 +706,49 @@ open_home(
 	lattice_gtk_show_home(self);
 }
 
+/* The demo's call with video: its tiles and controls. */
+static void
+open_call(
+	LatticeGtkBackend *self
+){
+	(void)lattice_gtk_sidebar_select_room(self, LATTICE_DEMO_CALL_ROOM_ID);
+	lattice_gtk_call_screenshot(self, "video");
+}
+
+/* The same call with a screen shared: the stage over the tiles. */
+static void
+open_call_stage(
+	LatticeGtkBackend *self
+){
+	LatticeCall *call = self->chat->call;
+
+	if (call != NULL && lattice_call_get_joined(call))
+		lattice_call_set_screen_share_enabled_async(call, TRUE, NULL, NULL, NULL, NULL);
+}
+
 static const FitStep PANES[] = {
 	{ "pane room info", open_info },
 	{ "pane thread", open_thread },
 	{ "pane threads", open_threads },
-	{ "dashboard", open_home }
+	{ "dashboard", open_home },
+	{ "call", open_call },
+	{ "call stage", open_call_stage }
 };
+
+/* Whether the pane that was opened shows what it is looked at for: the
+ * demo's people come into its call one after the other. */
+static gboolean
+pane_ready(
+	LatticeGtkBackend *self
+){
+	LatticeCall *call = self->chat->call;
+
+	if (PANES[fit.pane].open == open_call)
+		return call != NULL && g_list_model_get_n_items(lattice_call_get_participants(call)) >= 4;
+	if (PANES[fit.pane].open == open_call_stage)
+		return call != NULL && lattice_call_get_screen_sharing(call);
+	return TRUE;
+}
 
 /*
  * rooms_tick:
@@ -772,6 +809,14 @@ rooms_tick(
 		}
 		if (fit.waited < 4)
 			return G_SOURCE_CONTINUE;
+		if (!pane_ready(self))
+		{
+			if (fit.waited < 40)
+				return G_SOURCE_CONTINUE;
+			g_print("gui-smoke: fit: %s: did not open\n", PANES[fit.pane].name);
+			if (lattice_call_is_supported())
+				fit.failed++;
+		}
 		check(PANES[fit.pane].name, self->window,
 		      adw_application_window_get_content(ADW_APPLICATION_WINDOW(self->window)), TRUE);
 		save_picture(PANES[fit.pane].name, self->window);

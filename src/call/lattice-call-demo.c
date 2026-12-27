@@ -123,7 +123,7 @@ start_stream(
 	g_autoptr(GError) error = NULL;
 	DemoTarget *target;
 
-	if (!gst_init_check(NULL, NULL, &error))
+	if (!lattice_call_gst_init_internal(&error))
 	{
 		g_message("demo call: no GStreamer: %s", error->message);
 		return NULL;
@@ -182,7 +182,7 @@ demo_gst_init_thread(
 	(void)source_object;
 	(void)task_data;
 	(void)cancellable;
-	if (!gst_init_check(NULL, NULL, &error))
+	if (!lattice_call_gst_init_internal(&error))
 		g_task_return_error(task, error);
 	else
 		g_task_return_boolean(task, TRUE);

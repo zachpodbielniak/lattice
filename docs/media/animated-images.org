@@ -11,7 +11,7 @@ An =m.image= whose type is =image/gif= (or =image/apng=, =image/webp=) plays in 
 | Where | What it shows |
 |-------+---------------|
 | GTK timeline | the animation, played as =ui.gif_autoplay= says; paused while scrolled out of view |
-| GTK timeline, stickers | the same (until 0.65.2 a sticker showed its first frame only) |
+| GTK timeline, stickers | the same (until 0.66.0 a sticker showed its first frame only) |
 | GTK image viewer | the animation, always playing (the viewer was opened on purpose); any image type is tried, so an animated PNG sent as =image/png= plays here too |
 | libregnum timeline, viewer | the same as GTK: as =ui.gif_autoplay= says and only while painted; always playing in the viewer |
 | terminal | the first frame (kitty/sixel) and the word =GIF= in the marker: =[GIF: name.gif 437.8 kB]= |
