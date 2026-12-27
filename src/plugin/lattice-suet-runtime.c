@@ -703,14 +703,14 @@ on_output(
  * std_dir:
  *
  * The Tallow standard library: the copy `make install` puts under the
- * data directory, else the source tree's (development and tests).
+ * data directory (the APK's, on Android), else the source tree's (development and tests).
  */
 static gchar *
 std_dir(void)
 {
 	g_autofree gchar *installed = NULL;
 
-	installed = g_build_filename(LATTICE_DATADIR, "tallow-std", NULL);
+	installed = lattice_plugin_data_dir_internal("tallow-std");
 	if (g_file_test(installed, G_FILE_TEST_IS_DIR))
 		return g_steal_pointer(&installed);
 	return g_strdup(LATTICE_TALLOW_DEV_STD_DIR);

@@ -129,7 +129,7 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 | Messages while the app is not on the screen | no: there is no background service and no push, and Android stops an app it does not show |
 | Notifications, tray | no: they need a session bus |
 | Voice and video calls, voice messages, sound, video | no: =CALLS=0=, =GST=0= |
-| Plugins (Lua, Tallow) | no: =LUA=0=, =SUET=0=; the Tallow sandbox is for desktop Linux |
+| Plugins (Lua, Tallow) | the built-in ones are in the APK, all off until you turn one on (Preferences, Plugins). A =files= scope means lattice's own folder there, as an app sees no other |
 | AI, spell checking, scanning a QR code, =.wasticker= archives | no |
 | Animated images | first frame; still images are decoded inside lattice's process, without glycin's sandbox |
 | The daemon | no: the window does the work itself (=--standalone=) |
@@ -147,6 +147,9 @@ What =config.mk= does for the second run:
 
 - =OUTDIR= gets =-android-ARCH=, =ARCH= is the phone's (for the hardening flags, matrix-glib's too).
 - =DEPS_STATIC=1=, as on macOS: =deps/= gives archives only, all linked into one program.
+- =LUA=1= with LuaJIT from =deps/luajit=, which is there for Android alone (elsewhere it is the system's package). Its JIT and FFI are compiled out: plugins run without them everywhere.
+- =SUET=1=: Tallow is written in Tallow, so =deps/tallow= builds its compiler for this computer first (=build/host=), and that writes the C the NDK's compiler takes. clang warns about casts and parentheses in this generated C that gcc accepts.
+- The built-in plugins and Tallow's standard library go into the APK's =share/lattice/=, which GTK's runtime unpacks into the first of =XDG_DATA_DIRS=; =lattice_plugin_data_dir_internal()= looks there.
 - No =-pie=: Android starts a program by loading it as a shared object, which libredroid's compiler wrapper links. The hardening flags stay.
 - =src/compat/lattice-android.h= is force-included into our objects for =explicit_bzero()=, which Android's libc lacks. No submodule is patched.
 

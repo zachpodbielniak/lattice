@@ -666,6 +666,11 @@ lattice_plugin_get_modules_internal(
 	LatticePlugin *self
 );
 
+gchar *
+lattice_plugin_data_dir_internal(
+	const gchar *name
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_PLUGIN_PRIVATE_H */

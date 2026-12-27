@@ -11,7 +11,7 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 64
+VERSION_MINOR = 65
 VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
@@ -133,7 +133,8 @@ endif
 # Android: the NDK's clang, given by libredroid (CC, on its command line),
 # behind a wrapper that links the program as the shared object Android
 # loads.  The flags above hold as they are.  ANDROID_COMPAT stands in for
-# the libc call bionic lacks, in our objects; deps/ does not use it.
+# the libc call bionic lacks, in our objects and Tallow's; the rest of
+# deps/ does not use it.
 ifeq ($(ANDROID),1)
     ANDROID_COMPAT = -include $(abspath src/compat/lattice-android.h)
 endif
@@ -236,6 +237,18 @@ TALLOW_OUT      = $(TALLOW_DIR)/build/release
 TALLOW_SUBMAKE  = HAVE_GMP=0 HAVE_DEX=0 LUA=none GCCJIT=0
 TALLOW_RT_LIB   = $(TALLOW_OUT)/libtallow-rt-1.0.a
 TALLOW_SUET_LIB = $(TALLOW_OUT)/libtallow-suet-1.0.a
+# Tallow is written in Tallow: for Android its compiler is built for this
+# computer first, and writes the C that the NDK's compiler then takes.
+# The plugins get no GObject Introspection, so the VM needs none either.
+ifeq ($(ANDROID),1)
+    TALLOW_SUBMAKE += HAVE_GIREPO=0
+    TALLOW_HOST_OUT = build/host
+endif
+
+# LuaJIT for Android, where no package gives it (elsewhere it is the
+# system's).  Plugins run without its JIT and its FFI: neither is built.
+LUAJIT_DIR = $(DEPS_DIR)/luajit
+LUAJIT_LIB = $(LUAJIT_DIR)/src/libluajit.a
 
 # ── Plugin runtimes and sticker import (M4) ────────────────────────────
 #
@@ -250,8 +263,8 @@ TALLOW_SUET_LIB = $(TALLOW_OUT)/libtallow-suet-1.0.a
 # Android has the GTK frontend alone, and none of what needs another
 # program, a session bus or a library libredroid does not ship.
 ifeq ($(ANDROID),1)
-    LUA := 0
-    SUET := 0
+    LUA := 1
+    SUET := 1
     ARCHIVE := 0
     GLYCIN := 0
     ZBAR := 0
@@ -265,9 +278,9 @@ ifeq ($(ANDROID),1)
     LRG_BACKEND := 0
     GIR := 0
 endif
-LUA_PKG_DEPS     = luajit
+LUA_PKG_DEPS     = $(if $(filter 1,$(ANDROID)),,luajit)
 LUA ?= $(shell pkg-config --exists $(LUA_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
-TALLOW_SUET_PKGS = libffi gmodule-2.0 girepository-2.0
+TALLOW_SUET_PKGS = libffi gmodule-2.0 $(if $(filter 1,$(ANDROID)),,girepository-2.0)
 # (the Tallow runtime's sandbox is Linux's seccomp and Landlock: never on macOS)
 ifeq ($(DARWIN),1)
     ifeq ($(origin SUET),undefined)
@@ -324,6 +337,9 @@ OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG
                $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1) \
                $(if $(filter 1,$(SPELL)),-DLATTICE_HAVE_SPELL=1)
 OPT_LIBS    := $(shell pkg-config --libs $(OPT_PKG_DEPS) 2>/dev/null)
+ifeq ($(ANDROID),1)
+    OPT_CFLAGS += -isystem $(LUAJIT_DIR)/src
+endif
 
 # suet resolves the Tallow runtime's functions with g_module_open(NULL),
 # so the runtime archive is linked WHOLE into liblattice.so and exported
@@ -584,7 +600,7 @@ BIN_EXPORT_DYNAMIC = -Wl,--export-dynamic
 BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
                      $(ARCHIVES_BEGIN) $(LIB_STATIC) $(BIN_YAML_LIB) $(LQL_LIB) $(AI_LINK) \
                      $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \
-                     $(TALLOW_LINK) $(ARCHIVES_END)
+                     $(TALLOW_LINK) $(if $(filter 1,$(ANDROID)),$(LUAJIT_LIB)) $(ARCHIVES_END)
 # ld64 searches every archive again by itself and has no groups; its clang
 # takes -pie as given.  Android's program is a shared object, never -pie
 BIN_PIE            = $(if $(filter 1,$(DARWIN) $(ANDROID)),,-pie)

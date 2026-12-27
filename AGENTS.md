@@ -163,7 +163,7 @@ Report suspected vulnerabilities privately to the maintainer (Zach Podbielniak).
 All builds use GNU make (4.3 or newer) and gcc; there is no meson. macOS builds with clang and Homebrew with the same commands (`make install-deps`, `make`; an old make hands the run to Homebrew's `gmake`; `Formula/lattice.rb`, `docs/development/macos.org`): `DARWIN` in `config.mk` (from `uname`, never passed) holds the differences, `src/compat/lattice-darwin.h` the missing libc calls; never an `#ifdef __APPLE__` in a submodule. Android is asked for (`ANDROID=1`, `docs/development/android.org`): `android.mk` hands this tree to libredroid, whose make runs the ordinary Makefile again with `ANDROID_STAGE=program`; GTK only, `git add` new files first. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
 
 ```sh
-git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib, deps/htmx-glib
+git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib, deps/htmx-glib, deps/luajit (Android only)
 make                                     # deps, liblattice (.a, .so, .pc, GIR/typelib) and the lattice binary
 make lib                                 # liblattice only
 make tests                               # build and run the hermetic suite (`make test` is an alias)
@@ -319,7 +319,7 @@ deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm
 - **matrix-glib** is built from `deps/matrix-glib` with `ORM_GLIB_DIR` pointing at `deps/orm-glib`, so the process has exactly one orm-glib. It stays a shared library (`libmatrix-glib-1.0.so.0`, copied beside our outputs and found through `$ORIGIN`) so the Matrix GTypes are registered once per process even when a consumer of liblattice also uses matrix-glib.
 - **The `lattice` binary is self-contained**: it links liblattice and every deps/ library from their static archives (one `--start-group`), only system libraries shared, no rpath. A copy in `~/bin` must run with nothing beside it; never link the binary against `liblattice-1.0.so` or `libmatrix-glib-1.0.so` again. Keep sqlcipher first among the system libraries and `--export-dynamic` with SUET=1 (`config.mk`, "The binary is self-contained").
 - **yaml-glib** is linked statically and privately (`-Wl,--exclude-libs,libyaml-glib-1.0.a`): it is an implementation detail of config parsing and never clashes with a consumer's own copy.
-- **tallow** (`SUET=1`) is built as two static archives: the suet VM, and the Tallow runtime linked `--whole-archive` and exported (never `--exclude-libs`), because suet resolves runtime functions through `g_module_open(NULL)` and a process must hold exactly one runtime. Its standard library is read at run time from `$(DATADIR)/lattice/tallow-std` (installed) or `deps/tallow/std`.
+- **tallow** (`SUET=1`) is built as two static archives: the suet VM, and the Tallow runtime linked `--whole-archive` and exported (never `--exclude-libs`), because suet resolves runtime functions through `g_module_open(NULL)` and a process must hold exactly one runtime. Its standard library is read at run time from `$(DATADIR)/lattice/tallow-std` (installed) or `deps/tallow/std`; on Android from the APK's unpacked assets (`lattice_plugin_data_dir_internal()`).
 - Details, data flow and the dependency graph: `docs/architecture/index.org`.
 
 ## Configuration rules

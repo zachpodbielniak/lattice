@@ -976,6 +976,29 @@ add_dir(
 	g_ptr_array_add(seen, dir);
 }
 
+/*
+ * lattice_plugin_data_dir_internal:
+ * @name: (nullable): a file or folder in it
+ *
+ * The data directory lattice was installed with, or @name in it.  An
+ * Android app has no $(DATADIR): what the APK carries is unpacked into the
+ * app's own files, the first of the system data directories there.
+ *
+ * Returns: (transfer full): the path
+ */
+gchar *
+lattice_plugin_data_dir_internal(
+	const gchar *name
+){
+#ifdef __ANDROID__
+	const gchar * const *dirs = g_get_system_data_dirs();
+
+	if (dirs != NULL && dirs[0] != NULL)
+		return g_build_filename(dirs[0], "lattice", name, NULL);
+#endif
+	return g_build_filename(LATTICE_DATADIR, name, NULL);
+}
+
 /**
  * lattice_plugin_manager_get_search_path:
  * @self: a #LatticePluginManager
@@ -985,7 +1008,8 @@ add_dir(
  * $LATTICE_PLUGINS_DIR (separated by ':'), plugins.dirs,
  * $XDG_CONFIG_HOME/lattice/plugins (your own, dropped in by hand),
  * $XDG_DATA_HOME/lattice/plugins (`make install-plugins`),
- * /etc/lattice/plugins, $(DATADIR)/lattice/plugins (`make install`) and
+ * /etc/lattice/plugins, $(DATADIR)/lattice/plugins (`make install`; on
+ * Android the folder the app's own files were unpacked into) and
  * /usr/share/lattice/plugins (`sudo make install-plugins`, packages);
  * each folder once.  lattice_plugin_manager_set_search_path() replaces it.
  *
@@ -1031,7 +1055,7 @@ lattice_plugin_manager_get_search_path(
 	add_dir(builder, seen, g_build_filename(LATTICE_SYSCONFDIR, "lattice", "plugins", NULL));
 	/* where `make install` put them ($(DATADIR), /usr/local/share by
 	 * default), then the distribution's */
-	add_dir(builder, seen, g_build_filename(LATTICE_DATADIR, "plugins", NULL));
+	add_dir(builder, seen, lattice_plugin_data_dir_internal("plugins"));
 	add_dir(builder, seen, g_strdup("/usr/share/lattice/plugins"));
 	result = g_strv_builder_end(builder);
 	g_strv_builder_unref(builder);
@@ -5152,7 +5176,7 @@ protected_dirs(
 	g_strv_builder_take(builder, g_build_filename(g_get_user_data_dir(), "lattice", NULL));
 	g_strv_builder_take(builder, g_build_filename(g_get_user_state_dir(), "lattice", NULL));
 	g_strv_builder_take(builder, g_build_filename(g_get_user_cache_dir(), "lattice", NULL));
-	g_strv_builder_add(builder, LATTICE_DATADIR);
+	g_strv_builder_take(builder, lattice_plugin_data_dir_internal(NULL));
 	if (self->config != NULL && lattice_config_get_path(self->config) != NULL)
 		g_strv_builder_take(builder, g_path_get_dirname(lattice_config_get_path(self->config)));
 	for (i = 0; path != NULL && path[i] != NULL; i++)
