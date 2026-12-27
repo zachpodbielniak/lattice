@@ -44,6 +44,12 @@ lattice_media_sniff_mimetype(
 	const gchar *filename
 );
 
+gchar *
+lattice_media_suggest_filename(
+	const gchar *filename,
+	const gchar *mimetype
+);
+
 gboolean
 lattice_media_probe_image(
 	GBytes  *data,

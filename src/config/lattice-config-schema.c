@@ -134,6 +134,9 @@ static const LatticeConfigOption schema[] = {
 	  "Message composer behaviour." },
 	{ "composer.send_on_enter", B, NF, "true", NULL, 0, 0, NULL,
 	  "Enter sends and Shift+Enter inserts a newline. When false, Ctrl+Enter sends." },
+	{ "composer.touch_enter_sends", B, NF, "false", NULL, 0, 0, NULL,
+	  "Enter sends with a phone's on-screen keyboard too (GTK). When false it inserts a newline there, whatever "
+	  "composer.send_on_enter says: such a keyboard has no Shift+Enter, and the Send button is beside the text." },
 	{ "composer.markdown", B, NF, "true", NULL, 0, 0, NULL,
 	  "Format outgoing messages (sent with an HTML formatted_body), read as composer.syntax. "
 	  "Per room: /md-off turns it off, /md-on and /org-on turn it on." },

@@ -560,6 +560,9 @@ lattice_gtk_animation_watch(
 	if (old != NULL)
 		watch_detach(old);
 
+	/* no pointer to hover with: the badge, as where nothing hovers */
+	if (mode == LATTICE_GIF_AUTOPLAY_HOVER && lattice_gtk_is_touch())
+		mode = LATTICE_GIF_AUTOPLAY_CLICK;
 	w = g_new0(Watch, 1);
 	w->picture = picture;
 	w->animation = g_object_ref(animation);

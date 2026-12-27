@@ -152,7 +152,7 @@ lattice_gtk_widget_activate(
 		break;
 	}
 	case LATTICE_WIDGET_ACTION_RUN_COMMAND:
-		lattice_commands_run(self->commands, lattice_widget_action_get_command(action));
+		lattice_gtk_run_command(self, lattice_widget_action_get_command(action));
 		break;
 	case LATTICE_WIDGET_ACTION_PLUGIN:
 	default:

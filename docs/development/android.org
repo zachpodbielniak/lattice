@@ -49,6 +49,16 @@ Android has no Secret Service, so =security.secret_backend= is always the start-
 
 All files are in the app's internal storage, which no other app and no computer on the USB port can read; lattice sets that up itself (=android_init()= in =clients/main.c=), because GTK's own choice is the external storage. An update keeps them, uninstalling the app removes them, and Android's backup is off for the app.
 
+* Files
+
+An app has no folders in common with others. Android's file chooser hands out a =content:= address of another app's document, which has no path, may be slow and may be gone later:
+
+- *Opening* (attaching, an avatar, a theme, an import): =lattice_file_fetch()= copies the document into a private directory (0700) under its real name and hands on the copy; what works on paths works as before. The copies go when they were sent or the window closes, and what a killed app left behind goes at the next start (=lattice_file_wipe_private_dirs()=).
+- *Saving* (Save as, export): written to a private file first and then handed over with =lattice_file_deliver()=, so a failed download leaves no half document. The chooser is Android's own (=ACTION_CREATE_DOCUMENT=), with the name filled in.
+- Whatever is saved outside the app can be read by the apps that may read that folder; the export dialog says so.
+
+File types come from =data/android/globs2=, packed into the APK: Android has no =shared-mime-info=, and without it a photo was sent as a file. =clients/main.c= points GLib at it.
+
 * The key that signs the app
 
 Without more, libredroid signs with a debug key it makes on this computer. Android installs an update only when the same key signed it, so a build from another computer cannot update the app; it must be uninstalled first, with its sign-ins and keys. For an app you mean to keep, make the release key, once:
@@ -117,6 +127,7 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 | AI, spell checking, scanning a QR code, =.wasticker= archives | no |
 | Animated images | first frame; still images are decoded inside lattice's process, without glycin's sandbox |
 | The daemon | no: the window does the work itself (=--standalone=) |
+| Suggestions, autocorrect and swipe typing | no: GTK asks the keyboard for plain keys |
 | Screen readers | no: GTK has no accessibility on Android |
 
 * How it works
@@ -136,6 +147,8 @@ What =config.mk= does for the second run:
 In the sources, =__ANDROID__= is used where the system differs: =clients/main.c= (directories, time zone, TLS, no daemon), =lattice_secret_backend_is_passphrase_internal()= and the GTK frontend's check for a display.
 
 The layout is not Android's own: a phone is a narrow window, and the desktop shows the same below 720 sp ([[file:../frontends/gtk.org][the GTK frontend]]). Nothing may ask for more than 344 px there (the cover screen of a folding phone, the narrowest in use; most phones have 360 or more), or the window is cut off at the right; GTK then logs "exceeds AdwApplicationWindow width", but says nothing about a dialog or a menu. =make gui-smoke= therefore opens every one of them at that size, upright and on its side ([[file:testing.org][testing]], =LATTICE_GUI_SMOKE_FIT=).
+
+The finger is no mouse either: what it does, the touch layout and Back are in [[file:../frontends/gtk.org::*Fingers (=lattice-gtk-touch.c=)][the GTK frontend]]. Two parts are Android's only: libadwaita's own answer to Back is taken out (it closed a whole dialog when a list in it was open), and a video link's card opens the page in the browser, because =yt-dlp= is not there.
 
 A new time zone of the phone counts from the app's next start.
 

@@ -490,6 +490,40 @@ test_playable(void)
 	g_assert_false(lattice_media_check_playable(none, NULL));
 }
 
+static void
+test_suggest_filename(void)
+{
+	static const struct
+	{
+		const gchar *filename;
+		const gchar *mimetype;
+		const gchar *want;
+	} cases[] = {
+		{ "Voice message", "audio/ogg; codecs=opus", "Voice message.ogg" },
+		{ "photo.png", "image/jpeg", "photo.png" },
+		{ "archive.tar.gz", "application/gzip", "archive.tar.gz" },
+		{ "v1. the plan", "text/plain", "v1. the plan.txt" },
+		{ "Voice message", "application/x-odd", "Voice message" },
+		{ "Voice message", NULL, "Voice message" },
+		{ ".profile", "text/plain", ".profile.txt" },
+		/* a stranger's directory is not used */
+		{ "../../.config/autostart/x.desktop", NULL, "x.desktop" },
+		{ "/etc/passwd", NULL, "passwd" },
+		{ "..", "image/png", "download.png" },
+		{ "/", NULL, "download" },
+		{ "", "video/mp4", "download.mp4" },
+		{ NULL, NULL, "download" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *got = lattice_media_suggest_filename(cases[i].filename, cases[i].mimetype);
+
+		g_assert_cmpstr(got, ==, cases[i].want);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -503,5 +537,6 @@ main(
 	g_test_add_func("/media/webp-strip", test_webp_strip);
 	g_test_add_func("/media/sniff", test_sniff);
 	g_test_add_func("/media/playable", test_playable);
+	g_test_add_func("/media/suggest-filename", test_suggest_filename);
 	return g_test_run();
 }

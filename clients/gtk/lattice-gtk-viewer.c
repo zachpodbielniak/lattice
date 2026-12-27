@@ -462,20 +462,15 @@ menu_button(
 	return button;
 }
 
-/* A right click (or a long press): the menu, at the pointer. */
+/* The menu, at (@x, @y). */
 static void
-on_secondary_click(
-	GtkGestureClick *gesture,
-	gint             n_press,
-	gdouble          x,
-	gdouble          y,
-	gpointer         user_data
+menu_show(
+	Viewer  *v,
+	gdouble  x,
+	gdouble  y
 ){
-	Viewer *v = user_data;
 	GdkRectangle at = { (gint)x, (gint)y, 1, 1 };
 
-	(void)gesture;
-	(void)n_press;
 	if (v->menu == NULL)
 	{
 		GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -493,6 +488,31 @@ on_secondary_click(
 	gtk_popover_popup(GTK_POPOVER(v->menu));
 }
 
+static void
+on_secondary_click(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	(void)gesture;
+	(void)n_press;
+	menu_show(user_data, x, y);
+}
+
+/* Held with a finger: the same (claimed, so it does not pan as well). */
+static void
+on_long_press(
+	GtkGestureLongPress *gesture,
+	gdouble              x,
+	gdouble              y,
+	gpointer             user_data
+){
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	menu_show(user_data, x, y);
+}
+
 /**
  * lattice_gtk_viewer_open_menu:
  * @dialog: a dialog from lattice_gtk_media_view()
@@ -507,7 +527,7 @@ lattice_gtk_viewer_open_menu(
 	Viewer *v = g_object_get_data(G_OBJECT(dialog), "lattice-viewer");
 
 	if (v != NULL)
-		on_secondary_click(NULL, 1, 10.0, 10.0, v);
+		menu_show(v, 10.0, 10.0);
 }
 
 /* the popover is parented to the scroller: unparented before it goes */
@@ -749,6 +769,10 @@ viewer_open(
 	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_SECONDARY);
 	g_signal_connect(gesture, "pressed", G_CALLBACK(on_secondary_click), v);
 	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	gesture = gtk_gesture_long_press_new();
+	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(gesture), TRUE);
+	g_signal_connect(gesture, "pressed", G_CALLBACK(on_long_press), v);
+	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
 	g_signal_connect(v->scroller, "destroy", G_CALLBACK(on_scroller_destroy), v);
 	controller = gtk_event_controller_key_new();
 	g_signal_connect(controller, "key-pressed", G_CALLBACK(on_key), v);
@@ -809,6 +833,20 @@ lattice_gtk_media_view_avatar(
 
 /* a click on a viewable avatar: claimed, so the row under it does nothing */
 static void
+avatar_open(
+	GtkGestureClick   *gesture,
+	LatticeGtkBackend *self
+){
+	GtkWidget *avatar = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+	const gchar *mxc = g_object_get_data(G_OBJECT(avatar), "lattice-avatar-mxc");
+
+	if (mxc == NULL)
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	lattice_gtk_media_view_avatar(self, mxc, g_object_get_data(G_OBJECT(avatar), "lattice-avatar-name"));
+}
+
+static void
 on_avatar_pressed(
 	GtkGestureClick *gesture,
 	gint             n_press,
@@ -816,17 +854,27 @@ on_avatar_pressed(
 	gdouble          y,
 	gpointer         user_data
 ){
-	LatticeGtkBackend *self = user_data;
-	GtkWidget *avatar = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
-	const gchar *mxc = g_object_get_data(G_OBJECT(avatar), "lattice-avatar-mxc");
-
 	(void)n_press;
 	(void)x;
 	(void)y;
-	if (mxc == NULL)
-		return;
-	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-	lattice_gtk_media_view_avatar(self, mxc, g_object_get_data(G_OBJECT(avatar), "lattice-avatar-name"));
+	/* a finger may be about to scroll: on_avatar_released() */
+	if (!lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		avatar_open(gesture, user_data);
+}
+
+static void
+on_avatar_released(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	(void)n_press;
+	(void)x;
+	(void)y;
+	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		avatar_open(gesture, user_data);
 }
 
 /**
@@ -856,6 +904,7 @@ lattice_gtk_avatar_make_viewable(
 
 		gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
 		g_signal_connect(click, "pressed", G_CALLBACK(on_avatar_pressed), self);
+		g_signal_connect(click, "released", G_CALLBACK(on_avatar_released), self);
 		gtk_widget_add_controller(avatar, GTK_EVENT_CONTROLLER(click));
 		g_object_set_data(G_OBJECT(avatar), "lattice-avatar-click", click);
 	}

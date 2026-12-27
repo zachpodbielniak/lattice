@@ -66,6 +66,25 @@ lattice_file_wipe_dir(
 	const gchar *dir
 );
 
+void
+lattice_file_wipe_private_dirs(
+	gint64 before
+);
+
+gchar *
+lattice_file_fetch(
+	GFile   *file,
+	gchar  **dir,
+	GError **error
+);
+
+gboolean
+lattice_file_deliver(
+	GFile         *file,
+	GInputStream  *contents,
+	GError       **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_FILE_H */

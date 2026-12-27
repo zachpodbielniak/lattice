@@ -1499,6 +1499,7 @@ lattice_gtk_call_update(
 	LatticeCall *active;
 	gboolean available;
 	gboolean joined_here;
+	gboolean can_join;
 
 	if (chat->widgets_gone || chat->call_banner == NULL)
 		return;
@@ -1506,8 +1507,11 @@ lattice_gtk_call_update(
 	active = lattice_app_get_active_call(chat->backend->app);
 	available = call != NULL && lattice_call_get_available(call);
 	joined_here = call != NULL && lattice_call_get_joined(call);
-	gtk_widget_set_visible(chat->call_voice_button, available && !joined_here && !lattice_call_get_ongoing(call));
-	gtk_widget_set_visible(chat->call_video_button, available && !joined_here && !lattice_call_get_ongoing(call));
+	/* a build without calls (Android's) offers none; one going on is
+	 * still told, by the banner below */
+	can_join = available && !joined_here && lattice_call_is_supported();
+	gtk_widget_set_visible(chat->call_voice_button, can_join && !lattice_call_get_ongoing(call));
+	gtk_widget_set_visible(chat->call_video_button, can_join && !lattice_call_get_ongoing(call));
 
 	/* the banner: a call elsewhere, else one here we are not in */
 	gtk_widget_set_visible(chat->call_banner_return, FALSE);
@@ -1535,8 +1539,10 @@ lattice_gtk_call_update(
 
 		gtk_label_set_text(GTK_LABEL(chat->call_banner_label), summary);
 		gtk_label_set_text(GTK_LABEL(chat->call_banner_detail), lattice_call_get_encryption_label(call));
-		gtk_widget_set_visible(chat->call_banner_voice, TRUE);
-		gtk_widget_set_visible(chat->call_banner_video, TRUE);
+		/* both do not fit a phone with all their words */
+		gtk_button_set_label(GTK_BUTTON(chat->call_banner_video), chat->narrow ? "Video" : "Join with video");
+		gtk_widget_set_visible(chat->call_banner_voice, can_join);
+		gtk_widget_set_visible(chat->call_banner_video, can_join);
 		gtk_revealer_set_reveal_child(GTK_REVEALER(chat->call_banner), TRUE);
 	}
 	else

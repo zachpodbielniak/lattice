@@ -132,6 +132,15 @@ session_length_ms(
 	return lattice_timeline_item_get_audio_duration(s->item);
 }
 
+/* whether the file cannot be played; the user is told */
+static gboolean
+session_failed(
+	AudioSession *s
+){
+	return lattice_gtk_media_stream_failed(s->backend, s->stream, lattice_timeline_item_get_media_mxc(s->item),
+	                                       session_name(s));
+}
+
 static gboolean
 session_playing(
 	AudioSession *s
@@ -192,9 +201,12 @@ on_stream_notify(
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
+	AudioSession *s = user_data;
+
 	(void)object;
-	(void)pspec;
-	session_changed(user_data);
+	if (g_strcmp0(g_param_spec_get_name(pspec), "error") == 0)
+		(void)session_failed(s);
+	session_changed(s);
 }
 
 /* ── its own window ──────────────────────────────────────────────────── */
@@ -308,12 +320,15 @@ session_do(
 	switch (want)
 	{
 	case WANT_PLAY:
+		if (session_failed(s))
+			break;
 		if (gtk_media_stream_get_ended(s->stream))
 			gtk_media_stream_seek(s->stream, 0);
 		gtk_media_stream_play(s->stream);
 		break;
 	case WANT_POP_OUT:
-		pop_out(s);
+		if (!session_failed(s))
+			pop_out(s);
 		break;
 	case WANT_EXTERNAL:
 		gtk_media_stream_pause(s->stream);
@@ -591,6 +606,8 @@ lattice_gtk_audio_card(
 	AudioSession *s;
 	GtkWidget *card;
 	GtkWidget *top;
+	GtkWidget *what;
+	GtkWidget *actions;
 	GtkWidget *text;
 	GtkWidget *name;
 	GtkWidget *bottom;
@@ -610,8 +627,17 @@ lattice_gtk_audio_card(
 	gtk_widget_set_focusable(card, TRUE);
 	bar = bar_new(s, card, TRUE);
 
-	top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-	gtk_box_append(GTK_BOX(top), bar->play);
+	/* one line; where that leaves too little of the name (a phone) the
+	 * actions go below it */
+	top = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(top), 10);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(top), 4);
+	adw_wrap_box_set_wrap_policy(ADW_WRAP_BOX(top), ADW_WRAP_MINIMUM);
+	what = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_widget_set_hexpand(what, TRUE);
+	gtk_box_append(GTK_BOX(what), bar->play);
+	actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_widget_set_halign(actions, GTK_ALIGN_END);
 
 	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
 	gtk_widget_set_hexpand(text, TRUE);
@@ -619,6 +645,7 @@ lattice_gtk_audio_card(
 	name = gtk_label_new(session_name(s));
 	gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
+	gtk_label_set_width_chars(GTK_LABEL(name), 12);
 	gtk_label_set_max_width_chars(GTK_LABEL(name), 30);
 	gtk_widget_add_css_class(name, "lattice-file-name");
 	gtk_box_append(GTK_BOX(text), name);
@@ -635,22 +662,25 @@ lattice_gtk_audio_card(
 		GtkWidget *label = gtk_label_new(meta);
 
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 		gtk_widget_add_css_class(label, "lattice-meta");
 		gtk_box_append(GTK_BOX(text), label);
 	}
-	gtk_box_append(GTK_BOX(top), text);
-	gtk_box_append(GTK_BOX(top), icon_button("window-new-symbolic", "Pop out: keeps playing in a window of its own",
-	                                         G_CALLBACK(on_pop_out_clicked), bar));
+	gtk_box_append(GTK_BOX(what), text);
+	adw_wrap_box_append(ADW_WRAP_BOX(top), what);
+	gtk_box_append(GTK_BOX(actions), icon_button("window-new-symbolic", "Pop out: keeps playing in a window of its own",
+	                                             G_CALLBACK(on_pop_out_clicked), bar));
 	player = lattice_gtk_video_player(chat->backend, NULL);
 	if (player != NULL)
 	{
 		g_autofree gchar *player_name = lattice_external_player_describe(player);
 		g_autofree gchar *tip = g_strdup_printf("Open in %s", player_name);
 
-		gtk_box_append(GTK_BOX(top), icon_button("video-display-symbolic", tip, G_CALLBACK(on_external_clicked), bar));
+		gtk_box_append(GTK_BOX(actions), icon_button("video-display-symbolic", tip, G_CALLBACK(on_external_clicked), bar));
 	}
-	gtk_box_append(GTK_BOX(top), icon_button("folder-download-symbolic", "Save as\xe2\x80\xa6",
-	                                         G_CALLBACK(on_save_clicked), bar));
+	gtk_box_append(GTK_BOX(actions), icon_button("folder-download-symbolic", "Save as\xe2\x80\xa6",
+	                                             G_CALLBACK(on_save_clicked), bar));
+	adw_wrap_box_append(ADW_WRAP_BOX(top), actions);
 	gtk_box_append(GTK_BOX(card), top);
 
 	bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);

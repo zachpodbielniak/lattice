@@ -599,19 +599,28 @@ register_builtin_backends(
 }
 
 #ifdef __ANDROID__
+static gpointer
+wipe_leftovers(
+	gpointer data
+){
+	lattice_file_wipe_private_dirs(*(gint64 *)data);
+	return NULL;
+}
+
 /*
  * android_init:
  *
  * What the desktop gives a program and Android does not: directories
- * only lattice can read (before the first g_get_user_data_dir()), the
- * phone's time zone (GLib's local time is UTC without it) and a TLS
- * backend with the system's certificates.  Without the directories
+ * only lattice can read (before the first g_get_user_data_dir()), a list
+ * of file types, the phone's time zone (GLib's local time is UTC without
+ * it) and a TLS backend with the system's certificates.  Without the directories
  * nothing may be written, so that one ends the start; without the
  * certificates every connection fails by itself, and the demo still runs.
  */
 static gboolean
 android_init(void)
 {
+	static gint64 started;
 	g_autoptr(GError) error = NULL;
 
 	if (!libredroid_use_private_dirs(&error))
@@ -619,6 +628,9 @@ android_init(void)
 		g_critical("no private directories: %s", error->message);
 		return FALSE;
 	}
+	/* the list of file types in the app's own share/mime: GLib looks for it
+	 * in the environment's directories until it is told to use its own */
+	g_content_type_set_mime_dirs(NULL);
 	if (!libredroid_use_phone_time_zone(&error))
 	{
 		g_warning("no time zone: %s", error->message);
@@ -626,6 +638,10 @@ android_init(void)
 	}
 	if (!libredroid_tls_init(&error))
 		g_warning("no TLS: %s", error->message);
+	/* Android ends an app without a word: copies of the user's files the
+	 * last one did not get to wipe go now */
+	started = g_get_real_time();
+	g_thread_unref(g_thread_new("lattice-leftovers", wipe_leftovers, &started));
 	return TRUE;
 }
 #endif

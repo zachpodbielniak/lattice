@@ -24,10 +24,23 @@ typedef struct
 	GtkWidget            *state_row;    /* AdwSwitchRow */
 	GtkWidget            *days_row;     /* AdwSpinRow */
 	GtkWidget            *button;
-	gchar                *path;
+	GFile                *file;         /* where the user wants it */
+	gchar                *path;         /* where it is written: the same, or a copy to deliver */
+	gchar                *dir;          /* that copy's */
 	LatticeExportOptions *options;
 	LatticeExportFormat   format;
+	guint                 n_events;
 } ExportView;
+
+/* The copy that was, or was to be, delivered goes: it is the plain chat. */
+static void
+export_dir_wipe(
+	ExportView *view
+){
+	if (view->dir != NULL)
+		lattice_file_wipe_dir_async(view->dir, NULL, NULL, NULL);
+	g_clear_pointer(&view->dir, g_free);
+}
 
 static void
 export_view_free(
@@ -35,8 +48,10 @@ export_view_free(
 ){
 	ExportView *view = data;
 
+	export_dir_wipe(view);
 	g_free(view->room_id);
 	g_free(view->path);
+	g_clear_object(&view->file);
 	g_clear_object(&view->options);
 	g_free(view);
 }
@@ -71,6 +86,33 @@ on_confirm_response(
 }
 
 static void
+on_delivered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GObject *dialog = user_data;
+	ExportView *view = view_of(dialog);
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	if (lattice_gtk_file_deliver_finish(result, &error))
+	{
+		g_autofree gchar *text = g_strdup_printf("Exported %u events", view->n_events);
+
+		lattice_gtk_toast(view->backend, text);
+		adw_dialog_force_close(ADW_DIALOG(dialog));
+	}
+	else
+	{
+		lattice_gtk_toast(view->backend, error->message);
+		gtk_widget_set_sensitive(view->button, TRUE);
+	}
+	export_dir_wipe(view);
+	g_object_unref(dialog);
+}
+
+static void
 on_exported(
 	GObject      *source,
 	GAsyncResult *result,
@@ -81,7 +123,12 @@ on_exported(
 	g_autoptr(GError) error = NULL;
 	guint n = 0;
 
-	if (lattice_room_export_finish(LATTICE_ROOM(source), result, &n, &error))
+	if (lattice_room_export_finish(LATTICE_ROOM(source), result, &n, &error) && view->dir != NULL)
+	{
+		view->n_events = n;
+		lattice_gtk_file_deliver_async(view->file, NULL, view->path, on_delivered, g_object_ref(dialog));
+	}
+	else if (error == NULL)
 	{
 		g_autofree gchar *base = g_path_get_basename(view->path);
 		g_autofree gchar *text = g_strdup_printf("Exported %u events to %s", n, base);
@@ -137,19 +184,33 @@ on_save_chosen(
 	GObject *dialog = user_data;
 	ExportView *view = view_of(dialog);
 	g_autoptr(GFile) file = NULL;
+	g_autoptr(GError) error = NULL;
 	g_autofree gchar *path = NULL;
 	gint64 days;
 
-	file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), result, NULL);
-	path = (file != NULL) ? g_file_get_path(file) : NULL;
+	(void)source;
+	file = lattice_gtk_file_save_finish(result, &error);
+	export_dir_wipe(view);
+	/* Android's document has no path: the chat is written to a file of
+	 * ours, and that is delivered (on_exported()) */
+	if (file != NULL && g_file_has_uri_scheme(file, "content"))
+	{
+		view->dir = lattice_file_make_private_dir("lattice-export", &error);
+		path = view->dir != NULL ? g_build_filename(view->dir, "chat", NULL) : NULL;
+	}
+	else if (file != NULL)
+		path = g_file_get_path(file);
 	if (path == NULL)
 	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_IO))
+			lattice_gtk_toast(view->backend, error->message);
 		gtk_widget_set_sensitive(view->button, TRUE);
 		g_object_unref(dialog);
 		return;
 	}
 	g_free(view->path);
 	view->path = g_steal_pointer(&path);
+	g_set_object(&view->file, file);
 
 	/* what the rows say, as the library's options */
 	g_clear_object(&view->options);
@@ -172,7 +233,6 @@ on_export_clicked(
 ){
 	GObject *dialog = user_data;
 	ExportView *view = view_of(dialog);
-	g_autoptr(GtkFileDialog) chooser = gtk_file_dialog_new();
 	g_autofree gchar *name = NULL;
 	LatticeRoom *room;
 
@@ -181,10 +241,8 @@ on_export_clicked(
 		return;
 	view->format = (LatticeExportFormat)adw_combo_row_get_selected(ADW_COMBO_ROW(view->format_row));
 	name = lattice_room_export_suggest_filename(room, view->format);
-	gtk_file_dialog_set_title(chooser, "Export chat");
-	gtk_file_dialog_set_initial_name(chooser, name);
 	gtk_widget_set_sensitive(view->button, FALSE);
-	gtk_file_dialog_save(chooser, GTK_WINDOW(view->backend->window), NULL, on_save_chosen, g_object_ref(dialog));
+	lattice_gtk_file_save_async(view->backend, "Export chat", name, on_save_chosen, g_object_ref(dialog));
 }
 
 /**
@@ -229,8 +287,14 @@ lattice_gtk_export_show(
 	 * display name, in a direct chat) is text, so it is escaped */
 	lattice_gtk_group_set_title_plain(group, lattice_room_get_display_name(room));
 	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group),
+#ifdef __ANDROID__
+	                                      /* Android's folders are shared: nothing here can promise more */
+	                                      "Writes the history loaded in this client to one file, where you "
+	                                      "choose. Other apps may be able to read it there.");
+#else
 	                                      "Writes the history loaded in this client to one file, readable by "
 	                                      "the owner only.");
+#endif
 	view->format_row = adw_combo_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(view->format_row), "Format");
 	adw_combo_row_set_model(ADW_COMBO_ROW(view->format_row), G_LIST_MODEL(gtk_string_list_new(formats)));
@@ -243,6 +307,11 @@ lattice_gtk_export_show(
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(view->media_row), "Include media");
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(view->media_row),
 	                            "Download attachments (decrypted) into a folder beside the file");
+#ifdef __ANDROID__
+	/* the media goes into a folder next to the file, and Android lets an
+	 * app make the one file the user named */
+	gtk_widget_set_visible(view->media_row, FALSE);
+#endif
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), view->media_row);
 	view->state_row = adw_switch_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(view->state_row), "Include room events");

@@ -88,7 +88,9 @@ test_prompt(void)
 
 	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_HIDDEN);
 	g_assert_false(lattice_minibuffer_handle_key(mb, "a"));
+	g_assert_false(lattice_minibuffer_get_require_match(mb));
 	lattice_minibuffer_read(mb, "Pick:", NULL, c, NULL, NULL, NULL, TRUE, on_done, &a, NULL);
+	g_assert_true(lattice_minibuffer_get_require_match(mb));
 	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_PROMPT);
 	g_assert_cmpstr(lattice_minibuffer_get_prompt(mb), ==, "Pick:");
 	/* nothing typed: everything, in order */
@@ -142,6 +144,7 @@ test_prompt(void)
 
 	/* not required: M-RET answers as typed */
 	lattice_minibuffer_read(mb, "Name:", "lat", c, NULL, NULL, NULL, FALSE, on_done, &a, NULL);
+	g_assert_false(lattice_minibuffer_get_require_match(mb));
 	g_assert_cmpuint(lattice_minibuffer_get_cursor(mb), ==, 3);
 	keys(mb, "M-RET");
 	g_assert_cmpstr(a.value, ==, "lat");

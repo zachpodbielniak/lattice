@@ -807,7 +807,8 @@ lattice_gtk_media_copy_image(
 typedef struct
 {
 	LatticeGtkBackend *backend;
-	GFile             *file;
+	gchar             *mxc;
+	GFile             *file;     /* where to, once chosen */
 } SaveData;
 
 static void
@@ -819,8 +820,9 @@ on_written(
 	LatticeGtkBackend *self;
 	g_autoptr(GError) error = NULL;
 
+	(void)source;
 	self = user_data;
-	if (!g_file_replace_contents_finish(G_FILE(source), result, NULL, &error))
+	if (!lattice_gtk_file_deliver_finish(result, &error))
 		lattice_gtk_toast(self, error->message);
 	else
 		lattice_gtk_toast(self, "Saved");
@@ -841,9 +843,9 @@ on_save_bytes(
 	if (bytes == NULL)
 		lattice_gtk_toast(save->backend, error->message);
 	else
-		g_file_replace_contents_bytes_async(save->file, bytes, NULL, FALSE, G_FILE_CREATE_PRIVATE, NULL, on_written,
-		                                    save->backend);
-	g_object_unref(save->file);
+		lattice_gtk_file_deliver_async(save->file, bytes, NULL, on_written, save->backend);
+	g_clear_object(&save->file);
+	g_free(save->mxc);
 	g_free(save);
 }
 
@@ -853,20 +855,20 @@ on_save_chosen(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	LatticeGtkBackend *self;
-	g_autoptr(GFile) file = NULL;
-	g_autofree gchar *mxc = NULL;
-	SaveData *save;
+	SaveData *save = user_data;
+	g_autoptr(GError) error = NULL;
 
-	self = user_data;
-	mxc = g_strdup(g_object_get_data(source, "lattice-mxc"));
-	file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(source), result, NULL);
-	if (file == NULL || mxc == NULL)
+	(void)source;
+	save->file = lattice_gtk_file_save_finish(result, &error);
+	if (save->file == NULL)
+	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_IO))
+			lattice_gtk_toast(save->backend, error->message);
+		g_free(save->mxc);
+		g_free(save);
 		return;
-	save = g_new0(SaveData, 1);
-	save->backend = self;
-	save->file = g_steal_pointer(&file);
-	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_save_bytes, save);
+	}
+	lattice_app_download_media_async(save->backend->app, save->mxc, 0, 0, NULL, on_save_bytes, save);
 }
 
 /**
@@ -884,24 +886,16 @@ lattice_gtk_media_save_mxc(
 	const gchar       *mxc,
 	const gchar       *filename
 ){
-	GtkFileDialog *dialog;
+	SaveData *save;
 	g_autofree gchar *name = NULL;
 
 	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://"))
 		return;
-	/* only the last path component, never a directory a stranger chose */
-	name = (filename != NULL && *filename != '\0') ? g_path_get_basename(filename) : g_strdup("download");
-	if (g_strcmp0(name, ".") == 0 || g_strcmp0(name, "..") == 0 || g_strcmp0(name, "/") == 0)
-	{
-		g_free(name);
-		name = g_strdup("download");
-	}
-	dialog = gtk_file_dialog_new();
-	gtk_file_dialog_set_title(dialog, "Save as");
-	gtk_file_dialog_set_initial_name(dialog, name);
-	g_object_set_data_full(G_OBJECT(dialog), "lattice-mxc", g_strdup(mxc), g_free);
-	gtk_file_dialog_save(dialog, GTK_WINDOW(self->window), NULL, on_save_chosen, self);
-	g_object_unref(dialog);
+	name = lattice_media_suggest_filename(filename, NULL);
+	save = g_new0(SaveData, 1);
+	save->backend = self;
+	save->mxc = g_strdup(mxc);
+	lattice_gtk_file_save_async(self, "Save as", name, on_save_chosen, save);
 }
 
 /**
@@ -917,8 +911,57 @@ lattice_gtk_media_save(
 	LatticeGtkBackend   *self,
 	LatticeTimelineItem *item
 ){
-	lattice_gtk_media_save_mxc(self, lattice_timeline_item_get_media_mxc(item),
-	                           lattice_timeline_item_get_media_filename(item));
+	g_autofree gchar *name = lattice_media_suggest_filename(lattice_timeline_item_get_media_filename(item),
+	                                                        lattice_timeline_item_get_media_mimetype(item));
+
+	lattice_gtk_media_save_mxc(self, lattice_timeline_item_get_media_mxc(item), name);
+}
+
+static void
+on_toast_save(
+	AdwToast *toast,
+	gpointer  user_data
+){
+	lattice_gtk_media_save_mxc(user_data, g_object_get_data(G_OBJECT(toast), "lattice-mxc"),
+	                           g_object_get_data(G_OBJECT(toast), "lattice-name"));
+}
+
+/**
+ * lattice_gtk_media_stream_failed:
+ * @self: the backend
+ * @stream: (nullable): a stream that was to play
+ * @mxc: (nullable): the file it plays, which the user can save instead
+ * @filename: (nullable): the file's name
+ *
+ * Tells the user when @stream cannot play.  GTK keeps that to the stream:
+ * without this a play button did nothing at all, on Android (whose build
+ * has no player) and on a desktop without the codec.
+ *
+ * Returns: whether it failed
+ */
+gboolean
+lattice_gtk_media_stream_failed(
+	LatticeGtkBackend *self,
+	GtkMediaStream    *stream,
+	const gchar       *mxc,
+	const gchar       *filename
+){
+	const GError *error = stream != NULL ? gtk_media_stream_get_error(stream) : NULL;
+	AdwToast *toast;
+
+	if (error == NULL)
+		return FALSE;
+	toast = lattice_gtk_toast_new(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED)
+	                              ? "lattice cannot play this here" : error->message);
+	if (mxc != NULL)
+	{
+		g_object_set_data_full(G_OBJECT(toast), "lattice-mxc", g_strdup(mxc), g_free);
+		g_object_set_data_full(G_OBJECT(toast), "lattice-name", g_strdup(filename), g_free);
+		adw_toast_set_button_label(toast, "Save");
+		g_signal_connect(toast, "button-clicked", G_CALLBACK(on_toast_save), self);
+	}
+	adw_toast_overlay_add_toast(self->toasts, toast);
+	return TRUE;
 }
 
 /**

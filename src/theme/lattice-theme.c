@@ -411,7 +411,31 @@ static const gchar structure_css[] =
 	".lattice-call-accept { min-width: 46px; min-height: 46px; border-radius: 999px;"
 	" background-color: @success_bg_color; color: @success_fg_color; }\n"
 	".lattice-call-decline { min-width: 46px; min-height: 46px; border-radius: 999px;"
-	" background-color: @destructive_bg_color; color: @destructive_fg_color; }\n";
+	" background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"
+
+	/* fingers (lattice-gtk-touch.c): the bar over a held text and what a
+	 * held button says; the rest in the touch layout only: targets a
+	 * fingertip hits, and no highlight left where it was lifted */
+	".lattice-text-bar > contents { padding: 3px; border-radius: 12px; }\n"
+	".lattice-text-bar button { min-height: 38px; padding: 0 12px; }\n"
+	".lattice-touch-tip > contents { padding: 8px 12px; border-radius: 10px; }\n"
+	".lattice-touch popover.menu button.flat, .lattice-touch popover.menu modelbutton,"
+	" .lattice-touch .lattice-message-menu .lattice-menu-item { min-height: 24px; padding: 9px 14px; }\n"
+	".lattice-touch .lattice-reaction { min-height: 32px; padding: 1px 12px; }\n"
+	".lattice-touch .lattice-room-group-row { min-height: 34px; }\n"
+	/* a choice beside a long description was cut to "a..." */
+	".lattice-touch row.combo box.suffixes > listview.inline { min-width: 76px; }\n"
+	/* above the composer: "Copied" lay on the field to paste in */
+	".lattice-touch .lattice-completion row { padding: 10px 12px; }\n"
+	".lattice-touch .lattice-minibuffer-row { padding: 11px 14px; }\n"
+	".lattice-touch .lattice-minibuffer-list, .lattice-touch .lattice-minibuffer-note"
+	" { background-color: @popover_bg_color; }\n"
+	".lattice-touch .lattice-minibuffer-status { background-color: @headerbar_bg_color; }\n"
+	".lattice-minibuffer-buttons { background-color: @headerbar_bg_color; padding: 4px 14px 12px 14px; }\n"
+	".lattice-touch accelerator { font-size: 0; opacity: 0; }\n"
+	".lattice-touch toast { margin-bottom: 84px; }\n"
+	".lattice-touch .lattice-jump-pill { padding: 9px 16px; }\n"
+	".lattice-touch .lattice-transcript > row:hover { background: none; }\n";
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
 

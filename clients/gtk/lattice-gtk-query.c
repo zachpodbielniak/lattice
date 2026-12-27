@@ -106,6 +106,7 @@ lattice_gtk_query_jump(
 		lattice_gtk_tiles_focus(self, lattice_gtk_tiles_find(self, room_id));
 	else
 		lattice_gtk_sidebar_select_room(self, room_id);
+	lattice_gtk_threads_uncover(self);
 	jump = g_new0(Jump, 1);
 	jump->backend = g_object_ref(self);
 	jump->room_id = g_strdup(room_id);

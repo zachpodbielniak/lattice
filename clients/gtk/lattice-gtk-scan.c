@@ -127,22 +127,41 @@ on_file_info(
 }
 
 static void
-on_file_chosen(
+on_file_fetched(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
 	ScanFile *s = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = lattice_gtk_file_fetch_finish(s->backend, result, &error);
 	g_autoptr(GFile) file = NULL;
 
-	file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
-	if (file == NULL)
+	(void)source;
+	if (path == NULL)
 	{
+		if (s->backend->window != NULL)
+			lattice_gtk_toast(s->backend, error->message);
 		scan_file_free(s);
 		return;
 	}
+	file = g_file_new_for_path(path);
 	g_file_query_info_async(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
 	                        G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, NULL, on_file_info, s);
+}
+
+static void
+on_file_chosen(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
+
+	if (file != NULL)
+		lattice_gtk_file_fetch_async(file, on_file_fetched, user_data);
+	else
+		scan_file_free(user_data);
 }
 
 /**

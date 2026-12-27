@@ -328,7 +328,7 @@ draw_hints(
 	g_autoptr(GString) text = g_string_new(NULL);
 	guint i;
 
-	if (keymap == NULL)
+	if (keymap == NULL || lattice_gtk_is_touch())
 		return;
 	hints = lattice_keymap_get_picker_hints(keymap, !view_is_modal(view) || view_in_entry(view));
 	for (i = 0; i < hints->len; i++)
@@ -828,9 +828,10 @@ lattice_gtk_stickers_open(
 		lattice_keymap_reset(chat->backend->keymap);
 	fill(view);
 	draw_hints(view);
-	/* doom and vim start on the stickers, the others in the search */
+	/* doom and vim start on the stickers, the others in the search; a
+	 * phone on the stickers, which its keyboard would cover */
 	first = cell_at(view, view->selected);
-	adw_dialog_set_focus(view->dialog, !view_is_modal(view) ? view->entry
+	adw_dialog_set_focus(view->dialog, !view_is_modal(view) && !lattice_gtk_is_touch() ? view->entry
 	                                   : first != NULL ? first->button : view->scroller);
 	adw_dialog_present(view->dialog, chat->backend->window);
 }

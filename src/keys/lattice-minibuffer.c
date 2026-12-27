@@ -721,6 +721,25 @@ lattice_minibuffer_get_note(
 	return self->note;
 }
 
+/**
+ * lattice_minibuffer_get_require_match:
+ * @self: a #LatticeMinibuffer
+ *
+ * Whether the open prompt is answered from its list only.  A frontend
+ * without a keyboard in sight (a phone) leaves the room to the list then,
+ * and brings the keyboard up for the others.
+ *
+ * Returns: %TRUE when what is typed only narrows the list down; %FALSE
+ *   when it can be the answer, and without a prompt
+ */
+gboolean
+lattice_minibuffer_get_require_match(
+	LatticeMinibuffer *self
+){
+	g_return_val_if_fail(LATTICE_IS_MINIBUFFER(self), FALSE);
+	return self->open && self->require_match;
+}
+
 /* Closes the prompt and answers: the callback runs last, so it may open
  * another prompt. */
 static void

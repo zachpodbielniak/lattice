@@ -12,7 +12,7 @@ build:
   system: make
   target: @TARGET@
   options: [ANDROID=1, ANDROID_STAGE=program, ANDROID_ARCH=@ARCH@, DEBUG=@DEBUG@]
-# the themes, which GTK's runtime unpacks into XDG_DATA_DIRS
+# the themes and the list of file types, which GTK's runtime unpacks into XDG_DATA_DIRS
 assets: [@ASSETS@/share]
 permissions: [network]
 adapters:

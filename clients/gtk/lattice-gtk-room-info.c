@@ -451,7 +451,7 @@ lattice_gtk_room_info_activate(
 		lattice_gtk_threads_show_list(self);
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_SEARCH:
-		lattice_commands_run(self->commands, "search-room");
+		lattice_gtk_run_command(self, "search-room");
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_COPY_LINK:
 	{

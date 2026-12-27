@@ -111,21 +111,44 @@ typedef struct
 } AvatarPick;
 
 static void
-on_avatar_chosen(
+avatar_pick_free(
+	AvatarPick *pick
+){
+	g_object_unref(pick->room);
+	g_object_unref(pick->self);
+	g_free(pick);
+}
+
+static void
+on_avatar_fetched(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
 	AvatarPick *pick = user_data;
-	g_autoptr(GFile) file = NULL;
-	g_autofree gchar *path = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = lattice_gtk_file_fetch_finish(pick->self, result, &error);
 
-	file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
-	if (file != NULL && pick->self->window != NULL && (path = g_file_get_path(file)) != NULL)
+	(void)source;
+	if (path != NULL && pick->self->window != NULL)
 		lattice_room_set_avatar_async(pick->room, path, NULL, on_action_done, pick->self);
-	g_object_unref(pick->room);
-	g_object_unref(pick->self);
-	g_free(pick);
+	else if (path == NULL && pick->self->window != NULL)
+		lattice_gtk_toast(pick->self, error->message);
+	avatar_pick_free(pick);
+}
+
+static void
+on_avatar_chosen(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
+
+	if (file != NULL)
+		lattice_gtk_file_fetch_async(file, on_avatar_fetched, user_data);
+	else
+		avatar_pick_free(user_data);
 }
 
 static void
@@ -585,7 +608,7 @@ member_row(
 		GtkWidget *popover = gtk_popover_new();
 
 		gtk_widget_add_css_class(popover, "menu");
-		gtk_popover_set_child(GTK_POPOVER(popover), box);
+		gtk_popover_set_child(GTK_POPOVER(popover), lattice_gtk_touch_menu_child(s->self->window, box));
 		gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu_button), popover);
 	}
 	adw_action_row_add_suffix(ADW_ACTION_ROW(row), menu_button);

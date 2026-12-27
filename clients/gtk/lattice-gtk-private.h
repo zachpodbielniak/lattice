@@ -146,6 +146,7 @@ struct _LatticeGtkBackend
 
 	LatticeApp          *app;          /* borrowed for the duration of run() */
 	AdwApplication      *adw_app;
+	gulong               touch_windows_id;  /* each new window takes fingers (lattice-gtk-touch.c) */
 	GtkWidget           *window;
 	/* the tray and the window's life (lattice-gtk-tray.c) */
 	LatticeInstance     *instance;     /* this store is ours until the process ends */
@@ -168,6 +169,12 @@ struct _LatticeGtkBackend
 	GtkWidget           *mb_actions;
 	GtkWidget           *mb_status;
 	GtkWidget           *mb_hints;
+	GtkWidget           *mb_buttons;          /* the touch layout's Cancel, Paste and OK, or NULL */
+	GtkWidget           *mb_keys;             /* there: what has the focus, for the keyboard, while a prompt is typed in */
+	GtkWidget           *mb_scroller;         /* there: around the matches, for a finger to scroll */
+	gchar               *mb_typed;            /* there: what the matches in it are for */
+	GtkWidget           *mb_before;           /* weak: what had it before the prompt */
+	gboolean             mb_prompting;        /* a prompt was open when it was last drawn */
 	GHashTable          *mb_pictures;   /* image -> its widget: a prompt's thumbnails, kept while it is open */
 	gulong               mb_changed_id;
 	GtkCssProvider      *structure_css;
@@ -396,7 +403,57 @@ struct _LatticeGtkChat
 	GtkWidget                 *call_pip_picture;
 };
 
+/* lattice-gtk-files.c */
+void
+lattice_gtk_file_fetch_async(
+	GFile               *file,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gchar *
+lattice_gtk_file_fetch_finish(
+	LatticeGtkBackend  *self,
+	GAsyncResult       *result,
+	GError            **error
+);
+
+void
+lattice_gtk_file_deliver_async(
+	GFile               *file,
+	GBytes              *bytes,
+	const gchar         *path,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_gtk_file_deliver_finish(
+	GAsyncResult  *result,
+	GError       **error
+);
+
+void
+lattice_gtk_file_save_async(
+	LatticeGtkBackend   *self,
+	const gchar         *title,
+	const gchar         *name,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+GFile *
+lattice_gtk_file_save_finish(
+	GAsyncResult  *result,
+	GError       **error
+);
+
 /* lattice-gtk-backend.c */
+AdwToast *
+lattice_gtk_toast_new(
+	const gchar *text
+);
+
 void
 lattice_gtk_toast(
 	LatticeGtkBackend *self,
@@ -825,6 +882,12 @@ gchar *
 lattice_gtk_key_name(
 	guint           keyval,
 	GdkModifierType state
+);
+
+void
+lattice_gtk_run_command(
+	LatticeGtkBackend *self,
+	const gchar       *command
 );
 
 gboolean
@@ -1301,6 +1364,15 @@ lattice_gtk_chat_show_menu(
 	gdouble              y
 );
 
+GtkWidget *
+lattice_gtk_chat_show_touch_menu(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *anchor,
+	gdouble              x,
+	gdouble              y
+);
+
 void
 lattice_gtk_chat_react_picker(
 	LatticeGtkChat *chat,
@@ -1709,6 +1781,14 @@ lattice_gtk_viewer_zoom(
 	gdouble    factor
 );
 
+gboolean
+lattice_gtk_media_stream_failed(
+	LatticeGtkBackend *self,
+	GtkMediaStream    *stream,
+	const gchar       *mxc,
+	const gchar       *filename
+);
+
 void
 lattice_gtk_media_save(
 	LatticeGtkBackend   *self,
@@ -1943,6 +2023,11 @@ lattice_gtk_composer_focus(
 );
 
 void
+lattice_gtk_composer_type(
+	LatticeGtkChat *chat
+);
+
+void
 lattice_gtk_composer_set_text(
 	LatticeGtkChat *chat,
 	const gchar    *text
@@ -1990,6 +2075,16 @@ void
 lattice_gtk_threads_show_page(
 	LatticeGtkBackend *self,
 	const gchar       *name
+);
+
+void
+lattice_gtk_threads_uncover(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_threads_showing(
+	LatticeGtkBackend *self
 );
 
 gboolean
@@ -2419,6 +2514,76 @@ lattice_gtk_tray_follow_row(
 	GtkWidget         *row,
 	const gchar       *key,
 	const gchar       *subtitle
+);
+
+/* lattice-gtk-touch.c */
+/* @pulled: how far below where it landed the finger is (0 once it left) */
+typedef void (*LatticeGtkTouchScrollFunc)(gdouble pulled, gpointer user_data);
+
+gboolean
+lattice_gtk_is_touch(void);
+
+gboolean
+lattice_gtk_gesture_is_touch(
+	GtkGesture *gesture
+);
+
+void
+lattice_gtk_touch_init(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_touch_stop(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_touch_follow_scroll(
+	GtkWidget                 *scroller,
+	LatticeGtkTouchScrollFunc  func,
+	gpointer                   data
+);
+
+gchar *
+lattice_gtk_touch_link_at(
+	GtkWidget *widget,
+	gdouble    x,
+	gdouble    y
+);
+
+gboolean
+lattice_gtk_touch_tip_at(
+	GtkWidget *row,
+	gdouble    x,
+	gdouble    y
+);
+
+void
+lattice_gtk_touch_browse_first(
+	GtkWidget *chooser
+);
+
+GtkWidget *
+lattice_gtk_touch_menu_child(
+	GtkWidget *window,
+	GtkWidget *menu
+);
+
+gboolean
+lattice_gtk_touch_keyboard_up(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_touch_back(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-touch-smoke.c */
+void
+lattice_gtk_touch_smoke(
+	LatticeGtkBackend *self
 );
 
 /* lattice-gtk-tray-icon.c */

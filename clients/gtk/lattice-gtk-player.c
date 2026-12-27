@@ -42,6 +42,7 @@ typedef struct
 	GtkWidget         *fullscreen;  /* the fullscreen window, or NULL */
 	GtkWidget         *full_video;  /* its video */
 	gboolean           audio;
+	gchar             *mxc;
 	gchar             *filename;
 	GBytes            *bytes;       /* the media, once downloaded */
 	gboolean           popped;      /* moved into a window: closing does not pause */
@@ -56,6 +57,7 @@ player_free(
 ){
 	Player *p = data;
 
+	g_free(p->mxc);
 	g_free(p->filename);
 	g_clear_pointer(&p->bytes, g_bytes_unref);
 	g_free(p);
@@ -584,6 +586,13 @@ on_play_bytes(
 			g_object_unref(video);
 			return;
 		}
+		/* nothing to look at in a dialog that cannot play it */
+		if (lattice_gtk_media_stream_failed(p->backend, media, p->mxc, p->filename))
+		{
+			adw_dialog_close(p->dialog);
+			g_object_unref(video);
+			return;
+		}
 		if (p->pop_when_loaded)
 		{
 			p->pop_when_loaded = FALSE;
@@ -624,6 +633,7 @@ lattice_gtk_player_open(
 	p = g_new0(Player, 1);
 	p->backend = self;
 	p->audio = audio;
+	p->mxc = g_strdup(mxc);
 	p->filename = g_strdup(filename);
 	p->dialog = adw_dialog_new();
 	adw_dialog_set_title(p->dialog, filename != NULL ? filename : (audio ? "Audio" : "Video"));

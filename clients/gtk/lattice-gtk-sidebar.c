@@ -124,7 +124,7 @@ on_folder_menu_activate(
 	if (g_object_get_data(G_OBJECT(button), "lattice-folder-open") != NULL)
 		lattice_commands_open_smart_folder(self->commands, g_object_get_data(G_OBJECT(button), "lattice-folder-open"));
 	else if (line != NULL)
-		lattice_commands_run(self->commands, line);
+		lattice_gtk_run_command(self, line);
 }
 
 /*
@@ -195,7 +195,7 @@ read_menu_show(
 	{
 		folder_menu_fill(self, box, (const gchar *)g_object_get_data(G_OBJECT(anchor), "lattice-room-id") +
 		                            strlen(LATTICE_SMART_FOLDER_ID_PREFIX));
-		gtk_popover_set_child(GTK_POPOVER(popover), box);
+		gtk_popover_set_child(GTK_POPOVER(popover), lattice_gtk_touch_menu_child(self->window, box));
 		gtk_widget_set_parent(popover, anchor);
 		g_signal_connect(popover, "closed", G_CALLBACK(on_read_menu_closed), NULL);
 		gtk_popover_popup(GTK_POPOVER(popover));
@@ -219,10 +219,12 @@ read_menu_show(
 			gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(open))), 0.0f);
 		g_object_set_data(G_OBJECT(open), "lattice-anchor", anchor);
 		g_signal_connect(open, "clicked", G_CALLBACK(on_open_in_pane), self);
+		/* a phone held upright has no width for two */
+		gtk_widget_set_visible(open, !lattice_gtk_is_touch() || !adw_overlay_split_view_get_collapsed(self->split));
 		gtk_box_append(GTK_BOX(box), open);
 		lattice_gtk_room_groups_fill_room_menu(self, box, g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
 	}
-	gtk_popover_set_child(GTK_POPOVER(popover), box);
+	gtk_popover_set_child(GTK_POPOVER(popover), lattice_gtk_touch_menu_child(self->window, box));
 	gtk_widget_set_parent(popover, anchor);
 	g_signal_connect(popover, "closed", G_CALLBACK(on_read_menu_closed), NULL);
 	gtk_popover_popup(GTK_POPOVER(popover));
@@ -248,6 +250,8 @@ on_read_menu_long_press(
 	gdouble              y,
 	gpointer             user_data
 ){
+	/* claimed: letting go does not open the room as well */
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
 	read_menu_show(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture)), x, y);
 }
 
@@ -280,6 +284,8 @@ lattice_gtk_add_read_menu(
 	g_signal_connect(press, "pressed", G_CALLBACK(on_read_menu_long_press), self);
 	gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(press));
 }
+
+static void on_row_tapped(GtkGestureClick *gesture, gint n_press, gdouble x, gdouble y, gpointer user_data);
 
 static void
 on_setup(
@@ -360,6 +366,13 @@ on_setup(
 	g_object_set_data_full(G_OBJECT(r->row), "lattice-room-row", r, g_free);
 	/* right-click: "Mark as read" (the room id is set when bound) */
 	lattice_gtk_add_read_menu(user_data, r->row, FALSE);
+	{
+		GtkGesture *tap = gtk_gesture_click_new();
+
+		gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(tap), TRUE);
+		g_signal_connect(tap, "released", G_CALLBACK(on_row_tapped), user_data);
+		gtk_widget_add_controller(r->row, GTK_EVENT_CONTROLLER(tap));
+	}
 	/* drag it to another group, or drop a room on it (its group) */
 	lattice_gtk_room_groups_add_row_dnd(user_data, r->row);
 	gtk_list_item_set_child(GTK_LIST_ITEM(object), r->row);
@@ -547,17 +560,49 @@ on_selected(
 		adw_overlay_split_view_set_show_sidebar(self->split, FALSE);
 }
 
-/* The open room's composer takes the keyboard, once the selection has
- * opened the room (an idle: the click or Enter selects first). */
+/*
+ * room_chosen_idle:
+ *
+ * A room was chosen in the list, once the selection has opened it (an
+ * idle: the click or Enter selects first).  Its composer takes the
+ * keyboard; and where the list covers the conversation it makes way, for
+ * the room that was open already too: nothing was selected then, so
+ * on_selected() did not do it.
+ */
 static gboolean
-focus_composer_idle(
+room_chosen_idle(
 	gpointer user_data
 ){
 	LatticeGtkBackend *self = user_data;
 
-	if (self->chat != NULL && self->chat->room_id != NULL)
-		lattice_gtk_composer_focus(self->chat);
+	if (self->chat == NULL || self->chat->room_id == NULL || self->closing)
+		return G_SOURCE_REMOVE;
+	if (adw_overlay_split_view_get_collapsed(self->split))
+		adw_overlay_split_view_set_show_sidebar(self->split, FALSE);
+	lattice_gtk_composer_focus(self->chat);
 	return G_SOURCE_REMOVE;
+}
+
+/* The same for a finger, on the row's own tap: a touch that ends on a row
+ * may have been a scroll. */
+static void
+on_row_tapped(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+
+	(void)n_press;
+	(void)x;
+	(void)y;
+	/* another room: on_selected() */
+	if (self->chat != NULL &&
+	    g_strcmp0(g_object_get_data(G_OBJECT(row), "lattice-room-id"), self->chat->room_id) == 0)
+		g_idle_add(room_chosen_idle, self);
 }
 
 /* Whether @widget is part of a room's row (lattice-room-row): itself or
@@ -612,7 +657,7 @@ on_room_list_event(
 	if (!gtk_widget_compute_point(GTK_WIDGET(native), view, &at, &in_view))
 		return FALSE;
 	if (is_room_row(gtk_widget_pick(view, in_view.x, in_view.y, GTK_PICK_DEFAULT)))
-		g_idle_add(focus_composer_idle, self);
+		g_idle_add(room_chosen_idle, self);
 	return FALSE;
 }
 
@@ -625,7 +670,7 @@ on_room_activated(
 ){
 	(void)view;
 	(void)position;
-	g_idle_add(focus_composer_idle, user_data);
+	g_idle_add(room_chosen_idle, user_data);
 }
 
 /*
@@ -855,6 +900,16 @@ on_rooms_wheel(
 	return FALSE;
 }
 
+/* a finger moves the list, or it glides on after one */
+static void
+on_rooms_touch(
+	gdouble  pulled,
+	gpointer user_data
+){
+	(void)pulled;
+	rooms_user_input(user_data);
+}
+
 static void
 on_rooms_pressed(
 	GtkGestureClick *gesture,
@@ -919,6 +974,7 @@ rooms_follow_user(
 	gtk_widget_add_controller(scroller, wheel);
 	/* the wheel: further, gliding (touchpads stay GTK's) */
 	lattice_gtk_wheel_attach(self, scroller, on_rooms_wheel_glide, self);
+	lattice_gtk_touch_follow_scroll(scroller, on_rooms_touch, self);
 	keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_rooms_key), self);
@@ -1194,7 +1250,9 @@ lattice_gtk_sidebar_new(
 	}
 	g_menu_append(menu, "Preferences", "app.preferences");
 	g_menu_append(menu, "Security & Privacy", "app.security");
-	g_menu_append(menu, "Keyboard Shortcuts", "app.shortcuts");
+	/* a phone has none to look up; with one plugged in Ctrl+? shows them */
+	if (!lattice_gtk_is_touch())
+		g_menu_append(menu, "Keyboard Shortcuts", "app.shortcuts");
 	g_menu_append(menu, "About lattice", "app.about");
 	menu_button = gtk_menu_button_new();
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button), "open-menu-symbolic");
@@ -1221,7 +1279,8 @@ lattice_gtk_sidebar_new(
 
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
 	self->room_search = gtk_search_entry_new();
-	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->room_search), "Search rooms (Ctrl+K)");
+	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->room_search),
+	                                      lattice_gtk_is_touch() ? "Search rooms" : "Search rooms (Ctrl+K)");
 	gtk_widget_set_margin_start(self->room_search, 10);
 	gtk_widget_set_margin_end(self->room_search, 10);
 	gtk_widget_set_margin_top(self->room_search, 2);
