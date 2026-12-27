@@ -2455,9 +2455,38 @@ field(
 	htmx_input_set_required(input, TRUE);
 	if (autocomplete != NULL)
 		htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", autocomplete);
+	/* names and addresses: a phone's keyboard must not correct them */
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocapitalize", "none");
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "autocorrect", "off");
+	htmx_element_set_attribute(HTMX_ELEMENT(input), "spellcheck", "false");
+	if (g_strcmp0(autocomplete, "url") == 0)
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "inputmode", "url");
 	adopt(wrap, input);
 	return wrap;
 }
+
+/* The gates' picture: the logo's three cells over a faint lattice.  Our own
+ * constant markup; lattice.css colours and moves it. */
+static const gchar gate_art[] =
+	"<svg class=\"gate-field\" width=\"100%\" height=\"100%\"><defs>"
+	"<pattern id=\"cells\" width=\"93\" height=\"53.7\" patternUnits=\"userSpaceOnUse\">"
+	"<path d=\"M15.5 26.85 31 0H62L77.5 26.85 62 53.7H31ZM0 26.85H15.5M77.5 26.85H93\"/></pattern></defs>"
+	"<rect width=\"100%\" height=\"100%\" fill=\"url(#cells)\"/></svg>"
+	"<svg class=\"gate-logo\" viewBox=\"84 36 88 184\"><defs>"
+	"<linearGradient id=\"glow\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" y1=\"48\" x2=\"0\" y2=\"208\">"
+	"<stop class=\"glow-1\" offset=\"0\"/><stop class=\"glow-2\" offset=\"0.5\"/><stop class=\"glow-3\" offset=\"1\"/>"
+	"</linearGradient></defs>"
+	"<path pathLength=\"1\" stroke=\"url(#glow)\" d=\"M112 48H143L158 74 143 101H112L97 74Z\"/>"
+	"<path pathLength=\"1\" stroke=\"url(#glow)\" d=\"M112 101H143L158 128 143 154H112L97 128Z\"/>"
+	"<path pathLength=\"1\" stroke=\"url(#glow)\" d=\"M112 154H143L158 181 143 208H112L97 181Z\"/>"
+	"<g fill=\"url(#glow)\">"
+	"<circle cx=\"112\" cy=\"48\" r=\"5\"/><circle cx=\"143\" cy=\"48\" r=\"5\"/>"
+	"<circle cx=\"97\" cy=\"74\" r=\"5\"/><circle cx=\"158\" cy=\"74\" r=\"5\"/>"
+	"<circle cx=\"112\" cy=\"101\" r=\"5\"/><circle cx=\"143\" cy=\"101\" r=\"5\"/>"
+	"<circle cx=\"97\" cy=\"128\" r=\"5\"/><circle cx=\"158\" cy=\"128\" r=\"5\"/>"
+	"<circle cx=\"112\" cy=\"154\" r=\"5\"/><circle cx=\"143\" cy=\"154\" r=\"5\"/>"
+	"<circle cx=\"97\" cy=\"181\" r=\"5\"/><circle cx=\"158\" cy=\"181\" r=\"5\"/>"
+	"<circle cx=\"112\" cy=\"208\" r=\"5\"/><circle cx=\"143\" cy=\"208\" r=\"5\"/></g></svg>";
 
 /* A <section class="gate"> card with a title and a lead paragraph. */
 static HtmxSection *
@@ -2470,6 +2499,14 @@ gate_card(
 	card = htmx_section_new();
 	htmx_element_set_id(HTMX_ELEMENT(card), "gate");
 	dress(card, "gate", NULL);
+	{
+		HtmxDiv *art = htmx_div_new();
+
+		dress(art, "gate-art", NULL);
+		htmx_element_set_attribute(HTMX_ELEMENT(art), "aria-hidden", "true");
+		htmx_node_set_html_content(HTMX_NODE(art), gate_art);
+		adopt(card, art);
+	}
 	adopt(card, dress(htmx_h1_new(), NULL, title));
 	if (lead != NULL)
 		adopt(card, dress(htmx_p_new(), NULL, lead));
@@ -2733,6 +2770,7 @@ lattice_web_render_gate(
 ){
 	LatticeAppLock *lock;
 	HtmxSection *card;
+	HtmxDetails *more;
 	HtmxForm *form;
 	HtmxButton *go;
 
@@ -2823,14 +2861,17 @@ lattice_web_render_gate(
 	adopt(card, form);
 
 	/* other ways: single sign-on and OIDC, once the server is known */
-	adopt(card, dress(htmx_h3_new(), NULL, "Other ways to sign in"));
+	more = htmx_details_new();
+	dress(more, "gate-more", NULL);
+	adopt(more, dress(htmx_summary_new(), NULL, "Other ways to sign in"));
 	if (self->signin_hs != NULL &&
 	    (lattice_homeserver_supports_sso(self->signin_hs) || lattice_homeserver_supports_oidc(self->signin_hs) ||
 	     lattice_homeserver_supports_qr_login(self->signin_hs)))
 	{
 		g_autofree gchar *where = g_strdup_printf("%s offers:", lattice_homeserver_get_server_name(self->signin_hs));
 
-		adopt(card, dress(htmx_p_new(), "dim", where));
+		htmx_element_set_attribute(HTMX_ELEMENT(more), "open", "open");
+		adopt(more, dress(htmx_p_new(), "dim", where));
 		if (lattice_homeserver_supports_oidc(self->signin_hs))
 		{
 			HtmxForm *oidc = gate_form("/signin/sso", csrf);
@@ -2839,7 +2880,7 @@ lattice_web_render_gate(
 			adopt(oidc, htmx_input_new_hidden("method", "oidc"));
 			htmx_button_set_button_type(b, HTMX_BUTTON_SUBMIT);
 			adopt(oidc, b);
-			adopt(card, oidc);
+			adopt(more, oidc);
 		}
 		if (lattice_homeserver_supports_qr_login(self->signin_hs))
 		{
@@ -2848,7 +2889,7 @@ lattice_web_render_gate(
 
 			htmx_button_set_button_type(b, HTMX_BUTTON_SUBMIT);
 			adopt(qr, b);
-			adopt(card, qr);
+			adopt(more, qr);
 		}
 		if (lattice_homeserver_supports_sso(self->signin_hs))
 		{
@@ -2868,7 +2909,7 @@ lattice_web_render_gate(
 				adopt(sso, htmx_input_new_hidden("idp", p != NULL ? lattice_identity_provider_get_id(p) : ""));
 				htmx_button_set_button_type(b, HTMX_BUTTON_SUBMIT);
 				adopt(sso, b);
-				adopt(card, sso);
+				adopt(more, sso);
 			}
 		}
 	}
@@ -2881,8 +2922,9 @@ lattice_web_render_gate(
 		                     self->signin_server != NULL ? self->signin_server : "matrix.org", "url"));
 		htmx_button_set_button_type(find, HTMX_BUTTON_SUBMIT);
 		adopt(options, find);
-		adopt(card, options);
+		adopt(more, options);
 	}
+	adopt(card, more);
 	return finish(card);
 }
 
