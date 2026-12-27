@@ -1595,6 +1595,9 @@ lattice_lrg_security_hint(
 ){
 	if (self->security == NULL)
 		return NULL;
+	if (lattice_security_center_needs_verification(self->security) &&
+	    lattice_security_center_is_unsigned(self->security))
+		return "Others still see this session as unverified: enter your recovery key to finish";
 	if (lattice_security_center_needs_verification(self->security))
 		return "Verify this session to read your encrypted history and be trusted by others";
 	if (lattice_security_center_needs_setup(self->security))

@@ -1182,6 +1182,14 @@ on_still_unsigned(
 	self->own_unsigned = TRUE;
 	g_message("this session trusts the account, but the server has no signature of the account for it: "
 	          "others do not send it their keys");
+	/* the sessions verified with may have been away when they were asked */
+	if (self->machine != NULL && !matrix_crypto_machine_has_cross_signing_keys(self->machine))
+	{
+		g_autoptr(GError) error = NULL;
+
+		if (!matrix_crypto_machine_request_secrets(self->machine, &error))
+			g_debug("secret request of an unsigned session: %s", error->message);
+	}
 	refresh_state(self);
 	rebuild_devices(self, self->user_id);
 	return G_SOURCE_REMOVE;
@@ -2204,6 +2212,7 @@ lattice_security_center_apply_remote_internal(
 	self->rehydrated = (guint)CLAMP(lattice_ipc_get_int(state, "rehydrated", 0), 0, G_MAXINT);
 	TAKE(crypto_state, (LatticeCryptoState)lattice_ipc_get_enum(state, "crypto", LATTICE_TYPE_CRYPTO_STATE,
 	                                                            LATTICE_CRYPTO_STATE_UNAVAILABLE), PROP_CRYPTO_STATE);
+	self->own_unsigned = lattice_ipc_get_bool(state, "unsigned");
 	TAKE(cross_signing, (LatticeCrossSigningState)lattice_ipc_get_enum(state, "cross_signing",
 	                                                                   LATTICE_TYPE_CROSS_SIGNING_STATE,
 	                                                                   LATTICE_CROSS_SIGNING_UNKNOWN),
@@ -4744,6 +4753,27 @@ lattice_security_center_needs_setup(
 }
 
 /**
+ * lattice_security_center_is_unsigned:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Whether this session trusts the account while the account never signed
+ * it: it was verified (emoji, QR code) with a session that did not hold
+ * the cross-signing keys, or the signature was lost.  Others see it as
+ * unverified; the recovery key signs it.
+ *
+ * Returns: %TRUE if the signature has been missing for a while
+ *
+ * Since: 0.65.1
+ */
+gboolean
+lattice_security_center_is_unsigned(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	return self->own_unsigned;
+}
+
+/**
  * lattice_security_center_needs_verification:
  * @self: a #LatticeSecurityCenter
  *
@@ -4798,6 +4828,10 @@ lattice_security_center_dup_summary(
 		                ? "This session is verified and your keys are backed up"
 		                : "This session is verified; key backup is off");
 	case LATTICE_CROSS_SIGNING_UNTRUSTED:
+		/* verified with a session that could not sign it: the same emoji
+		 * again would change nothing, so say what does */
+		if (self->own_unsigned)
+			return g_strdup("Others still see this session as unverified: enter your recovery key to finish");
 		return g_strdup("Verify this session to read your encrypted history and be trusted by others");
 	case LATTICE_CROSS_SIGNING_NOT_SET_UP:
 		return g_strdup("Set up recovery so you never lose access to encrypted messages");

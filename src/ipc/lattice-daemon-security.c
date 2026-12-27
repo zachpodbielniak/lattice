@@ -74,6 +74,7 @@ lattice_security_describe_internal(
 	lattice_ipc_set_string(object, "crypto_error", lattice_security_center_get_crypto_error(center));
 	lattice_ipc_set_enum(object, "cross_signing", LATTICE_TYPE_CROSS_SIGNING_STATE,
 	                     (gint)lattice_security_center_get_cross_signing(center));
+	json_object_set_boolean_member(object, "unsigned", lattice_security_center_is_unsigned(center));
 	json_object_set_boolean_member(object, "has_keys", lattice_security_center_get_has_cross_signing_keys(center));
 	json_object_set_boolean_member(object, "secret_storage", lattice_security_center_get_has_secret_storage(center));
 	lattice_ipc_set_enum(object, "key_backup", LATTICE_TYPE_KEY_BACKUP_STATE,

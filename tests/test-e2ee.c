@@ -3070,6 +3070,72 @@ test_manual_trust(void)
 }
 
 /*
+ * test_emoji_without_keys:
+ *
+ * Two sessions of one account match emoji while neither holds the
+ * cross-signing keys: both trust the account, nobody signed them, and they
+ * say so.  The recovery key on one of them is enough for both.
+ */
+static void
+test_emoji_without_keys(void)
+{
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *summary = NULL;
+	Party *first;
+	Party *desk;
+	Party *phone;
+	gboolean ok;
+
+	g_setenv("LATTICE_TEST_UNSIGNED_MS", "300", TRUE);
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, only_alice);
+	config = e2_config_new(NULL);
+	first = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(first, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(first->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	key = setup_recovery(first);
+	/* the session with the keys is away from here on */
+	party_free(first);
+
+	desk = party_login(server, config, "alice", "correct horse", NULL);
+	phone = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(desk, E2_ROOM);
+	party_wait_ready(phone, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(desk->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(phone->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+	g_assert_false(lattice_security_center_is_unsigned(desk->security));
+	verify_own_session(desk, phone, TH_ALICE, lattice_security_center_get_device_id(phone->security));
+
+	/* "verified" was only half of it, and both say what is missing */
+	TH_WAIT_UNTIL(lattice_security_center_is_unsigned(desk->security) &&
+	              lattice_security_center_is_unsigned(phone->security));
+	g_assert_true(lattice_security_center_needs_verification(desk->security));
+	summary = lattice_security_center_dup_summary(desk->security);
+	g_assert_nonnull(strstr(summary, "recovery key"));
+
+	/* the key on the phone signs the phone, and the desk it matched */
+	TH_WAIT_UNTIL(!lattice_security_center_get_busy(phone->security));
+	RUN_OP(phone->security, lattice_security_center_unlock_async(phone->security, key, FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	TH_WAIT_UNTIL(!lattice_security_center_needs_verification(phone->security));
+	TH_WAIT_UNTIL(!lattice_security_center_needs_verification(desk->security));
+	g_assert_false(lattice_security_center_is_unsigned(desk->security));
+	g_assert_cmpint(lattice_security_center_get_cross_signing(desk->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+
+	g_unsetenv("LATTICE_TEST_UNSIGNED_MS");
+	lattice_secret_free(g_steal_pointer(&key));
+	party_free(desk);
+	party_free(phone);
+	e2_server_free(server);
+}
+
+/*
  * One session of alice trusts her identity, but the server has no
  * signature for it.  bob verified her, so his lattice gives his key to her
  * other session only: this one reads him with the backup's key ("sender
@@ -3225,6 +3291,7 @@ main(
 	g_test_add_func("/e2ee/lazy-members", test_lazy_members);
 	g_test_add_func("/e2ee/own-trust", test_own_trust);
 	g_test_add_func("/e2ee/unsigned-session", test_unsigned_session);
+	g_test_add_func("/e2ee/emoji-without-keys", test_emoji_without_keys);
 	g_test_add_func("/e2ee/decode-negative", test_decode_negative);
 	g_test_add_func("/e2ee/qr", test_qr);
 	g_test_add_func("/e2ee/qr-scan", test_qr_scan);

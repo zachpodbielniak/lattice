@@ -1910,6 +1910,12 @@ lattice_gtk_security_banner_update(
 		                     "verify you");
 		adw_banner_set_button_label(ADW_BANNER(self->banner), "Set up\xe2\x80\xa6");
 	}
+	else if (verify && lattice_security_center_is_unsigned(self->security))
+	{
+		adw_banner_set_title(ADW_BANNER(self->banner),
+		                     "Others still see this session as unverified: enter your recovery key to finish");
+		adw_banner_set_button_label(ADW_BANNER(self->banner), "Finish\xe2\x80\xa6");
+	}
 	else
 	{
 		adw_banner_set_title(ADW_BANNER(self->banner),
