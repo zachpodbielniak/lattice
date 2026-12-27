@@ -514,13 +514,14 @@ lattice_account_manager_get_secret_store_internal(
  * reach (no session bus, no keyring daemon), so there the default
  * `libsecret` means `passphrase` as well: signing in works without a
  * change to the config, and nothing is ever kept outside an encrypted
- * store.  Every reader of the option goes through this.
+ * store.  Android has none either.  Every reader of the option goes
+ * through this.
  */
 gboolean
 lattice_secret_backend_is_passphrase_internal(
 	LatticeConfig *config
 ){
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__ANDROID__)
 	return config != NULL;
 #else
 	g_autofree gchar *backend = NULL;

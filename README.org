@@ -72,6 +72,14 @@ brew install --HEAD zachpodbielniak/lattice/lattice
 
 Every frontend builds there, with the same =make install-deps= and =make= as on Linux; Tallow plugins and animated images do not yet, and sign-ins are kept with a start-up passphrase (there is no desktop keyring). See [[file:docs/development/macos.org][docs/development/macos.org]]; for Linux, [[file:docs/getting-started/install.org][install.org]].
 
+* Building for Android
+
+#+begin_src sh
+make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all   # build/release-android-aarch64/lattice.apk
+#+end_src
+
+The GTK frontend as an app, without calls, plugins, notifications or anything in the background. See [[file:docs/development/android.org][docs/development/android.org]].
+
 * Signing in
 
 Start =lattice= (or =lattice --backend tui=) without =--demo=. With no account yet it shows the sign-in screen:

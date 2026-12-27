@@ -7,6 +7,7 @@ Read [[file:../../AGENTS.md][AGENTS.md]] first: it holds the hard rules (securit
 
 - [[file:building.org][building.org]] — every make target and option, outputs, the vendored dependencies, generated files, GIR, install layout.
 - [[file:macos.org][macos.org]] — installing with Homebrew, building on macOS, what differs from Linux, the formula.
+- [[file:android.org][android.org]] — =make ANDROID=1=: the GTK frontend as an Android app, what it has and lacks, how the build works.
 - [[file:testing.org][testing.org]] — the hermetic sandbox, the four test binaries and what they cover, how to add tests.
 - [[file:integration.org][integration.org]] — =make test-integration=: the opt-in E2EE run against a throwaway Synapse in rootless podman (image pin, isolation, running, debugging, cleanup).
 - [[file:release.org][release.org]] — version numbers, the release gate, tagging, submodule pins.

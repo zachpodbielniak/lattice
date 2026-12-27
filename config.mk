@@ -27,6 +27,27 @@ ifeq ($(filter grouped-target,$(.FEATURES)),)
     $(error lattice needs GNU make 4.3 or newer, this is $(MAKE_VERSION); on macOS: make install-deps, then make)
 endif
 
+# Android (ANDROID=1; docs/development/android.org): the GTK frontend as an
+# APK, cross-built with libredroid's toolchain for ANDROID_ARCH.  Never
+# detected, always asked for.  It runs in two stages:
+#   (none)   what `make ANDROID=1` starts: android.mk, which runs libredroid
+#   program  the make libredroid starts, in its own copy of this tree, with
+#            CC, AR, CARGO and pkg-config set to the NDK's: the rest of this
+#            file and the Makefile, for the program alone
+ANDROID       ?= 0
+ANDROID_ARCH  ?= aarch64
+ANDROID_STAGE ?=
+ifeq ($(ANDROID),1)
+    ifeq ($(filter aarch64 x86_64,$(ANDROID_ARCH)),)
+        $(error ANDROID_ARCH is aarch64 or x86_64, not "$(ANDROID_ARCH)")
+    endif
+endif
+
+# Whether deps/ gives static archives alone.  Its shared libraries are for
+# Linux (-soname and versioned names): not for macOS, and Android wants one
+# program with everything of ours inside.
+DEPS_STATIC := $(if $(filter 1,$(DARWIN) $(ANDROID)),1,0)
+
 # Homebrew keeps some libraries out of its prefix ("keg-only"), where
 # pkg-config does not look: they are added to PKG_CONFIG_PATH here, so no
 # export is needed before `make`.  Only folders that exist are added, after
@@ -80,7 +101,7 @@ WARNINGS = -Wall -Wextra -Wformat=2 -Wformat-security -Wshadow \
 # A Matrix client renders untrusted text, images and files from strangers
 # on every sync.  Hardening is not optional and never removed to silence
 # something; see AGENTS.md, Security.
-ARCH := $(shell uname -m)
+ARCH := $(if $(filter 1,$(ANDROID)),$(ANDROID_ARCH),$(shell uname -m))
 HARDEN_CFLAGS  = -fstack-protector-strong -fstack-clash-protection
 HARDEN_LDFLAGS = -Wl,-z,relro,-z,now -Wl,-z,noexecstack
 ifeq ($(ARCH),x86_64)
@@ -109,6 +130,14 @@ ifeq ($(DARWIN),1)
     DARWIN_COMPAT  = -include $(abspath src/compat/lattice-darwin.h)
 endif
 
+# Android: the NDK's clang, given by libredroid (CC, on its command line),
+# behind a wrapper that links the program as the shared object Android
+# loads.  The flags above hold as they are.  ANDROID_COMPAT stands in for
+# the libc call bionic lacks, in our objects; deps/ does not use it.
+ifeq ($(ANDROID),1)
+    ANDROID_COMPAT = -include $(abspath src/compat/lattice-android.h)
+endif
+
 # $(call link_libs,FLAGS): FLAGS, on macOS with each -l once.  Several
 # pkg-config lists meet on one link line, ld64 warns about every repeat and
 # needs none (it searches a library again by itself).
@@ -117,7 +146,7 @@ ifeq ($(DARWIN),1)
     link_libs = $(eval _seen :=)$(foreach w,$(1),$(if $(filter -l%,$(w)),$(if $(filter $(w),$(_seen)),,$(w)),$(w))$(eval _seen += $(w)))
 endif
 
-CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC $(DARWIN_COMPAT)
+CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC $(DARWIN_COMPAT) $(ANDROID_COMPAT)
 
 DEBUG ?= 0
 ASAN  ?= 0
@@ -141,7 +170,7 @@ ifeq ($(UBSAN),1)
 endif
 
 BUILDDIR = build
-OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)
+OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)$(if $(filter 1,$(ANDROID)),-android-$(ANDROID_ARCH))
 OBJDIR   = $(OUTDIR)/obj
 BUILD_FLAGS_STAMP = $(OUTDIR)/.build-flags
 # Defined here, not in rules.mk: the Makefile names it as an order-only
@@ -189,11 +218,17 @@ LQL_MAKEFLAGS   = DEBUG=0 SANITIZE=0 GIR=0 $(DEP_CC)
 MATRIX_GLIB_DIR = $(DEPS_DIR)/matrix-glib
 MATRIX_GLIB_OUT = $(MATRIX_GLIB_DIR)/build/release
 MATRIX_GLIB_SO  = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.so.0
-# what says that matrix-glib is built (macOS has only the archive)
-MATRIX_GLIB_BUILT = $(if $(filter 1,$(DARWIN)),$(MATRIX_GLIB_A),$(MATRIX_GLIB_SO))
+# what says that matrix-glib is built (macOS and Android: only the archive)
+MATRIX_GLIB_BUILT = $(if $(filter 1,$(DEPS_STATIC)),$(MATRIX_GLIB_A),$(MATRIX_GLIB_SO))
 MATRIX_GLIB_MAKEFLAGS = $(DEP_MAKEFLAGS) ORM_GLIB_DIR=$(abspath $(DEPS_DIR)/orm-glib) GIR=0
 ifeq ($(DARWIN),1)
     MATRIX_GLIB_MAKEFLAGS += HARDEN_CFLAGS="$(HARDEN_CFLAGS)" HARDEN_LDFLAGS=
+endif
+# Android: it asks `uname` for the hardening flags, which names this
+# computer, so it is given ours.  cargo puts what it builds for another
+# system in a folder of that name (CARGO_BUILD_TARGET, set by libredroid).
+ifeq ($(ANDROID),1)
+    MATRIX_GLIB_MAKEFLAGS += HARDEN_CFLAGS="$(HARDEN_CFLAGS)" MVZ_LIB="$(abspath $(MVZ_LIB))"
 endif
 
 TALLOW_DIR      = $(DEPS_DIR)/tallow
@@ -212,6 +247,24 @@ TALLOW_SUET_LIB = $(TALLOW_OUT)/libtallow-suet-1.0.a
 #   SUET=0|1     Tallow plugins on the suet VM from deps/tallow (needs
 #                libffi, gmodule-2.0 and girepository-2.0)
 #   ARCHIVE=0|1  .zip sticker pack import through libarchive
+# Android has the GTK frontend alone, and none of what needs another
+# program, a session bus or a library libredroid does not ship.
+ifeq ($(ANDROID),1)
+    LUA := 0
+    SUET := 0
+    ARCHIVE := 0
+    GLYCIN := 0
+    ZBAR := 0
+    SPELL := 0
+    CALLS := 0
+    AI := 0
+    GTK := 1
+    TUI := 0
+    WEB := 0
+    GST := 0
+    LRG_BACKEND := 0
+    GIR := 0
+endif
 LUA_PKG_DEPS     = luajit
 LUA ?= $(shell pkg-config --exists $(LUA_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 TALLOW_SUET_PKGS = libffi gmodule-2.0 girepository-2.0
@@ -330,7 +383,7 @@ endif
 #
 # Auto-detected; GTK=0 / TUI=0 turn one off.  A build with both off still
 # produces liblattice and is part of the release gate (layering proof).
-GTK_PKG_DEPS = gtk4 libadwaita-1
+GTK_PKG_DEPS = gtk4 libadwaita-1 $(if $(filter 1,$(ANDROID)),libredroid-gio)
 GTK ?= $(shell pkg-config --exists $(GTK_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 TUI_PKG_DEPS = ncursesw
 TUI ?= $(shell pkg-config --exists $(TUI_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
@@ -522,8 +575,8 @@ ORM_GLIB_API       = $(shell sed -n 's/^VERSION_MAJOR *:= *//p' $(ORM_GLIB_DIR)/
 ORM_GLIB_LIB       = $(ORM_GLIB_DIR)/build/release/liborm-glib-$(ORM_GLIB_API).a
 MATRIX_GLIB_A      = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.a
 MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
-MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/release/libmvz.a
-MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc)
+MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/$(if $(filter 1,$(ANDROID)),$(CARGO_BUILD_TARGET)/)release/libmvz.a
+MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc))
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 # libregnum's archive carries yaml-glib (LRG_BACKEND=1, above)
 BIN_YAML_LIB       = $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LINK),$(YAML_GLIB_LIB))
@@ -533,8 +586,8 @@ BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
                      $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \
                      $(TALLOW_LINK) $(ARCHIVES_END)
 # ld64 searches every archive again by itself and has no groups; its clang
-# takes -pie as given
-BIN_PIE            = $(if $(filter 1,$(DARWIN)),,-pie)
+# takes -pie as given.  Android's program is a shared object, never -pie
+BIN_PIE            = $(if $(filter 1,$(DARWIN) $(ANDROID)),,-pie)
 ARCHIVES_BEGIN     = $(if $(filter 1,$(DARWIN)),,-Wl,--start-group)
 ARCHIVES_END       = $(if $(filter 1,$(DARWIN)),,-Wl,--end-group)
 MATRIX_GLIB_SYSTEM_LIBS := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null)
@@ -573,7 +626,7 @@ LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(OPT_
              -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
              -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
              -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" -DLATTICE_DATADIR=\"$(DATADIR)/lattice\" \
-             -DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\" \
+             $(if $(filter 1,$(ANDROID)),,-DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\") \
              -Isrc -I$(OUTDIR)
 
 # Clients see only <lattice.h> plus their toolkit; no LATTICE_COMPILATION,

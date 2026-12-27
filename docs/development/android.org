@@ -1,0 +1,96 @@
+#+title: Android
+#+description: Building the GTK frontend as an Android app with make ANDROID=1, what the app has and lacks, and how the build works
+#+authors: Zach Podbielniak
+#+created: 2026-12-26
+
+* Building
+
+#+begin_src sh
+git submodule update --init --recursive
+make ANDROID=1 LIBREDROID_DIR=~/source/public/ben/libredroid all     # aarch64, release
+make ANDROID=1 ANDROID_ARCH=x86_64 DEBUG=1 LIBREDROID_DIR=... all    # for the emulator, with debug code
+adb install build/release-android-aarch64/lattice.apk
+#+end_src
+
+libredroid does the cross-building and the packing: it has the NDK, GTK with its Android backend, libadwaita and the other libraries. lattice needs libredroid 0.9.0 or newer.
+
+| Variable | Default | Effect |
+|----------+---------+--------|
+| =ANDROID=1= | 0, never detected | build the app instead of the desktop program |
+| =ANDROID_ARCH= | =aarch64= | =aarch64= (phones, tablets) or =x86_64= (the emulator, Chromebooks) |
+| =DEBUG=1= | 0 | debug code, in =build/debug-android-ARCH/= |
+| =LIBREDROID_DIR= | none | a libredroid checkout: it is built first, then used |
+| =LIBREDROID= | the checkout's, else =libredroid= on =PATH= | the libredroid program |
+| =ANDROID_TOOLCHAIN= | =container= | =container=: libredroid builds an image with the NDK and the libraries once, in rootless podman, and nothing is installed here. =sdk=: the Android SDK and NDK of =ANDROID_HOME=, after =toolchain/build.sh --rust= in libredroid |
+
+** Packages
+
+Fedora, beside what =make list-deps= prints: =podman= (=ANDROID_TOOLCHAIN=container=), =java-25-openjdk-devel= (=javac=, for GTK's Java glue), =zip= and =meson=. =javac=, =glib-compile-resources= and =glib-compile-schemas= must be on =PATH=.
+
+** Outputs
+
+Everything is in =build/{release,debug}-android-ARCH/=:
+
+| File | What it is |
+|------+------------|
+| =lattice.apk= | the signed app |
+| =liblattice-app.so= | the program with its symbols, for =ndk-stack= and =llvm-symbolizer=; the APK has it stripped |
+| =libredroid.yaml= | the configuration, written from =data/android/libredroid.yaml.in= |
+| =assets/= | what the APK carries beside the libraries: the themes |
+| =libredroid/= | libredroid's work: a copy of this tree for the architecture, with the objects of lattice and of =deps/= |
+
+=make ANDROID=1 clean= removes that folder only. The normal build is not touched: =deps/= builds in place, but in the copy.
+
+libredroid copies *the files git tracks*, as they are in the worktree: =git add= a new source file before building, and check out the submodules.
+
+* Signing in, and where the tokens go
+
+Android has no Secret Service, so =security.secret_backend= is always the start-up passphrase there, as on macOS ([[file:../accounts/index.org][accounts]]). lattice asks for one the first time and at every start after that.
+
+All files are in the app's internal storage, which no other app and no computer on the USB port can read; lattice sets that up itself (=android_init()= in =clients/main.c=), because GTK's own choice is the external storage. An update keeps them, uninstalling the app removes them, and Android's backup is off for the app.
+
+* The key that signs the app
+
+Without more, libredroid signs with a debug key it makes on this computer. Android installs an update only when the same key signed it, so a build from another computer cannot update the app; it must be uninstalled first, with its sign-ins and keys. For an app you mean to keep, add a =signing:= section with your own key (libredroid, =docs/signing.org=).
+
+* What the app has and lacks
+
+It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, whatever is passed:
+
+| Feature | On Android |
+|---------+------------|
+| Chat, encryption, verification, rooms, threads, search, themes, QR codes to show | built in |
+| Messages while the app is not on the screen | no: there is no background service and no push, and Android stops an app it does not show |
+| Notifications, tray | no: they need a session bus |
+| Voice and video calls, voice messages, sound, video | no: =CALLS=0=, =GST=0= |
+| Plugins (Lua, Tallow) | no: =LUA=0=, =SUET=0=; the Tallow sandbox is for desktop Linux |
+| AI, spell checking, scanning a QR code, =.wasticker= archives | no |
+| Animated images | first frame; still images are decoded inside lattice's process, without glycin's sandbox |
+| The daemon | no: the window does the work itself (=--standalone=) |
+| Screen readers | no: GTK has no accessibility on Android |
+
+* How it works
+
+=make ANDROID=1= runs twice:
+
+1. On this computer, the =Makefile= reads =config.mk= and [[file:../../android.mk][android.mk]] and nothing else. It writes the configuration and starts =libredroid build=.
+2. libredroid copies the tree and starts =make ANDROID=1 ANDROID_STAGE=program= in the copy, with =CC=, =AR=, =CARGO= and =PKG_CONFIG_PATH= set to the NDK's. That is the ordinary =Makefile=, for the program alone.
+
+What =config.mk= does for the second run:
+
+- =OUTDIR= gets =-android-ARCH=, =ARCH= is the phone's (for the hardening flags, matrix-glib's too).
+- =DEPS_STATIC=1=, as on macOS: =deps/= gives archives only, all linked into one program.
+- No =-pie=: Android starts a program by loading it as a shared object, which libredroid's compiler wrapper links. The hardening flags stay.
+- =src/compat/lattice-android.h= is force-included into our objects for =explicit_bzero()=, which Android's libc lacks. No submodule is patched.
+
+In the sources, =__ANDROID__= is used where the system differs: =clients/main.c= (directories, time zone, TLS, no daemon), =lattice_secret_backend_is_passphrase_internal()= and the GTK frontend's check for a display.
+
+The layout is not Android's own: a phone is a narrow window, and the desktop shows the same below 720 sp ([[file:../frontends/gtk.org][the GTK frontend]]). Nothing may ask for more than about 360 px there, or the window is cut off at the right; GTK then logs "exceeds AdwApplicationWindow width".
+
+A new time zone of the phone counts from the app's next start.
+
+* Problems
+
+- =adb logcat -s GLib GTK Lattice LatticeClient libredroid= shows what lattice logs.
+- A crash: =adb logcat | ndk-stack -sym build/release-android-aarch64/=.
+- /lattice: libredroid ... is too old/: the checkout is not on a version with libadwaita and TLS.
