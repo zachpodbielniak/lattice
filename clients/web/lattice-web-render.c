@@ -15,6 +15,9 @@
  * the _csrf fields of plain forms.
  */
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include "lattice-web-private.h"
 
 #include <json-glib/json-glib.h>
@@ -1602,6 +1605,7 @@ attach_bar(
 		adopt(form, htmx_input_new_hidden("thread", thread));
 	htmx_input_set_name(file, "file");
 	htmx_element_set_attribute(HTMX_ELEMENT(file), "aria-label", "File to send");
+	htmx_element_set_attribute(HTMX_ELEMENT(file), "required", "required");
 	adopt(form, file);
 	htmx_input_set_name(caption, "caption");
 	htmx_element_set_attribute(HTMX_ELEMENT(caption), "placeholder", "Caption (optional)");
@@ -2902,6 +2906,9 @@ lattice_web_render_page(
 	g_autofree gchar *content = NULL;
 	g_autofree gchar *first = NULL;
 	g_autofree gchar *state = NULL;
+	/* a narrow page shows one of the two: the list, unless the address
+	 * names a room or a pane (lattice.css, "a phone") */
+	gboolean chat_open = room_id != NULL || pane != NULL;
 
 	state = lattice_web_gate_state(self);
 	if (lattice_web_needs_gate(self))
@@ -2930,7 +2937,7 @@ lattice_web_render_page(
 
 	app = htmx_div_new();
 	htmx_element_set_id(HTMX_ELEMENT(app), "app");
-	dress(app, "app", NULL);
+	dress(app, chat_open ? "app chat-open" : "app", NULL);
 	side = htmx_aside_new();
 	dress(side, "sidebar", NULL);
 	adopt(side, dress(htmx_h1_new(), "brand", "lattice"));
@@ -2966,23 +2973,35 @@ lattice_web_render_page(
 	{
 		g_autofree gchar *rooms = lattice_web_render_rooms(self, room_id, FALSE);
 		HtmxDiv *holder = htmx_div_new();
-		HtmxForm *out = gate_form("/logout", csrf);
-		HtmxButton *bye = htmx_button_new_with_label("Close this browser session");
 
 		/* our own markup, rendered above */
 		htmx_node_set_html_content(HTMX_NODE(holder), rooms);
 		dress(holder, "rooms-holder", NULL);
 		adopt(side, holder);
+	}
+	/* not in the iOS app: it has no terminal to copy the next link from */
+#if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+	{
+		HtmxForm *out = gate_form("/logout", csrf);
+		HtmxButton *bye = htmx_button_new_with_label("Close this browser session");
+
 		htmx_button_set_button_type(bye, HTMX_BUTTON_SUBMIT);
 		dress(bye, "linkish", NULL);
 		adopt(out, bye);
 		dress(out, "logout", NULL);
 		adopt(side, out);
 	}
+#endif
 	adopt(app, side);
 	{
 		g_autofree gchar *chat = NULL;
 		HtmxDiv *holder = htmx_div_new();
+		HtmxA *back = htmx_a_new_with_href("/");
+
+		/* shown on a narrow page only; a plain link without the script */
+		htmx_element_set_id(HTMX_ELEMENT(back), "to-rooms");
+		dress(back, "to-rooms", "\xe2\x80\xb9");
+		htmx_element_set_attribute(HTMX_ELEMENT(back), "aria-label", "Back to the rooms");
 
 		if (g_strcmp0(pane, "dashboard") == 0)
 			chat = lattice_web_render_dashboard(self, NULL, TRUE, NULL);
@@ -2994,6 +3013,7 @@ lattice_web_render_page(
 			chat = lattice_web_render_chat(self, room_id, NULL, NULL, NULL);
 		htmx_node_set_html_content(HTMX_NODE(holder), chat);
 		dress(holder, "chat-holder", NULL);
+		adopt(app, back);
 		adopt(app, holder);
 	}
 	content = finish(app);

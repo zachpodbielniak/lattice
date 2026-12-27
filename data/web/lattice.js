@@ -21,7 +21,9 @@
  *   - appends the pieces of an AI answer ("ai-delta") as text, never
  *     markup;
  *   - copies a text box or an answer (buttons with data-copy);
- *   - opens links from messages in a new tab without an opener.
+ *   - opens links from messages in a new tab without an opener;
+ *   - on a narrow page, shows the chat pane when something opened in it
+ *     and the room list again after the back link.
  * No inline script exists anywhere (the Content-Security-Policy forbids
  * it), so this file is the whole of the page's own code.
  */
@@ -73,7 +75,7 @@
 		var key;
 
 		if (!chat || !timeline || !scroller || !room || !window.htmx || gated() ||
-		    document.visibilityState !== "visible" || timeline.hasAttribute("data-window") ||
+		    document.visibilityState !== "visible" || chat.offsetParent === null || timeline.hasAttribute("data-window") ||
 		    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 48) {
 			return;
 		}
@@ -269,6 +271,31 @@
 		}
 	}
 
+	/* a narrow page shows the room list or the chat pane (lattice.css) */
+	function showChat(open) {
+		var app = document.getElementById("app");
+		if (app) {
+			app.classList.toggle("chat-open", open);
+		}
+	}
+
+	/* a touch keyboard has no Shift+Enter to explain */
+	function shortHint() {
+		var text = document.getElementById("composer-text");
+		if (text && window.matchMedia("(pointer: coarse)").matches) {
+			text.setAttribute("placeholder", "Message");
+		}
+	}
+
+	document.addEventListener("click", function (event) {
+		var back = event.target && event.target.closest ? event.target.closest("#to-rooms") : null;
+		if (back) {
+			event.preventDefault();
+			showChat(false);
+			window.history.replaceState(null, "", "/");
+		}
+	});
+
 	document.addEventListener("click", function (event) {
 		var button = event.target && event.target.closest ? event.target.closest("[data-copy]") : null;
 		if (button) {
@@ -322,6 +349,11 @@
 	});
 
 	document.addEventListener("htmx:afterSettle", function (event) {
+		if (event.target && event.target.id === "chat") {
+			showChat(true);
+			stickToBottom = true;
+		}
+		shortHint();
 		trackScroll();
 		fixLinks(event.target);
 		if (event.target && (event.target.id === "chat" || event.target.id === "timeline")) {
@@ -344,6 +376,7 @@
 	});
 
 	document.addEventListener("DOMContentLoaded", function () {
+		shortHint();
 		trackScroll();
 		fixLinks(document);
 		stickToBottom = true;
