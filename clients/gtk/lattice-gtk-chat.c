@@ -835,6 +835,17 @@ lattice_gtk_chat_reload(
 	lattice_gtk_chat_scroll_to_bottom(chat);
 }
 
+/* The room settings button.  Not on a phone, whose header has no room for
+ * it: the room info pane, one button on, has the settings too. */
+static void
+show_details_button(
+	LatticeGtkChat *chat
+){
+	gtk_widget_set_visible(chat->details_button, chat->room_id != NULL &&
+	                       lattice_app_get_room(chat->backend->app, chat->room_id) != NULL &&
+	                       !(chat->narrow && chat->info_button != NULL));
+}
+
 /*
  * lattice_gtk_chat_set_narrow:
  *
@@ -850,6 +861,7 @@ lattice_gtk_chat_set_narrow(
 	if (chat->widgets_gone || chat->narrow == narrow)
 		return;
 	chat->narrow = narrow;
+	show_details_button(chat);
 	lattice_gtk_composer_set_narrow(chat, narrow);
 	lattice_gtk_timeline_narrow_changed(chat);
 }
@@ -1015,7 +1027,7 @@ lattice_gtk_chat_open_room(
 		g_signal_connect(room, "notify::status-message", G_CALLBACK(on_presence_item_notify), chat);
 	}
 	lattice_gtk_chat_update_subtitle(chat);
-	gtk_widget_set_visible(chat->details_button, lattice_app_get_room(app, room_id) != NULL);
+	show_details_button(chat);
 	if (chat->info_button != NULL)
 		gtk_widget_set_visible(chat->info_button, TRUE);
 	if (chat->threads_button != NULL)

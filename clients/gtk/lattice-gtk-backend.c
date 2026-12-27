@@ -404,6 +404,7 @@ on_action_about(
 	adw_about_dialog_set_developer_name(ADW_ABOUT_DIALOG(about), "Zach Podbielniak");
 	adw_about_dialog_set_license_type(ADW_ABOUT_DIALOG(about), GTK_LICENSE_AGPL_3_0);
 	adw_about_dialog_set_comments(ADW_ABOUT_DIALOG(about), "A Matrix client, library first.");
+	lattice_gtk_dialog_allow_narrow(about);
 	adw_dialog_present(about, self->window);
 }
 
@@ -3017,6 +3018,11 @@ smoke_tick(
 				        oldest != NULL && lattice_timeline_item_get_body(oldest) != NULL
 				        ? lattice_timeline_item_get_body(oldest) : "");
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_FIT") != NULL)
+			{
+				lattice_gtk_fit_smoke(self);
+				return G_SOURCE_REMOVE;
+			}
 			g_print("gui-smoke: welcome offers sign-in: %s\n",
 			        self->chat->welcome_actions != NULL && gtk_widget_get_visible(self->chat->welcome_actions)
 			        ? "yes" : "no");
@@ -3093,33 +3099,56 @@ on_action_shortcuts(
 ){
 	LatticeGtkBackend *self;
 	AdwDialog *dialog;
-	GtkWidget *label;
-	static const gchar text[] =
-		"Ctrl+K\tsearch rooms\n"
-		"Ctrl+F\tsearch the open room's messages\n"
-		"Ctrl+Shift+F\tsearch every room (ui.keymap none)\n"
-		"Ctrl+Shift+P\tthe command palette (ui.keymap none)\n"
-		"F1\tevery key in force (ui.keymap none)\n"
-		"Alt+Up / Alt+Down\tprevious / next room\n"
-		"Enter\tsend (composer.send_on_enter)\n"
-		"Shift+Enter\tnew line\n"
-		"Up (empty composer)\tedit your last message\n"
-		"Escape\tclose completion, cancel reply or edit\n"
-		"Tab / Up / Down\tcompletion: / commands, @ people, : emoji, # rooms\n"
-		"Alt+End\tjump to the latest message\n"
-		"Right-click a message\treply, react, edit, copy, view source, delete\n"
-		"Ctrl+,\tpreferences\n"
-		"Ctrl+Q\tquit";
+	GtkWidget *grid;
+	guint i;
+	static const gchar *const keys[][2] =
+	{
+		{ "Ctrl+K", "search rooms" },
+		{ "Ctrl+F", "search the open room's messages" },
+		{ "Ctrl+Shift+F", "search every room (ui.keymap none)" },
+		{ "Ctrl+Shift+P", "the command palette (ui.keymap none)" },
+		{ "F1", "every key in force (ui.keymap none)" },
+		{ "Alt+Up / Alt+Down", "previous / next room" },
+		{ "Enter", "send (composer.send_on_enter)" },
+		{ "Shift+Enter", "new line" },
+		{ "Up (empty composer)", "edit your last message" },
+		{ "Escape", "close completion, cancel reply or edit" },
+		{ "Tab / Up / Down", "completion: / commands, @ people, : emoji, # rooms" },
+		{ "Alt+End", "jump to the latest message" },
+		{ "Right-click a message", "reply, react, edit, copy, view source, delete" },
+		{ "Ctrl+,", "preferences" },
+		{ "Ctrl+Q", "quit" },
+	};
 
 	(void)action;
 	(void)param;
 	self = LATTICE_GTK_BACKEND(user_data);
-	label = gtk_label_new(text);
-	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-	gtk_label_set_selectable(GTK_LABEL(label), FALSE);
+	/* two columns that wrap: a phone is narrower than the longest line */
+	grid = gtk_grid_new();
+	gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+	gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+	for (i = 0; i < G_N_ELEMENTS(keys); i++)
+	{
+		guint column;
+
+		for (column = 0; column < 2; column++)
+		{
+			GtkWidget *label = gtk_label_new(keys[i][column]);
+
+			gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+			gtk_label_set_yalign(GTK_LABEL(label), 0.0f);
+			gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+			gtk_label_set_max_width_chars(GTK_LABEL(label), column == 0 ? 20 : 48);
+			gtk_widget_set_hexpand(label, column == 1);
+			if (column == 0)
+				gtk_widget_add_css_class(label, "dim-label");
+			gtk_grid_attach(GTK_GRID(grid), label, (gint)column, (gint)i, 1, 1);
+		}
+	}
 	dialog = adw_alert_dialog_new("Keyboard shortcuts", NULL);
-	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), label);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), grid);
 	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", "Close");
+	adw_dialog_set_content_width(dialog, 520);
 	adw_dialog_present(dialog, self->window);
 }
 
@@ -3348,7 +3377,9 @@ on_activate(
 	height = 720;
 	screenshot_size(&width, &height);
 	gtk_window_set_default_size(GTK_WINDOW(self->window), width, height);
-	gtk_widget_set_size_request(self->window, 360, 360);
+	/* the smallest phones: the cover screen of a fold is 344 px wide, and
+	 * a phone on its side, or with its keyboard up, is not much over 300 high */
+	gtk_widget_set_size_request(self->window, 320, 294);
 	g_signal_connect(self->window, "close-request", G_CALLBACK(on_close_request), self);
 
 	self->split = ADW_OVERLAY_SPLIT_VIEW(adw_overlay_split_view_new());
@@ -3494,7 +3525,9 @@ on_activate(
 		/* with any of the screenshots below: the widths, once it is open */
 		if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_WIDTHS"), "1") == 0)
 			g_timeout_add(2000, smoke_widths, self);
-		if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_PREFS"), "1") == 0)
+		if (g_getenv("LATTICE_GUI_SMOKE_FIT") != NULL && lattice_app_get_demo(self->app) && self->chat->room_id != NULL)
+			lattice_gtk_fit_smoke(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_PREFS"), "1") == 0)
 			lattice_gtk_show_preferences(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_LOGIN"), "1") == 0)
 			lattice_gtk_login_show(self);

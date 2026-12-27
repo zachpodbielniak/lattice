@@ -701,7 +701,7 @@ viewer_open(
 	gtk_box_append(GTK_BOX(zoom), tool("zoom-out-symbolic", "Zoom out (-)", G_CALLBACK(on_zoom_out), v));
 	v->label = gtk_button_new_with_label("Fit");
 	gtk_widget_set_tooltip_text(v->label, "Fit to the window (0)");
-	gtk_widget_set_size_request(v->label, 72, -1);
+	gtk_widget_set_size_request(v->label, 48, -1);
 	g_signal_connect(v->label, "clicked", G_CALLBACK(on_fit), v);
 	gtk_box_append(GTK_BOX(zoom), v->label);
 	gtk_box_append(GTK_BOX(zoom), tool("zoom-in-symbolic", "Zoom in (+, Ctrl+scroll, pinch)", G_CALLBACK(on_zoom_in), v));

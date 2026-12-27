@@ -63,6 +63,85 @@ stop_mock () {
 	mock_pid=""
 }
 
+# fit_run <build dir> <name> <WIDTHxHEIGHT> [VAR=value...] -- <lattice options...>:
+# Opens every dialog, menu and game window of the frontend in a window of
+# that size (clients/gtk/lattice-gtk-fit.c); its output goes to
+# <build dir>/gui-smoke-fit-<name>.log.
+fit_run () {
+	local build="${1}" name="${2}" size="${3}"
+	local fit_home="${build}/gui-smoke-fit-${name}-home"
+	local fit_env=()
+
+	shift 3
+	while [[ "${1}" != "--" ]]
+	do
+		fit_env+=("${1}")
+		shift
+	done
+	shift
+	mkdir -p "${fit_home}/.config/gtk-4.0"
+	printf '[Settings]\ngtk-decoration-layout=:\n' > "${fit_home}/.config/gtk-4.0/settings.ini"
+	tools/lattice-headless.sh env HOME="${fit_home}" XDG_CONFIG_HOME="${fit_home}/.config" \
+		XDG_DATA_HOME="${fit_home}/.local/share" XDG_STATE_HOME="${fit_home}/.local/state" \
+		XDG_CACHE_HOME="${fit_home}/.cache" LATTICE_SCREENSHOT_SIZE="${size}" LATTICE_SCREENSHOT_WAIT_MS=90000 \
+		LATTICE_GUI_SMOKE_FIT=1 "${fit_env[@]}" LATTICE_SCREENSHOT="${fit_home}/end.png" \
+		"${build}/lattice" --backend gtk "$@" > "${build}/gui-smoke-fit-${name}.log" 2>&1
+}
+
+# fit_phone <build dir>:
+# Nothing may lie off a phone's screen: the cover screen of a folding
+# phone (344 px, the narrowest in use) upright and on its side, offline,
+# in the room with the games, and signed in to a mock homeserver.  What
+# one run cannot open another does; only the camera may be missing.
+fit_phone () {
+	local build
+	local name
+	local step
+	local failed=0
+	local pids=()
+
+	build="$(realpath -m "${1}")"
+	rm -rf -- "${build}"/gui-smoke-fit-*
+	mkdir -p "${build}/gui-smoke-fit-mock-home/.config/lattice"
+	start_mock "${build}" "${build}/gui-smoke-fit-mock-home"
+	"${build}/lattice" --generate-yaml-config \
+		| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		> "${build}/gui-smoke-fit-mock-home/.config/lattice/config.yaml"
+	fit_run "${build}" upright 344x780 'LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo' -- --demo &
+	pids+=("$!")
+	fit_run "${build}" side 780x344 'LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo' -- --demo &
+	pids+=("$!")
+	fit_run "${build}" games 344x780 'LATTICE_SCREENSHOT_ROOM=!games:lattice.demo' -- --demo &
+	pids+=("$!")
+	fit_run "${build}" mock 344x780 LATTICE_GUI_SMOKE=1 "LATTICE_GUI_SMOKE_SERVER=${url}" \
+		LATTICE_GUI_SMOKE_USER=alice 'LATTICE_GUI_SMOKE_PASSWORD=correct horse' -- &
+	pids+=("$!")
+	for name in "${pids[@]}"
+	do
+		wait "${name}" || failed=1
+	done
+	stop_mock
+	for name in upright side games mock
+	do
+		if ! grep -qE '^gui-smoke: fit: [0-9]+ checked, 0 do not fit$' "${build}/gui-smoke-fit-${name}.log" ||
+			grep -qE 'exceeds|Gtk-CRITICAL' "${build}/gui-smoke-fit-${name}.log"
+		then
+			grep -E '^gui-smoke: fit|exceeds|CRITICAL' "${build}/gui-smoke-fit-${name}.log" | grep -v 'did not open' >&2 || true
+			echo "gui-smoke: fit (${name}): something lies off a phone's screen (${build}/gui-smoke-fit-${name}.log)" >&2
+			failed=1
+		fi
+	done
+	while IFS= read -r step
+	do
+		[[ "${step}" == "scan" ]] && continue
+		echo "gui-smoke: fit: ${step} did not open in any run" >&2
+		failed=1
+	done < <(sed -n 's/^gui-smoke: fit: \(.*\): did not open$/\1/p' "${build}"/gui-smoke-fit-{upright,games,mock}.log \
+		| sort | uniq -c | awk '$1 == 3 { print $2 }')
+	[[ "${failed}" -eq 0 ]] || exit 1
+	echo 'gui-smoke: 344x780 and 780x344: every dialog, menu and game window fits a phone'
+}
+
 # start_mock <build dir> <dir> [mock options...]:
 # Starts a mock homeserver (its output in <dir>/mock.out) and sets url.
 start_mock () {
@@ -1166,6 +1245,8 @@ EDITOR
 		fi
 	done
 	echo 'gui-smoke: 360x780: the welcome page, the showcase room, a direct chat with media and a thread fit a phone'
+
+	fit_phone "${build}"
 
 	# pinned messages: the showcase's banner shows the newest of its two
 	# pins; a click jumps there and shows the next; the list has both

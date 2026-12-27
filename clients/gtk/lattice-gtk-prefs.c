@@ -1706,6 +1706,88 @@ saved_to(
 	return g_strdup_printf("Saved to %s", save);
 }
 
+/* ── the sections on a phone ─────────────────────────────────────────── */
+
+/* The widget of @type under @widget, or NULL. */
+static GtkWidget *
+find_type(
+	GtkWidget *widget,
+	GType      type
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (g_type_is_a(G_OBJECT_TYPE(widget), type))
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL;
+	     child = gtk_widget_get_next_sibling(child))
+		found = find_type(child, type);
+	return found;
+}
+
+static void
+on_section_picked(
+	AdwComboRow *row,
+	GParamSpec  *pspec,
+	gpointer     user_data
+){
+	GPtrArray *sections = g_object_get_data(G_OBJECT(user_data), "lattice-sections");
+	guint own = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(row), "lattice-section"));
+	guint picked = adw_combo_row_get_selected(row);
+
+	(void)pspec;
+	if (picked == own || picked >= sections->len)
+		return;
+	/* the row stays behind on its page, and says that page's name */
+	adw_preferences_dialog_set_visible_page(ADW_PREFERENCES_DIALOG(user_data), g_ptr_array_index(sections, picked));
+	adw_combo_row_set_selected(row, own);
+}
+
+/*
+ * add_section_pickers:
+ *
+ * The bar at the bottom has a button per section.  There are more than
+ * fifteen: across a phone each is 20 px wide, too narrow to read or to
+ * hit.  Below 48 px each the bar goes, and every page starts with a row
+ * that lists the sections instead.
+ */
+static void
+add_section_pickers(
+	AdwPreferencesDialog *dialog,
+	GPtrArray            *sections
+){
+	g_autoptr(GtkStringList) names = gtk_string_list_new(NULL);
+	AdwBreakpoint *narrow;
+	GtkWidget *bar = find_type(adw_dialog_get_child(ADW_DIALOG(dialog)), ADW_TYPE_VIEW_SWITCHER_BAR);
+	guint i;
+
+	for (i = 0; i < sections->len; i++)
+		gtk_string_list_append(names, adw_preferences_page_get_title(g_ptr_array_index(sections, i)));
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-sections", g_ptr_array_ref(sections), (GDestroyNotify)g_ptr_array_unref);
+	/* a dialog with breakpoints has to name its smallest size */
+	gtk_widget_set_size_request(GTK_WIDGET(dialog), 300, 200);
+	narrow = adw_breakpoint_new(adw_breakpoint_condition_new_length(ADW_BREAKPOINT_CONDITION_MAX_WIDTH,
+	                                                               48.0 * sections->len, ADW_LENGTH_UNIT_PX));
+	for (i = 0; i < sections->len; i++)
+	{
+		GtkWidget *group = adw_preferences_group_new();
+		GtkWidget *row = adw_combo_row_new();
+
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Section");
+		adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(names));
+		adw_combo_row_set_selected(ADW_COMBO_ROW(row), i);
+		g_object_set_data(G_OBJECT(row), "lattice-section", GUINT_TO_POINTER(i));
+		g_signal_connect(row, "notify::selected", G_CALLBACK(on_section_picked), dialog);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+		gtk_widget_set_visible(group, FALSE);
+		adw_preferences_page_insert(g_ptr_array_index(sections, i), ADW_PREFERENCES_GROUP(group), 0);
+		adw_breakpoint_add_setters(narrow, G_OBJECT(group), "visible", TRUE, NULL);
+	}
+	if (bar != NULL)
+		adw_breakpoint_add_setters(narrow, G_OBJECT(bar), "visible", FALSE, NULL);
+	adw_dialog_add_breakpoint(ADW_DIALOG(dialog), narrow);
+}
+
 /*
  * lattice_gtk_prefs_new:
  *
@@ -1725,6 +1807,7 @@ lattice_gtk_prefs_new(
 	AdwPreferencesPage *ai_page;
 	AdwPreferencesGroup *group;
 	AdwPreferencesGroup *ai_group;
+	g_autoptr(GPtrArray) sections = g_ptr_array_new();
 	Prefs *prefs;
 	gboolean in_ai;
 	gboolean have_ai;
@@ -1740,6 +1823,7 @@ lattice_gtk_prefs_new(
 	/* wide enough for every page's button at the bottom to show its
 	 * whole name, and tall: an AdwDialog cannot be dragged larger, so it
 	 * starts large and shrinks itself to a smaller window */
+	lattice_gtk_dialog_allow_narrow(ADW_DIALOG(dialog));
 	adw_dialog_set_content_width(ADW_DIALOG(dialog), 1040);
 	adw_dialog_set_content_height(ADW_DIALOG(dialog), 900);
 	current_page = NULL;
@@ -1779,6 +1863,7 @@ lattice_gtk_prefs_new(
 				adw_preferences_page_set_icon_name(current_page, icon);
 				adw_preferences_page_set_name(current_page, opt->key);
 				adw_preferences_dialog_add(dialog, current_page);
+				g_ptr_array_add(sections, current_page);
 				if (g_strcmp0(opt->key, "notifications") == 0)
 					notifications_page = current_page;
 				else if (g_strcmp0(opt->key, "security") == 0)
@@ -1830,6 +1915,7 @@ lattice_gtk_prefs_new(
 		adw_preferences_group_set_description(ai_group,
 		                                      "This lattice was built without AI. Rebuild it with "
 		                                      "make AI=1 to choose a provider and a model here.");
+	add_section_pickers(dialog, sections);
 	if (page != NULL)
 		adw_preferences_dialog_set_visible_page_name(dialog, page);
 	return ADW_DIALOG(dialog);

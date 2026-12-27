@@ -215,6 +215,7 @@ typedef struct
 	LatticeVerificationSession *session;
 	AdwDialog                  *dialog;
 	GtkWidget                  *box;      /* rebuilt on every state */
+	GtkWidget                  *actions;  /* the bar that holds the buttons */
 	gboolean                    decimals;
 	gulong                      state_id;
 } VerifyView;
@@ -369,7 +370,7 @@ on_decimals_toggled(
 	verify_rebuild(view);
 }
 
-/* Seven tiles: the emoji, its name below. */
+/* Seven tiles: the emoji, its name below; as many to a line as fit. */
 static GtkWidget *
 emoji_grid(
 	LatticeVerificationSession *session
@@ -379,10 +380,10 @@ emoji_grid(
 	GtkWidget *grid;
 	guint i;
 
+	/* a row of seven is 600 px, and a phone is 344 */
 	emoji = lattice_verification_session_get_emoji(session);
 	names = lattice_verification_session_get_emoji_names(session);
-	grid = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-	gtk_widget_set_halign(grid, GTK_ALIGN_CENTER);
+	grid = lattice_gtk_wrap_row_new(8);
 	for (i = 0; emoji != NULL && emoji[i] != NULL && names != NULL && names[i] != NULL; i++)
 	{
 		GtkWidget *tile = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -397,7 +398,7 @@ emoji_grid(
 		gtk_label_set_max_width_chars(GTK_LABEL(name), 9);
 		gtk_box_append(GTK_BOX(tile), symbol);
 		gtk_box_append(GTK_BOX(tile), name);
-		gtk_box_append(GTK_BOX(grid), tile);
+		adw_wrap_box_append(ADW_WRAP_BOX(grid), tile);
 	}
 	return grid;
 }
@@ -418,16 +419,6 @@ decimals_line(
 	label = gtk_label_new(text);
 	gtk_widget_add_css_class(label, "lattice-sas-decimals");
 	return label;
-}
-
-static GtkWidget *
-buttons_row(void)
-{
-	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-
-	gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
-	gtk_widget_set_margin_top(row, 12);
-	return row;
 }
 
 static GtkWidget *
@@ -457,7 +448,7 @@ big_icon(
  * verify_rebuild:
  *
  * The dialog's body for the session's state, with the library's status
- * line on top.
+ * line on top, and its buttons in the bar below, which never scrolls.
  */
 static void
 verify_rebuild(
@@ -479,7 +470,11 @@ verify_rebuild(
 	gtk_label_set_wrap(GTK_LABEL(status), TRUE);
 	gtk_label_set_justify(GTK_LABEL(status), GTK_JUSTIFY_CENTER);
 	gtk_label_set_max_width_chars(GTK_LABEL(status), 52);
-	row = buttons_row();
+	row = lattice_gtk_wrap_row_new(12);
+	gtk_widget_set_margin_start(row, 12);
+	gtk_widget_set_margin_end(row, 12);
+	gtk_widget_set_margin_top(row, 12);
+	gtk_widget_set_margin_bottom(row, 18);
 
 	switch (lattice_verification_session_get_state(s))
 	{
@@ -490,17 +485,17 @@ verify_rebuild(
 		{
 			button = pill_button("Decline", NULL);
 			g_signal_connect(button, "clicked", G_CALLBACK(on_verify_cancel), view);
-			gtk_box_append(GTK_BOX(row), button);
+			adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 			button = pill_button("Accept", "suggested-action");
 			g_signal_connect(button, "clicked", G_CALLBACK(on_verify_accept), view);
-			gtk_box_append(GTK_BOX(row), button);
+			adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		}
 		else
 		{
 			gtk_box_append(GTK_BOX(view->box), spinner_row());
 			button = pill_button("Cancel", NULL);
 			g_signal_connect(button, "clicked", G_CALLBACK(on_verify_cancel), view);
-			gtk_box_append(GTK_BOX(row), button);
+			adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		}
 		break;
 	case LATTICE_VERIFICATION_STATE_READY:
@@ -518,6 +513,9 @@ verify_rebuild(
 				GtkWidget *picture = gtk_picture_new_for_paintable(qr);
 				GtkWidget *hint = gtk_label_new("Scan this code with your other session, or compare emoji.");
 
+				gtk_label_set_wrap(GTK_LABEL(hint), TRUE);
+				gtk_label_set_justify(GTK_LABEL(hint), GTK_JUSTIFY_CENTER);
+
 				gtk_widget_set_size_request(picture, 260, 260);
 				gtk_widget_set_halign(picture, GTK_ALIGN_CENTER);
 				gtk_widget_add_css_class(picture, "lattice-qr");
@@ -529,26 +527,25 @@ verify_rebuild(
 		/* their code, read here: the camera or a picture of it */
 		if (lattice_verification_session_can_scan_qr(s) && lattice_qr_can_decode())
 		{
-			GtkWidget *scan_row = buttons_row();
+			GtkWidget *scan_row = lattice_gtk_wrap_row_new(12);
 
-			gtk_widget_set_margin_top(scan_row, 0);
 			if (lattice_gtk_scan_camera_available())
 			{
 				button = pill_button("Scan with camera", NULL);
 				g_signal_connect(button, "clicked", G_CALLBACK(on_verify_scan_camera), view);
-				gtk_box_append(GTK_BOX(scan_row), button);
+				adw_wrap_box_append(ADW_WRAP_BOX(scan_row), button);
 			}
 			button = pill_button("Scan from image file\xe2\x80\xa6", NULL);
 			g_signal_connect(button, "clicked", G_CALLBACK(on_verify_scan_file), view);
-			gtk_box_append(GTK_BOX(scan_row), button);
+			adw_wrap_box_append(ADW_WRAP_BOX(scan_row), button);
 			gtk_box_append(GTK_BOX(view->box), scan_row);
 		}
 		button = pill_button("Cancel", NULL);
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_cancel), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		button = pill_button("Compare emoji", "suggested-action");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_start), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		break;
 	case LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED:
 	{
@@ -565,10 +562,10 @@ verify_rebuild(
 		gtk_box_append(GTK_BOX(view->box), toggle);
 		button = pill_button("They don\xe2\x80\x99t match", "destructive-action");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_mismatch), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		button = pill_button("They match", "suggested-action");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_match), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		break;
 	}
 	case LATTICE_VERIFICATION_STATE_RECIPROCATED:
@@ -576,24 +573,24 @@ verify_rebuild(
 		gtk_box_append(GTK_BOX(view->box), status);
 		button = pill_button("No", "destructive-action");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_cancel), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		button = pill_button("Yes, it scanned", "suggested-action");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_reciprocate), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		break;
 	case LATTICE_VERIFICATION_STATE_DONE:
 		gtk_box_append(GTK_BOX(view->box), big_icon("object-select-symbolic", "lattice-shield-verified"));
 		gtk_box_append(GTK_BOX(view->box), status);
 		button = pill_button("Done", "suggested-action");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_close), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		break;
 	case LATTICE_VERIFICATION_STATE_CANCELLED:
 		gtk_box_append(GTK_BOX(view->box), big_icon("dialog-error-symbolic", "lattice-shield-changed"));
 		gtk_box_append(GTK_BOX(view->box), status);
 		button = pill_button("Close", NULL);
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_close), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		break;
 	case LATTICE_VERIFICATION_STATE_STARTED:
 	case LATTICE_VERIFICATION_STATE_CONFIRMED:
@@ -602,10 +599,10 @@ verify_rebuild(
 		gtk_box_append(GTK_BOX(view->box), status);
 		button = pill_button("Cancel", NULL);
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_cancel), view);
-		gtk_box_append(GTK_BOX(row), button);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), button);
 		break;
 	}
-	gtk_box_append(GTK_BOX(view->box), row);
+	adw_bin_set_child(ADW_BIN(view->actions), row);
 }
 
 /**
@@ -635,10 +632,12 @@ lattice_gtk_verification_show(
 	gtk_widget_set_margin_start(view->box, 24);
 	gtk_widget_set_margin_end(view->box, 24);
 	gtk_widget_set_margin_top(view->box, 12);
-	gtk_widget_set_margin_bottom(view->box, 24);
+	gtk_widget_set_margin_bottom(view->box, 12);
 	clamp = adw_clamp_new();
 	adw_clamp_set_child(ADW_CLAMP(clamp), view->box);
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), clamp);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), lattice_gtk_dialog_scroller_new(clamp));
+	view->actions = adw_bin_new();
+	adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(toolbar), view->actions);
 	adw_dialog_set_child(view->dialog, toolbar);
 	g_object_set_data_full(G_OBJECT(view->dialog), "lattice-verify-view", view, verify_view_free);
 	view->state_id = g_signal_connect(session, "notify::state", G_CALLBACK(on_verify_state), view);
@@ -705,7 +704,7 @@ typedef struct
 {
 	gchar     *key;      /* wiped on close */
 	gchar     *warning;  /* what the setup could not do (nullable) */
-	GtkWidget *label;
+	GtkWidget *label;    /* a reference: it is wiped after the dialog let go of it */
 } KeyView;
 
 static void
@@ -715,6 +714,7 @@ key_view_free(
 	KeyView *view = data;
 
 	gtk_label_set_text(GTK_LABEL(view->label), "");
+	g_object_unref(view->label);
 	lattice_secret_free(view->key);
 	g_free(view->warning);
 	g_free(view);
@@ -778,7 +778,7 @@ lattice_gtk_recovery_key_show(
 	                              "on a new session and recover your identity. Keep it somewhere safe: anyone with "
 	                              "it can read your messages.");
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-	view->label = gtk_label_new(key);
+	view->label = g_object_ref_sink(gtk_label_new(key));
 	gtk_label_set_selectable(GTK_LABEL(view->label), TRUE);
 	gtk_label_set_wrap(GTK_LABEL(view->label), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(view->label), PANGO_WRAP_WORD_CHAR);
@@ -1487,6 +1487,8 @@ row_button(
 ){
 	GtkWidget *button = gtk_button_new_with_label(label);
 
+	/* beside three icons, on the narrowest phones */
+	gtk_button_set_can_shrink(GTK_BUTTON(button), TRUE);
 	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
 	if (css != NULL)
 		gtk_widget_add_css_class(button, css);

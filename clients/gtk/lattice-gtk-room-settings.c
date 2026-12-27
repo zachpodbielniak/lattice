@@ -758,6 +758,7 @@ lattice_gtk_room_settings_show(
 	s->room = g_object_ref(room);
 	s->rows = g_ptr_array_new();
 	dialog = ADW_PREFERENCES_DIALOG(adw_preferences_dialog_new());
+	lattice_gtk_dialog_allow_narrow(ADW_DIALOG(dialog));
 	adw_dialog_set_title(ADW_DIALOG(dialog), lattice_room_get_display_name(room));
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-settings", s, settings_free);
 	adw_preferences_dialog_add(dialog, ADW_PREFERENCES_PAGE(general_page(s)));

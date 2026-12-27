@@ -301,14 +301,14 @@ lattice_gtk_scan_camera(
 	gtk_widget_set_margin_bottom(box, 18);
 	cam->picture = gtk_picture_new();
 	gtk_picture_set_content_fit(GTK_PICTURE(cam->picture), GTK_CONTENT_FIT_SCALE_DOWN);
-	gtk_widget_set_size_request(cam->picture, 640, 480);
-	gtk_box_append(GTK_BOX(box), cam->picture);
+	/* the camera's picture as large as the screen lets it be */
+	gtk_box_append(GTK_BOX(box), lattice_gtk_size_bin_new(cam->picture, 200, 640, 0.75));
 	cam->status = gtk_label_new("Hold the other device's code in front of the camera.");
 	gtk_label_set_wrap(GTK_LABEL(cam->status), TRUE);
 	gtk_box_append(GTK_BOX(box), cam->status);
 	toolbar = adw_toolbar_view_new();
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), adw_header_bar_new());
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), box);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), lattice_gtk_dialog_scroller_new(box));
 	adw_dialog_set_child(cam->dialog, toolbar);
 	g_signal_connect(cam->dialog, "closed", G_CALLBACK(on_cam_closed), cam);
 	adw_dialog_present(cam->dialog, self->window);

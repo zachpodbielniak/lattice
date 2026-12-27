@@ -135,7 +135,7 @@ What =config.mk= does for the second run:
 
 In the sources, =__ANDROID__= is used where the system differs: =clients/main.c= (directories, time zone, TLS, no daemon), =lattice_secret_backend_is_passphrase_internal()= and the GTK frontend's check for a display.
 
-The layout is not Android's own: a phone is a narrow window, and the desktop shows the same below 720 sp ([[file:../frontends/gtk.org][the GTK frontend]]). Nothing may ask for more than about 360 px there, or the window is cut off at the right; GTK then logs "exceeds AdwApplicationWindow width".
+The layout is not Android's own: a phone is a narrow window, and the desktop shows the same below 720 sp ([[file:../frontends/gtk.org][the GTK frontend]]). Nothing may ask for more than 344 px there (the cover screen of a folding phone, the narrowest in use; most phones have 360 or more), or the window is cut off at the right; GTK then logs "exceeds AdwApplicationWindow width", but says nothing about a dialog or a menu. =make gui-smoke= therefore opens every one of them at that size, upright and on its side ([[file:testing.org][testing]], =LATTICE_GUI_SMOKE_FIT=).
 
 A new time zone of the phone counts from the app's next start.
 

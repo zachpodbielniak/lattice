@@ -309,9 +309,10 @@ lattice_gtk_qr_login_show(
 	g_object_add_weak_pointer(G_OBJECT(view->dialog), (gpointer *)&view->dialog);
 
 	view->box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
-	gtk_widget_set_margin_start(view->box, 24);
-	gtk_widget_set_margin_end(view->box, 24);
-	gtk_widget_set_margin_bottom(view->box, 24);
+	/* the code, 280 px and its frame, fits the narrowest phone */
+	gtk_widget_set_margin_start(view->box, 12);
+	gtk_widget_set_margin_end(view->box, 12);
+	gtk_widget_set_margin_bottom(view->box, 12);
 	view->status = gtk_label_new(NULL);
 	gtk_label_set_wrap(GTK_LABEL(view->status), TRUE);
 	gtk_label_set_justify(GTK_LABEL(view->status), GTK_JUSTIFY_CENTER);
@@ -369,12 +370,15 @@ lattice_gtk_qr_login_show(
 	view->close_button = pill("Cancel", FALSE);
 	gtk_widget_set_halign(view->close_button, GTK_ALIGN_CENTER);
 	g_signal_connect(view->close_button, "clicked", G_CALLBACK(on_qr_close), view);
-	gtk_box_append(GTK_BOX(view->box), view->close_button);
+	gtk_widget_set_margin_top(view->close_button, 12);
+	gtk_widget_set_margin_bottom(view->close_button, 18);
 
 	toolbar = adw_toolbar_view_new();
 	header = adw_header_bar_new();
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), view->box);
+	/* the code scrolls on a small screen, the button stays */
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), lattice_gtk_dialog_scroller_new(view->box));
+	adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(toolbar), view->close_button);
 	adw_dialog_set_child(view->dialog, toolbar);
 
 	if (!new_device && lattice_qr_login_get_account(login) != NULL)

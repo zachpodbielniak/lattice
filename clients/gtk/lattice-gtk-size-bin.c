@@ -25,9 +25,12 @@ struct _LatticeGtkSizeBin
 	GtkWidget  parent_instance;
 
 	GtkWidget *child;
+	GtkWidget *content;        /* a scroller's content, whose height the bin wants, or NULL */
 	gint       min_width;
 	gint       natural_width;
 	gdouble    ratio;          /* height / width, or 0: the child's height */
+	gint       wanted;         /* the height last asked for the dialog */
+	guint      wanted_id;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeGtkSizeBin, lattice_gtk_size_bin, GTK_TYPE_WIDGET)
@@ -38,6 +41,7 @@ lattice_gtk_size_bin_dispose(
 ){
 	LatticeGtkSizeBin *self = LATTICE_GTK_SIZE_BIN(object);
 
+	g_clear_handle_id(&self->wanted_id, g_source_remove);
 	g_clear_pointer(&self->child, gtk_widget_unparent);
 	G_OBJECT_CLASS(lattice_gtk_size_bin_parent_class)->dispose(object);
 }
@@ -106,6 +110,26 @@ lattice_gtk_size_bin_measure(
 		gtk_widget_measure(self->child, orientation, for_size, &child_min, &child_nat, NULL, NULL);
 	*minimum = child_min;
 	*natural = child_nat;
+	/* a GtkScrolledWindow tells its content's height for the content's
+	 * natural width; what wraps at the real width is higher */
+	if (self->content != NULL)
+	{
+		gtk_widget_measure(self->content, orientation, for_size, NULL, &child_nat, NULL, NULL);
+		*natural = MAX(child_min, child_nat);
+	}
+}
+
+static gboolean
+ask_for_height(
+	gpointer user_data
+){
+	LatticeGtkSizeBin *self = user_data;
+	GtkWidget *dialog = gtk_widget_get_ancestor(GTK_WIDGET(self), ADW_TYPE_DIALOG);
+
+	self->wanted_id = 0;
+	if (dialog != NULL)
+		adw_dialog_set_content_height(ADW_DIALOG(dialog), self->wanted);
+	return G_SOURCE_REMOVE;
 }
 
 static void
@@ -119,6 +143,25 @@ lattice_gtk_size_bin_size_allocate(
 
 	if (self->child != NULL && gtk_widget_should_layout(self->child))
 		gtk_widget_allocate(self->child, width, height, baseline, NULL);
+	/* AdwDialog takes the height its content has at the content's natural
+	 * width: on a phone, where text and tiles wrap, a sheet that is too
+	 * low.  Ask for the height at the width it really got; it follows
+	 * when the phone is turned.  Never from inside an allocation. */
+	if (self->content != NULL)
+	{
+		GtkWidget *dialog = gtk_widget_get_ancestor(widget, ADW_TYPE_DIALOG);
+		gint want = 0;
+
+		if (dialog != NULL && adw_dialog_get_child(ADW_DIALOG(dialog)) != NULL)
+			gtk_widget_measure(adw_dialog_get_child(ADW_DIALOG(dialog)), GTK_ORIENTATION_VERTICAL, width, NULL,
+			                   &want, NULL, NULL);
+		if (want > 0 && want != self->wanted)
+		{
+			self->wanted = want;
+			if (self->wanted_id == 0)
+				self->wanted_id = g_idle_add(ask_for_height, self);
+		}
+	}
 }
 
 static void
@@ -197,4 +240,86 @@ lattice_gtk_size_bin_set_shape(
 	self->natural_width = natural_width;
 	self->ratio = ratio;
 	gtk_widget_queue_resize(GTK_WIDGET(self));
+}
+
+/**
+ * lattice_gtk_dialog_scroller_new:
+ * @child: a dialog's content
+ *
+ * Holds @child at its own height while the screen has it, and scrolls it
+ * when not: a phone on its side, or with its keyboard up.  Buttons that
+ * must stay in reach go into the dialog's bottom bar, not into @child.
+ *
+ * Returns: (transfer floating): the scroller
+ */
+GtkWidget *
+lattice_gtk_dialog_scroller_new(
+	GtkWidget *child
+){
+	GtkWidget *scroller = gtk_scrolled_window_new();
+	GtkWidget *bin;
+
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), child);
+	/* it opens at its start: focus on something low must not scroll there */
+	gtk_viewport_set_scroll_to_focus(GTK_VIEWPORT(gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scroller))), FALSE);
+	bin = lattice_gtk_size_bin_new(scroller, 0, 0, 0.0);
+	LATTICE_GTK_SIZE_BIN(bin)->content = child;
+	return bin;
+}
+
+/* Lowers every request over 300 px under @widget to that. */
+static void
+lower_requests(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	gint width;
+	gint height;
+
+	gtk_widget_get_size_request(widget, &width, &height);
+	if (width > 300)
+		gtk_widget_set_size_request(widget, 300, height);
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		lower_requests(child);
+}
+
+/**
+ * lattice_gtk_dialog_allow_narrow:
+ * @dialog: one of libadwaita's own dialogs (preferences, about)
+ *
+ * Those ask for 360 px, and the cover screen of a folding phone has 344:
+ * their edge, with the close button, was off the screen.  Call it before
+ * the dialog gets pages of its own.
+ */
+void
+lattice_gtk_dialog_allow_narrow(
+	AdwDialog *dialog
+){
+	/* its content is its child only once it is presented */
+	lower_requests(GTK_WIDGET(dialog));
+	if (adw_dialog_get_child(dialog) != NULL)
+		lower_requests(adw_dialog_get_child(dialog));
+}
+
+/**
+ * lattice_gtk_wrap_row_new:
+ * @spacing: between the widgets, and between the lines
+ *
+ * A centred row (#AdwWrapBox) of buttons or tiles that goes on in a new
+ * line where a plain box would push the dialog past the screen's edge.
+ *
+ * Returns: (transfer floating): the row
+ */
+GtkWidget *
+lattice_gtk_wrap_row_new(
+	gint spacing
+){
+	GtkWidget *row = adw_wrap_box_new();
+
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(row), spacing);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(row), spacing);
+	adw_wrap_box_set_align(ADW_WRAP_BOX(row), 0.5f);
+	return row;
 }

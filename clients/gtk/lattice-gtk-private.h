@@ -105,6 +105,24 @@ lattice_gtk_size_bin_new(
 	gdouble    ratio
 );
 
+/* a dialog's content that scrolls when the screen is lower than it */
+GtkWidget *
+lattice_gtk_dialog_scroller_new(
+	GtkWidget *child
+);
+
+/* libadwaita's own dialogs ask for 360 px: more than some phones have */
+void
+lattice_gtk_dialog_allow_narrow(
+	AdwDialog *dialog
+);
+
+/* centred widgets side by side, on more lines when they do not fit */
+GtkWidget *
+lattice_gtk_wrap_row_new(
+	gint spacing
+);
+
 void
 lattice_gtk_size_bin_set_shape(
 	LatticeGtkSizeBin *self,
@@ -307,6 +325,8 @@ struct _LatticeGtkChat
 	gint                       pane_width;      /* the conversation's width (ui.chat_width 0 follows it) */
 	GtkWidget  *composer_extra;   /* the poll, location and game buttons */
 	GtkWidget  *composer_more;    /* GtkMenuButton that holds them in a narrow window */
+	GtkWidget  *composer_attach;  /* with them there: these two, else in the row and the text's frame */
+	GtkWidget  *composer_sticker;
 	GtkWidget                 *banner_revealer;
 	GtkWidget                 *banner_icon;
 	GtkWidget                 *banner_label;
@@ -2160,6 +2180,12 @@ lattice_gtk_query_propose(
 
 gboolean
 lattice_gtk_query_running(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-fit.c: does every dialog fit a phone (make gui-smoke) */
+void
+lattice_gtk_fit_smoke(
 	LatticeGtkBackend *self
 );
 
