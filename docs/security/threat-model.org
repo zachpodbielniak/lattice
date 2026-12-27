@@ -9,7 +9,7 @@ This is the client-side threat model. The protocol and cryptography side (Olm/Me
 
 | Asset | Where it lives | Impact if lost |
 |-------+----------------+----------------|
-| Access and refresh tokens | secret store (libsecret or passphrase-encrypted) | account takeover until revoked |
+| Access and refresh tokens | secret store (libsecret or passphrase-encrypted; on Android the passphrase is sealed by a Keystore key that needs the fingerprint or the screen lock, and by one that needs neither when the phone has no screen lock) | account takeover until revoked |
 | Device keys, Olm/Megolm state, cross-signing and backup keys | matrix-glib, pickled in its SQLCipher store | decryption and impersonation; see matrix-glib |
 | Store key and pickle keys | secret store | offline decryption of everything above |
 | Recovery key / passphrase (planned M2) | entered by the user, never stored by lattice | full account trust takeover |

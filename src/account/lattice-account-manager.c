@@ -52,6 +52,9 @@ struct _LatticeAccountManager
 	MatrixSecretStore    *secrets;
 	gboolean              memory_secrets;
 	LatticeSecretPrompt  *prompt;
+	LatticeSystemKey     *system_key;           /* the frontend's, or NULL: the passphrase is typed */
+	GBytes               *sealed;               /* the passphrase, sealed with it; NULL when it is not */
+	gboolean              sealed_only;          /* lattice made the passphrase up: nobody can type it */
 	LatticeNotifier      *notifier;
 	LatticePluginManager *plugins;
 	gulong                config_id;
@@ -122,6 +125,8 @@ lattice_account_manager_dispose(
 	g_clear_object(&self->daemon);
 	g_clear_object(&self->secrets);
 	g_clear_object(&self->prompt);
+	g_clear_object(&self->system_key);
+	g_clear_pointer(&self->sealed, g_bytes_unref);
 	g_clear_object(&self->notifier);
 	g_clear_object(&self->drafts);
 	if (self->plugins != NULL)
@@ -432,6 +437,61 @@ lattice_account_manager_set_secret_prompt(
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
 	g_set_object(&self->prompt, prompt);
+}
+
+/**
+ * lattice_account_manager_set_system_key:
+ * @self: a #LatticeAccountManager
+ * @key: (nullable): a key the operating system keeps
+ *
+ * With @key the passphrase store is opened by the system (the fingerprint
+ * on Android) instead of by typing:
+ *
+ *  - a new store gets a random passphrase, which only @key can open; when
+ *    the user declines, the #LatticeSecretPrompt asks for one to choose;
+ *  - a store with a typed passphrase asks for it once more, and @key opens
+ *    it from then on.  The passphrase keeps working.
+ *
+ * Set by the frontend before lattice_account_manager_unlock_async().
+ */
+void
+lattice_account_manager_set_system_key(
+	LatticeAccountManager *self,
+	LatticeSystemKey      *key
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	g_set_object(&self->system_key, key);
+}
+
+/**
+ * lattice_account_manager_get_system_key_opens:
+ * @self: a #LatticeAccountManager
+ *
+ * Known once the store was looked at (an unlock was tried).
+ *
+ * Returns: whether the system's key opens the passphrase store
+ */
+gboolean
+lattice_account_manager_get_system_key_opens(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
+	return self->system_key != NULL && self->sealed != NULL;
+}
+
+/**
+ * lattice_account_manager_get_passphrase_known:
+ * @self: a #LatticeAccountManager
+ *
+ * Returns: %FALSE when the store's passphrase is one lattice made up for
+ *   the system's key, so that asking the user for it makes no sense
+ */
+gboolean
+lattice_account_manager_get_passphrase_known(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), TRUE);
+	return !(lattice_account_manager_get_system_key_opens(self) && self->sealed_only);
 }
 
 /**
@@ -754,6 +814,361 @@ on_check_stored(
 		g_warning("the passphrase's check could not be stored: %s", error->message);
 }
 
+/* ── the system's key ────────────────────────────────────────────────── */
+
+/*
+ * The passphrase, sealed with the LatticeSystemKey, is SEALED_FILE beside
+ * the secrets it opens.  What the unlock task remembers on the way:
+ *
+ *   "lattice-seal"    seal the passphrase once it is accepted
+ *   "lattice-opened"  the passphrase came from the system's key
+ */
+#define SEALED_FILE "system-key"
+/* random bytes of a passphrase nobody types */
+#define MADE_PASSPHRASE_LEN (32)
+
+static void ask_passphrase(LatticeAccountManager *self, GTask *task, StoreState state);
+static void passphrase_given(GTask *task, gchar *passphrase);
+
+static gchar *
+sealed_path(
+	LatticeAccountManager *self
+){
+	return g_build_filename(self->data_dir, "secrets", SEALED_FILE, NULL);
+}
+
+/* A passphrase on its way into SEALED_FILE. */
+typedef struct
+{
+	LatticeAccountManager *self;
+	GTask                 *task;        /* the unlock that waits for it, or NULL */
+	gchar                 *passphrase;  /* for @task; wiped */
+	GBytes                *sealed;
+	gboolean               only;
+} Sealing;
+
+static void
+sealing_free(
+	Sealing *sealing
+){
+	lattice_secret_free(sealing->passphrase);
+	g_clear_pointer(&sealing->sealed, g_bytes_unref);
+	g_clear_object(&sealing->task);
+	g_object_unref(sealing->self);
+	g_free(sealing);
+}
+
+/* It is on disk, or it is not and never will be (@error). */
+static void
+sealing_done(
+	Sealing *sealing,
+	GError  *error
+){
+	LatticeAccountManager *self = sealing->self;
+	GTask *task = g_steal_pointer(&sealing->task);
+
+	if (error == NULL)
+	{
+		g_clear_pointer(&self->sealed, g_bytes_unref);
+		self->sealed = g_bytes_ref(sealing->sealed);
+		self->sealed_only = sealing->only;
+	}
+	else
+		g_message("the system's key does not open lattice: %s", error->message);
+	if (task != NULL && error == NULL)
+		passphrase_given(task, g_steal_pointer(&sealing->passphrase));
+	else if (task != NULL)
+		/* declined, or it does not work here: the user chooses one */
+		ask_passphrase(self, task, STORE_NEW);
+	sealing_free(sealing);
+}
+
+static void
+on_sealed_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	(void)lattice_file_write_finish(result, &error);
+	sealing_done(user_data, error);
+}
+
+static void
+on_sealed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Sealing *sealing = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) text = NULL;
+	g_autofree gchar *path = NULL;
+
+	sealing->sealed = lattice_system_key_seal_finish(LATTICE_SYSTEM_KEY(source), result, &error);
+	if (sealing->sealed == NULL)
+	{
+		sealing_done(sealing, error);
+		return;
+	}
+	path = sealed_path(sealing->self);
+	text = lattice_system_key_file_new_internal(sealing->sealed, sealing->only);
+	lattice_file_write_async(path, text, 0600, NULL, on_sealed_written, sealing);
+}
+
+/*
+ * seal_passphrase:
+ *
+ * With @task (transfer full) the unlock goes on once the sealed passphrase
+ * is on disk: nothing may be encrypted with a made-up one before that.
+ */
+static void
+seal_passphrase(
+	LatticeAccountManager *self,
+	GTask                 *task,
+	const gchar           *passphrase,
+	gboolean               only
+){
+	Sealing *sealing = g_new0(Sealing, 1);
+
+	sealing->self = g_object_ref(self);
+	sealing->task = task;
+	sealing->passphrase = task != NULL ? g_strdup(passphrase) : NULL;
+	sealing->only = only;
+	lattice_system_key_seal_async(self->system_key, passphrase, NULL, on_sealed, sealing);
+}
+
+/* A new store: a passphrase nobody has to know. */
+static void
+make_passphrase(
+	LatticeAccountManager *self,
+	GTask                 *task
+){
+	guint8 random[MADE_PASSPHRASE_LEN];
+	g_autoptr(GError) error = NULL;
+	gchar *passphrase;
+
+	if (!matrix_secure_random(random, sizeof random, &error))
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	passphrase = g_base64_encode(random, sizeof random);
+	matrix_secure_wipe(random, sizeof random);
+	seal_passphrase(self, task, passphrase, TRUE);
+	lattice_secret_free(passphrase);
+}
+
+/* The system's key did not give the passphrase: the user types it, or
+ * (nobody knows it) the unlock fails with @error (transfer full). */
+static void
+system_key_failed(
+	GTask  *task,
+	GError *error
+){
+	LatticeAccountManager *self = g_task_get_source_object(task);
+	StoreState state = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(task), "lattice-store"));
+
+	if (self->sealed_only)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	/* typed, and sealed anew: not after the user said no */
+	if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		g_message("the system's key did not open lattice: %s", error->message);
+		g_object_set_data(G_OBJECT(task), "lattice-seal", GINT_TO_POINTER(TRUE));
+	}
+	g_error_free(error);
+	ask_passphrase(self, task, state);
+}
+
+static void
+on_system_key_opened(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	GError *error = NULL;
+	gboolean outdated = FALSE;
+	gchar *passphrase;
+
+	passphrase = lattice_system_key_open_finish(LATTICE_SYSTEM_KEY(source), result, &outdated, &error);
+	if (passphrase == NULL)
+	{
+		system_key_failed(task, error);
+		return;
+	}
+	g_object_set_data(G_OBJECT(task), "lattice-opened", GINT_TO_POINTER(TRUE));
+	if (outdated)
+		g_object_set_data(G_OBJECT(task), "lattice-seal", GINT_TO_POINTER(TRUE));
+	passphrase_given(task, passphrase);
+}
+
+static void
+on_revealed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+	gchar *passphrase;
+
+	passphrase = lattice_system_key_open_finish(LATTICE_SYSTEM_KEY(source), result, NULL, &error);
+	if (passphrase == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, passphrase, (GDestroyNotify)lattice_secret_free);
+}
+
+/* The passphrase once more, for the app lock to check: the system asks for
+ * the user. */
+void
+lattice_account_manager_reveal_async_internal(
+	LatticeAccountManager *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task = g_task_new(self, cancellable, callback, user_data);
+
+	if (!lattice_account_manager_get_system_key_opens(self))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "the system's key does not open lattice");
+		g_object_unref(task);
+		return;
+	}
+	lattice_system_key_open_async(self->system_key, self->sealed, cancellable, on_revealed, task);
+}
+
+gchar *
+lattice_account_manager_reveal_finish_internal(
+	LatticeAccountManager  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* secrets/ and accounts/ of @data (the data folder) into a new folder. */
+static void
+start_over_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	static const gchar * const names[] = { "secrets", "accounts" };
+	g_autofree gchar *name = g_strdup_printf("unreadable-%" G_GINT64_FORMAT, g_get_real_time() / G_USEC_PER_SEC);
+	g_autofree gchar *aside = g_build_filename(data, name, NULL);
+	guint i;
+
+	(void)source;
+	(void)cancellable;
+	if (g_mkdir_with_parents(aside, 0700) != 0)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_IO, "%s could not be made", aside);
+		return;
+	}
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+	{
+		g_autofree gchar *from = g_build_filename(data, names[i], NULL);
+		g_autofree gchar *to = g_build_filename(aside, names[i], NULL);
+
+		if (g_file_test(from, G_FILE_TEST_EXISTS) && g_rename(from, to) != 0)
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_IO, "%s could not be moved", from);
+			return;
+		}
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_started_over(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccountManager *self = LATTICE_ACCOUNT_MANAGER(source);
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	g_clear_pointer(&self->sealed, g_bytes_unref);
+	self->sealed_only = FALSE;
+	g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_account_manager_start_over_async:
+ * @self: a #LatticeAccountManager
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_manager_start_over_finish()
+ * @user_data: data for @callback
+ *
+ * After the system's key was lost (lattice_account_manager_unlock_finish()
+ * failed with %LATTICE_ERROR_NOT_FOUND; Android destroys it with the
+ * screen lock): the secrets and stores nobody can decrypt any more move
+ * into a folder `unreadable-<time>`, and the next unlock makes a new store.
+ * The accounts stay listed, signed out.  Refused with
+ * %LATTICE_ERROR_CONFLICT while the store is open.
+ */
+void
+lattice_account_manager_start_over_async(
+	LatticeAccountManager *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	g_autoptr(GTask) move = NULL;
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_manager_start_over_async);
+	if (self->secrets != NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "the secret store is open");
+		g_object_unref(task);
+		return;
+	}
+	move = g_task_new(self, cancellable, on_started_over, task);
+	g_task_set_task_data(move, g_strdup(self->data_dir), g_free);
+	lattice_io_run_in_thread(move, start_over_thread);
+}
+
+/**
+ * lattice_account_manager_start_over_finish:
+ * @self: a #LatticeAccountManager
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when nothing unreadable is in the way any more
+ */
+gboolean
+lattice_account_manager_start_over_finish(
+	LatticeAccountManager  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
 /* The passphrase is right, or as good as: the store is open. */
 static void
 passphrase_accepted(
@@ -769,6 +1184,10 @@ passphrase_accepted(
 		matrix_secret_store_store_async(self->secrets, CHECK_ACCOUNT, CHECK_NAME, word, NULL, on_check_stored,
 		                                NULL);
 	}
+	/* in its own time: the store is open already */
+	if (self->system_key != NULL && self->pending_passphrase != NULL &&
+	    g_object_get_data(G_OBJECT(task), "lattice-seal") != NULL)
+		seal_passphrase(self, NULL, self->pending_passphrase, self->sealed_only);
 	remember_passphrase(self, TRUE);
 	g_task_return_boolean(task, TRUE);
 	g_object_unref(task);
@@ -821,6 +1240,14 @@ on_passphrase_checked(
 		/* a wrong passphrase: forget the store, the user may try again */
 		g_clear_object(&self->secrets);
 		remember_passphrase(self, FALSE);
+		if (g_object_get_data(G_OBJECT(task), "lattice-opened") != NULL)
+		{
+			/* the system's key opened a passphrase of another store */
+			g_object_set_data(G_OBJECT(task), "lattice-opened", NULL);
+			system_key_failed(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+			                                            "the system's key does not fit"));
+			return;
+		}
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "wrong passphrase");
 		g_object_unref(task);
 		return;
@@ -838,14 +1265,10 @@ on_passphrase(
 	gpointer      user_data
 ){
 	GTask *task;
-	LatticeAccountManager *self;
 	gchar *passphrase;
-	g_autofree gchar *dir = NULL;
-	MatrixSecretStorePassphrase *store;
 	GError *error;
 
 	task = G_TASK(user_data);
-	self = g_task_get_source_object(task);
 	error = NULL;
 	passphrase = lattice_secret_prompt_ask_passphrase_finish(LATTICE_SECRET_PROMPT(source), result, &error);
 	if (passphrase == NULL)
@@ -854,7 +1277,21 @@ on_passphrase(
 		g_object_unref(task);
 		return;
 	}
-	dir = secrets_dir(self);
+	passphrase_given(task, passphrase);
+}
+
+/* @passphrase (transfer full), typed or from the system's key: tried on
+ * the store. */
+static void
+passphrase_given(
+	GTask *task,
+	gchar *passphrase
+){
+	LatticeAccountManager *self = g_task_get_source_object(task);
+	g_autofree gchar *dir = secrets_dir(self);
+	MatrixSecretStorePassphrase *store;
+	GError *error = NULL;
+
 	store = matrix_secret_store_passphrase_new(dir, passphrase, &error);
 	/* kept (wiped later) until the store accepted it: the app lock's verifier */
 	lattice_secret_free(self->pending_passphrase);
@@ -880,7 +1317,23 @@ on_passphrase(
 	                                 on_passphrase_checked, task);
 }
 
-static void ask_passphrase(LatticeAccountManager *self, GTask *task, StoreState state);
+/* What is in the store's folder. */
+typedef struct
+{
+	StoreState  state;
+	GBytes     *sealed;
+	gboolean    only;
+} StoreLook;
+
+static void
+store_look_free(
+	gpointer data
+){
+	StoreLook *look = data;
+
+	g_clear_pointer(&look->sealed, g_bytes_unref);
+	g_free(look);
+}
 
 static void
 store_exists_thread(
@@ -889,8 +1342,10 @@ store_exists_thread(
 	gpointer      data,
 	GCancellable *cancellable
 ){
-	StoreState state = STORE_NEW;
+	StoreLook *look = g_new0(StoreLook, 1);
+	g_autofree gchar *sealed = g_build_filename(data, SEALED_FILE, NULL);
 
+	look->state = STORE_NEW;
 	(void)source;
 	(void)cancellable;
 	if (passphrase_store_exists(data))
@@ -900,9 +1355,10 @@ store_exists_thread(
 		g_autofree gchar *check = names != NULL
 			? matrix_secret_store_passphrase_get_path(names, CHECK_ACCOUNT, CHECK_NAME) : NULL;
 
-		state = check != NULL && g_file_test(check, G_FILE_TEST_EXISTS) ? STORE_CHECKED : STORE_UNCHECKED;
+		look->state = check != NULL && g_file_test(check, G_FILE_TEST_EXISTS) ? STORE_CHECKED : STORE_UNCHECKED;
+		look->sealed = lattice_system_key_file_read_internal(sealed, &look->only);
 	}
-	g_task_return_int(task, state);
+	g_task_return_pointer(task, look, store_look_free);
 }
 
 static void
@@ -911,18 +1367,38 @@ on_store_looked_at(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	LatticeAccountManager *self = LATTICE_ACCOUNT_MANAGER(source);
+	GTask *task = G_TASK(user_data);
 	GError *error = NULL;
-	gssize state = g_task_propagate_int(G_TASK(result), &error);
+	StoreLook *look = g_task_propagate_pointer(G_TASK(result), &error);
+	StoreState state;
 
 	/* cancelled */
-	if (error != NULL)
+	if (look == NULL)
 	{
-		g_task_return_error(G_TASK(user_data), error);
-		g_object_unref(user_data);
+		g_task_return_error(task, error);
+		g_object_unref(task);
 		return;
 	}
-	g_object_set_data(G_OBJECT(user_data), "lattice-store", GUINT_TO_POINTER((guint)state));
-	ask_passphrase(LATTICE_ACCOUNT_MANAGER(source), G_TASK(user_data), (StoreState)state);
+	state = look->state;
+	g_object_set_data(G_OBJECT(task), "lattice-store", GUINT_TO_POINTER((guint)state));
+	g_clear_pointer(&self->sealed, g_bytes_unref);
+	self->sealed = g_steal_pointer(&look->sealed);
+	self->sealed_only = self->sealed != NULL && look->only;
+	store_look_free(look);
+	if (self->system_key == NULL)
+		ask_passphrase(self, task, state);
+	else if (state == STORE_NEW)
+		make_passphrase(self, task);
+	else if (self->sealed != NULL)
+		lattice_system_key_open_async(self->system_key, self->sealed, g_task_get_cancellable(task),
+		                              on_system_key_opened, task);
+	else
+	{
+		/* typed until now: once more, then the system's key has it */
+		g_object_set_data(G_OBJECT(task), "lattice-seal", GINT_TO_POINTER(TRUE));
+		ask_passphrase(self, task, state);
+	}
 }
 
 /**
@@ -935,8 +1411,14 @@ on_store_looked_at(
  * Opens the secret store `security.secret_backend` names: the keyring
  * (nothing is asked; a locked keyring prompts on first use), or the
  * passphrase store (the LatticeSecretPrompt asks; a wrong passphrase
- * fails with %LATTICE_ERROR_DENIED and may be retried).  Does nothing
- * when already unlocked.
+ * fails with %LATTICE_ERROR_DENIED and may be retried).  With a
+ * #LatticeSystemKey that has the passphrase, the system asks instead; when
+ * nobody could type it either (see
+ * lattice_account_manager_get_passphrase_known()) this fails with
+ * %G_IO_ERROR_CANCELLED for a closed prompt and with
+ * %LATTICE_ERROR_NOT_FOUND for a lost key
+ * (lattice_account_manager_start_over_async()).  Does nothing when already
+ * unlocked.
  */
 void
 lattice_account_manager_unlock_async(
@@ -998,10 +1480,14 @@ ask_passphrase(
 	gboolean twice = create ||
 		(state == STORE_UNCHECKED && g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) == 0);
 
-	lattice_secret_prompt_ask_passphrase_async(self->prompt, create ? "Choose a passphrase" : "Unlock lattice",
-	                                           create ? "lattice encrypts your sign-in tokens and keys with it. "
-	                                                    "It cannot be recovered."
-	                                                  : "Your sign-in tokens and keys are encrypted with it.",
+	const gchar *why = "Your sign-in tokens and keys are encrypted with it.";
+
+	if (create)
+		why = "lattice encrypts your sign-in tokens and keys with it. It cannot be recovered.";
+	else if (g_object_get_data(G_OBJECT(task), "lattice-seal") != NULL)
+		why = "Type the passphrase you chose for lattice, not your account's password. After that the fingerprint "
+		      "or the screen lock of this device unlocks lattice.";
+	lattice_secret_prompt_ask_passphrase_async(self->prompt, create ? "Choose a passphrase" : "Unlock lattice", why,
 	                                           twice, cancellable, on_passphrase, task);
 }
 

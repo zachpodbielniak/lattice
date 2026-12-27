@@ -14,6 +14,6 @@ build:
   options: [ANDROID=1, ANDROID_STAGE=program, ANDROID_ARCH=@ARCH@, DEBUG=@DEBUG@]
 # the themes and the list of file types, which GTK's runtime unpacks into XDG_DATA_DIRS
 assets: [@ASSETS@/share]
-permissions: [network]
+permissions: [network, fingerprint]
 adapters:
   toolchain: @TOOLCHAIN@

@@ -371,6 +371,24 @@ open_message_menu(
 		fit.other = lattice_gtk_chat_show_menu(self->chat, g_object_get_data(G_OBJECT(row), "lattice-item"), row, 60, 10);
 }
 
+static void
+open_locked_out(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+
+	lattice_gtk_locked_out_show(self, error);
+}
+
+static void
+open_key_gone(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the key is gone");
+
+	lattice_gtk_locked_out_show(self, error);
+}
+
 static const FitStep STEPS[] =
 {
 	{ "held", open_held },
@@ -387,6 +405,8 @@ static const FitStep STEPS[] =
 	{ "account-admin", lattice_gtk_account_admin_show },
 	{ "profile", lattice_gtk_profile_dialog },
 	{ "app-lock", lattice_gtk_lock_settings_show },
+	{ "locked-out", open_locked_out },
+	{ "key-gone", open_key_gone },
 	{ "login", lattice_gtk_login_show },
 	{ "preferences", lattice_gtk_show_preferences },
 	{ "about", open_about },

@@ -1201,6 +1201,78 @@ lattice_app_lock_unlock_async(
 	matrix_secret_store_lookup_async(store, SECRET_ACCOUNT, SECRET_NAME, cancellable, on_unlock_lookup, task);
 }
 
+static void
+on_system_key_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+
+	if (lattice_app_lock_unlock_finish(LATTICE_APP_LOCK(source), result, &error))
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, error);
+}
+
+static void
+on_passphrase_revealed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	GError *error = NULL;
+	gchar *secret;
+
+	secret = lattice_account_manager_reveal_finish_internal(LATTICE_ACCOUNT_MANAGER(source), result, &error);
+	if (secret == NULL)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	lattice_app_lock_unlock_async(g_task_get_source_object(task), secret, g_task_get_cancellable(task),
+	                              on_system_key_unlocked, task);
+	lattice_secret_free(secret);
+}
+
+/**
+ * lattice_app_lock_unlock_with_system_key_async: (finish-func unlock_finish)
+ * @self: a #LatticeAppLock
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_app_lock_unlock_finish()
+ * @user_data: data for @callback
+ *
+ * Opens the lock with the start-up passphrase that the system's key has
+ * (lattice_account_manager_get_system_key_opens()): the system asks for the
+ * user, by fingerprint or screen lock, and what it gives is checked like a
+ * typed passphrase.  Fails with %G_IO_ERROR_CANCELLED when the user closed
+ * the system's prompt.
+ */
+void
+lattice_app_lock_unlock_with_system_key_async(
+	LatticeAppLock      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_APP_LOCK(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_app_lock_unlock_with_system_key_async);
+	if (self->accounts == NULL || lattice_app_lock_get_method(self) != LATTICE_APP_LOCK_METHOD_PASSPHRASE)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "the start-up passphrase does not open this lock");
+		g_object_unref(task);
+		return;
+	}
+	lattice_account_manager_reveal_async_internal(self->accounts, cancellable, on_passphrase_revealed, task);
+}
+
 /**
  * lattice_app_lock_unlock_finish:
  * @self: a #LatticeAppLock

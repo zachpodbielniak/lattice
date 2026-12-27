@@ -424,9 +424,30 @@ on_loaded(
 
 	self = user_data;
 	if (!lattice_account_manager_load_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error) &&
-	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->window != NULL)
-		lattice_gtk_toast(self, error->message);
+	    self->window != NULL)
+	{
+		/* on Android an empty window would be all there is: ask again */
+		if (self->system_key != NULL &&
+		    lattice_account_manager_get_secret_store(LATTICE_ACCOUNT_MANAGER(source)) == NULL &&
+		    g_list_model_get_n_items(lattice_account_manager_get_accounts(LATTICE_ACCOUNT_MANAGER(source))) > 0)
+			lattice_gtk_locked_out_show(self, error);
+		else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			lattice_gtk_toast(self, error->message);
+	}
 	on_rooms_changed(NULL, self);
+	if (error == NULL && self->sign_in_again && self->window != NULL)
+	{
+		self->sign_in_again = FALSE;
+		lattice_gtk_login_again(self);
+	}
+}
+
+/* Reads the accounts and signs them in; again after a failed unlock. */
+void
+lattice_gtk_accounts_load(
+	LatticeGtkBackend *self
+){
+	lattice_account_manager_load_async(lattice_app_get_accounts(self->app), NULL, on_loaded, self);
 }
 
 /**
@@ -527,11 +548,13 @@ lattice_gtk_accounts_start(
 	prompt->backend = self;
 	self->prompt = G_OBJECT(prompt);
 	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+	self->system_key = lattice_gtk_system_key_new(self);
+	lattice_account_manager_set_system_key(manager, self->system_key);
 	/* make gui-smoke: nothing reaches a keyring; the session lives in memory */
 	if (self->smoke)
 		lattice_account_manager_use_memory_secrets(manager);
 	lattice_gtk_held_start(self);
-	lattice_account_manager_load_async(manager, NULL, on_loaded, self);
+	lattice_gtk_accounts_load(self);
 }
 
 /* At the end of run(): the library keeps no pointer into the window. */
@@ -552,6 +575,8 @@ lattice_gtk_accounts_stop(
 	}
 	g_clear_object(&self->notifier);
 	g_clear_object(&self->prompt);
+	lattice_account_manager_set_system_key(lattice_app_get_accounts(self->app), NULL);
+	g_clear_object(&self->system_key);
 	if (self->watched != NULL)
 		g_signal_handlers_disconnect_by_data(self->watched, self);
 	g_clear_object(&self->watched);

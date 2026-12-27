@@ -138,6 +138,14 @@ lattice_app_lock_unlock_finish(
 );
 
 void
+lattice_app_lock_unlock_with_system_key_async(
+	LatticeAppLock      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
 lattice_app_lock_set_secret_async(
 	LatticeAppLock      *self,
 	const gchar         *secret,

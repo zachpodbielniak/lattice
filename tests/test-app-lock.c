@@ -18,6 +18,9 @@
  *     itself is in no file lattice wrote
  *   - /app-lock/passphrase: with security.secret_backend: passphrase
  *     the start-up passphrase unlocks (its verifier is memory-only)
+ *   - /app-lock/system-key/...: the passphrase in a key of the system
+ *     (Android's fingerprint): a new store, declined, a typed passphrase
+ *     taken over, a closed prompt, a lost key, and the app lock
  *   - /app-lock/passphrase-default-macos: on macOS the default
  *     `libsecret` is the start-up passphrase too (skipped elsewhere)
  *   - /app-lock/start-locked: with the option on, lattice starts locked
@@ -65,6 +68,7 @@ test_prompt_init(
 /* what the user types, and whether it was asked for twice */
 static const gchar *prompt_answer = "start-up passphrase";
 static gboolean prompt_twice = FALSE;
+static guint prompt_asked = 0;
 
 static void
 test_prompt_ask_async(
@@ -80,6 +84,7 @@ test_prompt_ask_async(
 
 	task = g_task_new(prompt, cancellable, callback, user_data);
 	prompt_twice = create;
+	prompt_asked++;
 	g_task_return_pointer(task, g_strdup(prompt_answer), g_free);
 	g_object_unref(task);
 }
@@ -843,6 +848,392 @@ test_passphrase_checked(void)
 	g_assert_false(g_file_test(check, G_FILE_TEST_EXISTS));
 }
 
+/* ── a key of the system ─────────────────────────────────────────────── */
+
+/* "Seals" by flipping bits; fails as told. */
+#define TEST_TYPE_KEY (test_key_get_type())
+G_DECLARE_FINAL_TYPE(TestKey, test_key, TEST, KEY, GObject)
+
+struct _TestKey
+{
+	GObject  parent_instance;
+	GError  *seal_error;  /* what the next calls fail with, or NULL */
+	GError  *open_error;
+	gboolean outdated;
+	guint    sealed;
+	guint    opened;
+};
+
+static void test_key_iface_init(LatticeSystemKeyInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestKey, test_key, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SYSTEM_KEY, test_key_iface_init))
+
+static void
+test_key_finalize(
+	GObject *object
+){
+	g_clear_error(&TEST_KEY(object)->seal_error);
+	g_clear_error(&TEST_KEY(object)->open_error);
+	G_OBJECT_CLASS(test_key_parent_class)->finalize(object);
+}
+
+static void
+test_key_class_init(
+	TestKeyClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = test_key_finalize;
+}
+
+static void
+test_key_init(
+	TestKey *self
+){
+}
+
+static gchar *
+flipped(
+	const gchar *data,
+	gsize        size
+){
+	gchar *copy = g_strndup(data, size);
+	gsize i;
+
+	for (i = 0; i < size; i++)
+		copy[i] = (gchar)(data[i] ^ 0x80);
+	return copy;
+}
+
+static void
+test_key_seal_async(
+	LatticeSystemKey    *key,
+	const gchar         *secret,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = g_task_new(key, cancellable, callback, user_data);
+
+	TEST_KEY(key)->sealed++;
+	if (TEST_KEY(key)->seal_error != NULL)
+		g_task_return_error(task, g_error_copy(TEST_KEY(key)->seal_error));
+	else
+		g_task_return_pointer(task, g_bytes_new_take(flipped(secret, strlen(secret)), strlen(secret)),
+		                      (GDestroyNotify)g_bytes_unref);
+}
+
+static GBytes *
+test_key_seal_finish(
+	LatticeSystemKey  *key,
+	GAsyncResult      *result,
+	GError           **error
+){
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+test_key_open_async(
+	LatticeSystemKey    *key,
+	GBytes              *sealed,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = g_task_new(key, cancellable, callback, user_data);
+
+	TEST_KEY(key)->opened++;
+	if (TEST_KEY(key)->open_error != NULL)
+		g_task_return_error(task, g_error_copy(TEST_KEY(key)->open_error));
+	else
+		g_task_return_pointer(task, flipped(g_bytes_get_data(sealed, NULL), g_bytes_get_size(sealed)), g_free);
+}
+
+static gchar *
+test_key_open_finish(
+	LatticeSystemKey  *key,
+	GAsyncResult      *result,
+	gboolean          *outdated,
+	GError           **error
+){
+	*outdated = TEST_KEY(key)->outdated;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+test_key_iface_init(
+	LatticeSystemKeyInterface *iface
+){
+	iface->seal_async = test_key_seal_async;
+	iface->seal_finish = test_key_seal_finish;
+	iface->open_async = test_key_open_async;
+	iface->open_finish = test_key_open_finish;
+}
+
+/* Whatever was started in the background is done, and on disk. */
+static void
+settle(void)
+{
+	while (g_main_context_iteration(NULL, FALSE));
+	lattice_io_flush();
+	while (g_main_context_iteration(NULL, FALSE));
+}
+
+/* One start of lattice with @key and the store in @dir. */
+static LatticeApp *
+start_with_key(
+	const gchar  *dir,
+	TestKey      *key,
+	GError      **error
+){
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(TestPrompt) prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
+	LatticeApp *app;
+	LatticeAccountManager *manager;
+	GAsyncResult *result = NULL;
+
+	g_assert_true(lattice_config_set_string(config, "security.secret_backend", "passphrase", NULL));
+	app = lattice_app_new(config);
+	manager = lattice_app_get_accounts(app);
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+	lattice_account_manager_set_system_key(manager, LATTICE_SYSTEM_KEY(key));
+	prompt_asked = 0;
+	key->sealed = 0;
+	key->opened = 0;
+	lattice_account_manager_unlock_async(manager, NULL, store_result, &result);
+	await(&result);
+	(void)lattice_account_manager_unlock_finish(manager, result, error);
+	g_object_unref(result);
+	return app;
+}
+
+/* Runs the main loop until @path is there (written in the background). */
+static void
+await_file(
+	const gchar *path
+){
+	gint64 deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+
+	while (!g_file_test(path, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+}
+
+/* the secret every passphrase is tried on: until it is there, a store is new */
+static void
+await_store(
+	const gchar *dir
+){
+	g_autofree gchar *secrets = g_build_filename(dir, "secrets", NULL);
+	g_autoptr(MatrixSecretStorePassphrase) names = matrix_secret_store_passphrase_new(secrets, "-", NULL);
+	g_autofree gchar *check = matrix_secret_store_passphrase_get_path(names, "lattice", "lattice.passphrase-check");
+
+	await_file(check);
+}
+
+/* A new store: nobody is asked for a passphrase, then or later; a closed
+ * prompt and a lost key are told apart, and starting over makes a new one. */
+static void
+test_system_key_new(void)
+{
+	g_autofree gchar *dir = g_build_filename(g_get_user_data_dir(), "system-key-new", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "secrets", "system-key", NULL);
+	g_autofree gchar *text = NULL;
+	g_autoptr(TestKey) key = g_object_new(TEST_TYPE_KEY, NULL);
+	g_autoptr(GError) error = NULL;
+	LatticeAccountManager *manager;
+	LatticeAppLock *lock;
+	LatticeApp *app;
+	GAsyncResult *result = NULL;
+	gint64 deadline;
+	GStatBuf info;
+
+	app = start_with_key(dir, key, &error);
+	manager = lattice_app_get_accounts(app);
+	g_assert_no_error(error);
+	g_assert_cmpuint(prompt_asked, ==, 0);
+	g_assert_cmpuint(key->sealed, ==, 1);
+	g_assert_true(lattice_account_manager_get_system_key_opens(manager));
+	g_assert_false(lattice_account_manager_get_passphrase_known(manager));
+	g_assert_cmpint(g_stat(path, &info), ==, 0);
+	g_assert_cmpint(info.st_mode & 0777, ==, 0600);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_true(g_str_has_prefix(text, "lattice system key 1\nonly\n"));
+	await_store(dir);
+
+	/* the app lock takes the same key, and only that */
+	lock = lattice_app_get_app_lock(app);
+	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	while (lattice_app_lock_get_method(lock) != LATTICE_APP_LOCK_METHOD_PASSPHRASE &&
+	       g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	g_set_error_literal(&key->open_error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "no");
+	lattice_app_lock_unlock_with_system_key_async(lock, NULL, store_result, &result);
+	await(&result);
+	g_assert_false(lattice_app_lock_unlock_finish(lock, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_clear_error(&error);
+	g_clear_error(&key->open_error);
+	g_clear_object(&result);
+	lattice_app_lock_unlock_with_system_key_async(lock, NULL, store_result, &result);
+	await(&result);
+	g_assert_true(lattice_app_lock_unlock_finish(lock, result, &error));
+	g_assert_no_error(error);
+	g_assert_false(lattice_app_lock_get_locked(lock));
+	g_clear_object(&result);
+
+	/* not while it is open */
+	lattice_account_manager_start_over_async(manager, NULL, store_result, &result);
+	await(&result);
+	g_assert_false(lattice_account_manager_start_over_finish(manager, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_object_unref(app);
+
+	/* the next start */
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(prompt_asked, ==, 0);
+	g_assert_cmpuint(key->opened, ==, 1);
+	g_assert_cmpuint(key->sealed, ==, 0);
+	g_object_unref(app);
+
+	/* the phone has a screen lock now: sealed again, still nobody's */
+	key->outdated = TRUE;
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(key->sealed, ==, 1);
+	settle();
+	g_assert_false(lattice_account_manager_get_passphrase_known(lattice_app_get_accounts(app)));
+	g_object_unref(app);
+	key->outdated = FALSE;
+
+	/* closed: nothing to type, so it fails and may be tried again */
+	g_set_error_literal(&key->open_error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "no");
+	app = start_with_key(dir, key, &error);
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_assert_cmpuint(prompt_asked, ==, 0);
+	g_clear_error(&error);
+	g_clear_error(&key->open_error);
+	g_object_unref(app);
+
+	/* lost: the old store goes out of the way, a new one takes its place */
+	g_set_error_literal(&key->open_error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "gone");
+	app = start_with_key(dir, key, &error);
+	manager = lattice_app_get_accounts(app);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_assert_cmpuint(prompt_asked, ==, 0);
+	g_clear_error(&error);
+	lattice_account_manager_start_over_async(manager, NULL, store_result, &result);
+	await(&result);
+	g_assert_true(lattice_account_manager_start_over_finish(manager, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	lattice_account_manager_unlock_async(manager, NULL, store_result, &result);
+	await(&result);
+	g_assert_true(lattice_account_manager_unlock_finish(manager, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_true(g_file_test(path, G_FILE_TEST_EXISTS));
+	await_store(dir);
+	g_object_unref(app);
+}
+
+/* The system's key declined for a new store: the user chooses a passphrase. */
+static void
+test_system_key_declined(void)
+{
+	g_autofree gchar *dir = g_build_filename(g_get_user_data_dir(), "system-key-declined", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "secrets", "system-key", NULL);
+	g_autoptr(TestKey) key = g_object_new(TEST_TYPE_KEY, NULL);
+	g_autoptr(GError) error = NULL;
+	LatticeApp *app;
+
+	g_set_error_literal(&key->seal_error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "no");
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(prompt_asked, ==, 1);
+	g_assert_true(prompt_twice);
+	g_assert_true(lattice_account_manager_get_passphrase_known(lattice_app_get_accounts(app)));
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+	await_store(dir);
+	g_object_unref(app);
+	g_assert_true(opens_with(dir, "start-up passphrase", FALSE));
+}
+
+/* A passphrase typed until now is typed once more, then the system's key
+ * has it; it works beside the key, and is asked for without it. */
+static void
+test_system_key_taken_over(void)
+{
+	g_autofree gchar *dir = g_build_filename(g_get_user_data_dir(), "system-key-taken-over", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "secrets", "system-key", NULL);
+	g_autoptr(TestKey) key = g_object_new(TEST_TYPE_KEY, NULL);
+	g_autoptr(GError) error = NULL;
+	LatticeApp *app;
+
+	g_assert_true(opens_with(dir, "start-up passphrase", TRUE));
+	await_store(dir);
+
+	/* a wrong one is not sealed */
+	prompt_answer = "start-up passphrsae";
+	app = start_with_key(dir, key, &error);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_assert_cmpuint(key->sealed, ==, 0);
+	g_clear_error(&error);
+	g_object_unref(app);
+	prompt_answer = "start-up passphrase";
+
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(prompt_asked, ==, 1);
+	g_assert_false(prompt_twice);
+	await_file(path);
+	while (!lattice_account_manager_get_system_key_opens(lattice_app_get_accounts(app)))
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(lattice_account_manager_get_passphrase_known(lattice_app_get_accounts(app)));
+	g_object_unref(app);
+
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(prompt_asked, ==, 0);
+	g_assert_cmpuint(key->opened, ==, 1);
+	g_object_unref(app);
+
+	/* closed: typed instead, and not sealed again */
+	g_set_error_literal(&key->open_error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "no");
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(prompt_asked, ==, 1);
+	g_assert_cmpuint(key->sealed, ==, 0);
+	g_object_unref(app);
+	g_clear_error(&key->open_error);
+
+	/* lost: typed, and sealed with the new key */
+	g_set_error_literal(&key->open_error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "gone");
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(prompt_asked, ==, 1);
+	g_assert_cmpuint(key->sealed, ==, 1);
+	settle();
+	g_object_unref(app);
+	g_clear_error(&key->open_error);
+
+	/* a file that is none of ours is no key: typed */
+	g_assert_true(g_file_set_contents(path, "lattice system key 1\nonly\n", -1, NULL));
+	app = start_with_key(dir, key, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(key->opened, ==, 0);
+	g_assert_cmpuint(prompt_asked, ==, 1);
+	g_object_unref(app);
+	/* the passphrase alone still opens it */
+	g_assert_true(opens_with(dir, "start-up passphrase", FALSE));
+}
+
 /* macOS has no Secret Service: the default `libsecret` is the passphrase */
 static void
 test_passphrase_default_macos(void)
@@ -866,6 +1257,9 @@ main(
 	g_test_add_func("/app-lock/option-from-outside", test_option_from_outside);
 	g_test_add_func("/app-lock/passphrase", test_passphrase);
 	g_test_add_func("/app-lock/passphrase-checked", test_passphrase_checked);
+	g_test_add_func("/app-lock/system-key/new", test_system_key_new);
+	g_test_add_func("/app-lock/system-key/declined", test_system_key_declined);
+	g_test_add_func("/app-lock/system-key/taken-over", test_system_key_taken_over);
 	g_test_add_func("/app-lock/passphrase-default-macos", test_passphrase_default_macos);
 	g_test_add_func("/app-lock/start-locked", test_start_locked);
 	g_test_add_func("/app-lock/start-locked-no-keyring", test_start_locked_no_keyring);

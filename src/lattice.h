@@ -91,6 +91,7 @@
 #include "security/lattice-security-center.h"
 #include "security/lattice-app-lock.h"
 #include "account/lattice-secret-prompt.h"
+#include "account/lattice-system-key.h"
 #include "account/lattice-notifier.h"
 #include "account/lattice-notification-settings.h"
 #include "account/lattice-homeserver.h"
