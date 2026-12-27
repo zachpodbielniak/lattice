@@ -43,6 +43,17 @@ ifeq ($(ANDROID),1)
     endif
 endif
 
+# iOS (IOS=1; docs/development/ios.org): the web frontend as an app.  Never
+# detected: libreios runs this make in its own copy of the tree, with CC and
+# pkg-config set for iOS and CARGO_BUILD_TARGET in the environment.  iOS is a
+# Darwin, so everything below that says DARWIN holds for it too.
+IOS ?= 0
+ifeq ($(IOS),1)
+    ifeq ($(CARGO_BUILD_TARGET),)
+        $(error IOS=1 is for libreios, which sets CARGO_BUILD_TARGET: see docs/development/ios.org)
+    endif
+endif
+
 # Whether deps/ gives static archives alone.  Its shared libraries are for
 # Linux (-soname and versioned names): not for macOS, and Android wants one
 # program with everything of ours inside.
@@ -58,7 +69,8 @@ DEPS_STATIC := $(if $(filter 1,$(DARWIN) $(ANDROID)),1,0)
 # brew is looked for on PATH, then where Homebrew installs it (Apple
 # Silicon, Intel); found only there, its bin folder joins PATH, so gmake,
 # pkg-config and clang's tools resolve without `brew shellenv` first.
-ifeq ($(DARWIN),1)
+# Not for iOS: Homebrew's libraries are the Mac's.
+ifeq ($(DARWIN)$(IOS),10)
     BREW := $(firstword $(shell command -v brew 2>/dev/null) $(wildcard /opt/homebrew/bin/brew /usr/local/bin/brew))
     ifneq ($(BREW),)
         ifeq ($(shell command -v brew 2>/dev/null),)
@@ -127,7 +139,7 @@ ifeq ($(DARWIN),1)
     CSTD           = -std=gnu11
     HARDEN_CFLAGS  = -fstack-protector-strong
     HARDEN_LDFLAGS =
-    DARWIN_COMPAT  = -include $(abspath src/compat/lattice-darwin.h)
+    DARWIN_COMPAT  = $(if $(filter 1,$(IOS)),-isystem $(abspath src/compat/ios)) -include $(abspath src/compat/lattice-darwin.h)
 endif
 
 # Android: the NDK's clang, given by libredroid (CC, on its command line),
@@ -171,7 +183,7 @@ ifeq ($(UBSAN),1)
 endif
 
 BUILDDIR = build
-OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)$(if $(filter 1,$(ANDROID)),-android-$(ANDROID_ARCH))
+OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)$(if $(filter 1,$(ANDROID)),-android-$(ANDROID_ARCH))$(if $(filter 1,$(IOS)),-ios)
 OBJDIR   = $(OUTDIR)/obj
 BUILD_FLAGS_STAMP = $(OUTDIR)/.build-flags
 # Defined here, not in rules.mk: the Makefile names it as an order-only
@@ -231,6 +243,9 @@ endif
 ifeq ($(ANDROID),1)
     MATRIX_GLIB_MAKEFLAGS += HARDEN_CFLAGS="$(HARDEN_CFLAGS)" MVZ_LIB="$(abspath $(MVZ_LIB))"
 endif
+ifeq ($(IOS),1)
+    MATRIX_GLIB_MAKEFLAGS += MVZ_LIB="$(abspath $(MVZ_LIB))"
+endif
 
 TALLOW_DIR      = $(DEPS_DIR)/tallow
 TALLOW_OUT      = $(TALLOW_DIR)/build/release
@@ -274,6 +289,24 @@ ifeq ($(ANDROID),1)
     GTK := 1
     TUI := 0
     WEB := 0
+    GST := 0
+    LRG_BACKEND := 0
+    GIR := 0
+endif
+# iOS has the web frontend alone, for the same reasons.
+ifeq ($(IOS),1)
+    LUA := 0
+    SUET := 0
+    ARCHIVE := 0
+    PIXBUF := 0
+    GLYCIN := 0
+    ZBAR := 0
+    SPELL := 0
+    CALLS := 0
+    AI := 0
+    GTK := 0
+    TUI := 0
+    WEB := 1
     GST := 0
     LRG_BACKEND := 0
     GIR := 0
@@ -594,7 +627,7 @@ ORM_GLIB_API       = $(shell sed -n 's/^VERSION_MAJOR *:= *//p' $(ORM_GLIB_DIR)/
 ORM_GLIB_LIB       = $(ORM_GLIB_DIR)/build/release/liborm-glib-$(ORM_GLIB_API).a
 MATRIX_GLIB_A      = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.a
 MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
-MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/$(if $(filter 1,$(ANDROID)),$(CARGO_BUILD_TARGET)/)release/libmvz.a
+MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/$(if $(filter 1,$(ANDROID) $(IOS)),$(CARGO_BUILD_TARGET)/)release/libmvz.a
 MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-ljnigraphics -lcamera2ndk -lmediandk -lnativewindow -llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc))
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 # libregnum's archive carries yaml-glib (LRG_BACKEND=1, above)
@@ -619,6 +652,11 @@ BIN_SYSTEM_LIBS   := $(MATRIX_GLIB_SYSTEM_LIBS) \
 ifeq ($(DARWIN),1)
     # GTK: whether this login has the desktop (gtk_backend_is_available())
     BIN_SYSTEM_LIBS += $(if $(filter 1,$(GTK)),-framework Security)
+endif
+ifeq ($(IOS),1)
+    # GIO's TLS backend, which an app cannot load as a module (ios_init())
+    CLIENT_CFLAGS   += $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libreios-tls 2>/dev/null))
+    BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-tls 2>/dev/null)
 endif
 GENCONFIG    = $(OUTDIR)/lattice-genconfig
 

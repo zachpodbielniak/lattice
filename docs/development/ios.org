@@ -1,0 +1,29 @@
+#+title: The iOS app
+#+description: Building the web frontend as an iOS app with libreios, what the app has and lacks, and how the build works
+
+The iOS app is the web frontend (=--backend web=) in an app shell: [[https://github.com/averagenative/libreios][libreios]] starts lattice inside the app and shows its page. It has run in the simulator only; no real iPhone was tested.
+
+* Build
+
+On a Mac with Xcode 26, after building libreios and its libraries, and with Rust's =aarch64-apple-ios= and =x86_64-apple-ios= targets:
+
+#+begin_src sh
+git submodule update --init --recursive
+libreios run .                          # the booted simulator
+libreios build . -t iphoneos-arm64      # an iPhone; signing is set in libreios.yaml
+#+end_src
+
+=libreios.yaml= describes the app. libreios runs =make IOS=1= in its own copy of the files git tracks; =IOS=1= is not for calling by hand.
+
+* How it differs from macOS
+
+- Only the web frontend is built. Lua, Suet, calls, AI, GStreamer and archives are off.
+- No daemon: an iOS app cannot start another program, so lattice always runs as with =--standalone=.
+- TLS is linked in (=libreios-tls=), with the certificate authorities the app carries.
+- =src/compat/ios/sys/random.h= stands in for the header iOS lacks, through =CCRandomGenerateBytes()=.
+- Secrets are kept under the start-up passphrase, as on macOS.
+
+* What is missing
+
+- Notifications: there is no push, and iOS stops the app in the background.
+- The gaps of the web frontend ([[file:../frontends/web.org][web.org]]), such as entering a recovery key.

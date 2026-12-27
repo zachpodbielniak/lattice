@@ -1,0 +1,14 @@
+# lattice as an iOS app, with libreios (docs/development/ios.org)
+app:
+  name: Lattice
+  id: org.lattice.Client
+  version: 0.65.1
+  icon: data/logo-256x256.png
+mode: local
+build:
+  system: make
+  target: build/release-ios/lattice
+web:
+  port: 8765
+  open: printed
+  args: [--backend, web]
