@@ -60,13 +60,16 @@ android-check:
 	if test "$$(printf '%s\n' $(LIBREDROID_MIN) "$$v" | sort -V | head -n 1)" != $(LIBREDROID_MIN); then \
 		echo "lattice: libredroid $$v is too old, $(LIBREDROID_MIN) is needed (the fingerprint)" >&2; exit 1; fi
 	@for f in $(YAML_GLIB_DIR)/Makefile $(LQL_DIR)/Makefile $(ORM_GLIB_DIR)/Makefile $(MATRIX_GLIB_DIR)/Makefile \
-		$(MATRIX_GLIB_DIR)/deps/vodozemac/Cargo.toml; do \
+		$(MATRIX_GLIB_DIR)/deps/vodozemac/Cargo.toml $(TALLOW_DIR)/Makefile $(LUAJIT_DIR)/Makefile; do \
 		test -f $$f || { echo "lattice: $$f missing; run: git submodule update --init --recursive" >&2; exit 1; }; done
 
 # The version is config.mk's, so this is written, never kept in git.
 $(ANDROID_YAML): data/android/libredroid.yaml.in config.mk android.mk FORCE
 	@rm -rf $(ANDROID_ASSETS) && mkdir -p $(ANDROID_ASSETS)/share/lattice/themes
 	@cp data/themes/*.css $(ANDROID_ASSETS)/share/lattice/themes/
+	@# the built-in plugins, all off until the user turns one on, and Tallow's standard library
+	@cp -r data/plugins/builtin $(ANDROID_ASSETS)/share/lattice/plugins
+	@cp -r $(TALLOW_DIR)/std $(ANDROID_ASSETS)/share/lattice/tallow-std
 	@mkdir -p $(ANDROID_ASSETS)/share/mime && cp data/android/globs2 $(ANDROID_ASSETS)/share/mime/
 	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TARGET@|$(BIN_TARGET)|' -e 's|@ARCH@|$(ANDROID_ARCH)|' \
 		-e 's|@DEBUG@|$(DEBUG)|' -e 's|@ASSETS@|$(ANDROID_ASSETS)|' -e 's|@TOOLCHAIN@|$(ANDROID_TOOLCHAIN)|' $< > $@

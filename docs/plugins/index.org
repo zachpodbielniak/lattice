@@ -15,7 +15,7 @@
 
 * Quick start
 
-Nine built-in plugins come with lattice (=$(DATADIR)/lattice/plugins/=, from =data/plugins/builtin/=): ready to use, and all of them off until you turn them on.
+Nine built-in plugins come with lattice (=$(DATADIR)/lattice/plugins/=, from =data/plugins/builtin/=): ready to use, and all of them off until you turn them on. The Android app carries them too.
 
 1. Open Preferences > Plugins (GTK) or type =/plugins= (terminal, libregnum).
 2. Turn one on. A dialog lists everything it asks for, for example for =org-capture=:

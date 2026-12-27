@@ -467,8 +467,31 @@ endif
 # The Tallow runtime and the suet VM archives (SUET=1 only), always built
 # release and without the runtime's optional features (GMP, libdex, Lua,
 # libgccjit), so the archives need nothing but GLib, libffi and girepository.
+ifeq ($(ANDROID),1)
+# Two sub-makes: the compiler for this computer (its own compiler and
+# pkg-config, not the NDK's), then the two archives with it.  -o: the
+# finished compiler is a tool here, not something to build for Android.
+# The runtime wipes secrets with the call that Android's libc lacks.
+$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB) &: FORCE
+	env -u PKG_CONFIG_LIBDIR -u PKG_CONFIG_PATH -u PKG_CONFIG_SYSROOT_DIR MAKEFLAGS= MAKEOVERRIDES= \
+		$(MAKE) --no-print-directory -j$(shell nproc) -C $(TALLOW_DIR) CC=gcc AR=ar PKG_CONFIG=pkg-config \
+		$(TALLOW_SUBMAKE) OUTDIR=$(TALLOW_HOST_OUT) compiler
+	$(MAKE) --no-print-directory -C $(TALLOW_DIR) $(DEP_MAKEFLAGS) $(TALLOW_SUBMAKE) OUTDIR=build/release \
+		CC="$(CC) $(ANDROID_COMPAT)" TALLOW=$(TALLOW_HOST_OUT)/tallow -o $(TALLOW_HOST_OUT)/tallow \
+		build/release/libtallow-rt-1.0.a build/release/libtallow-suet-1.0.a
+
+# LuaJIT runs small programs of its own while it builds: HOST_CC makes them
+# for this computer, with XCFLAGS too, so what only the NDK's compiler knows
+# goes into STATIC_CC.  luajit.h is written by the build as well.
+$(LUAJIT_LIB): FORCE
+	$(MAKE) --no-print-directory -C $(LUAJIT_DIR)/src HOST_CC=gcc HOST_SYS=Linux TARGET_SYS=Linux CROSS= \
+		STATIC_CC="$(CC) -fPIC $(HARDEN_CFLAGS)" DYNAMIC_CC="$(CC) -fPIC $(HARDEN_CFLAGS)" TARGET_LD="$(CC)" TARGET_AR="$(AR) rcus" TARGET_STRIP=: \
+		BUILDMODE=static XCFLAGS="-DLUAJIT_DISABLE_JIT -DLUAJIT_DISABLE_FFI" libluajit.a
+$(OBJDIR)/lib/plugin/lattice-lua-runtime.o: | $(LUAJIT_LIB)
+else
 $(TALLOW_SUET_LIB) $(TALLOW_RT_LIB) &: FORCE
 	$(MAKE) --no-print-directory -C $(TALLOW_DIR) $(DEP_MAKEFLAGS) $(TALLOW_SUBMAKE) runtime suet
+endif
 
 # The shared dependency lives beside our outputs so `$ORIGIN` finds it.
 ifeq ($(DARWIN),0)
@@ -568,7 +591,7 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 # No rpath: nothing of ours is looked up at run time.
 $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
                $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \
-               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(WEB_LINK) $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LIB))
+               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(if $(filter 1,$(ANDROID)),$(LUAJIT_LIB)) $(WEB_LINK) $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LIB))
 	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(BIN_PIE) \
 		$(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) $(CLIENT_LIBS) \
 		$(MVZ_NATIVE_LIBS) -lm)
