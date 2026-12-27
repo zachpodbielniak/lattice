@@ -951,6 +951,24 @@ initial_sync(void)
 }
 
 static gboolean fixture_through_proxy;   /* the next fixture's account has a proxy */
+static gboolean fixture_bob_calls;       /* Bob is in the direct chat's call before the next fixture starts */
+
+/* Bob's membership of the direct chat's call, as state event @event_id. */
+static gchar *
+bob_call_event(
+	ThServer    *th,
+	const gchar *event_id,
+	gint64       ts
+){
+	return g_strdup_printf(
+		"{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_" TH_BOB "_" BOB_DEVICE "_m.call\","
+		"\"sender\":\"" TH_BOB "\",\"event_id\":\"%s\",\"origin_server_ts\":%" G_GINT64_FORMAT ","
+		"\"content\":{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"" BOB_DEVICE
+		"\",\"created_ts\":%" G_GINT64_FORMAT ",\"expires\":14400000,\"m.call.intent\":\"audio\","
+		"\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},"
+		"\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"%s/jwt\",\"livekit_alias\":\""
+		DM_ROOM "\"}]}}", event_id, ts, ts, th_url(th));
+}
 
 static void
 fixture_init(
@@ -1003,6 +1021,17 @@ fixture_init(
 	lattice_account_manager_use_memory_secrets(manager);
 	f->account = th_login(f->th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
 	sync = initial_sync();
+	if (fixture_bob_calls)
+	{
+		g_autofree gchar *event = bob_call_event(f->th, "$early", g_get_real_time() / 1000 - 60000);
+		const gchar *before = "{\"type\":\"m.room.member\",\"state_key\":\"" TH_BOB "\"";
+		g_autofree gchar *with = g_strconcat(event, ",", before, NULL);
+		g_autoptr(GString) text = g_string_new(sync);
+
+		g_assert_cmpuint(g_string_replace(text, before, with, 1), ==, 1);
+		g_free(sync);
+		sync = g_strdup(text->str);
+	}
 	th_push_sync(f->th, TH_ALICE_TOKEN, sync);
 	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN));
 	th_spin(20);
@@ -1571,6 +1600,76 @@ late_member_video(
 	fixture_clear(&f);
 }
 #endif
+
+/* The fewest participants the list ever had since it was watched. */
+static void
+on_items_least(
+	GListModel *list,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	guint *least = user_data;
+
+	(void)position;
+	(void)removed;
+	(void)added;
+	*least = MIN(*least, g_list_model_get_n_items(list));
+}
+
+/*
+ * A call that goes on already when the account starts has one watcher.
+ * Telling that it goes on makes the bridge look at the room again; a
+ * second watcher made there wrote its own list (the memberships, without
+ * us) over the joined call's at every change of a membership: our own tile
+ * was gone and the others' had neither sound nor picture.
+ */
+static void
+test_rtc_already_going_on(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *event = NULL;
+	g_autofree gchar *sync = NULL;
+	GAsyncResult *result = NULL;
+	guint least = G_MAXUINT;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_bob_calls = TRUE;
+	fixture_init(&f, FALSE);
+	fixture_bob_calls = FALSE;
+	call = lattice_app_get_call(f.app, DM_ROOM);
+	g_assert_nonnull(call);
+	TH_WAIT_UNTIL(lattice_call_get_ongoing(call));
+	lattice_call_set_media_enabled(call, FALSE);
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(two_participants(call) && bob_is_member(call));
+
+	/* Bob's membership is published anew while we are in the call */
+	g_signal_connect(lattice_call_get_participants(call), "items-changed", G_CALLBACK(on_items_least), &least);
+	event = bob_call_event(f.th, "$again", g_get_real_time() / 1000);
+	sync = g_strdup_printf("{\"next_batch\":\"s2\",\"rooms\":{\"join\":{\"" DM_ROOM
+	                       "\":{\"timeline\":{\"events\":[%s],\"limited\":false}}}}}", event);
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	th_spin(200);
+	g_assert_cmpuint(least, >=, 2);
+	g_assert_true(two_participants(call));
+	g_assert_true(lattice_call_participant_get_is_local(nth_participant(call, 0)));
+	g_assert_true(lattice_call_participant_get_has_audio(nth_participant(call, 1)));
+	g_signal_handlers_disconnect_by_data(lattice_call_get_participants(call), &least);
+	fixture_clear(&f);
+}
 
 static void
 test_rtc_late_member_video(void)
@@ -3014,6 +3113,7 @@ main(
 	g_test_add_func("/calls/rtc/answered-elsewhere", test_rtc_answered_elsewhere);
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
 	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
+	g_test_add_func("/calls/rtc/already-going-on", test_rtc_already_going_on);
 	g_test_add_func("/calls/rtc/late-member-video", test_rtc_late_member_video);
 	g_test_add_func("/calls/rtc/late-member-camera-off", test_rtc_late_member_camera_off);
 	g_test_add_func("/calls/preview-pixels", test_preview_pixels);

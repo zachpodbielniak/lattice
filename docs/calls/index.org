@@ -27,7 +27,7 @@ lattice makes group voice and video calls, with screen sharing, the way Element 
 
 - =deps/matrix-glib= is built with =RTC=1= (=MATRIX_GLIB_MAKEFLAGS=) and =libmatrix-glib-rtc-1.0.so.0= is copied beside liblattice, like =libmatrix-glib-1.0.so.0=, and found through =$ORIGIN=; =make install= installs it too.
 - liblattice is compiled with =-DLATTICE_HAVE_CALLS= and links the RTC library and =gstreamer-1.0=, =gstreamer-app-1.0=, =gstreamer-video-1.0=.  GStreamer is a media framework, not a toolkit; =make layering-check= still forbids GTK and ncurses in =src/=.
-- GStreamer (=matrix_rtc_init()=) starts on first use: joining a call, listing devices, sharing the screen.  Every joined room has a call watcher (=matrix_rtc_session_new()=, memberships only), and starting GStreamer for the first of them scanned the plugin registry on the main loop in the middle of a first sync.  When GStreamer cannot start, that action fails with =LATTICE_ERROR_NOT_SUPPORTED= (a join also puts the call in =FAILED=) and the device lists stay empty.  The start itself, and the device probe (PipeWire, Pulse, V4L2), run on a worker thread, never on the main loop: =lattice_call_get_microphones()= / =_get_cameras()= return lists that start empty and fill when the probe answers (=GListModel::items-changed=; the GTK device menu redraws), and a join or screen share continues once GStreamer is up.
+- GStreamer (=matrix_rtc_init()=) starts on first use: joining a call, listing devices, sharing the screen.  Every joined room has a call watcher (=matrix_rtc_session_new()=, memberships only), and starting GStreamer for the first of them scanned the plugin registry on the main loop in the middle of a first sync.  When GStreamer cannot start, that action fails with =LATTICE_ERROR_NOT_SUPPORTED= (a join also puts the call in =FAILED=) and the device lists stay empty.  The start itself, and the device probe (PipeWire, Pulse, V4L2), run on a worker thread, never on the main loop: =lattice_call_get_microphones()= / =_get_cameras()= return lists that start empty and fill when the probe answers (=GListModel::items-changed=; the GTK device menu redraws), and a join or screen share continues once GStreamer is up. A room has exactly one: =lattice_call_rtc_new()= hands itself to the call before it tells anything, because a call that already goes on is announced (=notify::ongoing=) while the watcher is being made, and the bridge looks at the room again for it (=/calls/rtc/already-going-on=).
 
 With =CALLS=0= the whole =LatticeCall= API stays (the GIR is the same): =lattice_call_is_supported()= is =FALSE=, every signed-in account's calls are unavailable (=lattice_call_get_available()= is =FALSE=, joining fails with =LATTICE_ERROR_NOT_SUPPORTED=), call rows still show in timelines, and the offline demo still shows its call (avatars instead of video).
 
@@ -260,8 +260,13 @@ The environment needs one addition for =lk-jwt-service=: it checks the OpenID to
 
 =LATTICE_CALL_TEST_SOURCES=1= in the environment replaces the microphone with a silent =audiotestsrc=, the camera with =videotestsrc= (a moving ball), the shared screen with 1280x720 =videotestsrc= colour bars (=/screenshare= publishes them without asking the desktop's portal, so no picker appears) and every remote audio sink with a =fakesink=: a real call that opens no device and plays nothing, for interoperability runs and manual tests on a developer's machine.  Any other value, or none, uses the configured devices.
 
+* Android
+
+The same calls with a camera source, a device list and a foreground service of their own; what differs is in [[file:../development/android.org::*Calls][android.org]]. =lattice_call_set_display_rotation()= tells the library how the phone is held, so the camera's picture is sent upright. It does nothing elsewhere.
+
 * Limitations
 
+- Android: the screen cannot be shared (another's shared screen is shown), and a call rings only while the app is on the screen.
 - Interoperability was run against real servers in both directions (see "Interoperability"), with one LiveKit SFU.
 - One SFU per call (no multi-SFU subscriptions); one joined call per process.
 - The camera stays open while muted in a video call (see Privacy).

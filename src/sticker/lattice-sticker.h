@@ -32,6 +32,14 @@ G_BEGIN_DECLS
 #define LATTICE_STICKER_MAX_DIMENSION (4096)
 
 /**
+ * LATTICE_STICKER_RECEIVED_MAX_DIMENSION:
+ *
+ * The longest side of a picture that lattice_sticker_new_received() takes
+ * for a sticker: 512 pixels, the size sticker apps make.
+ */
+#define LATTICE_STICKER_RECEIVED_MAX_DIMENSION (512)
+
+/**
  * LatticeStickerUsage:
  * @LATTICE_STICKER_USAGE_NONE: no usage (inherit the pack's)
  * @LATTICE_STICKER_USAGE_EMOTICON: inline custom emoji in a message
@@ -90,6 +98,13 @@ lattice_sticker_probe_image(
 LatticeSticker *
 lattice_sticker_new(
 	const gchar  *shortcode,
+	GError      **error
+);
+
+LatticeSticker *
+lattice_sticker_new_received(
+	const gchar  *path,
+	GBytes       *data,
 	GError      **error
 );
 

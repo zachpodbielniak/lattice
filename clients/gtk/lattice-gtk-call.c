@@ -49,6 +49,12 @@
 #ifdef GDK_WINDOWING_WAYLAND
 #include <gdk/wayland/gdkwayland.h>
 #endif
+#ifdef __ANDROID__
+#include <libredroid-call.h>
+#endif
+
+/* a window less high than this has small tiles */
+#define LOW_WINDOW (480)
 
 /* One tile of the grid. */
 typedef struct
@@ -85,6 +91,10 @@ struct _LatticeGtkCallView
 	GtkWidget      *devices_box;
 	GPtrArray      *tiles;                /* Tile */
 	LatticeCall    *call;                 /* ref, while bound */
+	gboolean        upright;       /* the window is taller than wide */
+	gboolean        low;           /* the window is a phone's on its side */
+	gboolean        laid_narrow;   /* the tiles stand as in a narrow window */
+	guint           relayout_id;   /* idle: they stand for the other shape */
 	gulong          items_id;
 	gulong          notify_id;
 	LatticeCallParticipant *presenter;    /* ref: whose screen the stage shows */
@@ -144,7 +154,7 @@ on_joined(
 
 /* Starts the join; @r goes to its callback. */
 static void
-start_join(
+join_now(
 	JoinRequest *r
 ){
 	LatticeGtkBackend *self;
@@ -156,6 +166,122 @@ start_join(
 	else
 		lattice_call_join_async(r->call, r->intent, NULL, on_joined, r);
 	lattice_gtk_tiles_foreach(self, lattice_gtk_call_update);
+}
+
+#ifdef __ANDROID__
+/* Android's answers, one question after the other.  Without the
+ * notification the call goes on, only its way back is not in the shade. */
+static void
+on_notifications_answer(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	JoinRequest *r = user_data;
+
+	(void)libredroid_request_permission_finish(GTK_WINDOW(source), result, NULL);
+	if (r->self->window == NULL)
+	{
+		join_request_free(r);
+		return;
+	}
+	join_now(r);
+}
+
+static void
+on_camera_answer(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	JoinRequest *r = user_data;
+
+	if (!libredroid_request_permission_finish(GTK_WINDOW(source), result, NULL))
+	{
+		/* a call without a picture is still a call; an answer that the
+		 * caller expects with video starts with the camera off */
+		r->intent = LATTICE_CALL_INTENT_AUDIO;
+		r->accept = FALSE;
+		if (r->self->window != NULL)
+			lattice_gtk_toast(r->self, "lattice may not use the camera: joining with voice only");
+	}
+	libredroid_request_permission_async(GTK_WINDOW(source), "notifications", NULL, on_notifications_answer, r);
+}
+
+static void
+on_microphone_answer(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	JoinRequest *r = user_data;
+	LatticeCallIntent intent = r->accept ? lattice_call_get_ring_intent(r->call) : r->intent;
+
+	if (!libredroid_request_permission_finish(GTK_WINDOW(source), result, NULL))
+	{
+		if (r->self->window != NULL)
+			lattice_gtk_toast(r->self, "A call needs the microphone: allow it in Android's settings for lattice");
+		join_request_free(r);
+		return;
+	}
+	if (intent == LATTICE_CALL_INTENT_VIDEO)
+		libredroid_request_permission_async(GTK_WINDOW(source), "camera", NULL, on_camera_answer, r);
+	else
+		libredroid_request_permission_async(GTK_WINDOW(source), "notifications", NULL, on_notifications_answer, r);
+}
+
+/* Android says that a call runs (it keeps the microphone when the screen
+ * goes off), and the library how the phone is held. */
+static void
+sync_phone(
+	LatticeGtkBackend *self,
+	LatticeCall       *call
+){
+	if (self->window == NULL)
+		return;
+	if (call == NULL || !lattice_call_get_joined(call))
+	{
+		libredroid_call_stop(GTK_WINDOW(self->window));
+		return;
+	}
+	lattice_call_set_display_rotation(libredroid_display_rotation(GTK_WINDOW(self->window)));
+	/* the device menu is filled before it opens: one that changes its size
+	 * while Android puts it on the screen is closed again at once */
+	(void)lattice_call_get_microphones(call);
+	(void)lattice_call_get_cameras(call);
+	libredroid_call_start(GTK_WINDOW(self->window), "In a call", lattice_call_get_camera_enabled(call));
+}
+
+static void
+on_phone_turned(
+	GdkSurface *surface,
+	gint        width,
+	gint        height,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)surface;
+	(void)width;
+	(void)height;
+	if (self->window != NULL && self->active_call != NULL && lattice_call_get_joined(self->active_call))
+		lattice_call_set_display_rotation(libredroid_display_rotation(GTK_WINDOW(self->window)));
+}
+#endif
+
+/* Asks for what the phone's owner has to allow, then joins.  Takes @r. */
+static void
+start_join(
+	JoinRequest *r
+){
+#ifdef __ANDROID__
+	if (!lattice_app_get_demo(r->self->app) && r->self->window != NULL)
+	{
+		libredroid_request_permission_async(GTK_WINDOW(r->self->window), "microphone", NULL, on_microphone_answer, r);
+		return;
+	}
+#endif
+	join_now(r);
 }
 
 static void
@@ -522,11 +648,40 @@ tile_new(
 }
 
 /*
+ * tile_columns:
+ *
+ * How many tiles stand beside each other: the smallest square that holds
+ * everyone (1, 2x2, 3x3, ...; two side by side), or one row of up to six
+ * while someone presents (more would push the window's buttons out).  A phone has room for less: two people one above the other
+ * when it is held upright, never more than two in a row (three in the
+ * strip of a presentation).
+ */
+static guint
+tile_columns(
+	LatticeGtkCallView *view,
+	guint               n
+){
+	guint columns = 1;
+
+	while (columns * columns < n)
+		columns++;
+	if (view->presenting)
+		columns = CLAMP(n, 1u, 6u);
+	if (!view->chat->narrow)
+		return columns;
+	if (view->presenting)
+		return MIN(columns, 3u);
+	if (n == 2 && view->upright)
+		return 1;
+	return MIN(columns, 2u);
+}
+
+/*
  * layout_tiles:
  *
  * A near-square grid, ourselves first; while someone presents, one row
- * (a strip under the stage, its height capped by the clamp).  Tiles are
- * moved, never rebuilt.
+ * (a strip under the stage, its height capped by the clamp; none in a low
+ * window).  Tiles are moved, never rebuilt.
  */
 static void
 layout_tiles(
@@ -538,17 +693,18 @@ layout_tiles(
 	guint i;
 
 	n = view->tiles->len;
-	columns = 1;
-	while (columns * columns < n)
-		columns++;
-	if (view->presenting)
-		columns = MAX(n, 1u);
+	columns = tile_columns(view, n);
+	view->laid_narrow = view->chat->narrow;
 	layout = gtk_widget_get_layout_manager(view->grid);
 	for (i = 0; i < n; i++)
 	{
 		Tile *t = g_ptr_array_index(view->tiles, i);
 		GtkGridLayoutChild *child;
 
+		/* a request is a floor: a phone's tiles go below a window's, and a
+		 * phone on its side has little height for everything */
+		gtk_widget_set_size_request(t->root, view->presenting ? 88 : view->chat->narrow ? 120 : 160,
+		                            view->low ? 48 : view->chat->narrow ? 80 : 110);
 		child = GTK_GRID_LAYOUT_CHILD(gtk_layout_manager_get_layout_child(layout, t->root));
 		gtk_grid_layout_child_set_column(child, (gint)(i % columns));
 		gtk_grid_layout_child_set_row(child, (gint)(i / columns));
@@ -556,6 +712,9 @@ layout_tiles(
 	adw_clamp_set_maximum_size(ADW_CLAMP(view->strip), view->presenting ? 150 : 100000);
 	adw_clamp_set_tightening_threshold(ADW_CLAMP(view->strip), view->presenting ? 150 : 100000);
 	gtk_widget_set_vexpand(view->strip, !view->presenting);
+	/* a phone on its side has the height for one: the screen someone shows
+	 * would be a line above the tiles */
+	gtk_widget_set_visible(view->strip, !(view->presenting && view->low));
 	gtk_widget_set_visible(view->stage, view->presenting);
 }
 
@@ -568,7 +727,6 @@ rebuild_grid(
 	GListModel *list;
 	guint n;
 	guint i;
-	guint columns;
 
 	while ((child = gtk_widget_get_first_child(view->grid)) != NULL)
 		gtk_grid_remove(GTK_GRID(view->grid), child);
@@ -577,17 +735,13 @@ rebuild_grid(
 		return;
 	list = lattice_call_get_participants(view->call);
 	n = g_list_model_get_n_items(list);
-	/* the smallest square that holds everyone: 1, 2x2, 3x3, ... (two side by side) */
-	columns = 1;
-	while (columns * columns < n)
-		columns++;
 	for (i = 0; i < n; i++)
 	{
 		g_autoptr(LatticeCallParticipant) p = g_list_model_get_item(list, i);
 		Tile *t = tile_new(view, p);
 
 		g_ptr_array_add(view->tiles, t);
-		gtk_grid_attach(GTK_GRID(view->grid), t->root, (gint)(i % columns), (gint)(i / columns), 1, 1);
+		gtk_grid_attach(GTK_GRID(view->grid), t->root, 0, (gint)i, 1, 1);
 	}
 	update_stage(view);
 	layout_tiles(view);
@@ -663,6 +817,68 @@ update_stage(
 	}
 }
 
+static void update_controls(LatticeGtkCallView *view);
+
+static gboolean
+on_relayout(
+	gpointer user_data
+){
+	LatticeGtkCallView *view = user_data;
+
+	view->relayout_id = 0;
+	layout_tiles(view);
+	return G_SOURCE_REMOVE;
+}
+
+/* The window's size changed: a phone was turned or unfolded.  The tiles
+ * move when the frame is done, not in the middle of its layout. */
+static void
+on_window_shape(
+	GdkSurface *surface,
+	gint        width,
+	gint        height,
+	gpointer    user_data
+){
+	LatticeGtkCallView *view = user_data;
+	gboolean upright = height > width;
+	gboolean low = height < LOW_WINDOW;
+
+	(void)surface;
+	if (view->upright == upright && view->low == low)
+		return;
+	view->upright = upright;
+	view->low = low;
+	if (view->relayout_id == 0)
+		view->relayout_id = g_idle_add(on_relayout, view);
+}
+
+static void
+on_view_map(
+	GtkWidget *root,
+	gpointer   user_data
+){
+	LatticeGtkCallView *view = user_data;
+	GdkSurface *surface = gtk_native_get_surface(gtk_widget_get_native(root));
+
+	g_signal_connect(surface, "layout", G_CALLBACK(on_window_shape), view);
+	on_window_shape(surface, gdk_surface_get_width(surface), gdk_surface_get_height(surface), view);
+	/* before the first frame, which would be laid out for another shape */
+	if (view->relayout_id != 0)
+	{
+		g_clear_handle_id(&view->relayout_id, g_source_remove);
+		layout_tiles(view);
+	}
+}
+
+static void
+on_view_unmap(
+	GtkWidget *root,
+	gpointer   user_data
+){
+	g_signal_handlers_disconnect_by_func(gtk_native_get_surface(gtk_widget_get_native(root)), on_window_shape,
+	                                     user_data);
+}
+
 static void
 on_participants_changed(
 	GListModel *list,
@@ -676,6 +892,8 @@ on_participants_changed(
 	(void)removed;
 	(void)added;
 	rebuild_grid(user_data);
+	/* "2 people" */
+	update_controls(user_data);
 }
 
 /* ── the call view ───────────────────────────────────────────────────── */
@@ -782,22 +1000,80 @@ on_mic_clicked(
 		lattice_call_set_microphone_muted(view->call, !lattice_call_get_microphone_muted(view->call));
 }
 
+/* Turns the camera of @call on or off, and says so when it is on. */
+static void
+set_camera(
+	LatticeGtkBackend *self,
+	LatticeCall       *call,
+	gboolean           on
+){
+	lattice_call_set_camera_enabled(call, on);
+	if (on && lattice_call_get_camera_enabled(call))
+		lattice_gtk_toast(self, "Your camera is on: everyone in the call can see you");
+}
+
+#ifdef __ANDROID__
+typedef struct
+{
+	LatticeGtkBackend *self;
+	LatticeCall       *call;   /* ref */
+} CameraRequest;
+
+static void
+on_camera_allowed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	CameraRequest *r = user_data;
+	gboolean allowed = libredroid_request_permission_finish(GTK_WINDOW(source), result, NULL);
+
+	if (r->self->window != NULL)
+	{
+		if (allowed && lattice_call_get_joined(r->call))
+			set_camera(r->self, r->call, TRUE);
+		else if (!allowed)
+			lattice_gtk_toast(r->self, "lattice may not use the camera: allow it in Android's settings for lattice");
+	}
+	g_object_unref(r->call);
+	g_free(r);
+}
+#endif
+
+/* The other state of the camera; Android's owner is asked first. */
+static void
+toggle_camera(
+	LatticeGtkBackend *self,
+	LatticeCall       *call
+){
+	gboolean on = !lattice_call_get_camera_enabled(call);
+
+#ifdef __ANDROID__
+	if (on && !lattice_app_get_demo(self->app) && self->window != NULL)
+	{
+		CameraRequest *r = g_new0(CameraRequest, 1);
+
+		r->self = self;
+		r->call = g_object_ref(call);
+		libredroid_request_permission_async(GTK_WINDOW(self->window), "camera", NULL, on_camera_allowed, r);
+		return;
+	}
+#endif
+	set_camera(self, call, on);
+}
+
 static void
 on_camera_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
 	LatticeGtkCallView *view;
-	gboolean on;
 
 	(void)button;
 	view = user_data;
 	if (view->call == NULL)
 		return;
-	on = !lattice_call_get_camera_enabled(view->call);
-	lattice_call_set_camera_enabled(view->call, on);
-	if (on && lattice_call_get_camera_enabled(view->call))
-		lattice_gtk_toast(view->chat->backend, "Your camera is on: everyone in the call can see you");
+	toggle_camera(view->chat->backend, view->call);
 }
 
 /* ── screen sharing ──────────────────────────────────────────────────── */
@@ -1154,10 +1430,14 @@ lattice_gtk_call_view_new(
 	chat->call_view = view;
 	view->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_add_css_class(view->root, "lattice-call-view");
+	g_signal_connect(view->root, "map", G_CALLBACK(on_view_map), view);
+	g_signal_connect(view->root, "unmap", G_CALLBACK(on_view_unmap), view);
 
 	/* "End-to-end encrypted · Video call · 4 people" */
 	status = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	gtk_widget_set_halign(status, GTK_ALIGN_CENTER);
+	gtk_widget_set_margin_start(status, 12);
+	gtk_widget_set_margin_end(status, 12);
 	gtk_widget_set_margin_top(status, 10);
 	gtk_widget_set_margin_bottom(status, 2);
 	view->status_icon = gtk_image_new_from_icon_name("channel-secure-symbolic");
@@ -1165,6 +1445,9 @@ lattice_gtk_call_view_new(
 	gtk_box_append(GTK_BOX(status), view->status_icon);
 	view->status_label = gtk_label_new(NULL);
 	gtk_widget_add_css_class(view->status_label, "lattice-call-status");
+	/* what it says about encryption is never cut */
+	gtk_label_set_wrap(GTK_LABEL(view->status_label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(view->status_label), PANGO_WRAP_WORD_CHAR);
 	gtk_box_append(GTK_BOX(status), view->status_label);
 	spacer = gtk_label_new("\xc2\xb7");
 	gtk_widget_add_css_class(spacer, "lattice-call-status");
@@ -1234,6 +1517,10 @@ lattice_gtk_call_view_new(
 	view->share = control_button("screen-shared-symbolic", "lattice-call-control");
 	gtk_widget_set_tooltip_text(view->share, "Share your screen");
 	g_signal_connect(view->share, "clicked", G_CALLBACK(on_share_clicked), view);
+#ifdef __ANDROID__
+	/* not possible yet (lattice_call_check_screen_share()) */
+	gtk_widget_set_visible(view->share, FALSE);
+#endif
 	gtk_box_append(GTK_BOX(controls), view->share);
 	view->devices = gtk_menu_button_new();
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(view->devices), "emblem-system-symbolic");
@@ -1504,10 +1791,13 @@ lattice_gtk_call_update(
 	if (chat->widgets_gone || chat->call_banner == NULL)
 		return;
 	call = chat->call;
+	/* the window became a phone's, or one no more */
+	if (chat->call_view != NULL && chat->call_view->laid_narrow != chat->narrow)
+		layout_tiles(chat->call_view);
 	active = lattice_app_get_active_call(chat->backend->app);
 	available = call != NULL && lattice_call_get_available(call);
 	joined_here = call != NULL && lattice_call_get_joined(call);
-	/* a build without calls (Android's) offers none; one going on is
+	/* a build without calls (CALLS=0) offers none; one going on is
 	 * still told, by the banner below */
 	can_join = available && !joined_here && lattice_call_is_supported();
 	gtk_widget_set_visible(chat->call_voice_button, can_join && !lattice_call_get_ongoing(call));
@@ -1795,6 +2085,10 @@ on_active_joined(
 	(void)pspec;
 	self = user_data;
 	lattice_gtk_tiles_foreach(self, lattice_gtk_call_update);
+#ifdef __ANDROID__
+	if (!lattice_app_get_demo(self->app))
+		sync_phone(self, self->active_call);
+#endif
 }
 
 /* A pane's call view goes with the window. */
@@ -1807,6 +2101,14 @@ call_view_free(
 	if (view == NULL)
 		return;
 	view_bind(view, NULL);
+	g_clear_handle_id(&view->relayout_id, g_source_remove);
+	if (!chat->widgets_gone)
+	{
+		/* its surface is watched only while it is on the screen */
+		if (gtk_widget_get_mapped(view->root))
+			on_view_unmap(view->root, view);
+		g_signal_handlers_disconnect_by_data(view->root, view);
+	}
 	/* a device list that fills later finds no view */
 	if (view->devices_box != NULL && !chat->widgets_gone)
 		g_object_set_data(G_OBJECT(view->devices_box), "lattice-gtk-call-view", NULL);
@@ -1838,6 +2140,7 @@ lattice_gtk_call_stop(
 		g_signal_handlers_disconnect_by_func(self->active_call, on_active_joined, self);
 		g_clear_object(&self->active_call);
 	}
+	self->phone_turns = FALSE;
 	/* every pane's call view */
 	lattice_gtk_tiles_foreach(self, call_view_free);
 }
@@ -1859,6 +2162,18 @@ lattice_gtk_call_track(
 	g_set_object(&self->active_call, call);
 	if (call != NULL)
 		g_signal_connect(call, "notify::joined", G_CALLBACK(on_active_joined), self);
+#ifdef __ANDROID__
+	if (call != NULL)
+		g_signal_connect(call, "notify::camera-enabled", G_CALLBACK(on_active_joined), self);
+	if (self->window != NULL && !self->phone_turns)
+	{
+		GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(self->window));
+
+		if (surface != NULL)
+			g_signal_connect(surface, "layout", G_CALLBACK(on_phone_turned), self);
+		self->phone_turns = surface != NULL;
+	}
+#endif
 }
 
 /*

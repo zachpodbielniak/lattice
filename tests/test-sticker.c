@@ -189,6 +189,40 @@ test_probe(void)
 	g_assert_false(lattice_sticker_probe_image_data(jpeg, 6, NULL, NULL, NULL, NULL));
 }
 
+/* what an Android keyboard hands over: a sticker by its size and type */
+static void
+test_received(void)
+{
+	static const guint8 gif[] = { 'G', 'I', 'F', '8', '9', 'a', 0, 2, 0, 2, 0, 0 };     /* 512 x 512 */
+	static const guint8 large[] = { 'G', 'I', 'F', '8', '9', 'a', 1, 2, 16, 0, 0, 0 };  /* 513 x 16 */
+	static const guint8 jpeg[] = { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+	                               0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x30, 0x00, 0x40, 0x01, 0x01, 0x11, 0x00 };
+	g_autoptr(GBytes) good = g_bytes_new_static(gif, sizeof gif);
+	g_autoptr(GBytes) wide = g_bytes_new_static(large, sizeof large);
+	g_autoptr(GBytes) photo = g_bytes_new_static(jpeg, sizeof jpeg);
+	g_autoptr(GBytes) text = g_bytes_new_static("<svg/> no image at all, but some text", 37);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeSticker) sticker = lattice_sticker_new_received("/tmp/keyboard-image.gif", good, &error);
+
+	g_assert_no_error(error);
+	g_assert_nonnull(sticker);
+	g_assert_cmpstr(lattice_sticker_get_path(sticker), ==, "/tmp/keyboard-image.gif");
+	g_assert_cmpstr(lattice_sticker_get_mimetype(sticker), ==, "image/gif");
+	g_assert_cmpint(lattice_sticker_get_width(sticker), ==, 512);
+	g_assert_cmpint(lattice_sticker_get_size(sticker), ==, (gint64)sizeof gif);
+	g_assert_null(lattice_sticker_get_url(sticker));
+
+	/* pictures: attached instead */
+	g_assert_null(lattice_sticker_new_received("/tmp/a.gif", wide, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+	g_clear_error(&error);
+	g_assert_null(lattice_sticker_new_received("/tmp/a.jpg", photo, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+	g_clear_error(&error);
+	g_assert_null(lattice_sticker_new_received("/tmp/a.webp", text, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+}
+
 /* ── local packs ─────────────────────────────────────────────────────── */
 
 static void
@@ -815,6 +849,7 @@ main(
 	g_test_add_func("/sticker/shortcodes", test_shortcodes);
 	g_test_add_func("/sticker/mxc-uris", test_mxc_uris);
 	g_test_add_func("/sticker/probe", test_probe);
+	g_test_add_func("/sticker/received", test_received);
 	g_test_add_func("/sticker/pack/example", test_example_pack);
 	g_test_add_func("/sticker/pack/invalid-images", test_invalid_images);
 	g_test_add_func("/sticker/pack/plain-dir", test_plain_dir);

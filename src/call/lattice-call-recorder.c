@@ -173,7 +173,7 @@ lattice_call_recorder_new(
 	self->path = g_strdup(path);
 	if (microphone != NULL)
 		gst_object_ref_sink(microphone);
-	if (!gst_init_check(NULL, NULL, error))
+	if (!lattice_call_gst_init_internal(error))
 		goto fail;
 	self->pipeline = gst_pipeline_new("lattice-call-recorder");
 	self->mixer = gst_element_factory_make("audiomixer", NULL);

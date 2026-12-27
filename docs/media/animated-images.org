@@ -11,6 +11,7 @@ An =m.image= whose type is =image/gif= (or =image/apng=, =image/webp=) plays in 
 | Where | What it shows |
 |-------+---------------|
 | GTK timeline | the animation, played as =ui.gif_autoplay= says; paused while scrolled out of view |
+| GTK timeline, stickers | the same (until 0.66.0 a sticker showed its first frame only) |
 | GTK image viewer | the animation, always playing (the viewer was opened on purpose); any image type is tried, so an animated PNG sent as =image/png= plays here too |
 | libregnum timeline, viewer | the same as GTK: as =ui.gif_autoplay= says and only while painted; always playing in the viewer |
 | terminal | the first frame (kitty/sixel) and the word =GIF= in the marker: =[GIF: name.gif 437.8 kB]= |
@@ -44,6 +45,10 @@ Frames come from [[https://gitlab.gnome.org/GNOME/glycin][glycin]] (=glycin-2=, 
 glycin keeps loader processes for reuse. One that a hostile image has just killed (one asking for a giant canvas, say) fails the next requests sent to it although those images are fine; glycin reports that as a D-Bus i/o error. lattice retries such a decode from the start (the load and every frame) on a fresh loader, at most six times with a growing wait (25 ms, doubling, about 1.5 s in all) so glycin has noticed the dead process; an image glycin cannot read is never retried. =/animation/recovers-after-hostile= pins this.
 
 gdk-pixbuf (=PIXBUF=1=) also decodes GIF frames (through glycin since 2.44), but its animation API is deprecated: lattice's zero-warnings rule rules it out. Without glycin (=GLYCIN=0=) =lattice_media_decode_animation()= fails with =LATTICE_ERROR_NOT_SUPPORTED= (=lattice_media_can_decode_animation()= says so first) and every frontend shows the first frame.
+
+** Android
+
+Android has no glycin. Its own =AImageDecoder= (NDK, Android 12) decodes the frames of GIF and WebP, in lattice's process and within the same bounds (=decode_android()=); an APNG gives its first frame. A phone draws at three times the size, so an animation over =LATTICE_ANIMATION_MAX_BYTES= is tried again at a half and a quarter of the size before GTK falls back to the first frame.
 
 ** Which images are animations
 

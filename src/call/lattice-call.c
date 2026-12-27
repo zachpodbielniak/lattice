@@ -2395,6 +2395,14 @@ lattice_call_check_screen_share(
 		                    "This call has no media (it was joined with media off)");
 		return FALSE;
 	}
+#ifdef __ANDROID__
+	if (!self->demo)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "Sharing the screen is not possible on Android yet");
+		return FALSE;
+	}
+#endif
 	return TRUE;
 }
 

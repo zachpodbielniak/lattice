@@ -563,6 +563,54 @@ lattice_sticker_new(
 }
 
 /**
+ * lattice_sticker_new_received:
+ * @path: the file @data is in, which the sticker is sent from
+ * @data: the picture
+ * @error: return location for a #GError
+ *
+ * A sticker of a picture that another program handed over, such as an
+ * Android keyboard's.  Those send stickers, GIFs and whole photos the same
+ * way: a PNG, GIF or WebP of at most
+ * %LATTICE_STICKER_RECEIVED_MAX_DIMENSION a side is a sticker, anything
+ * else is refused with %LATTICE_ERROR_FAILED and is better attached, where
+ * the user sees it before it goes.  Reads no file.
+ *
+ * Returns: (transfer full) (nullable): the sticker
+ *
+ * Since: 0.66.0
+ */
+LatticeSticker *
+lattice_sticker_new_received(
+	const gchar  *path,
+	GBytes       *data,
+	GError      **error
+){
+	g_autoptr(LatticeSticker) self = NULL;
+	g_autofree gchar *mimetype = NULL;
+	gint width;
+	gint height;
+	gsize size;
+	const guint8 *bytes;
+
+	g_return_val_if_fail(path != NULL, NULL);
+	g_return_val_if_fail(data != NULL, NULL);
+	bytes = g_bytes_get_data(data, &size);
+	if (!lattice_sticker_probe_image_data(bytes, size, &mimetype, &width, &height, error))
+		return NULL;
+	if (g_strcmp0(mimetype, "image/jpeg") == 0 || MAX(width, height) > LATTICE_STICKER_RECEIVED_MAX_DIMENSION)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "a picture, not a sticker");
+		return NULL;
+	}
+	self = lattice_sticker_new("sticker", error);
+	if (self == NULL)
+		return NULL;
+	lattice_sticker_set_path(self, path);
+	lattice_sticker_set_info(self, mimetype, width, height, (gint64)size);
+	return g_steal_pointer(&self);
+}
+
+/**
  * lattice_sticker_get_shortcode:
  * @self: a #LatticeSticker
  *

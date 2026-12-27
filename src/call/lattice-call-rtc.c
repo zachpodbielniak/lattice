@@ -1750,7 +1750,7 @@ media_init(
 	{
 		g_autoptr(GError) local_error = NULL;
 
-		ok = matrix_rtc_init(&local_error);
+		ok = lattice_call_gst_init_internal(&local_error) && matrix_rtc_init(&local_error);
 		if (!ok)
 			g_warning("calls: MatrixRTC is unavailable: %s", local_error->message);
 		g_once_init_leave(&inited, 1);
@@ -1883,6 +1883,12 @@ lattice_call_rtc_new(
 	 * together are seen in this order */
 	g_signal_connect(matrix_room_get_timeline(room), "items-changed", G_CALLBACK(on_timeline_items), self);
 	self->discover_waiters = g_ptr_array_new();
+	/* The call has its watcher before anything is told: a call already
+	 * going on is announced (notify::ongoing) from here, the bridge looks
+	 * at the room again for it, and a call without a watcher would get a
+	 * second one.  Both would write the list of participants then, this
+	 * one's tiles and the other's in turn. */
+	call->rtc = self;
 	sync_from_memberships(self);
 	update_foreign(self);
 	return self;
