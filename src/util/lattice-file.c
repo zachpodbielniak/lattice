@@ -468,3 +468,168 @@ lattice_file_wipe_dir(
 	}
 	(void)rmdir(dir);
 }
+
+/**
+ * lattice_file_wipe_private_dirs:
+ * @before: a time (g_get_real_time())
+ *
+ * Wipes the directories lattice_file_make_private_dir() made before
+ * @before, whoever made them.  Only for a system that ends lattice without
+ * telling it and runs one at a time (Android): elsewhere they may be
+ * another lattice's, in use.  Blocks: for a worker thread.
+ */
+void
+lattice_file_wipe_private_dirs(
+	gint64 before
+){
+	const gchar *base = g_get_user_runtime_dir();
+	g_autoptr(GDir) handle = NULL;
+	const gchar *name;
+
+	if (base == NULL || !g_file_test(base, G_FILE_TEST_IS_DIR))
+		base = g_get_tmp_dir();
+	if ((handle = g_dir_open(base, 0, NULL)) == NULL)
+		return;
+	while ((name = g_dir_read_name(handle)) != NULL)
+	{
+		const gchar *dash = strrchr(name, '-');
+		g_autofree gchar *path = NULL;
+		struct stat st;
+
+		/* "lattice-<use>-XXXXXX" */
+		if (!g_str_has_prefix(name, "lattice-") || dash == name + 7 || strlen(dash) != 7)
+			continue;
+		path = g_build_filename(base, name, NULL);
+		if (lstat(path, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() && (st.st_mode & 0777) == 0700 &&
+		    (gint64)st.st_mtime * G_USEC_PER_SEC < before)
+			lattice_file_wipe_dir(path);
+	}
+}
+
+/* ── files that are not on this system's disk ────────────────────────── */
+
+/* @name as the name of a file in a directory of ours: one component, no
+ * control characters, not hidden away, short enough for any file system. */
+static gchar *
+safe_name(
+	const gchar *name
+){
+	g_autofree gchar *valid = g_utf8_make_valid(name != NULL ? name : "", -1);
+	const gchar *extension;
+	gchar *p;
+
+	for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
+		if (*p == '/' || g_ascii_iscntrl(*p))
+			*p = '_';
+	g_strstrip(valid);
+	if (*valid == '\0' || strcmp(valid, ".") == 0 || strcmp(valid, "..") == 0)
+		return g_strdup("file");
+	if (strlen(valid) <= 200)
+		return g_steal_pointer(&valid);
+	/* the end goes, but for the extension: it says what the file is */
+	extension = strrchr(valid, '.');
+	if (extension == NULL || strlen(extension) > 16)
+		extension = "";
+	p = g_utf8_find_prev_char(valid, valid + 180);
+	return g_strdup_printf("%.*s%s", (gint)(p - valid), valid, extension);
+}
+
+/**
+ * lattice_file_fetch:
+ * @file: what a file dialog, a paste or a drop gave
+ * @dir: (out) (transfer full) (nullable): the private directory of the copy,
+ *   for lattice_file_wipe_dir() when nothing reads it any more, or %NULL
+ *   when no copy was needed
+ * @error: return location for a #GError
+ *
+ * A path the rest of lattice can read @file at.  A file on this system
+ * has one.  Android's picker gives a document of another app instead: it
+ * has a name and a stream, and what it calls its path is no path (it is
+ * never tried as one: the other app chooses it, and could name a file of
+ * lattice's own).  That is copied into a directory only the user can
+ * enter, under the name the document has.
+ *
+ * Blocks, for as long as the other side takes: for a worker thread.
+ *
+ * Returns: (transfer full) (nullable): the path
+ */
+gchar *
+lattice_file_fetch(
+	GFile   *file,
+	gchar  **dir,
+	GError **error
+){
+	g_autoptr(GFileInfo) info = NULL;
+	g_autoptr(GFileInputStream) in = NULL;
+	g_autoptr(GFileOutputStream) out = NULL;
+	g_autoptr(GFile) copy = NULL;
+	g_autofree gchar *folder = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *path = NULL;
+
+	g_return_val_if_fail(G_IS_FILE(file), NULL);
+	g_return_val_if_fail(dir != NULL, NULL);
+	*dir = NULL;
+	if (!g_file_has_uri_scheme(file, "content"))
+	{
+		path = g_file_get_path(file);
+		if (path != NULL && (g_file_is_native(file) || g_file_test(path, G_FILE_TEST_EXISTS)))
+			return g_steal_pointer(&path);
+		g_clear_pointer(&path, g_free);
+	}
+	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME, G_FILE_QUERY_INFO_NONE, NULL, NULL);
+	name = safe_name(info != NULL && g_file_info_has_attribute(info, G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME)
+	                 ? g_file_info_get_display_name(info) : NULL);
+	in = g_file_read(file, NULL, error);
+	if (in == NULL)
+		return NULL;
+	folder = lattice_file_make_private_dir("lattice-document", error);
+	if (folder == NULL)
+		return NULL;
+	path = g_build_filename(folder, name, NULL);
+	copy = g_file_new_for_path(path);
+	out = g_file_create(copy, G_FILE_CREATE_PRIVATE, NULL, error);
+	if (out == NULL || g_output_stream_splice(G_OUTPUT_STREAM(out), G_INPUT_STREAM(in),
+	                                          G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE | G_OUTPUT_STREAM_SPLICE_CLOSE_TARGET,
+	                                          NULL, error) < 0)
+	{
+		lattice_file_wipe_dir(folder);
+		return NULL;
+	}
+	*dir = g_steal_pointer(&folder);
+	return g_steal_pointer(&path);
+}
+
+/**
+ * lattice_file_deliver:
+ * @file: where the user wants it
+ * @contents: what to write there
+ * @error: return location for a #GError
+ *
+ * Writes @contents to @file, which replaces what was there once all of it
+ * is written.  Blocks: for a worker thread.
+ *
+ * Returns: whether it is there
+ */
+gboolean
+lattice_file_deliver(
+	GFile         *file,
+	GInputStream  *contents,
+	GError       **error
+){
+	g_autoptr(GFileOutputStream) out = NULL;
+	g_autoptr(GCancellable) drop = NULL;
+
+	g_return_val_if_fail(G_IS_FILE(file), FALSE);
+	g_return_val_if_fail(G_IS_INPUT_STREAM(contents), FALSE);
+	out = g_file_replace(file, NULL, FALSE, G_FILE_CREATE_PRIVATE, NULL, error);
+	if (out == NULL)
+		return FALSE;
+	if (g_output_stream_splice(G_OUTPUT_STREAM(out), contents, G_OUTPUT_STREAM_SPLICE_CLOSE_SOURCE, NULL, error) >= 0)
+		return g_output_stream_close(G_OUTPUT_STREAM(out), NULL, error);
+	/* closed cancelled, a half written one does not take the old one's place */
+	drop = g_cancellable_new();
+	g_cancellable_cancel(drop);
+	(void)g_output_stream_close(G_OUTPUT_STREAM(out), drop, NULL);
+	return FALSE;
+}

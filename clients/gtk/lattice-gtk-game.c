@@ -330,6 +330,23 @@ ask_promotion(
 }
 
 /*
+ * opens_large:
+ *
+ * A square of a card in the transcript is smaller than a fingertip, and
+ * a finger that means to scroll would play: there a tap on the board
+ * opens the game's window, whose squares are the ones to play on.
+ */
+static gboolean
+opens_large(
+	GameView *v
+){
+	if (v->large || !lattice_gtk_is_touch())
+		return FALSE;
+	popout(v);
+	return TRUE;
+}
+
+/*
  * on_square:
  *
  * The first click picks up one of the own pieces, the second puts it
@@ -347,6 +364,8 @@ on_square(
 	gboolean promotion;
 
 	v = user_data;
+	if (opens_large(v))
+		return;
 	if (lattice_game_chess_get_position(v->game) == NULL || !lattice_game_is_own_turn(v->game))
 		return;
 	if (lattice_game_chess_pick(v->game, &v->state->selected, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "lattice-square")),
@@ -541,6 +560,8 @@ on_fire(
 	g_autoptr(GError) error = NULL;
 
 	v = user_data;
+	if (opens_large(v))
+		return;
 	if (!lattice_game_battleship_fire(v->game, GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "lattice-cell")),
 	                                  &error))
 		complain(v, error);

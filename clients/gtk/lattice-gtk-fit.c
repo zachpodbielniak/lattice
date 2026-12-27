@@ -16,6 +16,10 @@
  *   - every button and entry lies inside the window, or inside something
  *     that scrolls to it.
  *
+ * LATTICE_GUI_SMOKE_FIT_ROOMS=1 opens every room instead, and looks at the
+ * whole window at each step through its loaded history: one message that is
+ * too wide pushes the header's buttons and the room list off the screen.
+ *
  * Each failure is a line "gui-smoke: fit: NAME: ..." that names the
  * widget; the last line is "gui-smoke: fit: N checked, M do not fit".
  * With LATTICE_GUI_SMOKE_FIT=/a/folder a picture of each is saved there.
@@ -42,6 +46,10 @@ typedef struct
 	guint                       checked;
 	guint                       failed;
 	guint                       waited;   /* ticks since it opened */
+	guint                       room;     /* the next row of the room list */
+	guint                       seen;     /* rooms opened */
+	guint                       page;     /* steps up the open room's history */
+	guint                       pane;     /* the next of PANES */
 	gboolean                    opened;
 } Fit;
 
@@ -516,6 +524,43 @@ save_picture(
 	gdk_texture_save_to_png(texture, path);
 }
 
+/* What makes @wide need its width: its widest child, and theirs. */
+static void
+print_chain(
+	const gchar *name,
+	GtkWidget   *wide
+){
+	guint depth;
+
+	for (depth = 0; depth < 12 && wide != NULL; depth++)
+	{
+		g_autoptr(GString) parts = g_string_new(NULL);
+		GtkWidget *child;
+		GtkWidget *next = NULL;
+		gint most = 0;
+
+		for (child = gtk_widget_get_first_child(wide); child != NULL; child = gtk_widget_get_next_sibling(child))
+		{
+			g_autofree gchar *part = describe(child);
+			gint px = 0;
+
+			if (!gtk_widget_get_visible(child))
+				continue;
+			gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &px, NULL, NULL, NULL);
+			g_string_append_printf(parts, "%s%s %d", parts->len > 0 ? ", " : "", part, px);
+			if (px > most)
+			{
+				most = px;
+				next = child;
+			}
+		}
+		if (next == NULL)
+			return;
+		g_print("gui-smoke: fit: %s:   %*s%s\n", name, (gint)depth, "", parts->str);
+		wide = next;
+	}
+}
+
 /* Checks @content, which is on show in (or over) @window. */
 static void
 check(
@@ -534,20 +579,9 @@ check(
 	{
 		GtkWidget *wide = widest(content, width);
 		g_autofree gchar *what = describe(wide);
-		g_autoptr(GString) parts = g_string_new(NULL);
-		GtkWidget *child;
 
-		for (child = gtk_widget_get_first_child(wide); child != NULL; child = gtk_widget_get_next_sibling(child))
-		{
-			g_autofree gchar *part = describe(child);
-			gint px = 0;
-
-			if (!gtk_widget_get_visible(child))
-				continue;
-			gtk_widget_measure(child, GTK_ORIENTATION_HORIZONTAL, -1, &px, NULL, NULL, NULL);
-			g_string_append_printf(parts, "%s%s %d", parts->len > 0 ? ", " : "", part, px);
-		}
-		g_print("gui-smoke: fit: %s: needs %d px of %d: %s (%s)\n", name, min, width, what, parts->str);
+		g_print("gui-smoke: fit: %s: needs %d px of %d: %s\n", name, min, width, what);
+		print_chain(name, wide);
 		bad++;
 	}
 	if (inside)
@@ -601,6 +635,115 @@ find_menus(
 		g_ptr_array_add(menus, g_object_ref(widget));
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 		find_menus(child, menus);
+}
+
+static void
+open_info(
+	LatticeGtkBackend *self
+){
+	(void)lattice_gtk_sidebar_select_room(self, "!lattice-dev:lattice.demo");
+	lattice_gtk_room_info_show(self);
+}
+
+static void
+open_thread(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_threads_open(self, "!lattice-dev:lattice.demo", "$dev-02");
+}
+
+static void
+open_threads(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_threads_open_list(self);
+}
+
+static void
+open_home(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_threads_close(self);
+	lattice_gtk_show_home(self);
+}
+
+static const FitStep PANES[] = {
+	{ "pane room info", open_info },
+	{ "pane thread", open_thread },
+	{ "pane threads", open_threads },
+	{ "dashboard", open_home }
+};
+
+/*
+ * rooms_tick:
+ *
+ * LATTICE_GUI_SMOKE_FIT_ROOMS: opens the rooms one after the other and
+ * goes up the loaded history of each by a page at a time.  The list makes
+ * widgets for the messages near the visible ones only, so each step sees
+ * others.
+ */
+static gboolean
+rooms_tick(
+	gpointer data
+){
+	LatticeGtkBackend *self = fit.backend;
+	GListModel *rooms = G_LIST_MODEL(self->rooms);
+	GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
+
+	(void)data;
+	if (fit.opened)
+	{
+		g_autofree gchar *name = NULL;
+
+		/* the first look waits for the room's messages and pictures */
+		if (fit.page == 0 && fit.waited++ < 3)
+			return G_SOURCE_CONTINUE;
+		name = g_strdup_printf("room %s, page %u", adw_window_title_get_title(self->chat->title), fit.page);
+		check(name, self->window, adw_application_window_get_content(ADW_APPLICATION_WINDOW(self->window)), TRUE);
+		save_picture(name, self->window);
+		if (gtk_adjustment_get_value(adj) > gtk_adjustment_get_lower(adj) && fit.page < 12)
+		{
+			fit.page++;
+			gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) - gtk_adjustment_get_page_size(adj));
+			return G_SOURCE_CONTINUE;
+		}
+		fit.opened = FALSE;
+		fit.waited = 0;
+	}
+	while (fit.room < g_list_model_get_n_items(rooms))
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(rooms, fit.room++);
+		const gchar *room_id = lattice_room_list_item_get_room_id(room);
+
+		if (room_id == NULL || !lattice_gtk_sidebar_select_room(self, room_id))
+			continue;
+		fit.opened = TRUE;
+		fit.waited = 0;
+		fit.page = 0;
+		fit.seen++;
+		return G_SOURCE_CONTINUE;
+	}
+	/* what else the window shows: the dashboard, and a pane beside a room */
+	if (fit.pane < G_N_ELEMENTS(PANES))
+	{
+		if (fit.waited++ == 0)
+		{
+			PANES[fit.pane].open(self);
+			return G_SOURCE_CONTINUE;
+		}
+		if (fit.waited < 4)
+			return G_SOURCE_CONTINUE;
+		check(PANES[fit.pane].name, self->window,
+		      adw_application_window_get_content(ADW_APPLICATION_WINDOW(self->window)), TRUE);
+		save_picture(PANES[fit.pane].name, self->window);
+		fit.pane++;
+		fit.waited = 0;
+		return G_SOURCE_CONTINUE;
+	}
+	g_print("gui-smoke: fit: %u rooms\n", fit.seen);
+	g_print("gui-smoke: fit: %u checked, %u do not fit\n", fit.checked, fit.failed);
+	g_application_quit(G_APPLICATION(self->adw_app));
+	return G_SOURCE_REMOVE;
 }
 
 static gboolean
@@ -696,5 +839,5 @@ lattice_gtk_fit_smoke(
 	fit.backend = self;
 	/* a sheet that still slides in is below the screen */
 	g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE, NULL);
-	g_timeout_add(FIT_SETTLE_MS, fit_tick, NULL);
+	g_timeout_add(FIT_SETTLE_MS, g_getenv("LATTICE_GUI_SMOKE_FIT_ROOMS") != NULL ? rooms_tick : fit_tick, NULL);
 }

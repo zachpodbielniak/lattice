@@ -40,6 +40,8 @@
 #include <glib/gstdio.h>
 #include <string.h>
 
+/* the composer grows to this and scrolls from there */
+#define TEXT_MAX_PX (200)
 #define COMPLETION_ROWS (8)
 
 /* Kept with a conversation's controller: what was being written when an edit
@@ -94,11 +96,43 @@ lattice_gtk_composer_set_text(
 	chat->suppress_completion = FALSE;
 }
 
+/**
+ * lattice_gtk_composer_type:
+ * @chat: a pane
+ *
+ * The keyboard goes to the composer because the user asked to write there
+ * (a reply, an edit, a completion taken).  On a phone the on-screen
+ * keyboard comes up.
+ */
+void
+lattice_gtk_composer_type(
+	LatticeGtkChat *chat
+){
+	gtk_widget_grab_focus(GTK_WIDGET(chat->text));
+}
+
+/**
+ * lattice_gtk_composer_focus:
+ * @chat: a pane
+ *
+ * The keyboard goes to the composer because nothing else needs it (a room
+ * opened, a dialog closed), so one can type at once.  In the touch layout
+ * that would slide the on-screen keyboard over half of what was opened:
+ * there it only moves on from another field, whose keyboard is up already.
+ */
 void
 lattice_gtk_composer_focus(
 	LatticeGtkChat *chat
 ){
-	gtk_widget_grab_focus(GTK_WIDGET(chat->text));
+	if (lattice_gtk_is_touch())
+	{
+		GtkRoot *root = gtk_widget_get_root(GTK_WIDGET(chat->text));
+		GtkWidget *focus = root != NULL ? gtk_root_get_focus(root) : NULL;
+
+		if (focus == NULL || !(GTK_IS_TEXT(focus) || GTK_IS_TEXT_VIEW(focus)))
+			return;
+	}
+	lattice_gtk_composer_type(chat);
 }
 
 /**
@@ -195,7 +229,7 @@ completion_accept(
 	gtk_text_buffer_get_iter_at_offset(chat->buffer, &iter, new_cursor);
 	gtk_text_buffer_place_cursor(chat->buffer, &iter);
 	chat->suppress_completion = FALSE;
-	lattice_gtk_composer_focus(chat);
+	lattice_gtk_composer_type(chat);
 }
 
 static void
@@ -385,6 +419,62 @@ strip_show(
 	                                       : g_ptr_array_new_with_free_func(g_free);
 	if (!chat->widgets_gone)
 		chips_rebuild(chat);
+}
+
+/* The frame after the one that laid the text out: the cursor in sight. */
+static gboolean
+on_text_resized(
+	GtkWidget     *text,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	gint *frames = user_data;
+
+	(void)clock;
+	if (++*frames < 2)
+		return G_SOURCE_CONTINUE;
+	gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(text),
+	                                   gtk_text_buffer_get_insert(gtk_text_view_get_buffer(GTK_TEXT_VIEW(text))));
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+resize_idle(
+	gpointer user_data
+){
+	GtkWidget *text = user_data;
+	GtkAdjustment *adjustment = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(text));
+
+	g_object_set_data(G_OBJECT(text), "lattice-resize", NULL);
+	/* set to what it is: that ends the glide to the cursor */
+	if (adjustment != NULL)
+		gtk_adjustment_set_value(adjustment, gtk_adjustment_get_value(adjustment));
+	gtk_widget_queue_resize(text);
+	gtk_widget_add_tick_callback(text, on_text_resized, g_new0(gint, 1), g_free);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * on_text_height:
+ *
+ * With a line more (Enter, or a word that wrapped) GtkTextView glides to
+ * the cursor, and while it glides it does not look at its new size: the
+ * composer grew, its text stayed scrolled half away until the next key.
+ * So where it can still grow it does not glide; it is laid out again, and
+ * scrolls then if there was no room.
+ */
+static void
+on_text_height(
+	GtkAdjustment *adjustment,
+	gpointer       user_data
+){
+	gdouble page = gtk_adjustment_get_page_size(adjustment);
+
+	if (page <= 0.0 || page >= TEXT_MAX_PX || gtk_adjustment_get_upper(adjustment) <= page ||
+	    g_object_get_data(G_OBJECT(user_data), "lattice-resize") != NULL)
+		return;
+	g_object_set_data(G_OBJECT(user_data), "lattice-resize", user_data);
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, resize_idle, g_object_ref(user_data), g_object_unref);
 }
 
 /*
@@ -577,6 +667,43 @@ attach_checked(
 }
 
 static void
+on_attach_fetched(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkTarget *target = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = lattice_gtk_file_fetch_finish(target->backend, result, &error);
+
+	(void)source;
+	if (path != NULL)
+		attach_checked(target, path);
+	else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		lattice_gtk_target_toast(target, error->message);
+	lattice_gtk_target_free(target);
+}
+
+/* Attaches @file, wherever it is; returns FALSE for what is no file to
+ * send (a web address dragged out of a browser: that is pasted as text). */
+static gboolean
+attach_file(
+	LatticeGtkTarget *target,
+	GFile            *file
+){
+	g_autofree gchar *path = NULL;
+
+	if (!g_file_has_uri_scheme(file, "content"))
+	{
+		path = g_file_get_path(file);
+		if (path == NULL)
+			return FALSE;
+	}
+	lattice_gtk_file_fetch_async(file, on_attach_fetched, lattice_gtk_target_copy(target));
+	return TRUE;
+}
+
+static void
 on_files_chosen(
 	GObject      *source,
 	GAsyncResult *result,
@@ -591,10 +718,8 @@ on_files_chosen(
 	for (i = 0; files != NULL && i < g_list_model_get_n_items(files); i++)
 	{
 		g_autoptr(GFile) file = g_list_model_get_item(files, i);
-		g_autofree gchar *path = g_file_get_path(file);
 
-		if (path != NULL)
-			attach_checked(target, path);
+		(void)attach_file(target, file);
 	}
 	lattice_gtk_target_free(target);
 }
@@ -790,8 +915,8 @@ lattice_gtk_composer_attach_texture(
 	return ok;
 }
 
-/* Attaches the local files of a file list (each checked off the UI
- * thread); returns how many were local files. */
+/* Attaches the files of a file list (each fetched and checked off the UI
+ * thread); returns how many were files. */
 static guint
 attach_files(
 	LatticeGtkTarget *target,
@@ -801,15 +926,8 @@ attach_files(
 	guint n = 0;
 
 	for (l = files; l != NULL; l = l->next)
-	{
-		g_autofree gchar *path = g_file_get_path(G_FILE(l->data));
-
-		if (path != NULL)
-		{
-			attach_checked(target, path);
+		if (attach_file(target, G_FILE(l->data)))
 			n++;
-		}
-	}
 	return n;
 }
 
@@ -1156,7 +1274,7 @@ on_scheduled_clicked(
 ){
 	(void)button;
 	if (chat->backend->commands != NULL)
-		lattice_commands_run(chat->backend->commands, "scheduled-messages");
+		lattice_gtk_run_command(chat->backend, "scheduled-messages");
 }
 
 /* The account's scheduled list changed: the button says how many.  On a
@@ -1263,7 +1381,7 @@ later_menu_button(
 	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Or: 18:30, fri 9:00, 2026-12-24 18:00");
 	g_signal_connect(entry, "activate", G_CALLBACK(on_later_custom), chat);
 	gtk_box_append(GTK_BOX(box), entry);
-	gtk_popover_set_child(GTK_POPOVER(popover), box);
+	gtk_popover_set_child(GTK_POPOVER(popover), lattice_gtk_touch_menu_child(chat->backend->window, box));
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
 	return menu;
 }
@@ -1714,7 +1832,8 @@ on_key_pressed(
 	case GDK_KEY_Return:
 	case GDK_KEY_KP_Enter:
 		send_on_enter = lattice_config_get_boolean(lattice_app_get_config(chat->backend->app),
-		                                           "composer.send_on_enter");
+		                                           lattice_gtk_touch_keyboard_up(chat->backend)
+		                                           ? "composer.touch_enter_sends" : "composer.send_on_enter");
 		if ((send_on_enter && !shift && !ctrl) || (!send_on_enter && ctrl))
 		{
 			send_now(chat);
@@ -2004,10 +2123,46 @@ icon_button(
 }
 
 /*
+ * add_button_words:
+ *
+ * A button that adds something as a row of the "+" menu, with its tooltip
+ * as its words (a finger sees no tooltip), or as the icon it is in the
+ * composer's row.
+ */
+static void
+add_button_words(
+	GtkWidget *button,
+	gboolean   words
+){
+	if (words)
+	{
+		GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+		GtkWidget *label = gtk_label_new(gtk_widget_get_tooltip_text(button));
+
+		g_object_set_data_full(G_OBJECT(button), "lattice-icon", g_strdup(gtk_button_get_icon_name(GTK_BUTTON(button))), g_free);
+		g_object_set_data(G_OBJECT(button), "lattice-margin", GINT_TO_POINTER(gtk_widget_get_margin_bottom(button)));
+		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name(g_object_get_data(G_OBJECT(button), "lattice-icon")));
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+		gtk_box_append(GTK_BOX(line), label);
+		gtk_button_set_child(GTK_BUTTON(button), line);
+		gtk_widget_set_margin_bottom(button, 0);
+		g_object_set_data(G_OBJECT(button), "lattice-circular", GINT_TO_POINTER(gtk_widget_has_css_class(button, "circular")));
+		gtk_widget_remove_css_class(button, "circular");
+	}
+	else
+	{
+		gtk_button_set_icon_name(GTK_BUTTON(button), g_object_get_data(G_OBJECT(button), "lattice-icon"));
+		gtk_widget_set_margin_bottom(button, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "lattice-margin")));
+		if (g_object_get_data(G_OBJECT(button), "lattice-circular") != NULL)
+			gtk_widget_add_css_class(button, "circular");
+	}
+}
+
+/*
  * lattice_gtk_composer_set_narrow:
  *
- * In a narrow window (a phone) the buttons that add something (files, a
- * sticker, a poll, a location, a game) leave the row for the popover of
+ * In a narrow window (a phone) or pane the buttons that add something (files,
+ * a sticker, a poll, a location, a game) leave the row for the popover of
  * one "+", so the text keeps its room.
  */
 void
@@ -2021,6 +2176,7 @@ lattice_gtk_composer_set_narrow(
 	g_autoptr(GtkWidget) attach = g_object_ref(chat->composer_attach);
 	g_autoptr(GtkWidget) sticker = g_object_ref(chat->composer_sticker);
 	GtkWidget *frame = gtk_widget_get_ancestor(GTK_WIDGET(chat->text), GTK_TYPE_BOX);
+	GtkWidget *button;
 	GListModel *scheduled;
 
 	if (narrow == gtk_widget_get_visible(chat->composer_more))
@@ -2035,6 +2191,9 @@ lattice_gtk_composer_set_narrow(
 		gtk_box_prepend(GTK_BOX(extra), attach);
 		gtk_box_remove(GTK_BOX(frame), sticker);
 		gtk_box_append(GTK_BOX(extra), sticker);
+		for (button = gtk_widget_get_first_child(extra); button != NULL; button = gtk_widget_get_next_sibling(button))
+			add_button_words(button, TRUE);
+		gtk_orientable_set_orientation(GTK_ORIENTABLE(extra), GTK_ORIENTATION_VERTICAL);
 		gtk_box_remove(GTK_BOX(row), extra);
 		gtk_popover_set_child(popover, extra);
 	}
@@ -2042,6 +2201,9 @@ lattice_gtk_composer_set_narrow(
 	{
 		gtk_popover_popdown(popover);
 		gtk_popover_set_child(popover, NULL);
+		for (button = gtk_widget_get_first_child(extra); button != NULL; button = gtk_widget_get_next_sibling(button))
+			add_button_words(button, FALSE);
+		gtk_orientable_set_orientation(GTK_ORIENTABLE(extra), GTK_ORIENTATION_HORIZONTAL);
 		gtk_box_remove(GTK_BOX(extra), attach);
 		gtk_box_remove(GTK_BOX(extra), sticker);
 		gtk_box_append(GTK_BOX(frame), sticker);
@@ -2208,9 +2370,12 @@ lattice_gtk_composer_new(
 	 */
 	scroller = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL);
-	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 200);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), TEXT_MAX_PX);
 	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(chat->text));
+
+	g_signal_connect_object(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller)), "changed",
+	                        G_CALLBACK(on_text_height), chat->text, 0);
 
 	/* a GtkTextView has no placeholder; a dim label sits over it */
 	overlay = gtk_overlay_new();
@@ -2229,7 +2394,13 @@ lattice_gtk_composer_new(
 	gtk_label_set_ellipsize(GTK_LABEL(chat->placeholder), PANGO_ELLIPSIZE_END);
 	gtk_label_set_single_line_mode(GTK_LABEL(chat->placeholder), TRUE);
 	gtk_widget_set_can_target(chat->placeholder, FALSE);
+	/* measured, with the text's margins: GTK gives an empty text no line
+	 * until it is first focused, and the composer grew by one then, away
+	 * from under the finger that was held on it */
+	gtk_widget_set_margin_top(chat->placeholder, 7);
+	gtk_widget_set_margin_bottom(chat->placeholder, 7);
 	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), chat->placeholder);
+	gtk_overlay_set_measure_overlay(GTK_OVERLAY(overlay), chat->placeholder, TRUE);
 
 	frame = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_add_css_class(frame, "lattice-composer");
@@ -2243,6 +2414,7 @@ lattice_gtk_composer_new(
 	gtk_widget_set_valign(emoji, GTK_ALIGN_END);
 	gtk_widget_set_margin_bottom(emoji, 3);
 	chooser = gtk_emoji_chooser_new();
+	lattice_gtk_touch_browse_first(chooser);
 	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_insert), chat);
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(emoji), chooser);
 	gtk_box_append(GTK_BOX(frame), emoji);
@@ -2254,6 +2426,17 @@ lattice_gtk_composer_new(
 	gtk_widget_set_margin_bottom(sticker, 3);
 	g_signal_connect(sticker, "clicked", G_CALLBACK(on_sticker_clicked), chat);
 	chat->composer_sticker = sticker;
+	/* what the "+" menu offers closes it */
+	{
+		GtkPopover *more = gtk_menu_button_get_popover(GTK_MENU_BUTTON(chat->composer_more));
+		GtkWidget *button;
+
+		g_signal_connect_object(attach, "clicked", G_CALLBACK(gtk_popover_popdown), more, G_CONNECT_SWAPPED);
+		g_signal_connect_object(sticker, "clicked", G_CALLBACK(gtk_popover_popdown), more, G_CONNECT_SWAPPED);
+		for (button = gtk_widget_get_first_child(chat->composer_extra); button != NULL;
+		     button = gtk_widget_get_next_sibling(button))
+			g_signal_connect_object(button, "clicked", G_CALLBACK(gtk_popover_popdown), more, G_CONNECT_SWAPPED);
+	}
 	gtk_box_append(GTK_BOX(frame), sticker);
 	gtk_box_append(GTK_BOX(row), frame);
 
@@ -2279,6 +2462,10 @@ lattice_gtk_composer_new(
 	gtk_widget_set_margin_bottom(send, 6);
 	gtk_widget_set_margin_start(send, 4);
 	gtk_widget_set_tooltip_text(send, "Send (Enter)");
+	/* a phone's keyboard stays as it is: up while one writes on, away
+	 * when it was put away */
+	if (lattice_gtk_is_touch())
+		gtk_widget_set_focus_on_click(send, FALSE);
 	g_signal_connect(send, "clicked", G_CALLBACK(on_send_clicked), chat);
 	gtk_box_append(GTK_BOX(row), send);
 	gtk_box_append(GTK_BOX(outer), row);

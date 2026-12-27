@@ -92,7 +92,10 @@ fit_run () {
 # Nothing may lie off a phone's screen: the cover screen of a folding
 # phone (344 px, the narrowest in use) upright and on its side, offline,
 # in the room with the games, and signed in to a mock homeserver.  What
-# one run cannot open another does; only the camera may be missing.
+# one run cannot open another does; only the camera may be missing.  Then
+# the dialogs again as a phone draws them (LATTICE_GTK_TOUCH=1), and every
+# room with its panes through its whole history: upright, on its side, on
+# the unfolded screen (690 px) and in a desktop's window.
 fit_phone () {
 	local build
 	local name
@@ -121,7 +124,22 @@ fit_phone () {
 		wait "${name}" || failed=1
 	done
 	stop_mock
-	for name in upright side games mock
+	pids=()
+	fit_run "${build}" touch 344x780 LATTICE_GTK_TOUCH=1 'LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo' -- --demo &
+	pids+=("$!")
+	fit_run "${build}" rooms-upright 344x780 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	pids+=("$!")
+	fit_run "${build}" rooms-side 835x321 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	pids+=("$!")
+	fit_run "${build}" rooms-unfolded 690x830 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	pids+=("$!")
+	fit_run "${build}" rooms-desktop 1000x640 LATTICE_GTK_TOUCH=0 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	pids+=("$!")
+	for name in "${pids[@]}"
+	do
+		wait "${name}" || failed=1
+	done
+	for name in upright side games mock touch rooms-upright rooms-side rooms-unfolded rooms-desktop
 	do
 		if ! grep -qE '^gui-smoke: fit: [0-9]+ checked, 0 do not fit$' "${build}/gui-smoke-fit-${name}.log" ||
 			grep -qE 'exceeds|Gtk-CRITICAL' "${build}/gui-smoke-fit-${name}.log"
@@ -140,6 +158,100 @@ fit_phone () {
 		| sort | uniq -c | awk '$1 == 3 { print $2 }')
 	[[ "${failed}" -eq 0 ]] || exit 1
 	echo 'gui-smoke: 344x780 and 780x344: every dialog, menu and game window fits a phone'
+	echo 'gui-smoke: 344x780, 835x321, 690x830 and 1000x640: every room, thread and dashboard fits'
+}
+
+# touch_run <build dir> <name> <room> <steps>:
+# A finger does <steps> (tests/gi/real-touch.py) in <room> of the demo, in
+# a phone's window; its output goes to <build dir>/gui-smoke-touch-<name>.log.
+touch_run () {
+	local build="${1}" name="${2}" room="${3}" steps="${4}"
+	local touch_home="${build}/gui-smoke-touch-${name}-home"
+
+	mkdir -p "${touch_home}/.config/gtk-4.0"
+	printf '[Settings]\ngtk-decoration-layout=:\n' > "${touch_home}/.config/gtk-4.0/settings.ini"
+	tools/lattice-headless.sh --size 344x780 env HOME="${touch_home}" XDG_CONFIG_HOME="${touch_home}/.config" \
+		XDG_DATA_HOME="${touch_home}/.local/share" XDG_STATE_HOME="${touch_home}/.local/state" \
+		XDG_CACHE_HOME="${touch_home}/.cache" LATTICE_SCREENSHOT_SIZE=344x780 LATTICE_SCREENSHOT_WAIT_MS=100000 \
+		LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_TOUCH=1 LATTICE_SCREENSHOT_ROOM="${room}" \
+		LATTICE_SCREENSHOT="${touch_home}/end.png" \
+		python3 -I tests/gi/real-touch.py "${steps}" -- "${build}/lattice" --demo --backend gtk \
+		> "${build}/gui-smoke-touch-${name}.log" 2>&1
+}
+
+# touch_expect <log> <step> <text>:
+# After <step>, and before the next one, the frontend said <text>.
+touch_expect () {
+	if ! awk -v step="real-touch: ${2}" -v text="${3}" '
+		$0 == step { on = 1; next }
+		/^real-touch: / { on = 0 }
+		on && index($0, text) { found = 1 }
+		END { exit !found }' "${1}"
+	then
+		grep -E '^(real-touch|gui-smoke: touch):' "${1}" >&2 || tail -20 "${1}" >&2
+		echo "gui-smoke: touch: no \"${3}\" after ${2} (${1})" >&2
+		exit 1
+	fi
+}
+
+# touch_check <build dir>:
+# What a finger does (clients/gtk/lattice-gtk-touch.c), with a virtual
+# touchscreen: a slide over a message scrolls and selects nothing; held, a
+# message has its menu and a field its text bar; what was copied is
+# pasted; Back closes the menu, the bar and the prompt, one at a time; the
+# first tap on a board in the chat opens the game.
+touch_check () {
+	local build
+	local name
+	local log
+	local rc=0
+	local pids=()
+
+	build="$(realpath -m "${1}")"
+	rm -rf -- "${build}"/gui-smoke-touch-*
+	touch_run "${build}" chat '!lattice-dev:lattice.demo' \
+		'message:0,300 message~ @Back message~ [Copy_text] composer~ [Paste] rooms open-room' &
+	pids+=("$!")
+	touch_run "${build}" prompt '!weekend:lattice.demo' 'composer~ @Back [Download] @Back [Download] [Cancel] @Back' &
+	pids+=("$!")
+	touch_run "${build}" game '!games:lattice.demo' '172,300:0,260 172,300:0,260 square =1' &
+	pids+=("$!")
+	for name in "${pids[@]}"
+	do
+		wait "${name}" || rc="$?"
+	done
+	if [[ "${rc}" -eq 77 ]]
+	then
+		echo 'gui-smoke: real touches skipped (needs pipewire)'
+		return
+	fi
+	if [[ "${rc}" -ne 0 ]] || grep -qE 'Gtk-CRITICAL|GLib-GObject-CRITICAL|GLib-CRITICAL' "${build}"/gui-smoke-touch-*.log
+	then
+		tail -n 12 "${build}"/gui-smoke-touch-*.log >&2
+		echo 'gui-smoke: touch: a run failed' >&2
+		exit 1
+	fi
+	log="${build}/gui-smoke-touch-chat.log"
+	touch_expect "${log}" 'message:0,300' 'transcript scrolled up, menu none, bar none, tip none, selected "",'
+	touch_expect "${log}" 'message~' 'menu [React…][Reply]'
+	touch_expect "${log}" '@Back' 'gui-smoke: touch: room, transcript scrolled up, menu none'
+	touch_expect "${log}" 'composer~' '[Paste]'
+	if ! grep -qE '^gui-smoke: touch: .* composer "[^"]' "${log}"
+	then
+		grep -E '^(real-touch|gui-smoke: touch):' "${log}" >&2
+		echo 'gui-smoke: touch: what was copied was not pasted' >&2
+		exit 1
+	fi
+	touch_expect "${log}" 'rooms' 'gui-smoke: touch: room list,'
+	touch_expect "${log}" 'open-room' 'gui-smoke: touch: room,'
+	log="${build}/gui-smoke-touch-prompt.log"
+	touch_expect "${log}" 'composer~' 'bar [Paste], tip none, selected "", composer "", typing in the composer'
+	touch_expect "${log}" '[Download]' 'prompt "Save the video to:"'
+	touch_expect "${log}" '[Cancel]' 'gui-smoke: touch: room, transcript at its end, menu none, bar none, tip none, selected "", composer "", typing in the composer, dialog "", prompt ""'
+	touch_expect "${log}" '@Back' 'prompt "", side pane closed'
+	touch_expect "${log}" '@Back' 'gui-smoke: touch: room list,'
+	touch_expect "${build}/gui-smoke-touch-game.log" 'square' 'windows 2'
+	echo 'gui-smoke: real touches: scroll, hold, copy and paste, a prompt, a game, Back: as expected'
 }
 
 # start_mock <build dir> <dir> [mock options...]:
@@ -1247,6 +1359,7 @@ EDITOR
 	echo 'gui-smoke: 360x780: the welcome page, the showcase room, a direct chat with media and a thread fit a phone'
 
 	fit_phone "${build}"
+	touch_check "${build}"
 
 	# pinned messages: the showcase's banner shows the newest of its two
 	# pins; a click jumps there and shows the next; the list has both

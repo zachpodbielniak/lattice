@@ -25,8 +25,15 @@
 
 #include <string.h>
 
+/* narrower than this the composer's text would get less than a few words
+ * between its buttons, which are larger in the touch layout */
+#define COMPOSER_ROOM_PX (460)
+#define COMPOSER_ROOM_TOUCH_PX (600)
+
 /* How long after a wheel, drag or key a scroll counts as the reader's. */
 #define USER_SCROLL_WINDOW_US (400 * 1000)
+/* a finger pulled down this far at the top means it: older history */
+#define TOUCH_PULL_PX (24.0)
 
 /* Pages in a row that may add no visible row (reactions, edits, hidden
  * events) before filling the view gives up; the reader scrolling up
@@ -273,6 +280,31 @@ on_wheel_glide(
 	LatticeGtkChat *chat = user_data;
 
 	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
+}
+
+/*
+ * on_touch_scroll:
+ *
+ * A finger moves the transcript, or it glides on after one: the reader's
+ * scroll, like the wheel's.  Pulled down (@pulled) at the top, where the
+ * value cannot change, it asks for older history.
+ */
+static void
+on_touch_scroll(
+	gdouble  pulled,
+	gpointer user_data
+){
+	LatticeGtkChat *chat = user_data;
+	GtkAdjustment *adj;
+
+	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
+	adj = vadjustment(chat);
+	if (pulled > TOUCH_PULL_PX && chat->thread_root == NULL &&
+	    gtk_adjustment_get_value(adj) < gtk_adjustment_get_page_size(adj) / 4)
+	{
+		chat->older_empty = 0;
+		load_older_page(chat);
+	}
 }
 
 static void
@@ -721,6 +753,7 @@ lattice_gtk_chat_react_picker(
 	if (event_id == NULL)
 		return;
 	chooser = gtk_emoji_chooser_new();
+	lattice_gtk_touch_browse_first(chooser);
 	g_object_set_data_full(G_OBJECT(chooser), "lattice-event", g_strdup(event_id), g_free);
 	gtk_widget_set_parent(chooser, chat->overlay);
 	in.x = (gfloat)x;
@@ -795,6 +828,35 @@ apply_width(
 		adw_clamp_set_maximum_size(ADW_CLAMP(chat->composer_clamp), width);
 }
 
+/* Whether the composer's buttons leave its text too little room: on a
+ * phone, and in any pane that is as narrow (a thread, tiles). */
+static gboolean
+composer_is_narrow(
+	LatticeGtkChat *chat
+){
+	gint width = chat->pane_width;
+
+	if (chat->composer_clamp != NULL)
+		width = MIN(width, adw_clamp_get_maximum_size(ADW_CLAMP(chat->composer_clamp)));
+	return chat->narrow || (chat->pane_width > 0 &&
+	                        width < (lattice_gtk_is_touch() ? COMPOSER_ROOM_TOUCH_PX : COMPOSER_ROOM_PX));
+}
+
+static gboolean
+on_composer_width(
+	GtkWidget     *widget,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	(void)widget;
+	(void)clock;
+	if (!chat->widgets_gone)
+		lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));
+	return G_SOURCE_REMOVE;
+}
+
 /* The conversation got a new width (a zero-height strip spans it). */
 static void
 on_resized(
@@ -811,6 +873,9 @@ on_resized(
 		return;
 	chat->pane_width = width;
 	apply_width(chat);
+	/* not while the pane is being laid out */
+	if (chat->composer_more != NULL && composer_is_narrow(chat) != gtk_widget_get_visible(chat->composer_more))
+		gtk_widget_add_tick_callback(chat->root, on_composer_width, chat, NULL);
 }
 
 /*
@@ -862,8 +927,9 @@ lattice_gtk_chat_set_narrow(
 		return;
 	chat->narrow = narrow;
 	show_details_button(chat);
-	lattice_gtk_composer_set_narrow(chat, narrow);
+	lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));
 	lattice_gtk_timeline_narrow_changed(chat);
+	lattice_gtk_call_update(chat);
 }
 
 /* Detaches from the open room: its signals, the composer, the draft. */
@@ -1316,6 +1382,26 @@ on_info_clicked(
 	lattice_gtk_room_info_toggle(chat->backend);
 }
 
+static void
+on_title_tapped(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	(void)n_press;
+	(void)x;
+	(void)y;
+	/* shown with a room, and only then */
+	if (chat->info_button == NULL || !gtk_widget_get_visible(chat->info_button))
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	lattice_gtk_room_info_toggle(chat->backend);
+}
+
 /* The header's threads button opens or closes the threads pane. */
 static void
 on_threads_clicked(
@@ -1378,6 +1464,15 @@ chat_build(
 	chat->header = header;
 	chat->title = ADW_WINDOW_TITLE(adw_window_title_new("lattice", NULL));
 	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), GTK_WIDGET(chat->title));
+	if (!thread)
+	{
+		/* a finger on the room's name: the room info, as on every phone */
+		GtkGesture *tap = gtk_gesture_click_new();
+
+		gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(tap), TRUE);
+		g_signal_connect(tap, "released", G_CALLBACK(on_title_tapped), chat);
+		gtk_widget_add_controller(GTK_WIDGET(chat->title), GTK_EVENT_CONTROLLER(tap));
+	}
 	chat->sidebar_button = gtk_button_new_from_icon_name("sidebar-show-symbolic");
 	gtk_widget_set_tooltip_text(chat->sidebar_button, "Rooms");
 	gtk_widget_set_visible(chat->sidebar_button, FALSE);
@@ -1478,6 +1573,8 @@ chat_build(
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(chat->scroller), GTK_WIDGET(chat->clamp));
 	gtk_widget_set_vexpand(chat->scroller, TRUE);
 
+	/* before value-changed is connected: a finger's step counts at once */
+	lattice_gtk_touch_follow_scroll(chat->scroller, on_touch_scroll, chat);
 	adj = vadjustment(chat);
 	g_signal_connect(adj, "value-changed", G_CALLBACK(on_value_changed), chat);
 	g_signal_connect(adj, "notify::upper", G_CALLBACK(on_layout_changed), chat);
@@ -1548,7 +1645,7 @@ chat_build(
 
 	chat->follow = lattice_follow_new();
 	chat->narrow = self->split != NULL && adw_overlay_split_view_get_collapsed(self->split);
-	lattice_gtk_composer_set_narrow(chat, chat->narrow);
+	lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));
 	read_options(chat);
 	g_signal_connect(chat->root, "destroy", G_CALLBACK(on_root_destroy), chat);
 	return chat;

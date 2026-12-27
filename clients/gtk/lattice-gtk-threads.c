@@ -354,6 +354,37 @@ lattice_gtk_threads_show_page(
 }
 
 /**
+ * lattice_gtk_threads_uncover:
+ * @self: the backend
+ *
+ * On a phone the side pane covers the conversation: what was chosen in it
+ * (a pinned message, a file, a search result) is shown there, so the pane
+ * makes way.  Beside the conversation it stays.
+ */
+void
+lattice_gtk_threads_uncover(
+	LatticeGtkBackend *self
+){
+	if (lattice_gtk_is_touch() && lattice_gtk_threads_showing(self) &&
+	    adw_overlay_split_view_get_collapsed(self->threads->split))
+		adw_overlay_split_view_set_show_sidebar(self->threads->split, FALSE);
+}
+
+/**
+ * lattice_gtk_threads_showing:
+ * @self: the backend
+ *
+ * Returns: whether the side pane is open, on any page
+ */
+gboolean
+lattice_gtk_threads_showing(
+	LatticeGtkBackend *self
+){
+	return self->threads != NULL && !self->threads->thread_chat->widgets_gone &&
+	       adw_overlay_split_view_get_show_sidebar(self->threads->split);
+}
+
+/**
  * lattice_gtk_threads_page_showing:
  * @self: the backend
  * @name: a page name
@@ -471,7 +502,9 @@ lattice_gtk_threads_get_chat(
 ){
 	LatticeGtkThreads *threads = self->threads;
 
-	if (threads == NULL || !adw_overlay_split_view_get_show_sidebar(threads->split) ||
+	/* the window closed: the pane went with it, before the backend asks
+	 * for the thread to clean it up */
+	if (!lattice_gtk_threads_showing(self) ||
 	    g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(threads->stack)), "thread") != 0 ||
 	    threads->thread_chat->thread_root == NULL)
 		return NULL;

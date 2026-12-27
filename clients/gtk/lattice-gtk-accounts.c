@@ -652,24 +652,33 @@ on_name_apply(
 }
 
 static void
+on_avatar_fetched(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkBackend *self = user_data;
+	LatticeAccount *account = lattice_app_get_active_account(self->app);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = lattice_gtk_file_fetch_finish(self, result, &error);
+
+	(void)source;
+	if (path != NULL && account != NULL)
+		lattice_account_set_avatar_async(account, path, NULL, on_profile_done, self);
+	else if (path == NULL && self->window != NULL)
+		lattice_gtk_toast(self, error->message);
+}
+
+static void
 on_avatar_chosen(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	LatticeGtkBackend *self;
-	LatticeAccount *account;
-	g_autoptr(GFile) file = NULL;
-	g_autofree gchar *path = NULL;
+	g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
 
-	self = user_data;
-	file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, NULL);
-	account = lattice_app_get_active_account(self->app);
-	if (file == NULL || account == NULL)
-		return;
-	path = g_file_get_path(file);
-	if (path != NULL)
-		lattice_account_set_avatar_async(account, path, NULL, on_profile_done, self);
+	if (file != NULL)
+		lattice_gtk_file_fetch_async(file, on_avatar_fetched, user_data);
 }
 
 static void
@@ -951,7 +960,7 @@ fill_popover(
 	}
 	popover = gtk_popover_new();
 	gtk_widget_add_css_class(popover, "menu");
-	gtk_popover_set_child(GTK_POPOVER(popover), box);
+	gtk_popover_set_child(GTK_POPOVER(popover), lattice_gtk_touch_menu_child(self->window, box));
 	gtk_menu_button_set_popover(menu_button, popover);
 }
 

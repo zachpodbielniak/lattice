@@ -29,6 +29,8 @@
 /* the height of one grid row, in pixels, and the gaps */
 #define ROW_HEIGHT (150)
 #define GAP (12)
+/* what the bar of a widget's card needs of one column */
+#define COLUMN_MIN (212)
 
 struct _LatticeGtkDashboard
 {
@@ -47,7 +49,11 @@ struct _LatticeGtkDashboard
 	GHashTable            *cards;      /* LatticeWidgetInstance* -> card (ref) */
 	gchar                 *cursor;     /* the card the keys act on */
 	gboolean               pending_d;  /* the first d of d d */
-	gboolean               narrow;     /* one column: a phone, a narrow window */
+	AdwBreakpoint         *tight_at;   /* the root's: the columns do not fit it */
+	guint                  tight_columns; /* how many that was set for */
+	gboolean               collapsed;  /* the window is a phone's */
+	gboolean               tight;      /* the pane is too narrow for the columns */
+	gboolean               narrow;     /* one column: either of the two */
 };
 
 static void rebuild(LatticeGtkDashboard *view);
@@ -125,6 +131,23 @@ compare_places(
 	return c1 < c2 ? -1 : (c1 > c2 ? 1 : 0);
 }
 
+/* From which width on the board's columns fit: a pane between the room list
+ * and a side pane, or a phone on its side, is narrower than its window. */
+static void
+set_tight_at(
+	LatticeGtkDashboard *view
+){
+	guint columns = view->board != NULL ? lattice_dashboard_board_get_columns(view->board) : 1;
+
+	if (columns == view->tight_columns)
+		return;
+	view->tight_columns = columns;
+	adw_breakpoint_set_condition(view->tight_at, adw_breakpoint_condition_new_length(
+	                                 ADW_BREAKPOINT_CONDITION_MAX_WIDTH,
+	                                 columns > 1 ? (gdouble)(columns * COLUMN_MIN + (columns + 1) * GAP) : 1.0,
+	                                 ADW_LENGTH_UNIT_SP));
+}
+
 /* the board's widgets into the grid, reusing their cards; in a narrow
  * window one below the other, in reading order, whatever their columns
  * (the board itself keeps its layout) */
@@ -142,6 +165,7 @@ rebuild(
 	guint below = 0;
 	guint i;
 
+	set_tight_at(view);
 	for (i = 0; i < n; i++)
 		g_ptr_array_add(order, g_list_model_get_item(widgets, i));
 	if (view->narrow)
@@ -189,11 +213,51 @@ rebuild(
 		gtk_widget_add_css_class(card_of(view, view->cursor), "lattice-widget-cursor");
 }
 
+/* One column or the board's own columns.  Arranging needs the columns, so
+ * its button goes with them. */
+static void
+update_narrow(
+	LatticeGtkDashboard *view
+){
+	gboolean narrow = view->collapsed || view->tight;
+
+	if (view->narrow == narrow)
+		return;
+	view->narrow = narrow;
+	if (narrow)
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(view->edit), FALSE);
+	gtk_widget_set_visible(view->edit, !narrow);
+	rebuild(view);
+}
+
+static void
+on_tight(
+	AdwBreakpoint *breakpoint,
+	gpointer       user_data
+){
+	LatticeGtkDashboard *view = user_data;
+
+	(void)breakpoint;
+	view->tight = TRUE;
+	update_narrow(view);
+}
+
+static void
+on_wide(
+	AdwBreakpoint *breakpoint,
+	gpointer       user_data
+){
+	LatticeGtkDashboard *view = user_data;
+
+	(void)breakpoint;
+	view->tight = FALSE;
+	update_narrow(view);
+}
+
 /*
  * lattice_gtk_dashboard_set_narrow:
  *
- * One column (a narrow window) or the board's own columns.  Arranging
- * needs the columns, so its button goes with them.
+ * A narrow window, a phone's: one column.
  */
 void
 lattice_gtk_dashboard_set_narrow(
@@ -202,13 +266,10 @@ lattice_gtk_dashboard_set_narrow(
 ){
 	LatticeGtkDashboard *view = self->dashboard;
 
-	if (view == NULL || view->narrow == narrow)
+	if (view == NULL)
 		return;
-	view->narrow = narrow;
-	if (narrow)
-		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(view->edit), FALSE);
-	gtk_widget_set_visible(view->edit, !narrow);
-	rebuild(view);
+	view->collapsed = narrow;
+	update_narrow(view);
 }
 
 static void
@@ -298,7 +359,9 @@ on_drag_prepare(
 
 	(void)x;
 	(void)y;
-	if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(view->edit)) || w == NULL)
+	/* a finger scrolls the dashboard; a widget's menu moves it */
+	if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(view->edit)) || w == NULL ||
+	    lattice_gtk_gesture_is_touch(GTK_GESTURE(source)))
 		return NULL;
 	return gdk_content_provider_new_typed(G_TYPE_STRING, lattice_widget_instance_get_id(w));
 }
@@ -514,6 +577,7 @@ lattice_gtk_dashboard_new(
 	LatticeGtkBackend *self
 ){
 	LatticeGtkDashboard *view = g_new0(LatticeGtkDashboard, 1);
+	GtkWidget *box;
 	GtkWidget *bar;
 	GtkWidget *add;
 	GtkWidget *scroller;
@@ -527,8 +591,16 @@ lattice_gtk_dashboard_new(
 	view->cards = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_object_unref);
 	self->dashboard = view;
 
-	view->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	view->root = adw_breakpoint_bin_new();
 	g_object_ref_sink(view->root);
+	/* a breakpoint bin has no smallest size of its own */
+	gtk_widget_set_size_request(view->root, 280, 150);
+	view->tight_at = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 1px"));
+	g_signal_connect(view->tight_at, "apply", G_CALLBACK(on_tight), view);
+	g_signal_connect(view->tight_at, "unapply", G_CALLBACK(on_wide), view);
+	adw_breakpoint_bin_add_breakpoint(ADW_BREAKPOINT_BIN(view->root), view->tight_at);
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	adw_breakpoint_bin_set_child(ADW_BREAKPOINT_BIN(view->root), box);
 	gtk_widget_add_css_class(view->root, "lattice-dashboard");
 	gtk_accessible_update_property(GTK_ACCESSIBLE(view->root), GTK_ACCESSIBLE_PROPERTY_LABEL, "Dashboard", -1);
 
@@ -549,10 +621,11 @@ lattice_gtk_dashboard_new(
 	gtk_box_append(GTK_BOX(bar), add);
 	view->edit = gtk_toggle_button_new();
 	gtk_button_set_icon_name(GTK_BUTTON(view->edit), "document-edit-symbolic");
-	gtk_widget_set_tooltip_text(view->edit, "Arrange: drag widgets to move them");
+	gtk_widget_set_tooltip_text(view->edit, lattice_gtk_is_touch() ? "Arrange: each widget's menu moves it"
+	                                                              : "Arrange: drag widgets to move them");
 	gtk_box_append(GTK_BOX(bar), view->edit);
 	gtk_box_append(GTK_BOX(bar), menu_button(view));
-	gtk_box_append(GTK_BOX(view->root), bar);
+	gtk_box_append(GTK_BOX(box), bar);
 
 	/* the grid */
 	view->grid = gtk_grid_new();
@@ -589,7 +662,7 @@ lattice_gtk_dashboard_new(
 	gtk_stack_add_named(GTK_STACK(view->stack), scroller, "grid");
 	gtk_stack_add_named(GTK_STACK(view->stack), empty, "empty");
 	gtk_widget_set_vexpand(view->stack, TRUE);
-	gtk_box_append(GTK_BOX(view->root), view->stack);
+	gtk_box_append(GTK_BOX(box), view->stack);
 
 	view->dashboard_changed_id = g_signal_connect(view->dashboard, "changed", G_CALLBACK(on_dashboard_changed), view);
 	bind_board(view);

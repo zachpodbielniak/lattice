@@ -218,7 +218,8 @@ menu_at(
 	gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
 	gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
 	gtk_widget_add_css_class(popover, "menu");
-	gtk_popover_set_child(GTK_POPOVER(popover), box);
+	gtk_popover_set_child(GTK_POPOVER(popover),
+	                      lattice_gtk_touch_menu_child(GTK_WIDGET(gtk_widget_get_root(anchor)), box));
 	gtk_widget_set_parent(popover, anchor);
 	g_signal_connect(popover, "closed", G_CALLBACK(on_popover_closed), NULL);
 	return box;
@@ -524,7 +525,7 @@ on_new_smart_folder(
 
 	popdown_from(GTK_WIDGET(button));
 	if (self->commands != NULL)
-		lattice_commands_run(self->commands, "smart-folder-new");
+		lattice_gtk_run_command(self, "smart-folder-new");
 }
 
 /* A group's menu: collapse or expand, up, down, and rename/delete for the
@@ -607,6 +608,8 @@ on_header_long_press(
 	gdouble              y,
 	gpointer             user_data
 ){
+	/* claimed: letting go does not collapse the group as well */
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
 	header_menu_show(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture)), x, y);
 }
 
@@ -718,6 +721,9 @@ on_drag_prepare(
 
 	(void)x;
 	(void)y;
+	/* a finger scrolls the list, and moves a room from its menu */
+	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(source)))
+		return NULL;
 	/* invitations are accepted or declined, not moved */
 	if (item == NULL || (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE))
 		return NULL;

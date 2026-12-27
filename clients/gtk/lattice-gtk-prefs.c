@@ -949,6 +949,26 @@ theme_import(
 }
 
 static void
+on_theme_fetched(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThemeJob *job = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = lattice_gtk_file_fetch_finish(job->prefs->self, result, &error);
+
+	(void)source;
+	if (path == NULL)
+	{
+		theme_job_fail(job, "Theme not imported", error->message);
+		return;
+	}
+	job->file = g_file_new_for_path(path);
+	theme_import(job);
+}
+
+static void
 on_theme_chosen(
 	GObject      *source,
 	GAsyncResult *result,
@@ -956,10 +976,10 @@ on_theme_chosen(
 ){
 	ThemeJob *job = user_data;
 	g_autoptr(GError) error = NULL;
+	g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, &error);
 
-	job->file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, &error);
-	if (job->file != NULL)
-		theme_import(job);
+	if (file != NULL)
+		lattice_gtk_file_fetch_async(file, on_theme_fetched, job);
 	else if (g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_FAILED))
 		theme_job_fail(job, "No file could be chosen", error->message);
 	else
@@ -981,7 +1001,11 @@ on_theme_import(
 	g_list_store_append(filters, filter);
 	gtk_file_dialog_set_title(chooser, "Import theme");
 	gtk_file_dialog_set_accept_label(chooser, "Import");
+#ifndef __ANDROID__
+	/* Android's picker filters by type only: with suffixes it offers
+	 * nothing at all */
 	gtk_file_dialog_set_filters(chooser, G_LIST_MODEL(filters));
+#endif
 	gtk_file_dialog_open(chooser, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL, on_theme_chosen,
 	                     theme_job_new(user_data));
 }
@@ -1193,9 +1217,10 @@ is_monospace(
 	return PANGO_IS_FONT_FAMILY(item) && pango_font_family_is_monospace(PANGO_FONT_FAMILY(item));
 }
 
+/* The "Choose…" button, or on a phone the row. */
 static void
 on_font_choose(
-	GtkButton *button,
+	GtkWidget *button,
 	gpointer   user_data
 ){
 	Prefs *prefs = user_data;
@@ -1246,7 +1271,7 @@ font_row(
 	gboolean mono = g_strcmp0(opt->key, "ui.monospace_font") == 0;
 	GtkWidget *row = adw_action_row_new();
 	GtkWidget *spin = gtk_spin_button_new_with_range(0, 72, 1);
-	GtkWidget *choose = gtk_button_new_with_label("Choose\xe2\x80\xa6");
+	GtkWidget *choose = NULL;
 	GtkWidget *reset = gtk_button_new_from_icon_name("edit-clear-symbolic");
 	g_autofree gchar *family = NULL;
 	gint size = 0;
@@ -1262,16 +1287,29 @@ font_row(
 	g_object_set_data(G_OBJECT(spin), "lattice-row", row);
 	g_object_set_data(G_OBJECT(row), "lattice-spin", spin);
 	g_signal_connect(spin, "value-changed", G_CALLBACK(on_font_size), prefs);
-	gtk_widget_set_valign(choose, GTK_ALIGN_CENTER);
-	g_object_set_data(G_OBJECT(choose), "lattice-row", row);
-	g_signal_connect(choose, "clicked", G_CALLBACK(on_font_choose), prefs);
+	if (lattice_gtk_is_touch())
+	{
+		/* a phone has no room for the button beside the name: the row
+		 * is one */
+		gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+		g_object_set_data(G_OBJECT(row), "lattice-row", row);
+		g_signal_connect(row, "activated", G_CALLBACK(on_font_choose), prefs);
+	}
+	else
+	{
+		choose = gtk_button_new_with_label("Choose\xe2\x80\xa6");
+		gtk_widget_set_valign(choose, GTK_ALIGN_CENTER);
+		g_object_set_data(G_OBJECT(choose), "lattice-row", row);
+		g_signal_connect(choose, "clicked", G_CALLBACK(on_font_choose), prefs);
+	}
 	gtk_widget_set_valign(reset, GTK_ALIGN_CENTER);
 	gtk_widget_add_css_class(reset, "flat");
 	gtk_widget_set_tooltip_text(reset, "Back to the desktop's font");
 	g_object_set_data(G_OBJECT(reset), "lattice-row", row);
 	g_signal_connect(reset, "clicked", G_CALLBACK(on_font_reset), prefs);
 	adw_action_row_add_suffix(ADW_ACTION_ROW(row), spin);
-	adw_action_row_add_suffix(ADW_ACTION_ROW(row), choose);
+	if (choose != NULL)
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), choose);
 	adw_action_row_add_suffix(ADW_ACTION_ROW(row), reset);
 	font_row_update(prefs, row);
 	return row;

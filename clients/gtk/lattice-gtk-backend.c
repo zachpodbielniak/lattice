@@ -232,6 +232,40 @@ install_css(
 
 /* ── toasts and errors ───────────────────────────────────────────────── */
 
+/**
+ * lattice_gtk_toast_new:
+ * @text: plain text
+ *
+ * A toast that says @text.  A toast is one line; on a phone that is a few
+ * words, so there the text wraps instead of ending in dots.
+ *
+ * Returns: (transfer full): the toast
+ */
+AdwToast *
+lattice_gtk_toast_new(
+	const gchar *text
+){
+	g_autofree gchar *escaped = g_markup_escape_text(text != NULL ? text : "", -1);
+	AdwToast *toast = adw_toast_new(escaped);
+
+	if (lattice_gtk_is_touch())
+	{
+		GtkWidget *label = gtk_label_new(text);
+		glong length = g_utf8_strlen(text != NULL ? text : "", -1);
+
+		/* a label that wraps asks for almost no width: "Saved" on two lines */
+		gtk_label_set_width_chars(GTK_LABEL(label), (gint)CLAMP(length, 1, 14));
+		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+		gtk_label_set_lines(GTK_LABEL(label), 5);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_widget_add_css_class(label, "heading");
+		adw_toast_set_custom_title(toast, label);
+	}
+	return toast;
+}
+
 /*
  * lattice_gtk_toast:
  *
@@ -244,13 +278,10 @@ lattice_gtk_toast(
 	LatticeGtkBackend *self,
 	const gchar       *text
 ){
-	g_autofree gchar *escaped = NULL;
-
-	escaped = g_markup_escape_text(text != NULL ? text : "", -1);
 	/* the editor-close smoke run reports what the user would have read */
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_EDITOR_CLOSE"), "1") == 0)
 		g_print("gui-smoke: toast: %s\n", text != NULL ? text : "");
-	adw_toast_overlay_add_toast(self->toasts, adw_toast_new(escaped));
+	adw_toast_overlay_add_toast(self->toasts, lattice_gtk_toast_new(text));
 }
 
 /*
@@ -3202,7 +3233,7 @@ on_collapsed(
  * back (ui.close_to_tray), else the end of lattice, which saves every
  * pane's draft first.  The pop-out windows (a video, a game) end too: the
  * accounts, the notifications and everything behind those windows hang on
- * this one.
+ * this one.  On Android it is the Back button that asks, and Quit that ends.
  */
 static gboolean
 on_close_request(
@@ -3213,6 +3244,17 @@ on_close_request(
 
 	(void)window;
 	self = LATTICE_GTK_BACKEND(user_data);
+#ifdef __ANDROID__
+	/* Android's Back: a step back, and from the room list to the
+	 * background, where the accounts stay open (a new start would ask
+	 * for the passphrase again) */
+	if (!self->quitting && !self->closing)
+	{
+		if (!lattice_gtk_touch_back(self))
+			gtk_window_minimize(window);
+		return TRUE;
+	}
+#endif
 	if (!self->quitting && lattice_gtk_tray_close_hides(self))
 	{
 		lattice_gtk_window_hide(self);
@@ -3354,6 +3396,8 @@ on_activate(
 	spelling_init();
 #endif
 	install_css(self);
+	/* before the first window: each takes fingers (lattice-gtk-touch.c) */
+	lattice_gtk_touch_init(self);
 	g_action_map_add_action_entries(G_ACTION_MAP(self->adw_app), actions, G_N_ELEMENTS(actions), self);
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "app.preferences", prefs_accels);
 	/* Ctrl+= / Ctrl+- / Ctrl+0 (lattice-gtk-zoom.c) */
@@ -3381,6 +3425,15 @@ on_activate(
 	 * a phone on its side, or with its keyboard up, is not much over 300 high */
 	gtk_widget_set_size_request(self->window, 320, 294);
 	g_signal_connect(self->window, "close-request", G_CALLBACK(on_close_request), self);
+#ifdef __ANDROID__
+	/* libadwaita's dialog host was connected first, and takes Android's
+	 * Back for "close the dialog": with a menu open in one, or a page of
+	 * one, that is too much.  lattice_gtk_touch_back() closes dialogs too,
+	 * in its turn */
+	g_signal_handlers_block_matched(self->window, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA,
+	                                g_signal_lookup("close-request", GTK_TYPE_WINDOW), 0, NULL, NULL,
+	                                gtk_window_get_child(GTK_WINDOW(self->window)));
+#endif
 
 	self->split = ADW_OVERLAY_SPLIT_VIEW(adw_overlay_split_view_new());
 	self->chat = lattice_gtk_chat_new(self);
@@ -3605,6 +3658,8 @@ on_activate(
 			g_timeout_add(600, smoke_pinned, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOOLBAR_PLACE"), "1") == 0)
 			g_timeout_add(800, smoke_toolbar_place, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOUCH"), "1") == 0)
+			lattice_gtk_touch_smoke(self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_REPORT_MS") != NULL)
 			/* real keys come from outside (the compositor): report later */
 			g_timeout_add((guint)g_ascii_strtoull(g_getenv("LATTICE_GUI_SMOKE_REPORT_MS"), NULL, 10),
@@ -3729,6 +3784,7 @@ gtk_backend_run(
 	 * waits for the store's lock instead of being told "shown" */
 	if (self->instance != NULL)
 		lattice_instance_release(self->instance);
+	lattice_gtk_touch_stop(self);
 	lattice_gtk_tray_stop(self);
 	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);
@@ -3757,6 +3813,11 @@ gtk_backend_run(
 		g_clear_object(&self->minibuffer);
 	}
 	self->mb_root = NULL;
+	self->mb_keys = NULL;
+	self->mb_buttons = NULL;
+	self->mb_scroller = NULL;
+	g_clear_pointer(&self->mb_typed, g_free);
+	g_clear_weak_pointer(&self->mb_before);
 	g_clear_pointer(&self->mb_pictures, g_hash_table_unref);
 	/* the other panes first, then the focused one */
 	lattice_gtk_tiles_free(self);

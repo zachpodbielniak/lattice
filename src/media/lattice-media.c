@@ -164,6 +164,67 @@ lattice_media_sniff_mimetype(
 	return g_strdup("application/octet-stream");
 }
 
+/**
+ * lattice_media_suggest_filename:
+ * @filename: (nullable): the name its sender gave a file
+ * @mimetype: (nullable): the type its sender gave it
+ *
+ * The name to offer when a received file is saved: only the last path
+ * component (never a directory a stranger chose), "download" when nothing
+ * is left, and with an ending when it has none and the type is a common
+ * one, so that other programs know what a "Voice message" is.
+ *
+ * Returns: (transfer full): one path component
+ */
+gchar *
+lattice_media_suggest_filename(
+	const gchar *filename,
+	const gchar *mimetype
+){
+	static const struct
+	{
+		const gchar *mimetype;
+		const gchar *ending;
+	} endings[] = {
+		{ "image/png", "png" }, { "image/jpeg", "jpg" }, { "image/gif", "gif" }, { "image/webp", "webp" },
+		{ "video/mp4", "mp4" }, { "video/webm", "webm" }, { "video/quicktime", "mov" },
+		{ "audio/ogg", "ogg" }, { "audio/mpeg", "mp3" }, { "audio/mp4", "m4a" }, { "audio/flac", "flac" },
+		{ "audio/wav", "wav" }, { "audio/x-wav", "wav" }, { "audio/webm", "webm" }, { "audio/aac", "aac" },
+		{ "text/plain", "txt" }, { "application/pdf", "pdf" }
+	};
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *type = NULL;
+	const gchar *dot;
+	const gchar *p;
+	gsize length;
+	guint i;
+
+	name = (filename != NULL && *filename != '\0') ? g_path_get_basename(filename) : g_strdup("download");
+	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, "/") == 0)
+	{
+		g_free(name);
+		name = g_strdup("download");
+	}
+	/* an ending: up to 8 letters and digits after a dot inside the name */
+	dot = strrchr(name, '.');
+	if (dot != NULL && dot != name && dot[1] != '\0' && strlen(dot + 1) <= 8)
+	{
+		for (p = dot + 1; g_ascii_isalnum(*p); p++)
+			;
+		if (*p == '\0')
+			return g_steal_pointer(&name);
+	}
+	if (mimetype == NULL)
+		return g_steal_pointer(&name);
+	/* "audio/ogg; codecs=opus" */
+	length = strcspn(mimetype, "; ");
+	type = g_ascii_strdown(mimetype, (gssize)length);
+	for (i = 0; i < G_N_ELEMENTS(endings); i++)
+		if (strcmp(type, endings[i].mimetype) == 0)
+			return g_strconcat(name, ".", endings[i].ending, NULL);
+	return g_steal_pointer(&name);
+}
+
 /* The frame size from a JPEG's SOFn segment. */
 static gboolean
 jpeg_dimensions(

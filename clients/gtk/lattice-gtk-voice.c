@@ -149,6 +149,18 @@ voice_card_free(
 	g_free(card);
 }
 
+/* whether the message cannot be played; the user is told */
+static gboolean
+voice_failed(
+	VoiceCard      *card,
+	GtkMediaStream *stream
+){
+	g_autofree gchar *name = lattice_media_suggest_filename(lattice_timeline_item_get_media_filename(card->item),
+	                                                        lattice_timeline_item_get_media_mimetype(card->item));
+
+	return lattice_gtk_media_stream_failed(card->backend, stream, lattice_timeline_item_get_media_mxc(card->item), name);
+}
+
 /* The time label and the played part follow the stream. */
 static void
 on_stream_notify(
@@ -164,6 +176,8 @@ on_stream_notify(
 
 	if (card->wave == NULL)
 		return;
+	if (g_strcmp0(g_param_spec_get_name(pspec), "error") == 0)
+		(void)voice_failed(card, stream);
 	if (duration <= 0)
 		duration = lattice_timeline_item_get_audio_duration(card->item) * 1000;
 	wave_set_progress(card->wave, duration > 0 ? (gdouble)position / (gdouble)duration : 0.0);
@@ -214,8 +228,13 @@ on_voice_bytes(
 	}
 	input = g_memory_input_stream_new_from_bytes(bytes);
 	card->stream = gtk_media_file_new_for_input_stream(input);
-	g_signal_connect(card->stream, "notify", G_CALLBACK(on_stream_notify), card);
-	gtk_media_stream_play(card->stream);
+	if (voice_failed(card, card->stream))
+		g_clear_object(&card->stream);
+	else
+	{
+		g_signal_connect(card->stream, "notify", G_CALLBACK(on_stream_notify), card);
+		gtk_media_stream_play(card->stream);
+	}
 	g_object_unref(button);
 }
 
@@ -226,7 +245,7 @@ on_voice_play(
 ){
 	VoiceCard *card = g_object_get_data(G_OBJECT(button), "lattice-voice");
 
-	if (card == NULL || card->loading)
+	if (card == NULL || card->loading || voice_failed(card, card->stream))
 		return;
 	if (card->stream != NULL)
 	{

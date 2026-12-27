@@ -46,6 +46,13 @@
 
 /* the card at most (16:9); a narrower pane shrinks it, keeping the shape */
 #define VIDEO_CARD_WIDTH   (640)
+/* a link's video is played and downloaded with yt-dlp, which Android does
+ * not have and no app may start: there the card opens the page */
+#ifdef __ANDROID__
+#define LINKS_PLAY_HERE    (FALSE)
+#else
+#define LINKS_PLAY_HERE    (TRUE)
+#endif
 #define VIDEO_CARD_HEIGHT  (360)
 /* an uploaded file's card at most this tall (its width follows its shape) */
 #define VIDEO_CARD_MAX_HEIGHT (480)
@@ -1600,7 +1607,13 @@ on_card_play(
 	VideoSession *s = user_data;
 	const gchar *how = g_object_get_data(G_OBJECT(button), "lattice-where");
 
-	if (how == NULL)
+	if (!LINKS_PLAY_HERE && !s->upload)
+	{
+		g_autoptr(GtkUriLauncher) launcher = gtk_uri_launcher_new(s->url);
+
+		gtk_uri_launcher_launch(launcher, GTK_WINDOW(s->backend->window), NULL, NULL, NULL);
+	}
+	else if (how == NULL)
 		session_play(s, default_where(s));
 	else if (strcmp(how, "popout") == 0)
 		session_play(s, WHERE_POPOUT);
@@ -1853,6 +1866,13 @@ card_fill(
 		/* the buttons wrap onto a second line in a narrow pane */
 		GtkWidget *row = adw_wrap_box_new();
 
+		if (!LINKS_PLAY_HERE && !s->upload)
+		{
+			adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "adw-external-link-symbolic",
+			                                                   "Open in the browser", "browser"));
+			gtk_box_append(GTK_BOX(card), row);
+			return;
+		}
 		adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "media-playback-start-symbolic", "Play here", "inline"));
 		adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "window-new-symbolic", "Pop out", "popout"));
 		player = lattice_gtk_video_player(s->backend, NULL);
@@ -1926,7 +1946,7 @@ lattice_gtk_video_card(
 	g_object_weak_ref(G_OBJECT(card), on_card_gone, session_ref(s));
 	load = lattice_config_get_string(config, "media.video.load");
 	thumbnails = lattice_config_get_string(config, "media.video.thumbnails");
-	if (g_strcmp0(load, "automatic") == 0 && !encrypted && s->state == SESSION_IDLE)
+	if (LINKS_PLAY_HERE && g_strcmp0(load, "automatic") == 0 && !encrypted && s->state == SESSION_IDLE)
 		resolve(s);
 	else if (s->state == SESSION_IDLE && !s->thumbnail_asked &&
 	         (g_strcmp0(thumbnails, "always") == 0 || (g_strcmp0(thumbnails, "unencrypted") == 0 && !encrypted)))
@@ -1940,7 +1960,7 @@ lattice_gtk_video_card(
 			s->thumbnail_asked = TRUE;
 			lattice_video_fetch_thumbnail_url_async(chat->backend->app, thumb, NULL, on_thumbnail, session_ref(s));
 		}
-		else
+		else if (LINKS_PLAY_HERE)
 			resolve(s);
 	}
 	card_fill(s);

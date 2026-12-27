@@ -17,7 +17,9 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-chat.c= | the conversation: header, transcript, following the bottom |
 | =lattice-gtk-message-actions.c= | a message's actions: the toolbar over the highlighted message, the right-click menu (Copy text as), Forward, Share, Remove, Pin, View source |
 | =lattice-gtk-timeline.c= | the transcript's row factory: one row per =LatticeTimelineItem= |
-| =lattice-gtk-markup.c= | GLib only: =lattice_gtk_markup_strip_links()=, the link-stripping half of =lattice_gtk_markup_parses()= (compiled into =tests/test-gtk-markup.c=) |
+| =lattice-gtk-markup.c= | GLib only: =lattice_gtk_markup_strip_links()=, the link-stripping half of =lattice_gtk_markup_parses()=; the link and the word at a place in a text, and a tooltip without its keys, for fingers (compiled into =tests/test-gtk-markup.c=) |
+| =lattice-gtk-touch.c= | fingers: scrolling, holding, the text bar, tooltips, the on-screen keyboard, Back ([[*Fingers (=lattice-gtk-touch.c=)][Fingers]]); =lattice-gtk-touch-smoke.c= is its half of =make gui-smoke= |
+| =lattice-gtk-files.c= | choosing files to open and save, through =lattice_file_fetch()= and =lattice_file_deliver()=: on Android a file is a document of another app, not a path ([[file:../development/android.org::*Files][Android]]) |
 | =lattice-gtk-composer.c= | the composer: banner, completion, attachments, emoji, stickers, sending, drafts, typing notifications |
 | =lattice-gtk-accounts.c= | accounts: start-up loading, the =LatticeNotifier= (=GNotification=) and =LatticeSecretPrompt= (passphrase alert) implementations, the account switcher, profile, sign-out, following the active account |
 | =lattice-gtk-login.c= | the sign-in dialog: homeserver, password, SSO, OIDC, sign in with a QR code |
@@ -265,7 +267,7 @@ The conversation reports the three events =LatticeFollow= asks for and scrolls w
 ** Games (=LatticeGame=, =lattice-gtk-game.c=)
 
 - A GAME row is a card: the game and its players (the room's names), the library's status line (bold when it is this client's move, a spinner while the protocol works: shuffling, dealing, an answer in flight), Join and Decline for an invitation, the board once the game runs, and Resign (or "Leave table") after a confirmation. The card is rebuilt with its row whenever the game changes; what it remembers between clicks (the piece picked up, the fleet shown before placing, the bet) is kept on the game, so the rebuilds lose nothing.
-- Chess: an 8x8 grid of buttons with the pieces' symbols, flipped when this client plays black. A click on an own piece picks it up and marks its legal targets (=lattice_chess_position_list_moves_from()=); a click on a target sends the move (=lattice_game_chess_move()=); a pawn reaching the last rank asks Queen, Rook, Bishop or Knight first. The last move and a king in check are marked. The pop-out adds the coordinates and the move list in SAN.
+- Chess: an 8x8 grid of buttons with the pieces' symbols, flipped when this client plays black. A click on an own piece picks it up and marks its legal targets (=lattice_chess_position_list_moves_from()=); a click on a target sends the move (=lattice_game_chess_move()=); a pawn reaching the last rank asks Queen, Rook, Bishop or Knight first. The last move and a king in check are marked. The pop-out adds the coordinates and the move list in SAN. In the touch layout the board in the card only opens the pop-out.
 - Battleship: before play, a random fleet (=lattice_battleship_layout_random()=) drawn on the own sea, "Shuffle fleet" and "Place fleet" (=lattice_game_battleship_place()=). Then the opponent's sea, whose free cells are buttons while it is this client's turn (=lattice_game_battleship_fire()=), and the own fleet with the shots it took. Answers and the reveal at the end are the library's duties: nothing to click.
 - Cards: the dealer's hand or the board, then one row per seat (the button =Ⓑ=, the name, the cards this client can see, face-down backs for the rest, chips, bet, how the last hand went, and a warning when the previous deal's audit caught that seat), then this client's choices from =lattice_game_cards_get_actions()=: Bet with an amount, Hit, Stand, Double; Fold, Check, Call N, "Raise to" with an amount bounded by the library, All in.
 - "Pop out" (the window icon on the card) opens the game large in a window of its own that follows =LatticeGame::changed=; a second click brings it forward. It belongs to the application, so it outlives the pane it came from, and closing it changes nothing in the game. The composer's "New game" button opens a dialog (the game, the invitees; empty in a direct chat) that calls =lattice_chat_controller_start_game()=.
@@ -342,7 +344,7 @@ The AI features ([[file:../ai/index.org][docs/ai]]) are the library's; GTK draws
 | Ctrl+Shift+F, Ctrl+Shift+P, Ctrl+,, Ctrl+Shift+A, Ctrl+Shift+I, Ctrl+Shift+T, F1 | under =ui.keymap: none= (the default): search every room, the command palette, preferences, attach a file, room info, threads, the keys in force ([[file:../keys/index.org::*The none profile][none profile]]) |
 | Alt+Up / Alt+Down | previous / next room |
 | Alt+End | jump to the latest message |
-| Enter | send (=composer.send_on_enter=; with it off, Ctrl+Enter sends) |
+| Enter | send (=composer.send_on_enter=; with it off, Ctrl+Enter sends); in the touch layout a new line, unless =composer.touch_enter_sends= is on |
 | Shift+Enter | new line |
 | Up in an empty composer | edit your last message |
 | Escape | close completion, else leave reply or edit mode |
@@ -406,6 +408,39 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 - avatars: senders, rooms in the sidebar, members (=adw_avatar_set_custom_image()=);
 - files and audio: Save as… (=GtkFileDialog=, the message's base name as the suggestion, written =G_FILE_CREATE_PRIVATE=), audio and video play through =GtkMediaFile= from memory (GStreamer when GTK has it); audio in its card, video in the player dialog.
 - *M-x message-actions* (=C-c m=, doom =SPC r m=, vim =g m=) does from the keyboard what the message toolbar and menu do; GTK puts the copies on the clipboard and shows View source and Share in a dialog.
+
+* Fingers (=lattice-gtk-touch.c=)
+
+GTK takes a finger for a mouse button held down: it selected text where one meant to scroll, and no menu opened when one held. Two things put that right, and neither changes what a mouse or a keyboard does.
+
+*What a finger does*, on every device with a touchscreen:
+
+| Finger | What happens |
+|--------+--------------|
+| slides over messages, a room list, a page | it scrolls, also when it lands on text or on a field |
+| taps a link, a button, a field | as a click; in a list the focus stays where it is, so the list does not jump and the keyboard stays |
+| holds a message, a room, a group, a space | its menu |
+| holds a text field | selects the word there and shows Cut, Copy, Paste and Select all over it; in an empty one Paste. A password field offers Paste only |
+| holds other text (a recovery key, an address) | selects it and offers Copy |
+| holds a button | what it does (its tooltip) |
+| holds − or + of a number | it goes on counting |
+| double taps a picture in the viewer | zooms in there, and out again; two fingers zoom, one moves it |
+
+A controller on each window sees every event first. As a finger lands it makes the widgets under it ready (GTK's own gestures of a label or a field off, ours added once); the next mouse button puts them back. So a new label, field or button needs nothing. A new gesture that starts a *drag* must let fingers pass: return nothing from its =prepare= when =lattice_gtk_gesture_is_touch()=.
+
+*The touch layout* (=lattice_gtk_is_touch()=): on Android, on a display whose only pointing device is a touchscreen, and with =LATTICE_GTK_TOUCH=1= in the environment (=0= turns it off). Beside larger rows and menus:
+
+- Enter on the on-screen keyboard is a new line, as in other phone apps (=composer.touch_enter_sends=).
+- In a narrow pane the composer's attach, sticker, poll, location and game buttons are behind one "+", with their names. That goes for a thread beside a room on the desktop as well: there its field had no room left.
+- No tooltip, placeholder or menu names a key.
+- A prompt (search in a room, a new smart folder, where to save) has Cancel, Paste and OK in the place of its key hints, brings the keyboard up when it wants text, and its matches scroll, each on two lines. The prompt has the focus itself (=mb_keys=): the cursor handle of the composer is a surface over the window, and lay over the buttons.
+- A board in the chat is too small to play on: a tap on it opens the game's window.
+- An animated picture under =ui.gif_autoplay: hover= has a play button.
+- What is chosen in the side pane (a search result, a pinned message) closes the pane when it covers the conversation. The room's title opens the room info.
+- The dashboard is one column whenever its columns do not fit the pane.
+- *Back* (Android's button or gesture) undoes one step: the text bar, a menu, a prompt, a dialog's page, a dialog, the side pane, then the room list; from there it leaves the app (=lattice_gtk_touch_back()=).
+
+=make gui-smoke= does these things with a virtual touchscreen ([[file:../development/testing.org][testing]]).
 
 * Small screens (1280 x 720 and less)
 

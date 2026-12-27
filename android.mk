@@ -67,6 +67,7 @@ android-check:
 $(ANDROID_YAML): data/android/libredroid.yaml.in config.mk android.mk FORCE
 	@rm -rf $(ANDROID_ASSETS) && mkdir -p $(ANDROID_ASSETS)/share/lattice/themes
 	@cp data/themes/*.css $(ANDROID_ASSETS)/share/lattice/themes/
+	@mkdir -p $(ANDROID_ASSETS)/share/mime && cp data/android/globs2 $(ANDROID_ASSETS)/share/mime/
 	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TARGET@|$(BIN_TARGET)|' -e 's|@ARCH@|$(ANDROID_ARCH)|' \
 		-e 's|@DEBUG@|$(DEBUG)|' -e 's|@ASSETS@|$(ANDROID_ASSETS)|' -e 's|@TOOLCHAIN@|$(ANDROID_TOOLCHAIN)|' $< > $@
 	@$(if $(ANDROID_KEYSTORE)$(ANDROID_SIGNING),printf '%s\n' 'signing:' '  keystore_env: ANDROID_KEYSTORE' \

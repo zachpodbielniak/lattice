@@ -213,6 +213,11 @@ lattice_minibuffer_get_note(
 	LatticeMinibuffer *self
 );
 
+gboolean
+lattice_minibuffer_get_require_match(
+	LatticeMinibuffer *self
+);
+
 void
 lattice_minibuffer_refresh(
 	LatticeMinibuffer *self

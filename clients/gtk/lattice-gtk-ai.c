@@ -694,7 +694,7 @@ offer_caption(
 	Describe    *d,
 	const gchar *caption
 ){
-	AdwToast *toast = adw_toast_new("A caption is ready; what you wrote is kept");
+	AdwToast *toast = lattice_gtk_toast_new("A caption is ready; what you wrote is kept");
 
 	adw_toast_set_button_label(toast, "Use the caption");
 	adw_toast_set_timeout(toast, 15);

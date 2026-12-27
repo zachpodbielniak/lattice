@@ -38,6 +38,9 @@
 #define MB_ROWS (12)
 /* stickers: taller rows, fewer of them; their thumbnails, and how many are kept */
 #define MB_STICKER_ROWS (8)
+/* the touch layout: as many as a finger scrolls through, and how tall they get */
+#define MB_TOUCH_ROWS (40)
+#define MB_TOUCH_HEIGHT (420)
 #define MB_STICKER_SIZE (32)
 #define MB_PICTURES_MAX (512)
 
@@ -126,6 +129,37 @@ match_picture(
 	return picture;
 }
 
+/*
+ * stack_match:
+ *
+ * The touch layout's window is a phone's: the detail goes under the label,
+ * each with the whole width, instead of beside it in a column.
+ */
+static void
+stack_match(
+	GtkWidget *row,
+	GtkWidget *label,
+	GtkWidget *detail
+){
+	GtkWidget *lines = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+
+	gtk_label_set_width_chars(GTK_LABEL(label), -1);
+	gtk_label_set_max_width_chars(GTK_LABEL(label), -1);
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_lines(GTK_LABEL(label), 2);
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_hexpand(lines, TRUE);
+	gtk_box_append(GTK_BOX(lines), label);
+	if (detail != NULL)
+	{
+		gtk_label_set_width_chars(GTK_LABEL(detail), -1);
+		gtk_widget_add_css_class(detail, "caption");
+		gtk_box_append(GTK_BOX(lines), detail);
+	}
+	gtk_box_append(GTK_BOX(row), lines);
+}
+
 /* The row of match @i: its label, its detail, its number for a click. */
 static GtkWidget *
 match_row(
@@ -137,6 +171,7 @@ match_row(
 	const gchar *hl = color(self, "error_color", "#e01b24");
 	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
 	GtkWidget *label = gtk_label_new(NULL);
+	GtkWidget *detail = NULL;
 	g_autoptr(GString) markup = g_string_new(NULL);
 	LatticeCandidateKind kind = lattice_candidate_get_kind(c);
 	gboolean action = kind == LATTICE_CANDIDATE_ACTION;
@@ -172,12 +207,11 @@ match_row(
 		gtk_label_set_max_width_chars(GTK_LABEL(label), 32);
 	}
 	gtk_widget_add_css_class(label, "lattice-minibuffer-name");
-	gtk_box_append(GTK_BOX(row), label);
 	if (lattice_candidate_get_detail(c) != NULL)
 	{
-		GtkWidget *detail = gtk_label_new(NULL);
 		g_autoptr(GString) dm = g_string_new(NULL);
 
+		detail = gtk_label_new(NULL);
 		append_highlighted(dm, lattice_candidate_get_detail(c), lattice_minibuffer_get_match_positions(mb, i, TRUE), hl);
 		gtk_label_set_markup(GTK_LABEL(detail), dm->str);
 		gtk_label_set_xalign(GTK_LABEL(detail), 0.0f);
@@ -186,8 +220,15 @@ match_row(
 			gtk_label_set_width_chars(GTK_LABEL(detail), 12);
 		gtk_widget_set_hexpand(detail, !message);
 		gtk_widget_add_css_class(detail, "dim-label");
-		gtk_box_append(GTK_BOX(row), detail);
 	}
+	if (self->mb_scroller != NULL)
+	{
+		stack_match(row, label, detail);
+		return row;
+	}
+	gtk_box_append(GTK_BOX(row), label);
+	if (detail != NULL)
+		gtk_box_append(GTK_BOX(row), detail);
 	return row;
 }
 
@@ -200,7 +241,8 @@ draw_list(
 	gboolean prompt = lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT;
 	guint n = lattice_minibuffer_get_n_matches(mb);
 	guint rows = n - lattice_minibuffer_get_n_actions(mb);
-	guint most = n > 0 && lattice_candidate_get_kind(lattice_minibuffer_get_match(mb, 0)) == LATTICE_CANDIDATE_STICKER
+	guint most = self->mb_scroller != NULL ? MB_TOUCH_ROWS
+	             : n > 0 && lattice_candidate_get_kind(lattice_minibuffer_get_match(mb, 0)) == LATTICE_CANDIDATE_STICKER
 	             ? MB_STICKER_ROWS : MB_ROWS;
 	guint first = lattice_minibuffer_get_first_visible(mb, most);
 	const gchar *note = lattice_minibuffer_get_note(mb);
@@ -209,6 +251,19 @@ draw_list(
 	clear_box(self->mb_list);
 	clear_box(self->mb_actions);
 	gtk_widget_set_visible(self->mb_list, prompt && rows > 0);
+	if (self->mb_scroller != NULL)
+	{
+		const gchar *typed = prompt ? lattice_minibuffer_get_input(mb) : NULL;
+
+		gtk_widget_set_visible(self->mb_scroller, prompt && rows > 0);
+		/* other matches: from the best one on */
+		if (g_strcmp0(typed, self->mb_typed) != 0)
+		{
+			g_free(self->mb_typed);
+			self->mb_typed = g_strdup(typed);
+			gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->mb_scroller)), 0.0);
+		}
+	}
 	gtk_widget_set_visible(self->mb_actions, prompt && n > rows);
 	gtk_widget_set_visible(self->mb_note, prompt && note != NULL);
 	gtk_label_set_text(GTK_LABEL(self->mb_note), note != NULL ? note : "");
@@ -343,7 +398,51 @@ draw_hints(
 			g_string_append_printf(markup, "<span alpha=\"70%%\">%s</span>", what);
 	}
 	gtk_label_set_markup(GTK_LABEL(self->mb_hints), markup->str);
-	gtk_widget_set_visible(self->mb_hints, markup->len > 0);
+	/* a finger has no RET and no C-g: buttons say it there */
+	gtk_widget_set_visible(self->mb_hints, markup->len > 0 && self->mb_buttons == NULL);
+	if (self->mb_buttons != NULL)
+		gtk_widget_set_visible(self->mb_buttons,
+		                       lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT);
+}
+
+/*
+ * follow_prompt:
+ *
+ * The touch layout: a prompt takes the focus from the field that had it.
+ * Its cursor handle floats over the whole window, the prompt's buttons
+ * too, and took their taps.  What is typed goes to the prompt whoever has
+ * the focus, but the on-screen keyboard is there for a text field only:
+ * one that nobody sees, at once when there is something to type, and for a
+ * list (which wants the room) when the line is tapped.  Afterwards the
+ * field has it back.
+ */
+static void
+follow_prompt(
+	LatticeGtkBackend *self,
+	gboolean           open
+){
+	GtkWidget *before;
+
+	if (self->mb_keys == NULL || open == self->mb_prompting)
+		return;
+	self->mb_prompting = open;
+	if (open)
+	{
+		g_set_weak_pointer(&self->mb_before, gtk_root_get_focus(GTK_ROOT(self->window)));
+		if (!lattice_minibuffer_get_require_match(self->minibuffer))
+			gtk_widget_grab_focus(self->mb_keys);
+		else
+			gtk_window_set_focus(GTK_WINDOW(self->window), NULL);
+		return;
+	}
+	before = self->mb_before;
+	g_clear_weak_pointer(&self->mb_before);
+	/* unless the answer went somewhere else already (a room, a dialog) */
+	if (gtk_root_get_focus(GTK_ROOT(self->window)) == self->mb_keys)
+		gtk_window_set_focus(GTK_WINDOW(self->window), NULL);
+	if (before != NULL && gtk_widget_get_mapped(before) && gtk_root_get_focus(GTK_ROOT(self->window)) == NULL &&
+	    adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window)) == NULL)
+		gtk_widget_grab_focus(before);
 }
 
 static void
@@ -355,6 +454,7 @@ on_minibuffer_changed(
 
 	if (self->mb_root == NULL)
 		return;
+	follow_prompt(self, lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT);
 	gtk_widget_set_visible(self->mb_root, lattice_minibuffer_get_state(mb) != LATTICE_MINIBUFFER_HIDDEN);
 	draw_list(self);
 	draw_status(self);
@@ -457,9 +557,16 @@ copy_selection(
 	return g_utf8_strlen(text, -1);
 }
 
-/* Runs a command against the focused pane's room. */
-static void
-run_command(
+/**
+ * lattice_gtk_run_command:
+ * @self: the backend
+ * @command: a command and its arguments, as after M-x
+ *
+ * Runs @command for the focused pane's room: what a key, a button or a
+ * menu runs is about the room on show, not the one of the last key.
+ */
+void
+lattice_gtk_run_command(
 	LatticeGtkBackend *self,
 	const gchar       *command
 ){
@@ -555,10 +662,10 @@ lattice_gtk_keys_feed_name(
 		{
 			g_autofree gchar *counted = g_strdup_printf("%s %u", command, count);
 
-			run_command(self, counted);
+			lattice_gtk_run_command(self, counted);
 		}
 		else
-			run_command(self, command);
+			lattice_gtk_run_command(self, command);
 		return TRUE;
 	}
 	case LATTICE_KEY_RESULT_QUIT:
@@ -597,6 +704,9 @@ on_key_pressed(
 	(void)keycode;
 	/* a dialog has its own keys (the viewer, preferences, ...) */
 	if (adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window)) != NULL)
+		return FALSE;
+	/* a phone's Back is no key to type with: it closes the prompt */
+	if (keyval == GDK_KEY_Back && lattice_gtk_is_touch())
 		return FALSE;
 	key = lattice_gtk_key_name(keyval, state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK));
 	return lattice_gtk_keys_feed_name(self, key, is_typing(self));
@@ -1108,9 +1218,9 @@ cmd_on_message(
 	if (item == NULL)
 	{
 		if (strcmp(action, "reply") == 0)
-			run_command(self, "reply-last");
+			lattice_gtk_run_command(self, "reply-last");
 		else if (strcmp(action, "edit") == 0)
-			run_command(self, "edit-last");
+			lattice_gtk_run_command(self, "edit-last");
 		else
 			lattice_minibuffer_message(self->minibuffer, "Select a message first (j / k)");
 		return;
@@ -1531,6 +1641,87 @@ register_gtk_commands(
 	                          "menu", NULL);
 }
 
+static void
+on_prompt_ok(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)button;
+	if (self->minibuffer != NULL && !lattice_gtk_is_locked(self))
+		(void)lattice_gtk_keys_feed_name(self, "RET", FALSE);
+}
+
+static void
+on_prompt_cancel(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)button;
+	if (self->minibuffer != NULL)
+		lattice_minibuffer_cancel(self->minibuffer);
+}
+
+static void
+on_prompt_paste(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	(void)lattice_gtk_keys_feed_name(user_data, "C-y", FALSE);
+}
+
+/* A finger on what is typed: the keyboard. */
+static void
+on_prompt_tapped(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)gesture;
+	(void)n_press;
+	(void)x;
+	(void)y;
+	if (self->minibuffer != NULL && lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		gtk_widget_grab_focus(self->mb_keys);
+}
+
+/* What the touch layout has in the place of the hints. */
+static GtkWidget *
+prompt_buttons_new(
+	LatticeGtkBackend *self
+){
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	GtkWidget *cancel = gtk_button_new_with_label("Cancel");
+	GtkWidget *paste = gtk_button_new_with_label("Paste");
+	GtkWidget *ok = gtk_button_new_with_label("OK");
+	GtkGesture *tap = gtk_gesture_click_new();
+
+	gtk_widget_add_css_class(box, "lattice-minibuffer-buttons");
+	gtk_widget_add_css_class(ok, "suggested-action");
+	gtk_box_set_homogeneous(GTK_BOX(box), TRUE);
+	gtk_box_append(GTK_BOX(box), cancel);
+	gtk_box_append(GTK_BOX(box), paste);
+	gtk_box_append(GTK_BOX(box), ok);
+	/* pressed, they leave the keyboard where it is */
+	gtk_widget_set_focus_on_click(cancel, FALSE);
+	gtk_widget_set_focus_on_click(paste, FALSE);
+	gtk_widget_set_focus_on_click(ok, FALSE);
+	g_signal_connect(paste, "clicked", G_CALLBACK(on_prompt_paste), self);
+	g_signal_connect(cancel, "clicked", G_CALLBACK(on_prompt_cancel), self);
+	g_signal_connect(ok, "clicked", G_CALLBACK(on_prompt_ok), self);
+	g_signal_connect(tap, "released", G_CALLBACK(on_prompt_tapped), self);
+	gtk_widget_add_controller(self->mb_status, GTK_EVENT_CONTROLLER(tap));
+	return box;
+}
+
 /* The minibuffer's widgets (the window's bottom rows). */
 static GtkWidget *
 build_widgets(
@@ -1559,11 +1750,44 @@ build_widgets(
 	gtk_label_set_wrap(GTK_LABEL(self->mb_hints), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(self->mb_hints), PANGO_WRAP_WORD);
 	gtk_widget_add_css_class(self->mb_hints, "lattice-minibuffer-hints");
-	gtk_box_append(GTK_BOX(self->mb_root), self->mb_list);
+	if (lattice_gtk_is_touch())
+	{
+		/* keys walk through the matches; a finger scrolls */
+		self->mb_scroller = gtk_scrolled_window_new();
+		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(self->mb_scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+		gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(self->mb_scroller), TRUE);
+		gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(self->mb_scroller), MB_TOUCH_HEIGHT);
+		gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->mb_scroller), self->mb_list);
+		gtk_box_append(GTK_BOX(self->mb_root), self->mb_scroller);
+	}
+	else
+		gtk_box_append(GTK_BOX(self->mb_root), self->mb_list);
 	gtk_box_append(GTK_BOX(self->mb_root), self->mb_note);
 	gtk_box_append(GTK_BOX(self->mb_root), self->mb_actions);
-	gtk_box_append(GTK_BOX(self->mb_root), self->mb_status);
+	if (lattice_gtk_is_touch())
+	{
+		GtkWidget *over = gtk_overlay_new();
+
+		/* the question and the answer, in as many lines as they take */
+		gtk_label_set_ellipsize(GTK_LABEL(self->mb_status), PANGO_ELLIPSIZE_NONE);
+		gtk_label_set_wrap(GTK_LABEL(self->mb_status), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(self->mb_status), PANGO_WRAP_WORD_CHAR);
+		self->mb_keys = gtk_text_new();
+		gtk_widget_set_opacity(self->mb_keys, 0.0);
+		gtk_widget_set_can_target(self->mb_keys, FALSE);
+		gtk_widget_set_halign(self->mb_keys, GTK_ALIGN_START);
+		gtk_overlay_set_child(GTK_OVERLAY(over), self->mb_status);
+		gtk_overlay_add_overlay(GTK_OVERLAY(over), self->mb_keys);
+		gtk_box_append(GTK_BOX(self->mb_root), over);
+	}
+	else
+		gtk_box_append(GTK_BOX(self->mb_root), self->mb_status);
 	gtk_box_append(GTK_BOX(self->mb_root), self->mb_hints);
+	if (lattice_gtk_is_touch())
+	{
+		self->mb_buttons = prompt_buttons_new(self);
+		gtk_box_append(GTK_BOX(self->mb_root), self->mb_buttons);
+	}
 	gtk_widget_set_visible(self->mb_root, FALSE);
 	return self->mb_root;
 }

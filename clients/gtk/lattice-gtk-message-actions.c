@@ -550,7 +550,8 @@ show_forward(
 	g_object_add_weak_pointer(G_OBJECT(dialog), (gpointer *)&f->dialog);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-forward", f, forward_free);
 	adw_dialog_present(dialog, chat->backend->window);
-	gtk_widget_grab_focus(f->search);
+	/* on a phone the rooms first: its keyboard would cover them */
+	gtk_widget_grab_focus(lattice_gtk_is_touch() ? f->list : f->search);
 }
 
 /* ── the actions ─────────────────────────────────────────────────────── */
@@ -567,6 +568,57 @@ copy_as(
 
 	gdk_clipboard_set_text(gtk_widget_get_clipboard(chat->backend->window), text);
 	lattice_gtk_toast(chat->backend, said[format <= LATTICE_COPY_FORMAT_ORG ? format : 0]);
+}
+
+/* Whether @item has words of its own (a picture's body is its file name). */
+static gboolean
+has_text(
+	LatticeTimelineItem *item
+){
+	const gchar *body = lattice_timeline_item_get_body(item);
+
+	return body != NULL && *body != '\0' && lattice_timeline_item_get_media_mxc(item) == NULL;
+}
+
+/*
+ * show_select_text:
+ *
+ * The message in a text of its own, where a finger can select part of it:
+ * holding a word selects it, its handles take more, and the bar over it
+ * copies (lattice-gtk-touch.c).
+ */
+static void
+show_select_text(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	g_autofree gchar *text = lattice_message_copy_text(lattice_timeline_item_get_body(item),
+	                                                   lattice_timeline_item_get_formatted_body(item),
+	                                                   LATTICE_COPY_FORMAT_PLAIN);
+	GtkWidget *view = gtk_text_view_new();
+	GtkWidget *scroller = gtk_scrolled_window_new();
+	GtkWidget *bars = adw_toolbar_view_new();
+	AdwDialog *dialog = adw_dialog_new();
+
+	gtk_text_buffer_set_text(gtk_text_view_get_buffer(GTK_TEXT_VIEW(view)), text, -1);
+	gtk_text_view_set_editable(GTK_TEXT_VIEW(view), FALSE);
+	gtk_text_view_set_cursor_visible(GTK_TEXT_VIEW(view), FALSE);
+	gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
+	gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 12);
+	gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(view), 24);
+	gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view), 16);
+	gtk_text_view_set_right_margin(GTK_TEXT_VIEW(view), 16);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(view), GTK_ACCESSIBLE_PROPERTY_LABEL, "The message's text", -1);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), view);
+	gtk_widget_set_vexpand(scroller, TRUE);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(bars), adw_header_bar_new());
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(bars), scroller);
+	adw_dialog_set_title(dialog, "Select text");
+	adw_dialog_set_child(dialog, bars);
+	adw_dialog_set_content_width(dialog, 480);
+	adw_dialog_set_content_height(dialog, 420);
+	adw_dialog_present(dialog, chat->backend->window);
 }
 
 /*
@@ -600,7 +652,7 @@ message_action(
 	if (strcmp(action, "reply") == 0)
 	{
 		lattice_chat_controller_set_reply_to(chat->controller, event_id);
-		lattice_gtk_composer_focus(chat);
+		lattice_gtk_composer_type(chat);
 	}
 	else if (strcmp(action, "thread") == 0 && chat->room_id != NULL)
 		lattice_gtk_threads_open(chat->backend, chat->room_id, event_id);
@@ -618,7 +670,7 @@ message_action(
 		if (lattice_chat_controller_start_edit(chat->controller, event_id, &text))
 		{
 			lattice_gtk_composer_begin_edit(chat, text);
-			lattice_gtk_composer_focus(chat);
+			lattice_gtk_composer_type(chat);
 		}
 	}
 	else if (strcmp(action, "pin") == 0)
@@ -631,6 +683,10 @@ message_action(
 		show_share(chat, item);
 	else if (strcmp(action, "copy-image") == 0)
 		lattice_gtk_media_copy_image(chat->backend, lattice_timeline_item_get_media_mxc(item));
+	else if (strcmp(action, "save") == 0)
+		lattice_gtk_media_save(chat->backend, item);
+	else if (strcmp(action, "select-text") == 0)
+		show_select_text(chat, item);
 	else if (strcmp(action, "copy-plain") == 0)
 		copy_as(chat, item, LATTICE_COPY_FORMAT_PLAIN);
 	else if (strcmp(action, "copy-markdown") == 0)
@@ -660,7 +716,7 @@ message_action(
  *
  * What the message menu's entry @action does on @item ("reply",
  * "thread", "react", "edit", "pin", "unpin", "forward", "share",
- * "copy-plain", "copy-markdown", "copy-org", "source", "report",
+ * "select-text", "copy-plain", "copy-markdown", "copy-org", "source", "report",
  * "retry", "retry-decrypt", "remove"): for the normal state's keys.  @anchor: where the
  * emoji chooser points (NULL: the transcript).
  */
@@ -684,6 +740,8 @@ typedef struct
 	GtkWidget           *stack;    /* "main" | "copy" */
 	GtkWidget           *anchor;   /* weak: where the menu came from */
 	gboolean             toolbar;  /* opened from the toolbar (it stays meanwhile) */
+	gboolean             touch;    /* a finger held the message */
+	gchar               *link;     /* the link it was on */
 } Menu;
 
 static void
@@ -695,6 +753,7 @@ menu_free(
 	if (m->anchor != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(m->anchor), (gpointer *)&m->anchor);
 	g_object_unref(m->item);
+	g_free(m->link);
 	g_free(m);
 }
 
@@ -722,6 +781,13 @@ on_menu_item(
 	if (g_strcmp0(action, "main-page") == 0)
 	{
 		gtk_stack_set_visible_child_name(GTK_STACK(m->stack), "main");
+		return;
+	}
+	if (g_strcmp0(action, "copy-link") == 0)
+	{
+		gdk_clipboard_set_text(gtk_widget_get_clipboard(chat->overlay), m->link);
+		lattice_gtk_toast(chat->backend, "Link copied");
+		gtk_popover_popdown(GTK_POPOVER(m->popover));
 		return;
 	}
 	gtk_popover_popdown(GTK_POPOVER(m->popover));
@@ -859,6 +925,7 @@ build_menu(
 	LatticeGtkChat      *chat,
 	LatticeTimelineItem *item,
 	gboolean             full,
+	gboolean             touch,
 	GtkWidget           *anchor,
 	gdouble              x,
 	gdouble              y
@@ -876,6 +943,8 @@ build_menu(
 	m->chat = chat;
 	m->item = g_object_ref(item);
 	m->toolbar = !full;
+	m->touch = touch;
+	m->link = touch ? lattice_gtk_touch_link_at(anchor, x, y) : NULL;
 	m->anchor = anchor;
 	if (anchor != NULL)
 		g_object_add_weak_pointer(G_OBJECT(anchor), (gpointer *)&m->anchor);
@@ -897,6 +966,17 @@ build_menu(
 		}
 		if (lattice_chat_controller_can_edit(c, item))
 			menu_item(m, main_box, "Edit", "document-edit-symbolic", "edit");
+		/* a finger cannot select in the message itself */
+		if (m->touch)
+		{
+			if (m->link != NULL)
+				menu_item(m, main_box, "Copy link", "insert-link-symbolic", "copy-link");
+			if (has_text(item))
+			{
+				menu_item(m, main_box, "Copy text", "edit-copy-symbolic", "copy-plain");
+				menu_item(m, main_box, "Select text\xe2\x80\xa6", "edit-select-all-symbolic", "select-text");
+			}
+		}
 		if (can_pin(chat, item))
 		{
 			if (is_pinned(chat, item))
@@ -918,6 +998,9 @@ build_menu(
 	     lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_STICKER) &&
 	    lattice_timeline_item_get_media_mxc(item) != NULL)
 		menu_item(m, main_box, "Copy image", "image-x-generic-symbolic", "copy-image");
+	/* a voice message has no other way to be saved */
+	if (lattice_timeline_item_get_media_mxc(item) != NULL)
+		menu_item(m, main_box, "Save as\xe2\x80\xa6", "folder-download-symbolic", "save");
 	menu_item(m, main_box, "Copy text as", "edit-copy-symbolic", "copy-page");
 	/* the AI actions this room allows for this message, on a page of their own */
 	n_ai = is_sent(item) ? ai_items(m, ai_box, chat, item) : 0;
@@ -947,7 +1030,8 @@ build_menu(
 	gtk_stack_add_named(GTK_STACK(m->stack), copy_box, "copy");
 	gtk_stack_add_named(GTK_STACK(m->stack), ai_box, "ai");
 
-	popover = lattice_gtk_chat_popover_at(chat, anchor, x, y, m->stack);
+	popover = lattice_gtk_chat_popover_at(chat, anchor, x, y,
+	                                      lattice_gtk_touch_menu_child(chat->backend->window, m->stack));
 	m->popover = popover;
 	g_object_set_data_full(G_OBJECT(popover), "lattice-menu", m, menu_free);
 	g_signal_connect(popover, "closed", G_CALLBACK(on_menu_closed), NULL);
@@ -981,7 +1065,37 @@ lattice_gtk_chat_show_menu(
 
 	if (chat->controller == NULL)
 		return NULL;
-	popover = build_menu(chat, item, TRUE, anchor, x, y);
+	popover = build_menu(chat, item, TRUE, FALSE, anchor, x, y);
+	gtk_popover_popup(GTK_POPOVER(popover));
+	return popover;
+}
+
+/**
+ * lattice_gtk_chat_show_touch_menu:
+ * @chat: the conversation
+ * @item: the message held
+ * @anchor: its row
+ * @x: where it is held, in @anchor
+ * @y: where it is held, in @anchor
+ *
+ * The message menu for a finger, which cannot select in the message or
+ * right-click a link in it: with Copy text, Select text and Copy link.
+ *
+ * Returns: (transfer none) (nullable): the menu (a popover)
+ */
+GtkWidget *
+lattice_gtk_chat_show_touch_menu(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *anchor,
+	gdouble              x,
+	gdouble              y
+){
+	GtkWidget *popover;
+
+	if (chat->controller == NULL)
+		return NULL;
+	popover = build_menu(chat, item, TRUE, TRUE, anchor, x, y);
 	gtk_popover_popup(GTK_POPOVER(popover));
 	return popover;
 }
@@ -1069,7 +1183,7 @@ on_toolbar_button(
 		return;
 	if (g_strcmp0(action, "options") == 0)
 	{
-		GtkWidget *popover = build_menu(chat, item, FALSE, GTK_WIDGET(button),
+		GtkWidget *popover = build_menu(chat, item, FALSE, FALSE, GTK_WIDGET(button),
 		                                gtk_widget_get_width(GTK_WIDGET(button)) / 2.0,
 		                                gtk_widget_get_height(GTK_WIDGET(button)));
 

@@ -94,6 +94,91 @@ test_strip_malformed(void)
 	g_assert_true(markup_ok(big_plain));
 }
 
+/* The link at a byte of the text a label shows: entities count as what
+ * they stand for, tags as nothing, and nothing past the end is a link. */
+static void
+test_link_at(void)
+{
+	const gchar *markup = "a &amp; <a href=\"https://e.org/?a=1&amp;b=2\">b<b>o</b>&lt;</a> c";
+	/* shown: "a & bo< c" */
+	static const gboolean linked[] = { FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE };
+	g_autofree gchar *none = lattice_gtk_markup_link_at("plain", 2);
+	g_autofree gchar *empty = lattice_gtk_markup_link_at("", 0);
+	g_autofree gchar *unclosed = lattice_gtk_markup_link_at("<a href=\"https://never-closed", 0);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(linked); i++)
+	{
+		g_autofree gchar *uri = lattice_gtk_markup_link_at(markup, i);
+
+		g_assert_cmpstr(uri, ==, linked[i] ? "https://e.org/?a=1&b=2" : NULL);
+	}
+	g_assert_null(none);
+	g_assert_null(empty);
+	g_assert_null(unclosed);
+}
+
+/* What a finger held on a text selects. */
+static void
+test_word_at(void)
+{
+	static const struct
+	{
+		const gchar *text;
+		gint         position;
+		const gchar *word;
+	} cases[] = {
+		{ "one two three", 5, "two" },
+		{ "one two three", 0, "one" },
+		{ "one two three", 13, "three" },
+		{ "don't stop", 2, "don't" },
+		{ "ask @bob:example.org.", 8, "@bob:example.org" },
+		{ "see https://e.org/a?b=1 now", 12, "https://e.org/a?b=1" },
+		{ "gr\xc3\xbc\xc3\x9f dich", 1, "gr\xc3\xbc\xc3\x9f" },
+		{ "a  b", 2, "" },
+		{ "", 0, "" },
+		{ "one", 99, "one" },
+		{ "one", -1, "one" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *word = NULL;
+		gint start = -1;
+		gint end = -1;
+
+		lattice_gtk_text_word_at(cases[i].text, cases[i].position, &start, &end);
+		g_assert_cmpint(start, >=, 0);
+		g_assert_cmpint(end, >=, start);
+		g_assert_cmpint(end, <=, g_utf8_strlen(cases[i].text, -1));
+		word = g_utf8_substring(cases[i].text, start, end);
+		g_assert_cmpstr(word, ==, cases[i].word);
+	}
+}
+
+/* Without keys and mice, and with every other bracket kept. */
+static void
+test_for_touch(void)
+{
+	static const gchar * const cases[][2] = {
+		{ "Send (Enter)", "Send" },
+		{ "Threads (Ctrl+T)", "Threads" },
+		{ "Rooms (3 unread)", "Rooms (3 unread)" },
+		{ "Click to add yours; right-click for more", "Tap to add yours; hold for more" },
+		{ "Attach files", "Attach files" },
+		{ "", "" }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *said = lattice_gtk_text_for_touch(cases[i][0]);
+
+		g_assert_cmpstr(said, ==, cases[i][1]);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -103,5 +188,8 @@ main(
 	g_test_add_func("/gtk/markup/strip-links", test_strip_links);
 	g_test_add_func("/gtk/markup/strip-escaped", test_strip_escaped);
 	g_test_add_func("/gtk/markup/strip-malformed", test_strip_malformed);
+	g_test_add_func("/gtk/markup/link-at", test_link_at);
+	g_test_add_func("/gtk/text/word-at", test_word_at);
+	g_test_add_func("/gtk/text/for-touch", test_for_touch);
 	return g_test_run();
 }

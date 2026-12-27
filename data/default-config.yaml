@@ -158,6 +158,10 @@ composer:
   # type: boolean, default: true
   send_on_enter: true
 
+  # Enter sends with a phone's on-screen keyboard too (GTK). When false it inserts a newline there, whatever composer.send_on_enter says: such a keyboard has no Shift+Enter, and the Send button is beside the text.
+  # type: boolean, default: false
+  touch_enter_sends: false
+
   # Format outgoing messages (sent with an HTML formatted_body), read as composer.syntax. Per room: /md-off turns it off, /md-on and /org-on turn it on.
   # type: boolean, default: true
   markdown: true

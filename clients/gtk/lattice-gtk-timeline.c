@@ -390,19 +390,15 @@ reply_quote(
 	return box;
 }
 
+/* The picture or video of @gesture's frame, opened. */
 static void
-on_media_pressed(
+media_open(
 	GtkGestureClick *gesture,
-	gint             n_press,
-	gdouble          x,
-	gdouble          y,
-	gpointer         user_data
+	LatticeGtkChat  *chat
 ){
-	LatticeGtkChat *chat;
 	LatticeTimelineItem *item;
 	GtkWidget *frame;
 
-	chat = user_data;
 	item = g_object_get_data(G_OBJECT(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture))),
 	                         "lattice-item");
 	if (item == NULL)
@@ -417,6 +413,37 @@ on_media_pressed(
 		lattice_gtk_media_play(chat->backend, item);
 	else
 		lattice_gtk_media_view(chat->backend, item);
+}
+
+static void
+on_media_pressed(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	(void)n_press;
+	(void)x;
+	(void)y;
+	/* a finger may be about to scroll: on_media_released() */
+	if (!lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		media_open(gesture, user_data);
+}
+
+static void
+on_media_released(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	(void)n_press;
+	(void)x;
+	(void)y;
+	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		media_open(gesture, user_data);
 }
 
 /*
@@ -529,6 +556,7 @@ media_block(
 	click = gtk_gesture_click_new();
 	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
 	g_signal_connect(click, "pressed", G_CALLBACK(on_media_pressed), chat);
+	g_signal_connect(click, "released", G_CALLBACK(on_media_released), chat);
 	gtk_widget_add_controller(frame, GTK_EVENT_CONTROLLER(click));
 	gtk_widget_set_cursor_from_name(frame, "pointer");
 	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
@@ -634,6 +662,9 @@ file_card(
 	if (mime != NULL)
 		type = g_content_type_from_mime_type(mime);
 	gicon = (type != NULL) ? g_content_type_get_symbolic_icon(type) : NULL;
+	/* a type without an icon in the theme would show as a missing image */
+	if (gicon != NULL && !gtk_icon_theme_has_gicon(gtk_icon_theme_get_for_display(gdk_display_get_default()), gicon))
+		g_clear_object(&gicon);
 	icon = (gicon != NULL) ? gtk_image_new_from_gicon(gicon) : gtk_image_new_from_icon_name("text-x-generic-symbolic");
 	gtk_image_set_pixel_size(GTK_IMAGE(icon), 32);
 	gtk_box_append(GTK_BOX(card), icon);
@@ -1332,7 +1363,10 @@ on_row_pressed(
 	lattice_gtk_chat_show_menu(chat, item, row, x, y);
 }
 
-/* Long-press (touch) opens the same menu. */
+/* Held with a finger: what a small thing in the message says (a reaction,
+ * who read it), else the menu, with what a finger cannot do in the message
+ * itself.  Claimed, so letting go neither presses a button nor opens a
+ * picture. */
 static void
 on_row_long_press(
 	GtkGestureLongPress *gesture,
@@ -1347,11 +1381,15 @@ on_row_long_press(
 	chat = user_data;
 	row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
 	item = g_object_get_data(G_OBJECT(row), "lattice-item");
-	if (item != NULL && !lattice_timeline_item_is_virtual(item))
-		lattice_gtk_chat_show_menu(chat, item, row, x, y);
+	if (item == NULL || lattice_timeline_item_is_virtual(item))
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	if (!lattice_gtk_touch_tip_at(row, x, y))
+		lattice_gtk_chat_show_touch_menu(chat, item, row, x, y);
 }
 
-/* the pointer on a row: its message is highlighted, the toolbar over it */
+/* the pointer on a row: its message is highlighted, the toolbar over it
+ * (a finger holds the message instead, and would tap the toolbar unseen) */
 static void
 on_row_enter(
 	GtkEventControllerMotion *motion,
@@ -1361,6 +1399,8 @@ on_row_enter(
 ){
 	(void)x;
 	(void)y;
+	if (lattice_gtk_is_touch())
+		return;
 	lattice_gtk_chat_hover_row(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(motion)));
 }
 
