@@ -40,7 +40,15 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 
 * Layout
 
-An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the spaces rail and the room list as the sidebar (300 to 400 px) and the conversation as the content. Below 720 sp an =AdwBreakpoint= collapses the split view; the room list then slides over the conversation and a "Rooms" button appears in the conversation's header. While it is collapsed the dashboard has one column, its widgets in reading order and without the arrange button (the board keeps its layout), and the composer's poll, location and game buttons are behind one "More to send" button, and a row's read receipts take 40 px instead of 80, so that the window fits a phone.
+An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the spaces rail and the room list as the sidebar (300 to 400 px) and the conversation as the content. Below 720 sp an =AdwBreakpoint= collapses the split view; the room list then slides over the conversation and a "Rooms" button appears in the conversation's header. While it is collapsed the dashboard has one column, its widgets in reading order and without the arrange button (the board keeps its layout), and the composer's buttons that add something (files, a sticker, a poll, a location, a game) are behind one "+", the "Scheduled (N)" button shows only its number, the room settings button leaves the header (the room info pane has them), and a row's read receipts take 40 px instead of 80, so that the window fits a phone (344 px).
+
+Dialogs have to fit too. AdwDialog becomes a sheet at the bottom of a narrow window, but does not make its content narrower: a row that cannot wrap is drawn past the edge, with its buttons out of reach. So:
+
+- tiles and rows of buttons are =lattice_gtk_wrap_row_new()= (an =AdwWrapBox=), as the seven emoji of a verification;
+- content that can be higher than a phone on its side goes into =lattice_gtk_dialog_scroller_new()=, which also makes the sheet as high as the content is at its real width, and the buttons that decide into the dialog's bottom bar;
+- libadwaita's own preferences and about dialogs ask for 360 px: =lattice_gtk_dialog_allow_narrow()=;
+- Preferences has more sections than its bottom bar has room for on a phone: below 48 px a section the bar goes and each page starts with a "Section" list;
+- game boards are drawn smaller (=.compact=) and one above the other, and follow when the phone is folded or unfolded.
 
 ** Keys, M-x and the minibuffer (=lattice-gtk-keys.c=)
 

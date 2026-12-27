@@ -447,7 +447,7 @@ The GTK frontend is `clients/gtk/` (`lattice-gtk-private.h` lists its files; det
 
 ### Layout and drawing
 
-- **The GTK window must fit 360 px** (a phone, `ANDROID=1`). A `GtkStack` asks for its widest page and a closed sliding `GtkRevealer` for its child's width even when neither is shown: `gtk_stack_set_hhomogeneous(…, FALSE)` and `lattice_gtk_revealer_hide_closed()`. Rows of buttons go in an `AdwWrapBox`.
+- **The GTK window, its dialogs and menus must fit 344 px** (a folding phone's cover screen, `ANDROID=1`). A new dialog gets a line in `STEPS` of `clients/gtk/lattice-gtk-fit.c`, which `make gui-smoke` opens at that size; `lattice_gtk_wrap_row_new()`, `lattice_gtk_dialog_scroller_new()` and `lattice_gtk_dialog_allow_narrow()` are for them. A `GtkStack` asks for its widest page and a closed sliding `GtkRevealer` for its child's width even when neither is shown: `gtk_stack_set_hhomogeneous(…, FALSE)` and `lattice_gtk_revealer_hide_closed()`. Rows of buttons go in an `AdwWrapBox`.
 - **A wrapping `GtkLabel` still reports the unwrapped string as its natural width**, and a `GtkScrolledWindow` left at `GTK_POLICY_AUTOMATIC` gives its child exactly that: one long message makes the whole timeline scroll sideways. Use `GTK_POLICY_NEVER` horizontally so the wrap actually happens; `ui.chat_width` is applied with an `AdwClamp`, not a size request.
 - **A `GtkListBox` in a `GtkScrolledWindow` fills the viewport** unless its alignment says otherwise. Use `GTK_ALIGN_START`.
 - **A size request is a floor, not a cap**, so a child in a box sets the box's width. Use an *overlay* child for something that must cost no width (timestamps in a gutter).

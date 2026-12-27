@@ -258,6 +258,9 @@ static const gchar structure_css[] =
 	".lattice-chess-square { min-width: 30px; min-height: 30px; padding: 0; margin: 0; border-radius: 0;"
 	" font-size: 21px; box-shadow: none; }\n"
 	".lattice-chess-square.large { min-width: 60px; min-height: 60px; font-size: 42px; }\n"
+	/* on a phone */
+	".lattice-chess-square.compact { min-width: 20px; min-height: 26px; font-size: 17px; }\n"
+	".lattice-chess-square.large.compact { min-width: 32px; min-height: 36px; font-size: 28px; }\n"
 	".lattice-chess-square.light { background-color: alpha(@accent_bg_color, 0.12); }\n"
 	".lattice-chess-square.dark { background-color: alpha(@accent_bg_color, 0.42); }\n"
 	".lattice-chess-square.last { background-color: alpha(@warning_color, 0.40); }\n"
@@ -269,6 +272,8 @@ static const gchar structure_css[] =
 	" background-color: alpha(@accent_bg_color, 0.12); box-shadow: inset 0 0 0 1px alpha(currentColor, 0.10);"
 	" font-size: 12px; }\n"
 	".lattice-sea-cell.large { min-width: 34px; min-height: 34px; font-size: 18px; }\n"
+	".lattice-sea-cell.compact { min-width: 17px; min-height: 20px; }\n"
+	".lattice-sea-cell.large.compact { min-width: 25px; min-height: 28px; font-size: 16px; }\n"
 	".lattice-sea-cell.ship { background-color: alpha(currentColor, 0.35); }\n"
 	".lattice-sea-cell.miss { color: @lattice_dim_fg; }\n"
 	".lattice-sea-cell.hit { background-color: alpha(@warning_color, 0.55); }\n"

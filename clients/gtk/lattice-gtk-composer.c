@@ -1159,7 +1159,9 @@ on_scheduled_clicked(
 		lattice_commands_run(chat->backend->commands, "scheduled-messages");
 }
 
-/* The account's scheduled list changed: the button says how many. */
+/* The account's scheduled list changed: the button says how many.  On a
+ * phone only the number, beside the clock of the Send later menu: with
+ * the word, Send was off the screen. */
 static void
 on_scheduled_changed(
 	GListModel *list,
@@ -1170,7 +1172,8 @@ on_scheduled_changed(
 ){
 	GtkWidget *button = user_data;
 	guint n = g_list_model_get_n_items(list);
-	g_autofree gchar *label = g_strdup_printf("Scheduled (%u)", n);
+	gboolean narrow = g_object_get_data(G_OBJECT(button), "lattice-narrow") != NULL;
+	g_autofree gchar *label = g_strdup_printf(narrow ? "%u" : "Scheduled (%u)", n);
 
 	(void)position;
 	(void)removed;
@@ -2003,8 +2006,9 @@ icon_button(
 /*
  * lattice_gtk_composer_set_narrow:
  *
- * In a narrow window (a phone) the poll, location and game buttons leave
- * the row for the popover of one button, so the text keeps its room.
+ * In a narrow window (a phone) the buttons that add something (files, a
+ * sticker, a poll, a location, a game) leave the row for the popover of
+ * one "+", so the text keeps its room.
  */
 void
 lattice_gtk_composer_set_narrow(
@@ -2014,11 +2018,23 @@ lattice_gtk_composer_set_narrow(
 	GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(chat->composer_more));
 	g_autoptr(GtkWidget) extra = g_object_ref(chat->composer_extra);
 	GtkWidget *row = gtk_widget_get_parent(chat->composer_more);
+	g_autoptr(GtkWidget) attach = g_object_ref(chat->composer_attach);
+	g_autoptr(GtkWidget) sticker = g_object_ref(chat->composer_sticker);
+	GtkWidget *frame = gtk_widget_get_ancestor(GTK_WIDGET(chat->text), GTK_TYPE_BOX);
+	GListModel *scheduled;
 
 	if (narrow == gtk_widget_get_visible(chat->composer_more))
 		return;
+	g_object_set_data(G_OBJECT(chat->scheduled_button), "lattice-narrow", GINT_TO_POINTER(narrow));
+	scheduled = g_object_get_data(G_OBJECT(chat->scheduled_button), "lattice-scheduled-list");
+	if (scheduled != NULL)
+		on_scheduled_changed(scheduled, 0, 0, 0, chat->scheduled_button);
 	if (narrow)
 	{
+		gtk_box_remove(GTK_BOX(row), attach);
+		gtk_box_prepend(GTK_BOX(extra), attach);
+		gtk_box_remove(GTK_BOX(frame), sticker);
+		gtk_box_append(GTK_BOX(extra), sticker);
 		gtk_box_remove(GTK_BOX(row), extra);
 		gtk_popover_set_child(popover, extra);
 	}
@@ -2026,7 +2042,11 @@ lattice_gtk_composer_set_narrow(
 	{
 		gtk_popover_popdown(popover);
 		gtk_popover_set_child(popover, NULL);
+		gtk_box_remove(GTK_BOX(extra), attach);
+		gtk_box_remove(GTK_BOX(extra), sticker);
+		gtk_box_append(GTK_BOX(frame), sticker);
 		gtk_box_insert_child_after(GTK_BOX(row), extra, gtk_widget_get_prev_sibling(chat->composer_more));
+		gtk_box_prepend(GTK_BOX(row), attach);
 	}
 	gtk_widget_set_visible(chat->composer_more, narrow);
 }
@@ -2151,12 +2171,13 @@ lattice_gtk_composer_new(
 	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
 	attach = icon_button("list-add-symbolic", "Attach files");
 	g_signal_connect(attach, "clicked", G_CALLBACK(on_attach_clicked), chat);
+	chat->composer_attach = attach;
 	gtk_box_append(GTK_BOX(row), attach);
 	/* "New poll" and "Share location" (lattice-gtk-poll.c) */
 	lattice_gtk_poll_composer_buttons(chat, row);
 	chat->composer_more = gtk_menu_button_new();
-	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(chat->composer_more), "view-more-symbolic");
-	gtk_widget_set_tooltip_text(chat->composer_more, "More to send");
+	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(chat->composer_more), "list-add-symbolic");
+	gtk_widget_set_tooltip_text(chat->composer_more, "Attach files, a sticker, a poll, a location or a game");
 	gtk_widget_add_css_class(chat->composer_more, "flat");
 	gtk_widget_set_valign(chat->composer_more, GTK_ALIGN_END);
 	gtk_widget_set_margin_bottom(chat->composer_more, 6);
@@ -2232,6 +2253,7 @@ lattice_gtk_composer_new(
 	gtk_widget_set_valign(sticker, GTK_ALIGN_END);
 	gtk_widget_set_margin_bottom(sticker, 3);
 	g_signal_connect(sticker, "clicked", G_CALLBACK(on_sticker_clicked), chat);
+	chat->composer_sticker = sticker;
 	gtk_box_append(GTK_BOX(frame), sticker);
 	gtk_box_append(GTK_BOX(row), frame);
 

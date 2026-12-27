@@ -43,6 +43,9 @@ typedef struct
 	LatticeGame       *game;     /* ref */
 	gchar             *names[LATTICE_GAME_MAX_PLAYERS];
 	gboolean           large;
+	gboolean           compact;   /* on a phone (the window is narrow): as wide as that has */
+	AdwOverlaySplitView *split;    /* collapsed on a phone; folded and unfolded, the view follows */
+	gulong             split_id;
 	ViewState         *state;    /* not owned for the card (on the game) */
 	ViewState         *own_state;
 	GtkWidget         *root;
@@ -84,6 +87,9 @@ game_view_free(
 
 	v = data;
 	g_clear_signal_handler(&v->changed_id, v->game);
+	if (v->split != NULL)
+		g_clear_signal_handler(&v->split_id, v->split);
+	g_clear_object(&v->split);
 	for (i = 0; i < LATTICE_GAME_MAX_PLAYERS; i++)
 		g_free(v->names[i]);
 	if (v->own_state != NULL)
@@ -412,6 +418,8 @@ chess_board(
 			gtk_widget_add_css_class(button, ((sq % 8) + (sq / 8)) % 2 == 1 ? "light" : "dark");
 			if (v->large)
 				gtk_widget_add_css_class(button, "large");
+			if (v->compact)
+				gtk_widget_add_css_class(button, "compact");
 			if (have_last && (sq == last_from || sq == last_to))
 				gtk_widget_add_css_class(button, "last");
 			if ((gint)sq == check_sq)
@@ -490,7 +498,7 @@ chess_view(
 	GtkWidget *box;
 	GtkWidget *board;
 
-	box = gtk_box_new(v->large ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 12);
+	box = gtk_box_new(v->large && !v->compact ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 12);
 	board = chess_board(v);
 	gtk_box_append(GTK_BOX(box), board);
 	if (v->large)
@@ -629,6 +637,8 @@ sea(
 		gtk_widget_add_css_class(w, "lattice-sea-cell");
 		if (v->large)
 			gtk_widget_add_css_class(w, "large");
+		if (v->compact)
+			gtk_widget_add_css_class(w, "compact");
 		if (css != NULL)
 			gtk_widget_add_css_class(w, css);
 		{
@@ -654,12 +664,12 @@ battleship_view(
 
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
 	own = lattice_game_get_own_seat(v->game);
-	boards = gtk_box_new(v->large ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 16);
+	boards = gtk_box_new(v->large && !v->compact ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 16);
 
 	/* placing: a random fleet to look at, reroll, then commit to it */
 	if (lattice_game_battleship_needs_layout(v->game))
 	{
-		GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+		GtkWidget *row = lattice_gtk_wrap_row_new(6);
 		GtkWidget *reroll = small_button("Shuffle fleet", NULL);
 		GtkWidget *place = small_button("Place fleet", "suggested-action");
 
@@ -667,8 +677,8 @@ battleship_view(
 			v->state->preview = lattice_battleship_layout_random(NULL);
 		g_signal_connect(reroll, "clicked", G_CALLBACK(on_reroll), v);
 		g_signal_connect(place, "clicked", G_CALLBACK(on_place), v);
-		gtk_box_append(GTK_BOX(row), reroll);
-		gtk_box_append(GTK_BOX(row), place);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), reroll);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), place);
 		gtk_box_append(GTK_BOX(boards), sea(v, (guint)own, FALSE, v->state->preview));
 		gtk_box_append(GTK_BOX(box), boards);
 		gtk_box_append(GTK_BOX(box), row);
@@ -728,7 +738,7 @@ playing_card(
 		label = gtk_label_new(name);
 	}
 	gtk_widget_add_css_class(label, "lattice-playing-card");
-	if (v->large)
+	if (v->large && !v->compact)
 		gtk_widget_add_css_class(label, "large");
 	if (card == LATTICE_CARD_NONE)
 		gtk_widget_add_css_class(label, "down");
@@ -794,24 +804,26 @@ card_actions(
 		return NULL;
 	own = lattice_game_get_own_seat(v->game);
 	blackjack = lattice_game_get_kind(v->game) == LATTICE_GAME_KIND_BLACKJACK;
-	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	/* hold'em has five of them: more than a phone is wide */
+	row = lattice_gtk_wrap_row_new(6);
+	adw_wrap_box_set_align(ADW_WRAP_BOX(row), 0.0f);
 
 	if (acts & LATTICE_CARD_ACTION_FOLD)
-		gtk_box_append(GTK_BOX(row), action_button(v, "Fold", LATTICE_CARD_ACTION_FOLD, NULL, "destructive-action"));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, "Fold", LATTICE_CARD_ACTION_FOLD, NULL, "destructive-action"));
 	if (acts & LATTICE_CARD_ACTION_CHECK)
-		gtk_box_append(GTK_BOX(row), action_button(v, "Check", LATTICE_CARD_ACTION_CHECK, NULL, NULL));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, "Check", LATTICE_CARD_ACTION_CHECK, NULL, NULL));
 	if (acts & LATTICE_CARD_ACTION_CALL)
 	{
 		g_autofree gchar *label = g_strdup_printf("Call %u", lattice_game_cards_get_to_call(v->game));
 
-		gtk_box_append(GTK_BOX(row), action_button(v, label, LATTICE_CARD_ACTION_CALL, NULL, NULL));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, label, LATTICE_CARD_ACTION_CALL, NULL, NULL));
 	}
 	if (acts & LATTICE_CARD_ACTION_HIT)
-		gtk_box_append(GTK_BOX(row), action_button(v, "Hit", LATTICE_CARD_ACTION_HIT, NULL, "suggested-action"));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, "Hit", LATTICE_CARD_ACTION_HIT, NULL, "suggested-action"));
 	if (acts & LATTICE_CARD_ACTION_STAND)
-		gtk_box_append(GTK_BOX(row), action_button(v, "Stand", LATTICE_CARD_ACTION_STAND, NULL, NULL));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, "Stand", LATTICE_CARD_ACTION_STAND, NULL, NULL));
 	if (acts & LATTICE_CARD_ACTION_DOUBLE)
-		gtk_box_append(GTK_BOX(row), action_button(v, "Double", LATTICE_CARD_ACTION_DOUBLE, NULL, NULL));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, "Double", LATTICE_CARD_ACTION_DOUBLE, NULL, NULL));
 	if (acts & LATTICE_CARD_ACTION_RAISE)
 	{
 		GtkWidget *spin;
@@ -828,12 +840,12 @@ card_actions(
 			lo = hi;
 		spin = gtk_spin_button_new_with_range(lo, MAX(lo, hi), blackjack ? 10 : 20);
 		gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), CLAMP(v->state->amount, lo, hi));
-		gtk_box_append(GTK_BOX(row), spin);
-		gtk_box_append(GTK_BOX(row), action_button(v, blackjack ? "Bet" : "Raise to", LATTICE_CARD_ACTION_RAISE,
+		adw_wrap_box_append(ADW_WRAP_BOX(row), spin);
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, blackjack ? "Bet" : "Raise to", LATTICE_CARD_ACTION_RAISE,
 		                                           spin, "suggested-action"));
 	}
 	if (acts & LATTICE_CARD_ACTION_ALL_IN)
-		gtk_box_append(GTK_BOX(row), action_button(v, "All in", LATTICE_CARD_ACTION_ALL_IN, NULL, NULL));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), action_button(v, "All in", LATTICE_CARD_ACTION_ALL_IN, NULL, NULL));
 	return row;
 }
 
@@ -869,9 +881,10 @@ cards_view(
 
 		gtk_widget_set_hexpand(label, TRUE);
 		gtk_label_set_xalign(GTK_LABEL(label), 1.0f);
-		gtk_box_append(GTK_BOX(table), label);
+		/* five cards leave a phone no room for the pot beside them */
+		gtk_box_append(GTK_BOX(v->compact ? box : table), label);
 	}
-	gtk_box_append(GTK_BOX(box), table);
+	gtk_box_prepend(GTK_BOX(box), table);
 
 	/* every seat: name, chips, bet, cards, how the last hand went */
 	for (seat = 0; seat < lattice_game_get_n_players(v->game); seat++)
@@ -882,16 +895,23 @@ cards_view(
 		g_autofree gchar *note = lattice_game_cards_dup_seat_note(v->game, seat);
 		gint audit = lattice_game_cards_get_audit(v->game, seat);
 		GtkWidget *name;
+		GtkWidget *seat_box = row;
 		guint n;
 
-		gtk_widget_add_css_class(row, "lattice-card-seat");
+		/* on a phone the chips go below the name and the cards */
+		if (v->compact)
+		{
+			seat_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+			gtk_box_append(GTK_BOX(seat_box), row);
+		}
+		gtk_widget_add_css_class(seat_box, "lattice-card-seat");
 		if ((gint)seat == turn)
-			gtk_widget_add_css_class(row, "turn");
+			gtk_widget_add_css_class(seat_box, "turn");
 		who = g_strdup_printf("%s%s%s", (gint)seat == button ? "Ⓑ " : "", seat_name(v, (gint)seat),
 		                      (gint)seat == lattice_game_get_own_seat(v->game)
 		                      && g_ascii_strcasecmp(seat_name(v, (gint)seat), "you") != 0 ? " (you)" : "");
 		name = plain_label(who, (gint)seat == turn ? "lattice-game-turn" : NULL);
-		gtk_widget_set_size_request(name, v->large ? 160 : 110, -1);
+		gtk_widget_set_size_request(name, v->compact ? 80 : v->large ? 160 : 110, -1);
 		gtk_box_append(GTK_BOX(row), name);
 		n = lattice_game_cards_get_n_cards(v->game, seat);
 		for (i = 0; i < n; i++)
@@ -912,11 +932,11 @@ cards_view(
 				g_string_append(meta, " — ⚠ the last deal did not check out");
 			label = plain_label(meta->str, audit < 0 ? "lattice-failed" : "lattice-meta");
 			gtk_widget_set_hexpand(label, TRUE);
-			gtk_label_set_xalign(GTK_LABEL(label), 1.0f);
-			gtk_box_append(GTK_BOX(row), label);
+			gtk_label_set_xalign(GTK_LABEL(label), v->compact ? 0.0f : 1.0f);
+			gtk_box_append(GTK_BOX(seat_box), label);
 			g_string_free(meta, TRUE);
 		}
-		gtk_box_append(GTK_BOX(box), row);
+		gtk_box_append(GTK_BOX(box), seat_box);
 	}
 
 	actions = card_actions(v);
@@ -947,6 +967,7 @@ fill(
 	guint i;
 
 	clear_box(v->root);
+	v->compact = v->split != NULL && adw_overlay_split_view_get_collapsed(v->split);
 	status = lattice_game_get_status(v->game);
 	own = lattice_game_get_own_seat(v->game);
 
@@ -1038,6 +1059,20 @@ fill(
 	}
 }
 
+/* The window became a phone's, or stopped being one. */
+static void
+on_collapsed(
+	AdwOverlaySplitView *split,
+	GParamSpec          *pspec,
+	gpointer             user_data
+){
+	GameView *v = user_data;
+
+	(void)pspec;
+	if (v->compact != adw_overlay_split_view_get_collapsed(split))
+		fill(v);
+}
+
 static GameView *
 game_view_new(
 	LatticeGtkBackend   *backend,
@@ -1055,6 +1090,11 @@ game_view_new(
 	for (i = 0; i < lattice_game_get_n_players(game) && i < LATTICE_GAME_MAX_PLAYERS; i++)
 		v->names[i] = g_strdup(names[i]);
 	v->root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	if (backend->split != NULL)
+	{
+		v->split = g_object_ref(backend->split);
+		v->split_id = g_signal_connect(v->split, "notify::collapsed", G_CALLBACK(on_collapsed), v);
+	}
 	return v;
 }
 
@@ -1120,6 +1160,8 @@ popout(
 	window = adw_window_new();
 	gtk_window_set_title(GTK_WINDOW(window), lattice_game_kind_get_title(lattice_game_get_kind(v->game)));
 	gtk_window_set_default_size(GTK_WINDOW(window), 820, 700);
+	/* AdwWindow asks for 360 px, more than some phones have */
+	gtk_widget_set_size_request(window, 300, 200);
 	if (v->backend->adw_app != NULL)
 		gtk_window_set_application(GTK_WINDOW(window), GTK_APPLICATION(v->backend->adw_app));
 	toolbar = adw_toolbar_view_new();

@@ -25,6 +25,7 @@
 /* a cell's picture, at most */
 #define CELL_W (160)
 #define CELL_H (120)
+#define CELL_MIN_W (110)
 
 typedef struct
 {
@@ -183,15 +184,24 @@ on_setup(
 	picture = gtk_picture_new();
 	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
 	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-	gtk_widget_set_size_request(picture, CELL_W, CELL_H);
 	gtk_widget_add_css_class(picture, "lattice-media");
 	gtk_widget_set_overflow(picture, GTK_OVERFLOW_HIDDEN);
 	button = gtk_button_new();
 	gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
-	gtk_button_set_child(GTK_BUTTON(button), picture);
+	/* two of them side by side fit a phone */
+	gtk_button_set_child(GTK_BUTTON(button),
+	                     lattice_gtk_size_bin_new(picture, CELL_MIN_W, CELL_W, (gdouble)CELL_H / CELL_W));
 	g_signal_connect(button, "clicked", G_CALLBACK(on_cell_clicked), user_data);
 	gtk_list_item_set_child(list_item, button);
 	gtk_list_item_set_activatable(list_item, FALSE);
+}
+
+/* The picture in a cell's button (in the bin that shapes it). */
+static GtkWidget *
+cell_picture(
+	GtkWidget *button
+){
+	return gtk_widget_get_first_child(gtk_button_get_child(GTK_BUTTON(button)));
 }
 
 static void
@@ -202,7 +212,7 @@ on_bind(
 ){
 	PickerView *view = user_data;
 	GtkWidget *button = gtk_list_item_get_child(list_item);
-	GtkWidget *picture = gtk_button_get_child(GTK_BUTTON(button));
+	GtkWidget *picture = cell_picture(button);
 	LatticeMediaPickerItem *item = gtk_list_item_get_item(list_item);
 	g_autoptr(GCancellable) cancel = g_cancellable_new();
 	const gchar *title;
@@ -239,7 +249,7 @@ on_unbind(
 	gpointer                  user_data
 ){
 	GtkWidget *button = gtk_list_item_get_child(list_item);
-	GtkWidget *picture = gtk_button_get_child(GTK_BUTTON(button));
+	GtkWidget *picture = cell_picture(button);
 	GCancellable *cancel = g_object_get_data(G_OBJECT(picture), "lattice-pick-cancel");
 
 	(void)factory;

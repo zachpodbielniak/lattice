@@ -132,6 +132,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-moderation.c= | moderation | yes |
 | =lattice-gtk-directory.c= | finding rooms | yes |
 | =lattice-gtk-export.c= | exporting a chat | yes |
+| =lattice-gtk-fit.c= | =make gui-smoke='s check that every dialog fits a phone | no: a tool for the GTK frontend only |
 | =lattice-gtk-plugins.c= | plugins | yes |
 | =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; a =--standalone= window its own |
 | =lattice-gtk-tiles.c= | several panes | [[file:workspace.org::*Several rooms at once][yes]] |

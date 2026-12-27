@@ -755,9 +755,10 @@ open_query(
 	adw_header_bar_pack_start(ADW_HEADER_BAR(header), run);
 	{
 		/* the query as a widget on the active dashboard */
-		GtkWidget *pin = gtk_button_new_with_label("Pin to dashboard");
+		GtkWidget *pin = gtk_button_new_from_icon_name("view-pin-symbolic");
 
-		gtk_widget_set_tooltip_text(pin, "Pin this query to the dashboard");
+		/* an icon: the words pushed the close button off a phone */
+		gtk_widget_set_tooltip_text(pin, "Pin to dashboard");
 		g_signal_connect(pin, "clicked", G_CALLBACK(on_pin_clicked), view);
 		adw_header_bar_pack_end(ADW_HEADER_BAR(header), pin);
 	}
