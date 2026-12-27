@@ -387,7 +387,7 @@ Nothing that can block runs on the main loop (see [[file:index.org][index.org]],
 
 | Function | Notes |
 |----------+-------|
-| =lattice_io_run_in_thread(task, func)= | like =g_task_run_in_thread()=, on the ordered thread; =func= returns the task's result, which arrives in the task's own context |
+| =lattice_io_run_in_thread(task, func)= | like =g_task_run_in_thread()=, on the ordered thread; =func= returns the task's result, which arrives in the task's own context; the thread's reference to the task is dropped there too, so a source object is never finalized on the I/O thread |
 | =lattice_io_flush()= | waits for every job queued so far: blocking, for the exit path after the main loop ended, tools and tests |
 | =lattice_io_flush_async(cancellable, callback, data)= / =_finish(result, error)= | the same without blocking |
 | =lattice_file_write_async(path, contents, mode, ...)= / =lattice_file_write_finish(result, error)= | =lattice_file_write_atomic()= on the thread (parents made =0700=) |

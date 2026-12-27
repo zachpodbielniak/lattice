@@ -640,6 +640,96 @@ test_sticker_packs(void)
 	g_assert_nonnull(lattice_sticker_store_lookup_pack(store, "cats"));
 }
 
+/* ── the last reference ──────────────────────────────────────────────── */
+
+typedef struct
+{
+	GMutex   mutex;
+	GCond    cond;
+	gboolean let_go;      /* the main loop gave up its references */
+	gboolean answered;
+	GThread *finalized;   /* where the source object went away */
+} LastReference;
+
+static void
+last_reference_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	LastReference *last = data;
+
+	(void)source;
+	(void)cancellable;
+	/* the answer is out before the job ends: this thread's reference is
+	 * the last one from here on */
+	g_task_return_boolean(task, TRUE);
+	g_mutex_lock(&last->mutex);
+	while (!last->let_go)
+		g_cond_wait(&last->cond, &last->mutex);
+	g_mutex_unlock(&last->mutex);
+}
+
+static void
+on_last_reference_answer(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LastReference *last = user_data;
+
+	(void)source;
+	g_assert_true(g_task_propagate_boolean(G_TASK(result), NULL));
+	last->answered = TRUE;
+}
+
+static void
+on_last_reference_gone(
+	gpointer  data,
+	GObject  *where
+){
+	LastReference *last = data;
+
+	(void)where;
+	g_atomic_pointer_set(&last->finalized, g_thread_self());
+}
+
+/* A job's source object goes away on the main loop, never on the I/O
+ * thread, even when the job's reference was the last. */
+static void
+test_last_reference(void)
+{
+	LastReference last = { 0 };
+	GObject *source = g_object_new(G_TYPE_OBJECT, NULL);
+	GTask *task;
+
+	g_mutex_init(&last.mutex);
+	g_cond_init(&last.cond);
+	g_object_weak_ref(source, on_last_reference_gone, &last);
+	task = g_task_new(source, NULL, on_last_reference_answer, &last);
+	g_task_set_task_data(task, &last, NULL);
+	lattice_io_run_in_thread(task, last_reference_thread);
+	g_object_unref(task);
+	g_object_unref(source);
+	while (!last.answered)
+		g_main_context_iteration(NULL, TRUE);
+	/* the answer's own source lets go of the task as well */
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	g_assert_null(g_atomic_pointer_get(&last.finalized));
+	g_mutex_lock(&last.mutex);
+	last.let_go = TRUE;
+	g_cond_signal(&last.cond);
+	g_mutex_unlock(&last.mutex);
+	lattice_io_flush();
+	while (g_atomic_pointer_get(&last.finalized) == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(last.finalized == g_thread_self());
+	g_mutex_clear(&last.mutex);
+	g_cond_clear(&last.cond);
+}
+
 int
 main(
 	int    argc,
@@ -647,6 +737,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/io/writes-in-order", test_writes_in_order);
+	g_test_add_func("/io/last-reference", test_last_reference);
 	g_test_add_func("/io/write-failure", test_write_failure);
 	g_test_add_func("/io/wipe", test_wipe);
 	g_test_add_func("/io/config-save", test_config_save);
