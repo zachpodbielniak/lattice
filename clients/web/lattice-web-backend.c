@@ -13,7 +13,7 @@
  *      answered 413 and never read;
  *   2. security headers on every answer, streams included: a strict
  *      Content-Security-Policy (no inline script or style, nothing from
- *      another origin), nosniff, no referrer, no framing, no caching;
+ *      another origin), nosniff, no referrer to others, no framing, no caching;
  *   3. the Host check: on loopback the listener answers only to this
  *      run's private name (lattice_net_new_private_host(),
  *      lattice_net_host_is_name()), so its cookie is no other port's and
@@ -926,7 +926,9 @@ add_security_headers(
 	headers = soup_server_message_get_response_headers(msg);
 	soup_message_headers_replace(headers, "Content-Security-Policy", csp_policy);
 	soup_message_headers_replace(headers, "X-Content-Type-Options", "nosniff");
-	soup_message_headers_replace(headers, "Referrer-Policy", "no-referrer");
+	/* nothing for another origin.  Not "no-referrer": with it WebKit sends
+	 * "Origin: null" with our own forms, which origin_is_ours() refuses */
+	soup_message_headers_replace(headers, "Referrer-Policy", "same-origin");
 	soup_message_headers_replace(headers, "X-Frame-Options", "DENY");
 	soup_message_headers_replace(headers, "Cross-Origin-Opener-Policy", "same-origin");
 	soup_message_headers_replace(headers, "Cross-Origin-Resource-Policy", "same-origin");
