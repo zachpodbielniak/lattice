@@ -213,6 +213,11 @@ lattice_security_center_get_fingerprint(
 );
 
 gboolean
+lattice_security_center_is_unsigned(
+	LatticeSecurityCenter *self
+);
+
+gboolean
 lattice_security_center_needs_verification(
 	LatticeSecurityCenter *self
 );
