@@ -727,7 +727,7 @@ Final =GObject=. Property: =path= (construct-only).
 | =_set(user_id, room_id, text, error)= | =text= nullable (removes); =LATTICE_ERROR_INVALID= over the caps |
 | =_list_rooms()= | transfer full, zero-terminated, sorted |
 | =_get_path()=, =_get_dirty()= | |
-| =LATTICE_DRAFT_MAX_BYTES= / =_MAX_ROOMS= / =_MAX_TOTAL= / =_MAX_FILE= | 1 MiB / 500 / 8 MiB / 56 MiB |
+| =LATTICE_DRAFT_MAX_BYTES= / =_MAX_ROOMS= / =_MAX_TOTAL= / =_MAX_FILE= | 16 MiB / 500 / 64 MiB / 400 MiB |
 
 * lattice-room-list-item.h — LatticeRoomData, LatticeRoomListItem
 

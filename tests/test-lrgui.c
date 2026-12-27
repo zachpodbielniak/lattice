@@ -172,11 +172,12 @@ static void
 test_long_text_kept(void)
 {
 	Client c;
-	g_autofree gchar *lengthy = g_strnfill(LATTICE_DRAFT_MAX_BYTES + 10, 'x');
+	g_autofree gchar *lengthy = g_strnfill(4096, 'x');
 
 	if (no_font())
 		return;
 	client_up(&c, "none", "off");
+	g_object_set(lattice_app_get_drafts(c.self->app), "max-bytes", 1024u, NULL);
 	lattice_lrg_open_room(c.self, PLAIN);
 	lrg_text_area_set_text(c.self->pane->entry, lengthy);
 	lattice_lrg_open_room(c.self, ALICE);

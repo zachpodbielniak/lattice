@@ -20,9 +20,9 @@ G_BEGIN_DECLS
  *
  * Largest draft kept for one room.  More than can be sent at once (a Matrix
  * event is at most 64 KiB): a text that has to be shortened first, or a
- * pasted log, is not lost either.
+ * pasted log, is not lost either.  #LatticeDraftStore:max-bytes can say less.
  */
-#define LATTICE_DRAFT_MAX_BYTES (1024 * 1024)
+#define LATTICE_DRAFT_MAX_BYTES (16 * 1024 * 1024)
 
 /**
  * LATTICE_DRAFT_MAX_ROOMS:
@@ -38,7 +38,7 @@ G_BEGIN_DECLS
  * Longest that all drafts may be together; beyond it the least recently
  * changed is dropped.
  */
-#define LATTICE_DRAFT_MAX_TOTAL (8 * 1024 * 1024)
+#define LATTICE_DRAFT_MAX_TOTAL (64 * 1024 * 1024)
 
 /**
  * LATTICE_DRAFT_MAX_FILE:
@@ -46,7 +46,7 @@ G_BEGIN_DECLS
  * Largest drafts file read: %LATTICE_DRAFT_MAX_TOTAL of text that is all
  * escapes in YAML, and the rest of the file.
  */
-#define LATTICE_DRAFT_MAX_FILE (56 * 1024 * 1024)
+#define LATTICE_DRAFT_MAX_FILE (400 * 1024 * 1024)
 
 #define LATTICE_TYPE_DRAFT_STORE (lattice_draft_store_get_type ())
 
