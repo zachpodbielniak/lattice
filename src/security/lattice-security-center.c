@@ -93,6 +93,8 @@ struct _LatticeSecurityCenter
 	GCancellable             *restore_parent;     /* the caller's, chained to ours */
 	gulong                    restore_parent_id;
 	gboolean                  own_queried;
+	gboolean                  own_unsigned;    /* this session has had no signature for a while */
+	guint                     unsigned_timer;
 	GHashTable               *devices;        /* user id -> GListStore of LatticeDevice */
 	GHashTable               *server_devices; /* own: device id -> ServerDevice (GET /devices) */
 	GListStore               *sessions;       /* LatticeVerificationSession */
@@ -1166,6 +1168,62 @@ update_key_storage(
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BACKUP_KEY_STORAGE]);
 }
 
+/* How long this session may be without its owner's signature: right after
+ * it was verified the signature is on its way. */
+#define UNSIGNED_GRACE_S (60)
+
+static gboolean
+on_still_unsigned(
+	gpointer user_data
+){
+	LatticeSecurityCenter *self = LATTICE_SECURITY_CENTER(user_data);
+
+	self->unsigned_timer = 0;
+	self->own_unsigned = TRUE;
+	g_message("this session trusts the account, but the server has no signature of the account for it: "
+	          "others do not send it their keys");
+	refresh_state(self);
+	rebuild_devices(self, self->user_id);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * check_own_signature:
+ *
+ * Trusting the account's identity is only this session's half.  Others
+ * see the session as verified by the signature the account's self-signing
+ * key put on it; without one, a sender who gives keys to verified
+ * sessions only withholds them here, and everything they write is read
+ * with keys from the backup ("sender not confirmed").
+ *
+ * Returns: %TRUE when this session has been unsigned for longer than the
+ *   signature may take
+ */
+static gboolean
+check_own_signature(
+	LatticeSecurityCenter *self
+){
+	MatrixDevice *device = NULL;
+
+	if (self->own_queried)
+		device = matrix_crypto_machine_get_device(self->machine, self->user_id, self->device_id);
+	if (device == NULL || matrix_device_is_signed_by_owner(device))
+	{
+		g_clear_handle_id(&self->unsigned_timer, g_source_remove);
+		self->own_unsigned = FALSE;
+	}
+	else if (!self->own_unsigned && self->unsigned_timer == 0)
+	{
+		/* the test suite does not wait that long */
+		const gchar *test_ms = g_getenv("LATTICE_TEST_UNSIGNED_MS");
+		guint64 ms = test_ms != NULL ? g_ascii_strtoull(test_ms, NULL, 10) : 0;
+
+		self->unsigned_timer = ms > 0 ? g_timeout_add((guint)MIN(ms, UNSIGNED_GRACE_S * 1000), on_still_unsigned, self)
+		                              : g_timeout_add_seconds(UNSIGNED_GRACE_S, on_still_unsigned, self);
+	}
+	return self->own_unsigned;
+}
+
 /*
  * refresh_state:
  *
@@ -1193,8 +1251,14 @@ refresh_state(
 		identity = matrix_crypto_machine_get_user_identity(self->machine, self->user_id);
 		settle_own_identity(self, identity);
 		if (identity != NULL && matrix_user_identity_get_master_key(identity) != NULL)
-			cs = matrix_user_identity_is_verified(identity) ? LATTICE_CROSS_SIGNING_TRUSTED
-			                                                : LATTICE_CROSS_SIGNING_UNTRUSTED;
+		{
+			gboolean trusted = matrix_user_identity_is_verified(identity);
+
+			/* trusted by this session, but not known to be ours by others:
+			 * verifying it again is what signs it */
+			cs = trusted && !check_own_signature(self) ? LATTICE_CROSS_SIGNING_TRUSTED
+			                                                    : LATTICE_CROSS_SIGNING_UNTRUSTED;
+		}
 		else if (self->own_queried)
 			cs = LATTICE_CROSS_SIGNING_NOT_SET_UP;
 		keys = matrix_crypto_machine_has_cross_signing_keys(self->machine);
@@ -1572,6 +1636,8 @@ lattice_security_center_unbind_internal(
 
 	g_clear_handle_id(&self->restore_idle, g_source_remove);
 	g_clear_handle_id(&self->rehydrate_retry, g_source_remove);
+	g_clear_handle_id(&self->unsigned_timer, g_source_remove);
+	self->own_unsigned = FALSE;
 	self->rehydrate_failures = 0;
 	self->restore_pending = FALSE;
 	self->key_told = LATTICE_BACKUP_KEY_STORAGE_UNKNOWN;
