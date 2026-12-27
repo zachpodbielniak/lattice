@@ -25,6 +25,41 @@ typedef struct
 	GTaskThreadFunc  func;
 } IoJob;
 
+static gboolean
+let_go(
+	gpointer data
+){
+	(void)data;
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * drop_task:
+ *
+ * Gives up the I/O thread's reference to @task in the task's own context.
+ * It may be the last one: the answer is delivered as soon as the job
+ * returned it.  Dropped on this thread it took the source object along,
+ * and with that whatever only the main loop may touch: an account's data
+ * let go of its account here while the main loop was disposing it.
+ */
+static void
+drop_task(
+	GTask *task
+){
+	GSource *source;
+
+	if (g_task_get_source_object(task) == NULL)
+	{
+		g_object_unref(task);
+		return;
+	}
+	source = g_idle_source_new();
+	g_source_set_priority(source, G_PRIORITY_DEFAULT);
+	g_source_set_callback(source, let_go, task, g_object_unref);
+	g_source_attach(source, g_task_get_context(task));
+	g_source_unref(source);
+}
+
 static void
 io_job_run(
 	gpointer data,
@@ -35,7 +70,7 @@ io_job_run(
 	(void)user_data;
 	job->func(job->task, g_task_get_source_object(job->task), g_task_get_task_data(job->task),
 	          g_task_get_cancellable(job->task));
-	g_object_unref(job->task);
+	drop_task(job->task);
 	g_free(job);
 }
 
