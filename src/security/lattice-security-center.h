@@ -45,7 +45,8 @@ lattice_crypto_state_get_type(void) G_GNUC_CONST;
  * @LATTICE_CROSS_SIGNING_NOT_SET_UP: the account has no cross-signing
  *   identity: set up recovery to create one
  * @LATTICE_CROSS_SIGNING_UNTRUSTED: the account has an identity but this
- *   session does not trust it yet: verify with another session or enter
+ *   session does not trust it yet, or has no signature by it, so that
+ *   others do not trust this session: verify with another session or enter
  *   the recovery key
  * @LATTICE_CROSS_SIGNING_TRUSTED: this session is verified
  *

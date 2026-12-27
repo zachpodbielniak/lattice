@@ -3069,6 +3069,132 @@ test_manual_trust(void)
 	e2_server_free(server);
 }
 
+/*
+ * One session of alice trusts her identity, but the server has no
+ * signature for it.  bob verified her, so his lattice gives his key to her
+ * other session only: this one reads him with the backup's key ("sender
+ * not confirmed").  It must not say "verified" then, and entering the
+ * recovery key signs it: bob's next message is his.
+ */
+static void
+test_unsigned_session(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *bob_key = NULL;
+	LatticeTimelineItem *item;
+	JsonObject *signatures;
+	GList *names;
+	GList *l;
+	Party *alice;
+	Party *phone;
+	Party *bob;
+	gboolean ok;
+	guint puts;
+	guint tries = 0;
+
+	g_setenv("LATTICE_TEST_UNSIGNED_MS", "300", TRUE);
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(bob->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	/* alice last: the mock keeps one key backup for everybody */
+	bob_key = setup_recovery(bob);
+	key = setup_recovery(alice);
+	phone = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(phone, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(phone->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+	TH_WAIT_UNTIL(!lattice_security_center_get_busy(phone->security));
+	RUN_OP(phone->security, lattice_security_center_unlock_async(phone->security, key, FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	verify_own_session(phone, bob, TH_BOB, lattice_security_center_get_device_id(bob->security));
+	TH_WAIT_UNTIL(lattice_security_center_get_user_trust(bob->security, TH_ALICE) == LATTICE_TRUST_LEVEL_VERIFIED);
+
+	/* a signed session stays verified, however long it runs */
+	th_spin(600);
+	g_assert_cmpint(lattice_security_center_get_cross_signing(alice->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+	g_assert_cmpint(lattice_security_center_get_cross_signing(phone->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+
+	/* the server loses the signature on alice's first session */
+	signatures = json_object_get_object_member(server->device_keys, TH_ALICE);
+	signatures = json_object_get_object_member(signatures, "ALICE1");
+	signatures = json_object_get_object_member(json_object_get_object_member(signatures, "signatures"), TH_ALICE);
+	names = json_object_get_members(signatures);
+	for (l = names; l != NULL; l = l->next)
+		if (strcmp(l->data, "ed25519:ALICE1") != 0)
+			json_object_remove_member(signatures, l->data);
+	g_list_free(names);
+	e2_mark_changed(server, TH_ALICE);
+	TH_WAIT_UNTIL(lattice_security_center_get_user_trust(bob->security, TH_ALICE) == LATTICE_TRUST_LEVEL_UNVERIFIED);
+	RUN_OP(alice->security, lattice_security_center_refresh_async(alice->security, NULL, op_done, &r_), ok, &error);
+	g_assert_no_error(error);
+
+	/* bob writes: the key reaches this session by the backup alone, once
+	 * the phone put it there */
+	puts = th_count_prefix(server->th, "PUT", "/_matrix/client/v3/room_keys/keys");
+	controller = party_controller(bob, E2_ROOM);
+	g_assert_false(lattice_chat_controller_send_text(controller, "to the others", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_true(lattice_chat_controller_send_text(controller, "to the others", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(phone, E2_ROOM, "to the others")) != NULL);
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_VERIFIED);
+	TH_WAIT_UNTIL(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/room_keys/keys") > puts);
+	/* refused while an earlier lookup is on its way: asked until it reads */
+	while (find_body(alice, E2_ROOM, "to the others") == NULL)
+	{
+		item = find_body(alice, E2_ROOM, "Unable to decrypt this message");
+		if (item != NULL)
+			lattice_account_retry_decryption(alice->account, E2_ROOM, lattice_timeline_item_get_event_id(item));
+		th_spin(100);
+		g_assert_cmpuint(++tries, <, 100);
+	}
+	item = find_body(alice, E2_ROOM, "to the others");
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_UNTRUSTED_FORWARDED);
+
+	/* and it says that it needs verifying */
+	TH_WAIT_UNTIL(lattice_security_center_needs_verification(alice->security));
+	g_assert_cmpint(lattice_security_center_get_cross_signing(alice->security), ==, LATTICE_CROSS_SIGNING_UNTRUSTED);
+	g_assert_false(lattice_security_center_needs_verification(phone->security));
+
+	/* the recovery key signs it; the next message brings bob's own key,
+	 * which vouches for the one before too */
+	TH_WAIT_UNTIL(!lattice_security_center_get_busy(alice->security));
+	RUN_OP(alice->security, lattice_security_center_unlock_async(alice->security, key, FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	TH_WAIT_UNTIL(!lattice_security_center_needs_verification(alice->security));
+	TH_WAIT_UNTIL(lattice_security_center_get_user_trust(bob->security, TH_ALICE) == LATTICE_TRUST_LEVEL_VERIFIED);
+	g_assert_true(lattice_chat_controller_send_text(controller, "to all", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "to all")) != NULL &&
+	              lattice_timeline_item_get_verification(item) == LATTICE_VERIFICATION_VERIFIED);
+	TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "to the others")) != NULL &&
+	              lattice_timeline_item_get_verification(item) == LATTICE_VERIFICATION_VERIFIED);
+
+	g_unsetenv("LATTICE_TEST_UNSIGNED_MS");
+	lattice_secret_free(g_steal_pointer(&key));
+	lattice_secret_free(g_steal_pointer(&bob_key));
+	g_clear_object(&controller);
+	party_free(alice);
+	party_free(phone);
+	party_free(bob);
+	e2_server_free(server);
+}
+
 int
 main(
 	int    argc,
@@ -3098,6 +3224,7 @@ main(
 	g_test_add_func("/e2ee/encrypted-media", test_encrypted_media);
 	g_test_add_func("/e2ee/lazy-members", test_lazy_members);
 	g_test_add_func("/e2ee/own-trust", test_own_trust);
+	g_test_add_func("/e2ee/unsigned-session", test_unsigned_session);
 	g_test_add_func("/e2ee/decode-negative", test_decode_negative);
 	g_test_add_func("/e2ee/qr", test_qr);
 	g_test_add_func("/e2ee/qr-scan", test_qr_scan);

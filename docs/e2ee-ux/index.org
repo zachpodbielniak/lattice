@@ -31,7 +31,7 @@ Rules that hold throughout ([[file:../../AGENTS.md][AGENTS.md]], Security first)
 | Property | Values | Shown as |
 |----------+--------+----------|
 | =crypto-state= | =UNAVAILABLE=, =STARTING=, =READY=, =FAILED= (+ =crypto-error=) | |
-| =cross-signing= | =UNKNOWN=, =NOT_SET_UP= (no identity yet), =UNTRUSTED= (this new session is not verified), =TRUSTED= | "This session": verified / not verified yet / no identity |
+| =cross-signing= | =UNKNOWN=, =NOT_SET_UP= (no identity yet), =UNTRUSTED= (this session is not verified, or others cannot see that it is: below), =TRUSTED= | "This session": verified / not verified yet / no identity |
 | =has-cross-signing-keys= | this session holds the private keys | |
 | =has-secret-storage= | the account has a recovery key | "Recovery is set up" |
 | =key-backup= | =UNKNOWN=, =NONE=, =UNTRUSTED=, =TRUSTED_NO_KEY=, =ENABLED= | key backup row |
@@ -184,6 +184,8 @@ The camera itself needs hardware; the path is tested with a generated picture fo
 A message that could not be decrypted is re-rendered in place when its key arrives (a to-device key, a restored backup): the matrix-glib timeline re-announces the event, the bridge reloads the row (=/e2ee/late-key-rerender=).
 
 *Why "Sender not confirmed" shows for people you verified.* It is about the key, not the person. On a new session the messages from before it are read with keys from your key backup, and the backup has no proof of who made a key: whoever can write to it (the homeserver) could have added one. Verifying the sender cannot change that. Messages whose key the sender's own client gave this session are judged by the sender's session as usual. Until matrix-glib 0.25.2 a restored backup kept that better key out, so new messages carried the badge too, until the sender's client changed keys (test: =/e2ee/megolm/direct-key-over-backup=).
+
+The same badge on *new* messages has another cause: the sender's client did not give this session the key, so it came from the backup too. lattice gives keys only to sessions it can verify (=share_keys_with: verified=), and one session of yours without your account's signature is refused while your others get the key; clients that share with every session show nothing. A session can trust the account and still have no signature (the upload failed, another client reset something), and used to say "verified" then. When the signature is missing for a minute, =cross-signing= is =UNTRUSTED=: the banner asks to verify this session, and the recovery key or another session signs it. matrix-glib also tries a failed upload again by itself. Test: =/e2ee/unsigned-session=.
 
 A badge follows trust after the message was decrypted. When a session is verified (emoji, QR, by hand), blocked or unset, or cross-signing trust changes, matrix-glib (0.10.11) checks the decrypted messages of the people concerned again and re-announces the ones whose verdict moved; the bridge redraws those rows. Before, a message received from a session not yet verified kept "Unverified session" for good, even after a successful verification, while the room and member shields already showed the green lock. Test: =/e2ee/sas= (a message from before the verification turns verified).
 
