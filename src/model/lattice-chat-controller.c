@@ -3071,7 +3071,7 @@ lattice_chat_controller_get_draft(
  * is no draft, and changes nothing.  Nor does a thread's, which has none.
  *
  * Returns: %FALSE with %LATTICE_ERROR_INVALID when the text cannot be kept
- *   (over %LATTICE_DRAFT_MAX_BYTES)
+ *   (over #LatticeDraftStore:max-bytes)
  */
 gboolean
 lattice_chat_controller_keep_draft(

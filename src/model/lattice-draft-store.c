@@ -28,13 +28,14 @@
 #include "model/lattice-draft-store-private.h"
 #include "util/lattice-file-private.h"
 
+#include <glib/gstdio.h>
 #include <string.h>
 #include <yaml-glib.h>
 
 typedef struct
 {
-	gchar  *text;
-	gint64  updated;
+	GRefString *text;     /* shared by the store, what changed and a save under way */
+	gint64      updated;
 } Draft;
 
 /* What to save of the drafts: the rooms changed here since the last time. */
@@ -42,8 +43,7 @@ typedef struct
 {
 	GHashTable *changes;  /* key -> Draft; the text is NULL for one that went */
 	GHashTable *gone;     /* accounts whose drafts go */
-	gchar      *all;      /* every draft in memory as a file: for one on disk that is damaged */
-	gsize       length;
+	GHashTable *all;      /* every draft in memory: for a file on disk that is damaged */
 	gboolean    wipe;     /* nothing that is in the file stays */
 	gboolean    forget;   /* drafts are deleted: no file is made for that */
 } SaveJob;
@@ -63,6 +63,7 @@ struct _LatticeDraftStore
 	GHashTable *gone;         /* accounts whose drafts the next save takes out of the file */
 	gboolean    wipe;         /* the next save leaves only what is in memory */
 	gboolean    forget;       /* ...and makes no file when there is none */
+	guint       max_bytes;    /* longest draft taken by lattice_draft_store_set() */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeDraftStore, lattice_draft_store, G_TYPE_OBJECT)
@@ -72,6 +73,7 @@ enum
 	PROP_0,
 	PROP_PATH,
 	PROP_LOADED,
+	PROP_MAX_BYTES,
 	N_PROPS
 };
 
@@ -84,8 +86,21 @@ draft_free(
 	Draft *d;
 
 	d = data;
-	g_free(d->text);
+	g_clear_pointer(&d->text, g_ref_string_release);
 	g_free(d);
+}
+
+/* A draft of @text, which is shared and not copied (%NULL: one that went). */
+static Draft *
+draft_new(
+	GRefString *text,
+	gint64      updated
+){
+	Draft *d = g_new0(Draft, 1);
+
+	d->text = text != NULL ? g_ref_string_acquire(text) : NULL;
+	d->updated = updated;
+	return d;
 }
 
 static void
@@ -118,6 +133,9 @@ lattice_draft_store_get_property(
 	case PROP_LOADED:
 		g_value_set_boolean(value, LATTICE_DRAFT_STORE(object)->loaded);
 		break;
+	case PROP_MAX_BYTES:
+		g_value_set_uint(value, LATTICE_DRAFT_STORE(object)->max_bytes);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -139,6 +157,13 @@ lattice_draft_store_set_property(
 		g_free(self->path);
 		self->path = (g_value_get_string(value) != NULL && *g_value_get_string(value) != '\0')
 		             ? g_value_dup_string(value) : lattice_draft_store_get_default_path();
+		break;
+	case PROP_MAX_BYTES:
+		if (self->max_bytes != g_value_get_uint(value))
+		{
+			self->max_bytes = g_value_get_uint(value);
+			g_object_notify_by_pspec(object, pspec);
+		}
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -171,6 +196,15 @@ lattice_draft_store_class_init(
 	 */
 	props[PROP_LOADED] = g_param_spec_boolean("loaded", NULL, NULL, FALSE,
 	                                          G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeDraftStore:max-bytes:
+	 *
+	 * The longest draft that lattice_draft_store_set() takes, in bytes.
+	 * What is in the file already is read whatever this says.
+	 */
+	props[PROP_MAX_BYTES] = g_param_spec_uint("max-bytes", NULL, NULL, 1, LATTICE_DRAFT_MAX_BYTES,
+	                                          LATTICE_DRAFT_MAX_BYTES,
+	                                          G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -178,6 +212,7 @@ static void
 lattice_draft_store_init(
 	LatticeDraftStore *self
 ){
+	self->max_bytes = LATTICE_DRAFT_MAX_BYTES;
 	self->drafts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
 	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
 	self->forgotten = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -284,12 +319,12 @@ remove_account(
 static gboolean
 valid_text(
 	const gchar  *text,
+	guint         max_bytes,
 	GError      **error
 ){
-	if (strlen(text) > LATTICE_DRAFT_MAX_BYTES)
+	if (strlen(text) > max_bytes)
 	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Draft is larger than %d bytes",
-		            LATTICE_DRAFT_MAX_BYTES);
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Draft is larger than %u bytes", max_bytes);
 		return FALSE;
 	}
 	if (!g_utf8_validate(text, -1, NULL))
@@ -312,7 +347,7 @@ enforce_caps(
 
 	g_hash_table_iter_init(&all, self->drafts);
 	while (g_hash_table_iter_next(&all, NULL, &each))
-		total += strlen(((Draft *)each)->text);
+		total += g_ref_string_length(((Draft *)each)->text);
 	while (g_hash_table_size(self->drafts) > LATTICE_DRAFT_MAX_ROOMS || total > LATTICE_DRAFT_MAX_TOTAL)
 	{
 		GHashTableIter it;
@@ -337,7 +372,7 @@ enforce_caps(
 				oldest_key = key;
 			}
 		}
-		total -= strlen(oldest->text);
+		total -= g_ref_string_length(oldest->text);
 		g_hash_table_remove(self->drafts, oldest_key);
 	}
 }
@@ -390,6 +425,7 @@ load_file(
 	YamlNode *root;
 	YamlNode *node;
 	YamlMapping *mapping;
+	GStatBuf info;
 	gsize len;
 	guint i;
 	guint n;
@@ -399,6 +435,12 @@ load_file(
 	self->dirty = FALSE;
 	if (!g_file_test(self->path, G_FILE_TEST_EXISTS))
 		return TRUE;
+	/* not read into memory to find out that it is too much */
+	if (g_stat(self->path, &info) == 0 && info.st_size > (goffset)LATTICE_DRAFT_MAX_FILE)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is too large", self->path);
+		return FALSE;
+	}
 	if (!g_file_get_contents(self->path, &text, &len, &local))
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "Cannot read %s: %s", self->path, local->message);
@@ -444,10 +486,10 @@ load_file(
 		if (tnode == NULL || yaml_node_get_node_type(tnode) != YAML_NODE_SCALAR)
 			continue;
 		draft = yaml_node_get_scalar(tnode);
-		if (draft == NULL || *draft == '\0' || !valid_text(draft, NULL))
+		if (draft == NULL || *draft == '\0' || !valid_text(draft, LATTICE_DRAFT_MAX_BYTES, NULL))
 			continue;
 		d = g_new0(Draft, 1);
-		d->text = g_strdup(draft);
+		d->text = g_ref_string_new(draft);
 		unode = yaml_mapping_get_member(yaml_node_get_mapping(entry), "updated");
 		if (unode != NULL && yaml_node_get_node_type(unode) == YAML_NODE_SCALAR &&
 		    yaml_node_get_scalar(unode) != NULL)
@@ -514,11 +556,29 @@ yaml_quote(
 	g_string_append_c(out, '"');
 }
 
-/* the file's text: every draft, sorted by room id */
+/* the keys of @drafts, sorted */
+static gchar **
+list_keys(
+	GHashTable *drafts
+){
+	GPtrArray *keys = g_ptr_array_new();
+	GHashTableIter it;
+	gpointer key;
+
+	g_hash_table_iter_init(&it, drafts);
+	while (g_hash_table_iter_next(&it, &key, NULL))
+		g_ptr_array_add(keys, g_strdup(key));
+	g_ptr_array_sort_values(keys, (GCompareFunc)strcmp);
+	g_ptr_array_add(keys, NULL);
+	return (gchar **)g_ptr_array_free(keys, FALSE);
+}
+
+/* the file's text: every draft, sorted by room id.  As long as the drafts
+ * are: on the I/O thread, not where the user types */
 static gchar *
 serialize(
-	LatticeDraftStore *self,
-	gsize             *len
+	GHashTable *drafts,
+	gsize      *len
 ){
 	g_autoptr(GString) out = NULL;
 	g_auto(GStrv) rooms = NULL;
@@ -527,14 +587,14 @@ serialize(
 	out = g_string_new("# lattice composer drafts: what was typed in a room and not sent.\n"
 	                   "# Written by lattice; every value is a double-quoted YAML string.\n"
 	                   "drafts:\n");
-	rooms = lattice_draft_store_list_rooms(self);
+	rooms = list_keys(drafts);
 	if (rooms[0] == NULL)
 		g_string_append(out, "  {}\n");
 	for (i = 0; rooms[i] != NULL; i++)
 	{
 		Draft *d;
 
-		d = g_hash_table_lookup(self->drafts, rooms[i]);
+		d = g_hash_table_lookup(drafts, rooms[i]);
 		g_string_append(out, "  ");
 		yaml_quote(out, rooms[i]);
 		g_string_append(out, ":\n    text: ");
@@ -553,18 +613,25 @@ save_job_free(
 
 	g_hash_table_unref(job->changes);
 	g_hash_table_unref(job->gone);
-	g_free(job->all);
+	g_hash_table_unref(job->all);
 	g_free(job);
 }
 
-/* Takes what there is to save; it is this job's now. */
+/* Takes what there is to save; it is this job's now.  The texts are shared,
+ * so this is quick however long they are. */
 static SaveJob *
 save_job_new(
 	LatticeDraftStore *self
 ){
 	SaveJob *job = g_new0(SaveJob, 1);
+	GHashTableIter it;
+	gpointer key;
+	gpointer value;
 
-	job->all = serialize(self, &job->length);
+	job->all = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
+	g_hash_table_iter_init(&it, self->drafts);
+	while (g_hash_table_iter_next(&it, &key, &value))
+		g_hash_table_insert(job->all, g_strdup(key), draft_new(((Draft *)value)->text, ((Draft *)value)->updated));
 	job->changes = self->changed;
 	self->changed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
 	job->gone = self->gone;
@@ -654,7 +721,6 @@ write_changes(
 		{
 			Draft *change = value;
 			Draft *there = g_hash_table_lookup(file->drafts, key);
-			Draft *d;
 
 			if (there != NULL && there->updated > change->updated)
 				continue;
@@ -663,19 +729,17 @@ write_changes(
 				g_hash_table_remove(file->drafts, key);
 				continue;
 			}
-			d = g_new0(Draft, 1);
-			d->text = g_strdup(change->text);
-			d->updated = change->updated;
-			g_hash_table_replace(file->drafts, g_strdup(key), d);
+			g_hash_table_replace(file->drafts, g_strdup(key), draft_new(change->text, change->updated));
 		}
 		enforce_caps(file);
-		text = serialize(file, &length);
+		text = serialize(file->drafts, &length);
 		ok = lattice_file_write_atomic(path, text, (gssize)length, 0600, error);
 	}
 	else if (g_error_matches(damaged, LATTICE_ERROR, LATTICE_ERROR_INVALID))
 	{
 		g_message("%s; it is written anew", damaged->message);
-		ok = lattice_file_write_atomic(path, job->all, (gssize)job->length, 0600, error);
+		text = serialize(job->all, &length);
+		ok = lattice_file_write_atomic(path, text, (gssize)length, 0600, error);
 	}
 	else
 	{
@@ -979,14 +1043,10 @@ static void
 note_change(
 	LatticeDraftStore *self,
 	const gchar       *key,
-	const gchar       *text,
+	GRefString        *text,
 	gint64             at
 ){
-	Draft *change = g_new0(Draft, 1);
-
-	change->text = g_strdup(text);
-	change->updated = at;
-	g_hash_table_replace(self->changed, g_strdup(key), change);
+	g_hash_table_replace(self->changed, g_strdup(key), draft_new(text, at));
 	self->dirty = TRUE;
 }
 
@@ -1017,7 +1077,7 @@ drop(
  * room that has no account yet becomes this account's.
  *
  * Returns: %FALSE with %LATTICE_ERROR_INVALID for a bad id, text
- *   over %LATTICE_DRAFT_MAX_BYTES or invalid UTF-8; the old draft stays
+ *   over #LatticeDraftStore:max-bytes or invalid UTF-8; the old draft stays
  */
 gboolean
 lattice_draft_store_set(
@@ -1045,7 +1105,7 @@ lattice_draft_store_set(
 			drop(self, room_id, now);
 		return TRUE;
 	}
-	if (!valid_text(text, error))
+	if (!valid_text(text, self->max_bytes, error))
 		return FALSE;
 	/* a composer still open in a room whose account was deleted here */
 	if (g_hash_table_contains(self->forgotten, user_id != NULL ? user_id : room_id))
@@ -1057,10 +1117,10 @@ lattice_draft_store_set(
 	if (d != NULL && strcmp(d->text, text) == 0)
 		return TRUE;
 	d = g_new0(Draft, 1);
-	d->text = g_strdup(text);
+	d->text = g_ref_string_new(text);
 	d->updated = now;
 	g_hash_table_replace(self->drafts, g_strdup(key), d);
-	note_change(self, key, text, now);
+	note_change(self, key, d->text, now);
 	enforce_caps(self);
 	return TRUE;
 }
@@ -1128,18 +1188,8 @@ gchar **
 lattice_draft_store_list_rooms(
 	LatticeDraftStore *self
 ){
-	GPtrArray *rooms;
-	GHashTableIter it;
-	gpointer key;
-
 	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), NULL);
-	rooms = g_ptr_array_new();
-	g_hash_table_iter_init(&it, self->drafts);
-	while (g_hash_table_iter_next(&it, &key, NULL))
-		g_ptr_array_add(rooms, g_strdup(key));
-	g_ptr_array_sort_values(rooms, (GCompareFunc)strcmp);
-	g_ptr_array_add(rooms, NULL);
-	return (gchar **)g_ptr_array_free(rooms, FALSE);
+	return list_keys(self->drafts);
 }
 
 /**

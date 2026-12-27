@@ -2141,7 +2141,7 @@ smoke_waits_in_its_room(
 ){
 	g_autofree gchar *home = g_strdup(chat->room_id);
 	g_autofree gchar *away = NULL;
-	g_autofree gchar *lengthy = g_strnfill(LATTICE_DRAFT_MAX_BYTES + 10, 'x');
+	g_autofree gchar *lengthy = g_strnfill(4096, 'x');
 	g_autofree gchar *there = NULL;
 	g_autofree gchar *back = NULL;
 	g_autofree gchar *edited_there = NULL;
@@ -2158,6 +2158,7 @@ smoke_waits_in_its_room(
 		if (id != NULL && lattice_gtk_tiles_find(self, id) == NULL)
 			away = g_strdup(id);
 	}
+	g_object_set(lattice_app_get_drafts(self->app), "max-bytes", 1024u, NULL);
 	lattice_gtk_composer_set_text(chat, lengthy);
 	lattice_gtk_chat_open_room(chat, away);
 	files_there = chat->attachments->len;
@@ -2168,6 +2169,7 @@ smoke_waits_in_its_room(
 	        files_there == 0 && chat->attachments->len == 1 ? "yes" : "no", files_there, chat->attachments->len);
 	g_print("gui-smoke: a text too long for the drafts waits in its room: %s\n",
 	        strcmp(there, lengthy) != 0 && strcmp(back, lengthy) == 0 ? "yes" : "no");
+	g_object_set(lattice_app_get_drafts(self->app), "max-bytes", (guint)LATTICE_DRAFT_MAX_BYTES, NULL);
 
 	lattice_gtk_composer_set_text(chat, "the draft before");
 	if (lattice_chat_controller_start_edit_last(chat->controller, &own))

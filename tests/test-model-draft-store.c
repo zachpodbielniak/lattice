@@ -11,6 +11,7 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static gchar *
 fresh_path(
@@ -198,12 +199,25 @@ test_long_texts(void)
 	g_autoptr(LatticeDraftStore) store = lattice_draft_store_new(path);
 	g_autoptr(LatticeDraftStore) again = lattice_draft_store_new(path);
 	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = g_strnfill(LATTICE_DRAFT_MAX_BYTES, 'x');
 	/* each a six-byte escape in the file */
-	g_autofree gchar *text = g_strnfill(LATTICE_DRAFT_MAX_BYTES, '\001');
+	g_autofree gchar *escapes = g_strnfill(1024 * 1024, '\001');
 	g_auto(GStrv) kept = NULL;
 	guint i;
 
-	for (i = 0; i < 12; i++)
+	/* the longest there may be, and one that is six times as long on disk */
+	g_assert_true(lattice_draft_store_set(store, "@me:x", "!longest:x", text, &error));
+	g_assert_true(lattice_draft_store_set(store, "@me:x", "!escapes:x", escapes, &error));
+	g_assert_true(lattice_draft_store_save(store, &error));
+	g_assert_true(lattice_draft_store_load(again, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(lattice_draft_store_get(again, "@me:x", "!longest:x"), ==, text);
+	g_assert_cmpstr(lattice_draft_store_get(again, "@me:x", "!escapes:x"), ==, escapes);
+	g_assert_true(lattice_draft_store_set(store, "@me:x", "!longest:x", NULL, &error));
+	g_assert_true(lattice_draft_store_set(store, "@me:x", "!escapes:x", NULL, &error));
+
+	/* all together have a limit too: the last ones stay */
+	for (i = 0; i < 6; i++)
 	{
 		g_autofree gchar *room = g_strdup_printf("!long%02u:x", i);
 
@@ -213,10 +227,30 @@ test_long_texts(void)
 	}
 	kept = lattice_draft_store_list_rooms(store);
 	g_assert_cmpuint(g_strv_length(kept), ==, LATTICE_DRAFT_MAX_TOTAL / LATTICE_DRAFT_MAX_BYTES);
+	g_assert_cmpstr(lattice_draft_store_get(store, "@me:x", "!long05:x"), ==, text);
+}
+
+/* A lower limit is for what is written, not for what is there already. */
+static void
+test_max_bytes(void)
+{
+	g_autofree gchar *path = fresh_path("max-bytes");
+	g_autoptr(LatticeDraftStore) store = lattice_draft_store_new(path);
+	g_autoptr(GError) error = NULL;
+	guint most = 0;
+
+	g_object_get(store, "max-bytes", &most, NULL);
+	g_assert_cmpuint(most, ==, LATTICE_DRAFT_MAX_BYTES);
+	g_assert_true(lattice_draft_store_set(store, "@me:x", "!r:x", "longer than four", &error));
 	g_assert_true(lattice_draft_store_save(store, &error));
-	g_assert_true(lattice_draft_store_load(again, &error));
+	g_object_set(store, "max-bytes", 4u, NULL);
+	g_assert_true(lattice_draft_store_load(store, &error));
 	g_assert_no_error(error);
-	g_assert_cmpstr(lattice_draft_store_get(again, "@me:x", "!long11:x"), ==, text);
+	g_assert_cmpstr(lattice_draft_store_get(store, "@me:x", "!r:x"), ==, "longer than four");
+	g_assert_true(lattice_draft_store_set(store, "@me:x", "!r:x", "four", &error));
+	g_assert_false(lattice_draft_store_set(store, "@me:x", "!r:x", "fives", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_assert_cmpstr(lattice_draft_store_get(store, "@me:x", "!r:x"), ==, "four");
 }
 
 static void
@@ -276,13 +310,8 @@ test_damaged_files(void)
 
 	/* too large */
 	{
-		gchar *huge;
-
-		huge = g_malloc(LATTICE_DRAFT_MAX_FILE + 2);
-		memset(huge, '#', LATTICE_DRAFT_MAX_FILE + 1);
-		huge[LATTICE_DRAFT_MAX_FILE + 1] = '\0';
-		write_file(path, huge, -1);
-		g_free(huge);
+		/* sparse: nothing of it is on the disk, and it is not read */
+		g_assert_cmpint(truncate(path, (off_t)LATTICE_DRAFT_MAX_FILE + 1), ==, 0);
 		g_assert_false(lattice_draft_store_load(store, &error));
 		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 		g_clear_error(&error);
@@ -312,6 +341,7 @@ main(
 	g_test_add_func("/drafts/default-path", test_default_path);
 	g_test_add_func("/drafts/accounts", test_accounts);
 	g_test_add_func("/drafts/long-texts", test_long_texts);
+	g_test_add_func("/drafts/max-bytes", test_max_bytes);
 	g_test_add_func("/drafts/round-trip", test_round_trip);
 	g_test_add_func("/drafts/caps", test_caps_and_refusals);
 	g_test_add_func("/drafts/damaged", test_damaged_files);
