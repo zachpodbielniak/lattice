@@ -2027,6 +2027,12 @@ lattice_gtk_keep_pasted_dir(
 	gchar             *dir
 );
 
+void
+lattice_gtk_composer_take_image(
+	LatticeGtkChat *chat,
+	GBytes         *bytes
+);
+
 gboolean
 lattice_gtk_composer_attach_texture(
 	LatticeGtkChat  *chat,

@@ -33,6 +33,10 @@
 
 #include "lattice-gtk-private.h"
 
+#ifdef __ANDROID__
+#include <libredroid-keyboard-images.h>
+#endif
+
 #ifdef LATTICE_HAVE_LIBSPELLING
 #include <libspelling.h>
 #endif
@@ -761,10 +765,13 @@ lattice_gtk_composer_attach_path(
 	lattice_gtk_target_free(target);
 }
 
-/* a pasted image's pixels, encoded and written on a worker thread */
+/* a pasted image's pixels, encoded and written on a worker thread; or a
+ * file's bytes, written as they are (an animation stays one) */
 typedef struct
 {
 	GBytes *rgba;
+	GBytes *file;       /* instead of the pixels */
+	LatticeSticker *sticker; /* set by the worker: the file is one */
 	gint    width;
 	gint    height;
 	gsize   stride;
@@ -777,7 +784,9 @@ paste_job_free(
 ){
 	PasteJob *job = data;
 
-	g_bytes_unref(job->rgba);
+	g_clear_pointer(&job->rgba, g_bytes_unref);
+	g_clear_pointer(&job->file, g_bytes_unref);
+	g_clear_object(&job->sticker);
 	g_free(job->path);
 	g_free(job);
 }
@@ -796,15 +805,30 @@ paste_thread(
 	g_autofree gchar *dir = NULL;
 	g_autofree gchar *stamp = NULL;
 	g_autofree gchar *name = NULL;
+	g_autofree gchar *mimetype = NULL;
 	GError *error = NULL;
 	gconstpointer bytes;
 	gsize size;
 
 	(void)source;
 	(void)cancellable;
-	/* a memory texture of the downloaded pixels: safe off the UI thread */
-	texture = gdk_memory_texture_new(job->width, job->height, GDK_MEMORY_R8G8B8A8, job->rgba, job->stride);
-	png = gdk_texture_save_to_png_bytes(texture);
+	if (job->file != NULL)
+	{
+		/* another program's bytes: by what they are, not what it says */
+		if (!lattice_sticker_probe_image_data(g_bytes_get_data(job->file, NULL), g_bytes_get_size(job->file),
+		                                      &mimetype, NULL, NULL, &error))
+		{
+			g_task_return_error(task, error);
+			return;
+		}
+		png = g_bytes_ref(job->file);
+	}
+	else
+	{
+		/* a memory texture of the downloaded pixels: safe off the UI thread */
+		texture = gdk_memory_texture_new(job->width, job->height, GDK_MEMORY_R8G8B8A8, job->rgba, job->stride);
+		png = gdk_texture_save_to_png_bytes(texture);
+	}
 	if (png == NULL || g_bytes_get_size(png) == 0)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the pasted image could not be read");
@@ -818,7 +842,9 @@ paste_thread(
 	}
 	now = g_date_time_new_now_local();
 	stamp = g_date_time_format(now, "%Y-%m-%d_%H-%M-%S");
-	name = g_strdup_printf("pasted-image_%s.png", stamp);
+	/* "image/webp" and the others name their own ending */
+	name = job->file != NULL ? g_strdup_printf("keyboard-image_%s.%s", stamp, strchr(mimetype, '/') + 1)
+	                         : g_strdup_printf("pasted-image_%s.png", stamp);
 	job->path = g_build_filename(dir, name, NULL);
 	bytes = g_bytes_get_data(png, &size);
 	if (!g_file_set_contents_full(job->path, bytes, (gssize)size, G_FILE_SET_CONTENTS_CONSISTENT, 0600, &error))
@@ -827,6 +853,8 @@ paste_thread(
 		g_task_return_error(task, error);
 		return;
 	}
+	if (job->file != NULL)
+		job->sticker = lattice_sticker_new_received(job->path, job->file, NULL);
 	g_task_return_pointer(task, g_steal_pointer(&dir), g_free);
 }
 
@@ -839,6 +867,7 @@ on_pasted(
 	LatticeGtkTarget *target = user_data;
 	PasteJob *job = g_task_get_task_data(G_TASK(result));
 	g_autoptr(GError) error = NULL;
+	LatticeGtkChat *chat;
 	gchar *dir;
 
 	(void)source;
@@ -860,7 +889,13 @@ on_pasted(
 	/* the directory lives as long as the frontend (backend->pasted_dirs):
 	 * the pane may close while the upload still reads the file */
 	lattice_gtk_keep_pasted_dir(target->backend, dir);
-	attach_checked(target, job->path);
+	/* a sticker goes at once, as one from the picker does, while its room
+	 * is still the open one; threads take none, so it is attached there */
+	chat = job->sticker != NULL ? lattice_gtk_target_get_pane(target) : NULL;
+	if (chat != NULL && lattice_chat_controller_get_thread_root(target->controller) == NULL)
+		lattice_gtk_stickers_send(chat, job->sticker);
+	else
+		attach_checked(target, job->path);
 	lattice_gtk_target_free(target);
 }
 
@@ -914,6 +949,55 @@ lattice_gtk_composer_attach_texture(
 	lattice_gtk_target_free(target);
 	return ok;
 }
+
+/*
+ * lattice_gtk_composer_take_image:
+ *
+ * An image file's bytes from another program (an Android keyboard): kept
+ * as they are, written like a pasted image.  A sticker (see
+ * lattice_sticker_new_received()) is sent, anything else is attached; what
+ * is no PNG, JPEG, GIF or WebP is refused with a toast.
+ */
+void
+lattice_gtk_composer_take_image(
+	LatticeGtkChat *chat,
+	GBytes         *bytes
+){
+	g_autoptr(GTask) task = NULL;
+	PasteJob *job;
+
+	if (chat->controller == NULL)
+		return;
+	job = g_new0(PasteJob, 1);
+	job->file = g_bytes_ref(bytes);
+	task = g_task_new(NULL, NULL, on_pasted, lattice_gtk_target_new(chat));
+	g_task_set_task_data(task, job, paste_job_free);
+	g_task_run_in_thread(task, paste_thread);
+}
+
+#ifdef __ANDROID__
+static void
+on_keyboard_image(
+	GtkWidget    *widget,
+	GBytes       *bytes,
+	const gchar  *mimetype,
+	const GError *error,
+	gpointer      user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	(void)widget;
+	(void)mimetype;
+	if (bytes != NULL)
+		lattice_gtk_composer_take_image(chat, bytes);
+	else
+	{
+		g_autofree gchar *text = g_strdup_printf("The keyboard's image could not be read: %s", error->message);
+
+		lattice_gtk_toast(chat->backend, text);
+	}
+}
+#endif
 
 /* Attaches the files of a file list (each fetched and checked off the UI
  * thread); returns how many were files. */
@@ -2358,6 +2442,16 @@ lattice_gtk_composer_new(
 	g_signal_connect(chat->buffer, "changed", G_CALLBACK(on_buffer_changed), chat);
 	/* Ctrl+V of files or an image attaches them (on_paste_clipboard) */
 	g_signal_connect(chat->text, "paste-clipboard", G_CALLBACK(on_paste_clipboard), chat);
+#ifdef __ANDROID__
+	/* keyboards offer stickers and GIFs only where they are taken */
+	{
+		static const gchar *const types[] = {
+			"image/png", "image/gif", "image/jpeg", "image/webp", "image/webp.wasticker", NULL
+		};
+
+		libredroid_keyboard_images_accept(GTK_WIDGET(chat->text), types, on_keyboard_image, chat, NULL);
+	}
+#endif
 	keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), chat);

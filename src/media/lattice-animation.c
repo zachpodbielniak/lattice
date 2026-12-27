@@ -11,7 +11,9 @@
  *     (LATTICE_MEDIA_MAX_DECODE_BYTES) and its type is sniffed from magic
  *     bytes (GIF, WebP, PNG, JPEG; anything else is refused);
  *   - decoding is glycin's (GLYCIN=1): its loaders run in a sandboxed
- *     process, not in lattice;
+ *     process, not in lattice.  On Android, where there is no glycin, it is
+ *     the system's AImageDecoder (GIF and WebP), in lattice's own process,
+ *     which Android keeps apart from everything else;
  *   - the source size is checked from the header before any frame is
  *     decoded (LATTICE_MEDIA_MAX_DIMENSION, LATTICE_MEDIA_MAX_DECODE_PIXELS);
  *   - every frame is scaled down here to the size it is drawn at (glycin's
@@ -32,6 +34,15 @@
 
 #ifdef LATTICE_HAVE_GLYCIN
 #include <glycin.h>
+#endif
+#ifdef __ANDROID__
+#include <android/bitmap.h>
+#include <android/imagedecoder.h>
+#endif
+
+/* something here decodes frames */
+#if defined(LATTICE_HAVE_GLYCIN) || defined(__ANDROID__)
+#define HAVE_FRAMES (1)
 #endif
 
 #include <string.h>
@@ -232,7 +243,8 @@ lattice_animation_is_animated(
 /**
  * lattice_media_can_decode_animation:
  *
- * Whether this build decodes animated images (glycin, `GLYCIN=1`).
+ * Whether this build decodes animated images (glycin, `GLYCIN=1`, or
+ * Android's own decoder).
  * Without it lattice_media_decode_animation() fails with
  * %LATTICE_ERROR_NOT_SUPPORTED and frontends show the first frame
  * (lattice_media_decode_image()).
@@ -242,7 +254,7 @@ lattice_animation_is_animated(
 gboolean
 lattice_media_can_decode_animation(void)
 {
-#ifdef LATTICE_HAVE_GLYCIN
+#ifdef HAVE_FRAMES
 	return TRUE;
 #else
 	return FALSE;
@@ -412,6 +424,9 @@ load_image(
 	return image;
 }
 
+#endif
+
+#ifdef HAVE_FRAMES
 /* Whether a decode should stop: the caller cancelled it. */
 static gboolean
 cancellable_is_cancelled(
@@ -442,6 +457,173 @@ fit_size(
 	}
 	*out_w = MAX(1, (guint)(w * scale));
 	*out_h = MAX(1, (guint)(h * scale));
+}
+
+/* An animation's delays get the floor; a still image keeps 0. */
+static void
+floor_delays(
+	LatticeAnimation *anim
+){
+	guint i;
+
+	if (anim->frames->len == 1)
+	{
+		g_array_index(anim->delays, guint, 0) = 0;
+		return;
+	}
+	for (i = 0; i < anim->delays->len; i++)
+		if (g_array_index(anim->delays, guint, i) < LATTICE_ANIMATION_MIN_DELAY_MS)
+			g_array_index(anim->delays, guint, i) = LATTICE_ANIMATION_MIN_DELAY_MS;
+}
+#endif
+
+#ifdef __ANDROID__
+/* A copy of a canvas of premultiplied pixels, not premultiplied. */
+static GBytes *
+straight_frame(
+	const guint8 *canvas,
+	gsize         stride,
+	guint         width,
+	guint         height
+){
+	gsize size = (gsize)width * height * 4;
+	guint8 *out = g_malloc(size);
+	guint8 *o = out;
+	guint x;
+	guint y;
+
+	for (y = 0; y < height; y++)
+	{
+		const guint8 *p = canvas + (gsize)y * stride;
+
+		for (x = 0; x < width; x++, p += 4, o += 4)
+		{
+			guint alpha = p[3];
+
+			if (alpha == 0xff || alpha == 0)
+				memcpy(o, p, 4);
+			else
+			{
+				o[0] = (guint8)MIN((p[0] * 255u + alpha / 2) / alpha, 255u);
+				o[1] = (guint8)MIN((p[1] * 255u + alpha / 2) / alpha, 255u);
+				o[2] = (guint8)MIN((p[2] * 255u + alpha / 2) / alpha, 255u);
+				o[3] = (guint8)alpha;
+			}
+		}
+	}
+	return g_bytes_new_take(out, size);
+}
+
+/*
+ * One decode through Android's AImageDecoder (see
+ * lattice_media_decode_animation()), with the bounds of decode_glycin().
+ * It draws each frame over the one before in the same canvas, so the
+ * canvas is kept between frames, and scales while it decodes.
+ */
+static LatticeAnimation *
+decode_android(
+	GBytes        *data,
+	guint          max_width,
+	guint          max_height,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	g_autoptr(LatticeAnimation) anim = NULL;
+	g_autofree guint8 *canvas = NULL;
+	AImageDecoder *decoder = NULL;
+	AImageDecoderFrameInfo *info = NULL;
+	const AImageDecoderHeaderInfo *header;
+	const gchar *broken = NULL;
+	gint32 src_w;
+	gint32 src_h;
+	guint dst_w;
+	guint dst_h;
+	gsize frame_bytes;
+	gsize stride;
+	int result;
+
+	if (AImageDecoder_createFromBuffer(g_bytes_get_data(data, NULL), g_bytes_get_size(data), &decoder) !=
+	    ANDROID_IMAGE_DECODER_SUCCESS)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+		return NULL;
+	}
+
+	/* the header's size, checked before any frame is decoded */
+	header = AImageDecoder_getHeaderInfo(decoder);
+	src_w = AImageDecoderHeaderInfo_getWidth(header);
+	src_h = AImageDecoderHeaderInfo_getHeight(header);
+	if (src_w <= 0 || src_h <= 0 || src_w > LATTICE_MEDIA_MAX_DIMENSION || src_h > LATTICE_MEDIA_MAX_DIMENSION ||
+	    (gint64)src_w * (gint64)src_h > LATTICE_MEDIA_MAX_DECODE_PIXELS)
+	{
+		AImageDecoder_delete(decoder);
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the image is too large to show");
+		return NULL;
+	}
+	fit_size((guint)src_w, (guint)src_h, CLAMP(max_width, 1, 4096), CLAMP(max_height, 1, 4096), &dst_w, &dst_h);
+	frame_bytes = (gsize)dst_w * dst_h * 4;
+	if (AImageDecoder_setAndroidBitmapFormat(decoder, ANDROID_BITMAP_FORMAT_RGBA_8888) !=
+	    ANDROID_IMAGE_DECODER_SUCCESS ||
+	    AImageDecoder_setTargetSize(decoder, (gint32)dst_w, (gint32)dst_h) != ANDROID_IMAGE_DECODER_SUCCESS)
+		broken = "the image could not be read";
+	stride = AImageDecoder_getMinimumStride(decoder);
+	if (broken == NULL && stride < (gsize)dst_w * 4)
+		broken = "the image could not be read";
+	if (broken == NULL)
+		canvas = g_malloc0(stride * dst_h);
+	info = AImageDecoderFrameInfo_create();
+	anim = g_object_new(LATTICE_TYPE_ANIMATION, NULL);
+	anim->width = dst_w;
+	anim->height = dst_h;
+
+	while (broken == NULL)
+	{
+		gint64 delay_ms = 0;
+		guint delay;
+
+		if (cancellable_is_cancelled(cancellable, error))
+			goto fail;
+		/* the budget, before this frame is kept */
+		if (anim->frames->len + 1 > LATTICE_ANIMATION_MAX_FRAMES ||
+		    (gint64)frame_bytes * (anim->frames->len + 1) > LATTICE_ANIMATION_MAX_BYTES)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE,
+			                    "the animation has too many frames to show");
+			goto fail;
+		}
+		if (AImageDecoder_decodeImage(decoder, canvas, stride, stride * dst_h) != ANDROID_IMAGE_DECODER_SUCCESS)
+		{
+			broken = "the image could not be read";
+			break;
+		}
+		g_ptr_array_add(anim->frames, straight_frame(canvas, stride, dst_w, dst_h));
+		if (AImageDecoder_getFrameInfo(decoder, info) == ANDROID_IMAGE_DECODER_SUCCESS)
+			delay_ms = AImageDecoderFrameInfo_getDuration(info) / G_GINT64_CONSTANT(1000000);
+		delay = (guint)CLAMP(delay_ms, 0, (gint64)(G_MAXUINT / 2));
+		g_array_append_val(anim->delays, delay);
+
+		if (!AImageDecoder_isAnimated(decoder))
+			break;
+		result = AImageDecoder_advanceFrame(decoder);
+		if (result == ANDROID_IMAGE_DECODER_FINISHED)
+			break;
+		if (result != ANDROID_IMAGE_DECODER_SUCCESS)
+			broken = "the image could not be read";
+	}
+	if (broken != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, broken);
+		goto fail;
+	}
+	AImageDecoderFrameInfo_delete(info);
+	AImageDecoder_delete(decoder);
+	floor_delays(anim);
+	return g_steal_pointer(&anim);
+
+fail:
+	AImageDecoderFrameInfo_delete(info);
+	AImageDecoder_delete(decoder);
+	return NULL;
 }
 #endif
 
@@ -583,17 +765,7 @@ decode_glycin(
 		g_array_append_val(anim->delays, delay_ms);
 	}
 
-	/* an animation's delays get the floor; a still image keeps 0 */
-	if (anim->frames->len > 1)
-	{
-		guint i;
-
-		for (i = 0; i < anim->delays->len; i++)
-			if (g_array_index(anim->delays, guint, i) < LATTICE_ANIMATION_MIN_DELAY_MS)
-				g_array_index(anim->delays, guint, i) = LATTICE_ANIMATION_MIN_DELAY_MS;
-	}
-	else
-		g_array_index(anim->delays, guint, 0) = 0;
+	floor_delays(anim);
 	return g_steal_pointer(&anim);
 }
 #endif
@@ -651,6 +823,8 @@ decode_animation_internal(
 			g_usleep((gulong)LOADER_RETRY_US << attempt);
 		}
 	}
+#elif defined(__ANDROID__)
+	return decode_android(data, max_width, max_height, cancellable, error);
 #else
 	(void)max_width;
 	(void)max_height;
@@ -677,7 +851,7 @@ decode_animation_internal(
  * of decoded pixels (over either: %LATTICE_ERROR_TOO_LARGE, nothing
  * kept).  The type is sniffed from magic bytes; anything else is
  * %LATTICE_ERROR_INVALID, as is an image glycin cannot read.  A still
- * image gives one frame.  Blocks: a frontend calls
+ * image gives one frame.  On Android an APNG does too.  Blocks: a frontend calls
  * lattice_media_decode_animation_async() instead.  Without glycin
  * (`GLYCIN=0`) it fails with %LATTICE_ERROR_NOT_SUPPORTED.
  *

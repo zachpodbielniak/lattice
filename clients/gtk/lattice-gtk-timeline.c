@@ -542,7 +542,7 @@ media_block(
 	{
 		LatticeGifAutoplay mode = lattice_gtk_media_gif_autoplay(chat->backend);
 
-		if (!sticker && lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE &&
+		if ((sticker || lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE) &&
 		    lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(item)) &&
 		    lattice_media_can_decode_animation() && mode != LATTICE_GIF_AUTOPLAY_NEVER)
 			lattice_gtk_media_load_animated(chat->backend, picture, lattice_timeline_item_get_media_mxc(item),

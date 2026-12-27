@@ -140,6 +140,10 @@ Publishing builds a =MatrixEmotePack= image by image: an image with an =mxc://= 
 
 - libregnum ([[file:../frontends/lrg/conversation.org][lattice --lrg]]): a grid with a search over it for stickers, another for emoji with the packs' custom ones first; the same picker keys. Publishing and turning packs on or off not yet. =M-x sticker-packs= publishes a pack, offers a room's everywhere, or deletes one.
 
+** From an Android keyboard
+
+On Android the message field takes the stickers, GIFs and pictures of the keyboard (=libredroid-keyboard-images.h=; other apps' keyboards say "this app doesn't accept stickers" where a field does not). The bytes are written to a private file as they are, so an animation stays one, by a worker thread that goes by their magic bytes and not by the type the keyboard names (=lattice_gtk_composer_take_image()=). =lattice_sticker_new_received()= decides: a PNG, GIF or WebP of at most 512 pixels a side is a sticker and is sent at once, as one from the picker is; anything else is attached for the user to look at first. In a thread, which takes no stickers, all are attached. Test: =/sticker/received=.
+
 * Not yet
 
 - Recent stickers; custom emoji as reactions; a TUI picker with image previews (kitty or sixel).

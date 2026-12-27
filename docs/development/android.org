@@ -111,7 +111,7 @@ The job runs in =git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all        # makes the toolchain image, when there is none
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ci-image
 podman login git.podbielniak.com                             # a token with the write:package scope
-podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.10.0
+podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.11.0
 #+end_src
 
 - =ci-image= takes libredroid and yaml-glib as they are committed, and records libredroid's commit in the label =org.lattice.libredroid.commit=.
@@ -131,7 +131,8 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 | Voice and video calls, voice messages, sound, video | no: =CALLS=0=, =GST=0= |
 | Plugins (Lua, Tallow) | the built-in ones are in the APK, all off until you turn one on (Preferences, Plugins). A =files= scope means lattice's own folder there, as an app sees no other |
 | AI, spell checking, scanning a QR code, =.wasticker= archives | no |
-| Animated images | first frame; still images are decoded inside lattice's process, without glycin's sandbox |
+| Animated images | GIF and WebP, by Android's own decoder (=AImageDecoder=); an APNG shows its first frame. All images are decoded inside lattice's process, without glycin's sandbox |
+| Stickers, GIFs and pictures from the keyboard | yes, in the message field. A PNG, GIF or WebP of at most 512 pixels a side is sent at once as a sticker; anything larger, a JPEG, and all of them in a thread are attached, to be sent by hand |
 | The daemon | no: the window does the work itself (=--standalone=) |
 | Suggestions, autocorrect and swipe typing | no: GTK asks the keyboard for plain keys |
 | Screen readers | no: GTK has no accessibility on Android |

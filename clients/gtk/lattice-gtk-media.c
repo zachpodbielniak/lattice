@@ -235,7 +235,11 @@ typedef struct
 	guint               h;
 	LatticeGifAutoplay  mode;
 	GBytes             *bytes;        /* kept for the still fallback */
+	guint               shrunk;       /* how often the size was halved to fit the budget */
 } AnimLoad;
+
+/* an animation too large at its size is tried at a half and a quarter */
+#define ANIMATION_SHRINKS (2)
 
 static void
 anim_load_free(
@@ -312,6 +316,16 @@ on_animation_decoded(
 	if (frames == NULL)
 	{
 		GBytes *data;
+
+		/* over the byte budget at this size (a phone draws at three times
+		 * the size): softer, but it moves */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE) && load->shrunk < ANIMATION_SHRINKS)
+		{
+			load->shrunk++;
+			lattice_media_decode_animation_async(load->bytes, MAX(1u, load->w >> load->shrunk),
+			                                     MAX(1u, load->h >> load->shrunk), NULL, on_animation_decoded, load);
+			return;
+		}
 
 		/* too many frames, no glycin, a format only gdk-pixbuf reads:
 		 * the first frame, as before */
