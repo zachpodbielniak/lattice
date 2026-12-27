@@ -18,6 +18,7 @@
 #include "account/lattice-homeserver.h"
 #include "account/lattice-notifier.h"
 #include "account/lattice-secret-prompt.h"
+#include "account/lattice-system-key.h"
 
 G_BEGIN_DECLS
 
@@ -192,6 +193,37 @@ lattice_account_manager_find_room_account(
 gboolean
 lattice_account_manager_save(
 	LatticeAccountManager  *self,
+	GError                **error
+);
+
+void
+lattice_account_manager_set_system_key(
+	LatticeAccountManager *self,
+	LatticeSystemKey      *key
+);
+
+gboolean
+lattice_account_manager_get_system_key_opens(
+	LatticeAccountManager *self
+);
+
+gboolean
+lattice_account_manager_get_passphrase_known(
+	LatticeAccountManager *self
+);
+
+void
+lattice_account_manager_start_over_async(
+	LatticeAccountManager *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
+gboolean
+lattice_account_manager_start_over_finish(
+	LatticeAccountManager  *self,
+	GAsyncResult           *result,
 	GError                **error
 );
 

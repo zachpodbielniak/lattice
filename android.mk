@@ -23,7 +23,7 @@
 
 LIBREDROID_DIR    ?=
 LIBREDROID        ?= $(if $(LIBREDROID_DIR),$(LIBREDROID_DIR)/build/release/libredroid,libredroid)
-LIBREDROID_MIN     = 0.9.0
+LIBREDROID_MIN     = 0.10.0
 ANDROID_TOOLCHAIN ?= container
 ANDROID_ABI        = $(if $(filter aarch64,$(ANDROID_ARCH)),arm64-v8a,x86_64)
 ANDROID_YAML       = $(OUTDIR)/libredroid.yaml
@@ -58,7 +58,7 @@ android-check:
 		echo "lattice: no libredroid program: $(LIBREDROID)" >&2; \
 		echo "lattice: pass LIBREDROID_DIR=/path/to/libredroid (a checkout)" >&2; exit 1; fi; \
 	if test "$$(printf '%s\n' $(LIBREDROID_MIN) "$$v" | sort -V | head -n 1)" != $(LIBREDROID_MIN); then \
-		echo "lattice: libredroid $$v is too old, $(LIBREDROID_MIN) is needed (libadwaita, TLS, Rust)" >&2; exit 1; fi
+		echo "lattice: libredroid $$v is too old, $(LIBREDROID_MIN) is needed (the fingerprint)" >&2; exit 1; fi
 	@for f in $(YAML_GLIB_DIR)/Makefile $(LQL_DIR)/Makefile $(ORM_GLIB_DIR)/Makefile $(MATRIX_GLIB_DIR)/Makefile \
 		$(MATRIX_GLIB_DIR)/deps/vodozemac/Cargo.toml; do \
 		test -f $$f || { echo "lattice: $$f missing; run: git submodule update --init --recursive" >&2; exit 1; }; done

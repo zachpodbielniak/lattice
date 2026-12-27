@@ -45,7 +45,13 @@ libredroid copies *the files git tracks*, as they are in the worktree: =git add=
 
 * Signing in, and where the tokens go
 
-Android has no Secret Service, so =security.secret_backend= is always the start-up passphrase there, as on macOS ([[file:../accounts/index.org][accounts]]). lattice asks for one the first time and at every start after that.
+Android has no Secret Service, so =security.secret_backend= is always the passphrase store there, as on macOS ([[file:../accounts/index.org][accounts]]). Nobody types that passphrase: it is random, and a key in the Android Keystore seals it (=<data>/secrets/system-key=). At each start Android asks for the fingerprint, with the phone's PIN, pattern or password as the other way in, and only then lets lattice use that key. lattice never sees the fingerprint or the PIN. The rules are liblattice's ([[file:../accounts/index.org::*The system's key][The system's key]]); =clients/gtk/lattice-gtk-system-key.c= is the Android side, over libredroid's =libredroid-device-key.h= (permission =fingerprint=).
+
+- *A new install*: the first sign-in brings up Android's prompt once, to seal the passphrase. Who closes it chooses a passphrase to type instead.
+- *Updating from 0.63.2 or older*: lattice asks for the typed passphrase one last time, then for the fingerprint. The passphrase keeps working as a second way.
+- *A phone without a screen lock*: Android has nothing to ask for, so lattice opens without a question. Once there is a screen lock, the next start seals the passphrase again with a key that needs it.
+- *The prompt was closed*: "lattice is locked", with a button that asks again.
+- *The screen lock was removed*: Android destroys the key. With a typed passphrase lattice asks for that; without one, what is stored can never be read again, so "Sign in again" moves it into =unreadable-<time>= and opens the sign-in with the server and the user filled in. The recovery key or another device brings the encrypted messages back. A new fingerprint does not do this.
 
 All files are in the app's internal storage, which no other app and no computer on the USB port can read; lattice sets that up itself (=android_init()= in =clients/main.c=), because GTK's own choice is the external storage. An update keeps them, uninstalling the app removes them, and Android's backup is off for the app.
 
@@ -105,7 +111,7 @@ The job runs in =git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all        # makes the toolchain image, when there is none
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ci-image
 podman login git.podbielniak.com                             # a token with the write:package scope
-podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.9.0
+podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.10.0
 #+end_src
 
 - =ci-image= takes libredroid and yaml-glib as they are committed, and records libredroid's commit in the label =org.lattice.libredroid.commit=.

@@ -253,23 +253,41 @@ show_locked(
 	set_actions_enabled(self, !locked);
 	if (locked)
 	{
+		LatticeAccountManager *accounts = lattice_app_get_accounts(self->app);
+		gboolean passphrase;
+		gboolean system_key;
+		gboolean typed;
+
 		lock = lattice_app_get_app_lock(self->app);
+		passphrase = lattice_app_lock_get_method(lock) == LATTICE_APP_LOCK_METHOD_PASSPHRASE;
+		system_key = passphrase && lattice_account_manager_get_system_key_opens(accounts);
+		typed = !system_key || lattice_account_manager_get_passphrase_known(accounts);
 		close_dialogs(self);
 		hide_other_windows(self);
 		/* nobody is recorded behind the lock: what was said waits in the
 		 * preview */
 		lattice_gtk_tiles_foreach(self, lattice_gtk_voice_stop_recording);
 		adw_status_page_set_description(ADW_STATUS_PAGE(self->lock_page),
-		                                lattice_app_lock_get_method(lock) == LATTICE_APP_LOCK_METHOD_PASSPHRASE
-		                                ? "Enter your passphrase to continue."
+		                                !typed ? "Unlock with your fingerprint or your phone's screen lock."
+		                                : system_key ? "Use your fingerprint or your phone's screen lock, or enter "
+		                                               "your passphrase."
+		                                : passphrase ? "Enter your passphrase to continue."
 		                                : "Enter your app-lock PIN or passphrase to continue.");
 		gtk_editable_set_text(GTK_EDITABLE(self->lock_entry), "");
 		lock_status(self, NULL);
+		gtk_widget_set_visible(self->lock_system, system_key);
+		gtk_widget_set_visible(self->lock_list, typed);
+		gtk_widget_set_visible(self->lock_unlock, typed);
+		/* one button stands out: the fingerprint, where there is one */
+		if (system_key)
+			gtk_widget_remove_css_class(self->lock_unlock, "suggested-action");
+		else
+			gtk_widget_add_css_class(self->lock_unlock, "suggested-action");
 		gtk_stack_set_visible_child_name(GTK_STACK(self->lock_stack), "locked");
 		/* a window still being built has no focus to give yet: on_activate
 		 * shows the page again once the window is presented */
 		if (gtk_widget_get_root(self->lock_entry) != NULL)
-			gtk_widget_grab_focus(self->lock_entry);
+			gtk_widget_grab_focus(system_key ? self->lock_system : self->lock_entry);
 	}
 	else
 	{
@@ -306,11 +324,29 @@ on_unlocked(
 		return;
 	gtk_widget_set_sensitive(self->lock_unlock, TRUE);
 	gtk_widget_set_sensitive(self->lock_entry, TRUE);
+	gtk_widget_set_sensitive(self->lock_system, TRUE);
 	if (!lattice_app_lock_unlock_finish(LATTICE_APP_LOCK(source), result, &error))
 	{
-		lock_status(self, error->message);
-		gtk_widget_grab_focus(self->lock_entry);
+		lock_status(self, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ? NULL : error->message);
+		if (!gtk_widget_get_visible(self->lock_system))
+			gtk_widget_grab_focus(self->lock_entry);
 	}
+}
+
+/* "Use fingerprint or screen lock": the system asks, liblattice checks. */
+static void
+on_system_unlock_clicked(
+	GtkWidget *widget,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)widget;
+	lock_status(self, NULL);
+	gtk_widget_set_sensitive(self->lock_system, FALSE);
+	gtk_widget_set_sensitive(self->lock_unlock, FALSE);
+	gtk_widget_set_sensitive(self->lock_entry, FALSE);
+	lattice_app_lock_unlock_with_system_key_async(lattice_app_get_app_lock(self->app), NULL, on_unlocked, self);
 }
 
 static void
@@ -420,7 +456,15 @@ lattice_gtk_lock_wrap(
 	adw_status_page_set_icon_name(ADW_STATUS_PAGE(self->lock_page), "system-lock-screen-symbolic");
 	adw_status_page_set_title(ADW_STATUS_PAGE(self->lock_page), "lattice is locked");
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	self->lock_system = gtk_button_new_with_label("Use fingerprint or screen lock");
+	gtk_widget_add_css_class(self->lock_system, "suggested-action");
+	gtk_widget_add_css_class(self->lock_system, "pill");
+	gtk_widget_set_halign(self->lock_system, GTK_ALIGN_CENTER);
+	gtk_widget_set_visible(self->lock_system, FALSE);
+	g_signal_connect(self->lock_system, "clicked", G_CALLBACK(on_system_unlock_clicked), self);
+	gtk_box_append(GTK_BOX(box), self->lock_system);
 	list = gtk_list_box_new();
+	self->lock_list = list;
 	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
 	gtk_widget_add_css_class(list, "boxed-list");
 	self->lock_entry = adw_password_entry_row_new();
@@ -571,6 +615,17 @@ on_lock_settings_response(
 	lattice_secret_free(g_steal_pointer(&again));
 }
 
+static void
+on_system_lock_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	(void)dialog;
+	if (g_strcmp0(response, "lock") == 0)
+		lattice_gtk_lock_now(user_data);
+}
+
 /*
  * lattice_gtk_lock_settings_show:
  *
@@ -589,6 +644,20 @@ lattice_gtk_lock_settings_show(
 	const gchar *body;
 
 	lock = lattice_app_get_app_lock(self->app);
+	/* no PIN beside it: the system's key is all that opens lattice */
+	if (!lattice_account_manager_get_passphrase_known(lattice_app_get_accounts(self->app)))
+	{
+		dialog = adw_alert_dialog_new("App lock", "After the idle time in Preferences (Security), lattice hides "
+		                              "everything until you unlock it with your fingerprint or your phone's "
+		                              "screen lock.");
+		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "lock", "Lock now", NULL);
+		adw_alert_dialog_set_response_enabled(ADW_ALERT_DIALOG(dialog), "lock",
+		                                      lattice_app_lock_get_method(lock) != LATTICE_APP_LOCK_METHOD_NONE);
+		adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+		g_signal_connect(dialog, "response", G_CALLBACK(on_system_lock_response), self);
+		adw_dialog_present(dialog, self->window);
+		return;
+	}
 	body = lattice_app_lock_get_method(lock) == LATTICE_APP_LOCK_METHOD_PASSPHRASE
 	       ? "Your start-up passphrase unlocks lattice. A PIN set here is used if you switch to the keyring."
 	       : "After the idle time in Preferences (Security), lattice hides everything until this PIN or "

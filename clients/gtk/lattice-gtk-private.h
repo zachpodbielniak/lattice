@@ -186,6 +186,8 @@ struct _LatticeGtkBackend
 	GtkWidget           *account_popover;  /* weak */
 	GObject             *notifier;         /* LatticeNotifier */
 	GObject             *prompt;           /* LatticeSecretPrompt */
+	LatticeSystemKey    *system_key;       /* Android's; NULL elsewhere */
+	gboolean             sign_in_again;    /* its key was lost: once the accounts are listed */
 	LatticeAccount      *watched;          /* the active account we follow */
 	gchar               *pending_room;     /* select when it appears (room-joined) */
 	AdwDialog           *login;            /* weak: the open sign-in dialog */
@@ -251,6 +253,8 @@ struct _LatticeGtkBackend
 	GtkWidget           *lock_stack;       /* "app" | "locked" */
 	GtkWidget           *lock_page;
 	GtkWidget           *lock_entry;
+	GtkWidget           *lock_list;        /* around the entry */
+	GtkWidget           *lock_system;      /* "Use fingerprint or screen lock" */
 	GtkWidget           *lock_error;
 	GtkWidget           *lock_unlock;
 	GPtrArray           *lock_hidden;      /* GtkWindow refs: the other windows, hidden while locked */
@@ -510,6 +514,24 @@ lattice_gtk_accounts_start(
 );
 
 void
+lattice_gtk_accounts_load(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-system-key.c */
+LatticeSystemKey *
+lattice_gtk_system_key_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_locked_out_show(
+	LatticeGtkBackend *self,
+	const GError      *error
+);
+
+/* lattice-gtk-accounts.c, once more */
+void
 lattice_gtk_accounts_stop(
 	LatticeGtkBackend *self
 );
@@ -550,6 +572,11 @@ lattice_gtk_window_shows_room(
 /* lattice-gtk-login.c */
 void
 lattice_gtk_login_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_login_again(
 	LatticeGtkBackend *self
 );
 

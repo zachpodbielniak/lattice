@@ -397,9 +397,12 @@ on_unlocked(
 	login = user_data;
 	if (!lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error))
 	{
-		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || login->dialog == NULL)
+		if (login->dialog == NULL)
 			return;
 		set_busy(login, FALSE);
+		/* the user closed the prompt: the page waits for Continue */
+		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			return;
 		show_error(login->server_error, error->message);
 		return;
 	}
@@ -722,4 +725,34 @@ lattice_gtk_login_show(
 	}
 	adw_dialog_present(login->dialog, self->window);
 	gtk_widget_grab_focus(login->server_entry);
+}
+
+/**
+ * lattice_gtk_login_again:
+ * @self: the backend
+ *
+ * The sign-in dialog for a listed account that is signed out: its server
+ * and its user are filled in.  Without such an account nothing opens.
+ */
+void
+lattice_gtk_login_again(
+	LatticeGtkBackend *self
+){
+	GListModel *accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(self->app));
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(accounts); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+		Login *login;
+
+		if (lattice_account_get_signed_in(account) || lattice_account_get_user_id(account) == NULL ||
+		    lattice_account_get_homeserver(account) == NULL)
+			continue;
+		lattice_gtk_login_show(self);
+		login = g_object_get_data(G_OBJECT(self->login), "lattice-login");
+		gtk_editable_set_text(GTK_EDITABLE(login->server_entry), lattice_account_get_homeserver(account));
+		gtk_editable_set_text(GTK_EDITABLE(login->user_entry), lattice_account_get_user_id(account));
+		return;
+	}
 }

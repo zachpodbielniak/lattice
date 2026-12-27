@@ -42,7 +42,7 @@ These affect privacy but are ordinary preferences (they change what others see, 
 | =security.send_typing= | =true= | typing notifications |
 | =security.warn_unverified_devices= | =true= | warn before sending into a room with an unverified device |
 | =security.key_backup= | =true= | server-side key backup, encrypted with your recovery key |
-| =security.secret_backend= | =libsecret= | =passphrase= for headless or keyring-less systems; restart required. On macOS both values are the passphrase (no Secret Service there) |
+| =security.secret_backend= | =libsecret= | =passphrase= for headless or keyring-less systems; restart required. On macOS and Android both values are the passphrase (no Secret Service there); on Android it is random and the fingerprint or the screen lock releases it |
 | =security.app_lock= | =false= | lock after =security.app_lock_timeout= idle minutes; unlock with the start-up passphrase or an app-lock PIN (salted PBKDF2 verifiers only; [[file:app-lock.org][app-lock]]) |
 | =logging.level= | =warning= | logs never contain tokens, keys or message content at any level |
 

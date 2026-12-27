@@ -62,6 +62,35 @@ lattice_secret_backend_is_passphrase_internal(
 	LatticeConfig *config
 );
 
+/* the file of the passphrase sealed with the system's key */
+G_GNUC_INTERNAL GBytes *
+lattice_system_key_file_new_internal(
+	GBytes   *sealed,
+	gboolean  only
+);
+
+G_GNUC_INTERNAL GBytes *
+lattice_system_key_file_read_internal(
+	const gchar *path,
+	gboolean    *only
+);
+
+/* the passphrase, from the system's key once more: the app lock */
+G_GNUC_INTERNAL void
+lattice_account_manager_reveal_async_internal(
+	LatticeAccountManager *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_account_manager_reveal_finish_internal(
+	LatticeAccountManager  *self,
+	GAsyncResult           *result,
+	GError                **error
+);
+
 /* opens the store when that needs no passphrase (the keyring backend) */
 G_GNUC_INTERNAL MatrixSecretStore *
 lattice_account_manager_open_secret_store_internal(

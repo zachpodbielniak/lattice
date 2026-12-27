@@ -14,6 +14,7 @@ Accounts live in liblattice (=src/account/=). A =LatticeAccount= wraps one matri
 | =LatticeHomeserver= | =lattice-homeserver.h= | what a server offers before signing in |
 | =LatticeRoom=, =LatticePublicRoom= | =lattice-room.h= | room details and management; directory entries |
 | =LatticeSecretPrompt= | =lattice-secret-prompt.h= | implemented by frontends: asks for the passphrase |
+| =LatticeSystemKey= | =lattice-system-key.h= | implemented where the system has a key store that asks for the user (Android): seals the passphrase, so nobody types it |
 | =LatticeNotifier=, =LatticeNotification= | =lattice-notifier.h= | implemented by frontends: shows notifications liblattice decided on |
 | =LatticeNotificationSettings= | =lattice-notification-settings.h= | the account's push rules as switches, keywords and room levels |
 
@@ -102,6 +103,19 @@ A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) m
 | =passphrase= | matrix-glib's passphrase files in =$XDG_DATA_HOME/lattice/secrets/= (0700, one 0600 file per secret, scrypt + AES-256-GCM, file names hashed) | the frontend's =LatticeSecretPrompt= asks at start-up (twice when the store is new); a wrong passphrase fails with =LATTICE_ERROR_DENIED= and may be retried. It is tried on a secret kept for that (=lattice= / =lattice.passphrase-check=), so it is noticed without a listed account too; a store from before that has none until the passphrase opened a listed account, and without one the prompt asks twice |
 
 On macOS there is no Secret Service, so both values mean =passphrase= there ([[file:../development/macos.org][macos.org]]), and so on Android ([[file:../development/android.org][android.org]]).
+
+** The system's key
+
+Where the operating system keeps keys and asks for the user itself, the passphrase need not be typed. A frontend implements =LatticeSystemKey= (=seal=, =open=) and sets it with =lattice_account_manager_set_system_key()=; GTK does on Android ([[file:../development/android.org][android.org]]). The sealed passphrase is =secrets/system-key= (0600): a format line, =only= or =beside=, and the sealed bytes in base64.
+
+| The store | At an unlock |
+|-----------+--------------|
+| new | a random passphrase is made and sealed (=only=); the file is on disk before anything is encrypted with it. When sealing fails or is declined, the =LatticeSecretPrompt= asks for a passphrase to choose |
+| typed passphrase, no file | asked for once; when it is right it is sealed (=beside=), after the store opened |
+| =only= | the system's key opens it; =G_IO_ERROR_CANCELLED= when the user closed the prompt, =LATTICE_ERROR_NOT_FOUND= when the key is gone |
+| =beside= | the system's key, else the typed passphrase; sealed again unless the user closed the prompt |
+
+=lattice_account_manager_get_system_key_opens()= and =_get_passphrase_known()= tell a frontend what to offer. After a lost key =lattice_account_manager_start_over_async()= moves =secrets/= and =accounts/= to =unreadable-<time>/=; nothing is deleted, and the accounts stay listed, signed out. The app lock uses the same key ([[file:../security/app-lock.org][app-lock]]).
 
 Tests and ephemeral sessions use =lattice_account_manager_use_memory_secrets()= (nothing survives the process); an embedder may pass its own store with =lattice_account_manager_set_secret_store()=.
 

@@ -371,6 +371,43 @@ open_message_menu(
 		fit.other = lattice_gtk_chat_show_menu(self->chat, g_object_get_data(G_OBJECT(row), "lattice-item"), row, 60, 10);
 }
 
+/*
+ * show_locked_out:
+ *
+ * That dialog, closed, minimizes lattice and comes back.  The check closes
+ * every dialog itself, so here the answer goes nowhere.
+ */
+static void
+show_locked_out(
+	LatticeGtkBackend *self,
+	const GError      *error
+){
+	AdwDialog *dialog;
+
+	lattice_gtk_locked_out_show(self, error);
+	dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+	if (dialog != NULL)
+		g_signal_handlers_disconnect_by_data(dialog, self);
+}
+
+static void
+open_locked_out(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+
+	show_locked_out(self, error);
+}
+
+static void
+open_key_gone(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the key is gone");
+
+	show_locked_out(self, error);
+}
+
 static const FitStep STEPS[] =
 {
 	{ "held", open_held },
@@ -387,6 +424,8 @@ static const FitStep STEPS[] =
 	{ "account-admin", lattice_gtk_account_admin_show },
 	{ "profile", lattice_gtk_profile_dialog },
 	{ "app-lock", lattice_gtk_lock_settings_show },
+	{ "locked-out", open_locked_out },
+	{ "key-gone", open_key_gone },
 	{ "login", lattice_gtk_login_show },
 	{ "preferences", lattice_gtk_show_preferences },
 	{ "about", open_about },
