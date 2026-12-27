@@ -2001,6 +2001,67 @@ icon_button(
 }
 
 /*
+ * lattice_gtk_composer_set_narrow:
+ *
+ * In a narrow window (a phone) the poll, location and game buttons leave
+ * the row for the popover of one button, so the text keeps its room.
+ */
+void
+lattice_gtk_composer_set_narrow(
+	LatticeGtkChat *chat,
+	gboolean        narrow
+){
+	GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(chat->composer_more));
+	g_autoptr(GtkWidget) extra = g_object_ref(chat->composer_extra);
+	GtkWidget *row = gtk_widget_get_parent(chat->composer_more);
+
+	if (narrow == gtk_widget_get_visible(chat->composer_more))
+		return;
+	if (narrow)
+	{
+		gtk_box_remove(GTK_BOX(row), extra);
+		gtk_popover_set_child(popover, extra);
+	}
+	else
+	{
+		gtk_popover_popdown(popover);
+		gtk_popover_set_child(popover, NULL);
+		gtk_box_insert_child_after(GTK_BOX(row), extra, gtk_widget_get_prev_sibling(chat->composer_more));
+	}
+	gtk_widget_set_visible(chat->composer_more, narrow);
+}
+
+static void
+on_revealer_moved(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	GtkRevealer *revealer = GTK_REVEALER(object);
+
+	(void)pspec;
+	(void)user_data;
+	gtk_widget_set_visible(GTK_WIDGET(revealer), gtk_revealer_get_reveal_child(revealer) ||
+	                                             gtk_revealer_get_child_revealed(revealer));
+}
+
+/*
+ * lattice_gtk_revealer_hide_closed:
+ *
+ * A closed GtkRevealer that slides down still asks for its child's width;
+ * this hides @revealer while it is closed, so a wide bar that is not
+ * shown does not make the window wider.
+ */
+void
+lattice_gtk_revealer_hide_closed(
+	GtkWidget *revealer
+){
+	g_signal_connect(revealer, "notify::reveal-child", G_CALLBACK(on_revealer_moved), NULL);
+	g_signal_connect(revealer, "notify::child-revealed", G_CALLBACK(on_revealer_moved), NULL);
+	on_revealer_moved(G_OBJECT(revealer), NULL, NULL);
+}
+
+/*
  * lattice_gtk_composer_new:
  *
  * The composer, clamped to ui.chat_width like the transcript so the two
@@ -2093,6 +2154,15 @@ lattice_gtk_composer_new(
 	gtk_box_append(GTK_BOX(row), attach);
 	/* "New poll" and "Share location" (lattice-gtk-poll.c) */
 	lattice_gtk_poll_composer_buttons(chat, row);
+	chat->composer_more = gtk_menu_button_new();
+	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(chat->composer_more), "view-more-symbolic");
+	gtk_widget_set_tooltip_text(chat->composer_more, "More to send");
+	gtk_widget_add_css_class(chat->composer_more, "flat");
+	gtk_widget_set_valign(chat->composer_more, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(chat->composer_more, 6);
+	gtk_menu_button_set_popover(GTK_MENU_BUTTON(chat->composer_more), gtk_popover_new());
+	gtk_widget_set_visible(chat->composer_more, FALSE);
+	gtk_box_append(GTK_BOX(row), chat->composer_more);
 
 	chat->text = composer_view(chat);
 	chat->buffer = g_object_ref(gtk_text_view_get_buffer(chat->text));

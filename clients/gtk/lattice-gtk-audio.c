@@ -665,7 +665,7 @@ lattice_gtk_audio_card(
 	s->card = card;
 	bar_refresh(bar);
 	/* 420 wide when there is room, narrower in a narrow pane */
-	return lattice_gtk_size_bin_new(card, MIN(AUDIO_CARD_WIDTH, 260), AUDIO_CARD_WIDTH, 0.0);
+	return lattice_gtk_size_bin_new(card, MIN(AUDIO_CARD_WIDTH, LATTICE_GTK_MEDIA_MIN_W), AUDIO_CARD_WIDTH, 0.0);
 }
 
 /**

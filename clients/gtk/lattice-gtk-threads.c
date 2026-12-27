@@ -478,6 +478,21 @@ lattice_gtk_threads_get_chat(
 	return threads->thread_chat;
 }
 
+/*
+ * lattice_gtk_threads_set_narrow:
+ *
+ * The thread view, shown or not, in a narrow window or a wide one
+ * (lattice_gtk_chat_set_narrow()).
+ */
+void
+lattice_gtk_threads_set_narrow(
+	LatticeGtkBackend *self,
+	gboolean           narrow
+){
+	if (self->threads != NULL)
+		lattice_gtk_chat_set_narrow(self->threads->thread_chat, narrow);
+}
+
 /**
  * lattice_gtk_threads_get_pane:
  * @self: the backend

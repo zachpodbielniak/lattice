@@ -1160,14 +1160,17 @@ meta_line(
 	gboolean any;
 	LatticeVerification trust;
 
-	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	/* a narrow window puts the buttons on a second line */
+	line = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(line), 6);
+	adw_wrap_box_set_align(ADW_WRAP_BOX(line), own ? 1.0f : 0.0f);
 	gtk_widget_set_halign(line, own ? GTK_ALIGN_END : GTK_ALIGN_START);
 	gtk_widget_set_margin_top(line, 2);
 	any = FALSE;
 
 	if (lattice_timeline_item_get_edited(item))
 	{
-		gtk_box_append(GTK_BOX(line), caption("(edited)", "lattice-meta"));
+		adw_wrap_box_append(ADW_WRAP_BOX(line), caption("(edited)", "lattice-meta"));
 		any = TRUE;
 	}
 
@@ -1187,7 +1190,7 @@ meta_line(
 		                                                            : "dialog-warning-symbolic"));
 		gtk_box_append(GTK_BOX(badge), gtk_label_new(text));
 		gtk_widget_set_tooltip_text(badge, lattice_verification_describe(trust));
-		gtk_box_append(GTK_BOX(line), badge);
+		adw_wrap_box_append(ADW_WRAP_BOX(line), badge);
 		any = TRUE;
 	}
 
@@ -1200,14 +1203,14 @@ meta_line(
 		gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name("channel-insecure-symbolic"));
 		gtk_box_append(GTK_BOX(badge), gtk_label_new("Not encrypted"));
 		gtk_widget_set_tooltip_text(badge, lattice_timeline_item_get_verification_detail(item));
-		gtk_box_append(GTK_BOX(line), badge);
+		adw_wrap_box_append(ADW_WRAP_BOX(line), badge);
 		any = TRUE;
 	}
 
 	switch (lattice_timeline_item_get_send_state(item))
 	{
 	case LATTICE_SEND_STATE_SENDING:
-		gtk_box_append(GTK_BOX(line), caption("Sending\xe2\x80\xa6", "lattice-meta"));
+		adw_wrap_box_append(ADW_WRAP_BOX(line), caption("Sending\xe2\x80\xa6", "lattice-meta"));
 		any = TRUE;
 		break;
 	case LATTICE_SEND_STATE_FAILED:
@@ -1225,24 +1228,24 @@ meta_line(
 		else if (held == LATTICE_HELD_STATE_UNSENT)
 			reason = "Not sent before lattice closed";
 		/* the library's reason (plain text, no secrets); long ones ellipsize */
-		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-error-symbolic"));
+		adw_wrap_box_append(ADW_WRAP_BOX(line), gtk_image_new_from_icon_name("dialog-error-symbolic"));
 		why = caption(reason != NULL ? reason : "Not sent", "lattice-failed");
 		gtk_label_set_ellipsize(GTK_LABEL(why), PANGO_ELLIPSIZE_END);
 		gtk_label_set_max_width_chars(GTK_LABEL(why), 60);
 		gtk_widget_set_tooltip_text(why, reason != NULL ? reason : "Not sent");
-		gtk_box_append(GTK_BOX(line), why);
+		adw_wrap_box_append(ADW_WRAP_BOX(line), why);
 		gtk_widget_add_css_class(retry, "flat");
 		gtk_widget_add_css_class(retry, "small");
 		g_object_set_data_full(G_OBJECT(retry), "lattice-txn", g_strdup(lattice_timeline_item_get_txn_id(item)),
 		                       g_free);
 		g_signal_connect(retry, "clicked", G_CALLBACK(on_retry_clicked), chat);
-		gtk_box_append(GTK_BOX(line), retry);
+		adw_wrap_box_append(ADW_WRAP_BOX(line), retry);
 		gtk_widget_add_css_class(discard, "flat");
 		gtk_widget_add_css_class(discard, "small");
 		g_object_set_data_full(G_OBJECT(discard), "lattice-txn", g_strdup(lattice_timeline_item_get_txn_id(item)),
 		                       g_free);
 		g_signal_connect(discard, "clicked", G_CALLBACK(on_discard_clicked), chat);
-		gtk_box_append(GTK_BOX(line), discard);
+		adw_wrap_box_append(ADW_WRAP_BOX(line), discard);
 		gtk_widget_add_css_class(line, "lattice-failed");
 		any = TRUE;
 		break;
@@ -1612,12 +1615,82 @@ seen_by_text(
 }
 
 /*
+ * fit_receipts:
+ *
+ * The width of a receipts column and how many of its avatars show: up to
+ * LATTICE_GTK_RECEIPT_AVATARS, in a narrow window two, or one and the
+ * "+N" (the last child, behind the avatars).
+ */
+static void
+fit_receipts(
+	LatticeGtkChat *chat,
+	GtkWidget      *column
+){
+	guint total = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(column), "lattice-total"));
+	GtkWidget *avatars = gtk_widget_get_first_child(column);
+	GtkWidget *child;
+	guint most = LATTICE_GTK_RECEIPT_AVATARS;
+	guint i = 0;
+
+	if (chat->narrow)
+		most = (total > LATTICE_GTK_RECEIPT_AVATARS_NARROW) ? 1 : LATTICE_GTK_RECEIPT_AVATARS_NARROW;
+	gtk_widget_set_size_request(column, lattice_gtk_zoom_px(chat->backend, chat->narrow ? LATTICE_GTK_RECEIPT_COLUMN_NARROW
+	                                                                          : LATTICE_GTK_RECEIPT_COLUMN), -1);
+	if (avatars == NULL)
+		return;
+	for (child = gtk_widget_get_first_child(avatars); child != NULL; child = gtk_widget_get_next_sibling(child), i++)
+	{
+		if (GTK_IS_LABEL(child))
+		{
+			g_autofree gchar *more = g_strdup_printf("+%u", total > most ? total - most : 0);
+
+			gtk_label_set_text(GTK_LABEL(child), more);
+			gtk_widget_set_visible(child, total > most);
+		}
+		else
+			gtk_widget_set_visible(child, i < most);
+	}
+}
+
+/* every receipts column in @widget */
+static void
+fit_receipts_below(
+	LatticeGtkChat *chat,
+	GtkWidget      *widget
+){
+	GtkWidget *child;
+
+	if (gtk_widget_has_css_class(widget, "lattice-receipts"))
+	{
+		fit_receipts(chat, widget);
+		return;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		fit_receipts_below(chat, child);
+}
+
+/*
+ * lattice_gtk_timeline_narrow_changed:
+ *
+ * The window became narrow or wide (chat->narrow): the rows on screen
+ * follow; later ones are built for it.
+ */
+void
+lattice_gtk_timeline_narrow_changed(
+	LatticeGtkChat *chat
+){
+	if (chat->show_receipts)
+		fit_receipts_below(chat, GTK_WIDGET(chat->view));
+}
+
+/*
  * receipts_column:
  *
  * The right edge of a row (ui.show_read_receipts): small avatars of the
  * people whose newest read receipt is this event (=read-by=; the model
  * moves each person down to the newest event they read), at most
- * LATTICE_GTK_RECEIPT_AVATARS, then "+N", the names in the tooltip.  The
+ * LATTICE_GTK_RECEIPT_AVATARS (fewer in a narrow window), then "+N", the
+ * names in the tooltip.  The
  * column keeps its width on every row, empty or not, so the messages do
  * not shift as the receipts move down.  NULL with receipts off.
  */
@@ -1636,7 +1709,7 @@ receipts_column(
 		return NULL;
 	column = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_add_css_class(column, "lattice-receipts");
-	gtk_widget_set_size_request(column, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_RECEIPT_COLUMN), -1);
+	fit_receipts(chat, column);
 	/* never expands: an expanding child (a spacer once did) makes the
 	 * column expand too, and it took half the row from the message */
 	gtk_widget_set_hexpand(column, FALSE);
@@ -1671,12 +1744,10 @@ receipts_column(
 		gtk_widget_add_css_class(avatar, "lattice-receipt-avatar");
 		gtk_box_append(GTK_BOX(avatars), avatar);
 	}
-	if (total > LATTICE_GTK_RECEIPT_AVATARS)
-	{
-		g_autofree gchar *more = g_strdup_printf("+%u", total - LATTICE_GTK_RECEIPT_AVATARS);
-
-		gtk_box_append(GTK_BOX(avatars), caption(more, "lattice-meta"));
-	}
+	if (total > LATTICE_GTK_RECEIPT_AVATARS_NARROW)
+		gtk_box_append(GTK_BOX(avatars), caption("", "lattice-meta"));
+	g_object_set_data(G_OBJECT(column), "lattice-total", GUINT_TO_POINTER(total));
+	fit_receipts(chat, column);
 	return column;
 }
 

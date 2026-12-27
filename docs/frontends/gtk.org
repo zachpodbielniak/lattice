@@ -40,7 +40,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 
 * Layout
 
-An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the spaces rail and the room list as the sidebar (300 to 400 px) and the conversation as the content. Below 720 sp an =AdwBreakpoint= collapses the split view; the room list then slides over the conversation and a "Rooms" button appears in the conversation's header.
+An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the spaces rail and the room list as the sidebar (300 to 400 px) and the conversation as the content. Below 720 sp an =AdwBreakpoint= collapses the split view; the room list then slides over the conversation and a "Rooms" button appears in the conversation's header. While it is collapsed the dashboard has one column, its widgets in reading order and without the arrange button (the board keeps its layout), and the composer's poll, location and game buttons are behind one "More to send" button, and a row's read receipts take 40 px instead of 80, so that the window fits a phone.
 
 ** Keys, M-x and the minibuffer (=lattice-gtk-keys.c=)
 

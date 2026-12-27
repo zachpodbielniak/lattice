@@ -1137,6 +1137,36 @@ EDITOR
 	grep '^gui-smoke: widths:' "${small_log}" || true
 	echo 'gui-smoke: 1280x720: threads beside a video room, a playing video, panes side by side, 125 % text: no size warnings'
 
+	# a phone (make ANDROID=1): 360 px, and no window buttons in the
+	# header.  The welcome page, the showcase room with its polls, a
+	# failed message and the live bar, a direct chat with media, a thread
+	local phone_home="${build}/gui-smoke-phone-home"
+	local phone_log="${build}/gui-smoke-phone.log"
+	local phone
+	mkdir -p "${phone_home}/.config/gtk-4.0"
+	printf '[Settings]\ngtk-decoration-layout=:\n' > "${phone_home}/.config/gtk-4.0/settings.ini"
+	for phone in \
+		"--standalone" \
+		"--demo|LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo" \
+		"--demo|LATTICE_SCREENSHOT_ROOM=!dm-alice:lattice.demo" \
+		"--demo|LATTICE_SCREENSHOT_THREADS=1"
+	do
+		local phone_env=()
+
+		IFS='|' read -r -a phone_env <<< "${phone}"
+		tools/lattice-headless.sh env HOME="${phone_home}" XDG_CONFIG_HOME="${phone_home}/.config" \
+			XDG_DATA_HOME="${phone_home}/.local/share" XDG_STATE_HOME="${phone_home}/.local/state" \
+			XDG_CACHE_HOME="${phone_home}/.cache" LATTICE_SCREENSHOT_SIZE=360x780 LATTICE_SCREENSHOT_WAIT_MS=2500 \
+			"${phone_env[@]:1}" LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-phone.png")" \
+			"${build}/lattice" "${phone_env[0]}" --backend gtk > "${phone_log}" 2>&1 || { tail -20 "${phone_log}" >&2; exit 1; }
+		if grep -E 'exceeds|Gtk-WARNING|Adwaita-WARNING|Gtk-CRITICAL' "${phone_log}" >&2
+		then
+			echo "gui-smoke: 360x780 (${phone}): wider than a phone" >&2
+			exit 1
+		fi
+	done
+	echo 'gui-smoke: 360x780: the welcome page, the showcase room, a direct chat with media and a thread fit a phone'
+
 	# pinned messages: the showcase's banner shows the newest of its two
 	# pins; a click jumps there and shows the next; the list has both
 	local pinned_log="${build}/gui-smoke-pinned.log"

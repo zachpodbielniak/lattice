@@ -835,6 +835,25 @@ lattice_gtk_chat_reload(
 	lattice_gtk_chat_scroll_to_bottom(chat);
 }
 
+/*
+ * lattice_gtk_chat_set_narrow:
+ *
+ * A narrow window (a phone) or a wide one: the composer's buttons, and
+ * how wide a row's receipts column is.  The rows stay, so that turning a
+ * phone does not lose the place.
+ */
+void
+lattice_gtk_chat_set_narrow(
+	LatticeGtkChat *chat,
+	gboolean        narrow
+){
+	if (chat->widgets_gone || chat->narrow == narrow)
+		return;
+	chat->narrow = narrow;
+	lattice_gtk_composer_set_narrow(chat, narrow);
+	lattice_gtk_timeline_narrow_changed(chat);
+}
+
 /* Detaches from the open room: its signals, the composer, the draft. */
 /* The open direct chat's partner changed presence: the header follows. */
 static void
@@ -1411,7 +1430,9 @@ chat_build(
 		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_tombstone_banner_new(chat));
 	}
 
+	/* a page that is not shown does not make the window wider */
 	chat->stack = gtk_stack_new();
+	gtk_stack_set_hhomogeneous(GTK_STACK(chat->stack), FALSE);
 	if (thread)
 	{
 		chat->welcome = adw_status_page_new();
@@ -1424,6 +1445,7 @@ chat_build(
 		/* the empty page: the dashboard when this pane holds it, else the welcome */
 		chat->home_bin = adw_bin_new();
 		chat->home_stack = gtk_stack_new();
+		gtk_stack_set_hhomogeneous(GTK_STACK(chat->home_stack), FALSE);
 		gtk_stack_add_named(GTK_STACK(chat->home_stack), chat->welcome, "welcome");
 		gtk_stack_add_named(GTK_STACK(chat->home_stack), chat->home_bin, "home");
 		lattice_gtk_chat_update_welcome(chat);
@@ -1513,6 +1535,8 @@ chat_build(
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(chat->root), chat->stack);
 
 	chat->follow = lattice_follow_new();
+	chat->narrow = self->split != NULL && adw_overlay_split_view_get_collapsed(self->split);
+	lattice_gtk_composer_set_narrow(chat, chat->narrow);
 	read_options(chat);
 	g_signal_connect(chat->root, "destroy", G_CALLBACK(on_root_destroy), chat);
 	return chat;

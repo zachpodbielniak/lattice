@@ -213,12 +213,15 @@ prompt_ask_async(
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
 	first = gtk_password_entry_new();
 	gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(first), TRUE);
+	/* Enter answers; with two entries only in the last one */
+	g_object_set(first, "activates-default", !create, NULL);
 	gtk_box_append(GTK_BOX(box), first);
 	second = NULL;
 	if (create)
 	{
 		second = gtk_password_entry_new();
 		gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(second), TRUE);
+		g_object_set(second, "activates-default", TRUE, NULL);
 		gtk_box_append(GTK_BOX(box), gtk_label_new("Repeat it"));
 		gtk_box_append(GTK_BOX(box), second);
 	}
@@ -228,6 +231,7 @@ prompt_ask_async(
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "unlock", ADW_RESPONSE_SUGGESTED);
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "unlock");
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_dialog_set_focus(dialog, first);
 	g_object_set_data(G_OBJECT(dialog), "lattice-first", first);
 	g_object_set_data(G_OBJECT(dialog), "lattice-second", second);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_prompt_response), task);

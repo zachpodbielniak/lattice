@@ -3138,7 +3138,15 @@ on_appearance_changed(
 	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_reload);
 }
 
-/* The split view's collapsed state shows the "rooms" button in the header. */
+static void
+pane_narrow(
+	LatticeGtkChat *chat
+){
+	lattice_gtk_chat_set_narrow(chat, adw_overlay_split_view_get_collapsed(chat->backend->split));
+}
+
+/* The split view's collapsed state shows the "rooms" button in the header,
+ * and is what "narrow" means to the panes and the dashboard. */
 static void
 on_collapsed(
 	GObject    *object,
@@ -3153,6 +3161,9 @@ on_collapsed(
 	if (self->panes != NULL && self->panes->len > 0)
 		gtk_widget_set_visible(((LatticeGtkChat *)g_ptr_array_index(self->panes, 0))->sidebar_button,
 		                       adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(object)));
+	lattice_gtk_tiles_foreach(self, pane_narrow);
+	lattice_gtk_threads_set_narrow(self, adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(object)));
+	lattice_gtk_dashboard_set_narrow(self, adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(object)));
 }
 
 /*
@@ -3613,7 +3624,8 @@ gtk_backend_get_description(
 /*
  * A GTK frontend needs a Wayland or X11 display.  Checking the
  * environment rather than calling gtk_init_check() keeps selection cheap
- * and side-effect free.
+ * and side-effect free.  On Android GTK's runtime started this program for
+ * its display: there always is one.
  */
 static gboolean
 gtk_backend_is_available(
@@ -3630,6 +3642,10 @@ gtk_backend_is_available(
 	if (SessionGetInfo(callerSecuritySession, &session, &attributes) == errSessionSuccess &&
 	    (attributes & sessionHasGraphicAccess) != 0)
 		return TRUE;
+#elif defined(GDK_WINDOWING_ANDROID)
+	(void)backend;
+	(void)error;
+	return TRUE;
 #else
 	const gchar *wayland;
 	const gchar *x11;
@@ -3640,8 +3656,10 @@ gtk_backend_is_available(
 	if ((wayland != NULL && *wayland != '\0') || (x11 != NULL && *x11 != '\0'))
 		return TRUE;
 #endif
+#ifndef GDK_WINDOWING_ANDROID
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND, "no graphical display");
 	return FALSE;
+#endif
 }
 
 static gint

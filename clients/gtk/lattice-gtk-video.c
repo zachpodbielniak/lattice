@@ -1915,6 +1915,10 @@ lattice_gtk_video_card(
 	gtk_widget_add_css_class(card, "card");
 	gtk_widget_add_css_class(card, "lattice-video-card");
 	gtk_widget_set_halign(card, GTK_ALIGN_START);
+	/* on both axes: aligned on one alone, GTK asks which width goes with
+	 * the card's height, and a picture whose height follows its width
+	 * has no answer (a Gtk-CRITICAL in a narrow pane) */
+	gtk_widget_set_valign(card, GTK_ALIGN_START);
 	gtk_widget_set_margin_top(card, 4);
 	if (s->card != NULL)
 		g_object_weak_unref(G_OBJECT(s->card), on_card_gone, s), session_unref(s);
@@ -1999,6 +2003,7 @@ lattice_gtk_video_upload_card(
 	gtk_widget_add_css_class(card, "lattice-video-card");
 	gtk_widget_add_css_class(card, "lattice-video-upload");
 	gtk_widget_set_halign(card, GTK_ALIGN_START);
+	gtk_widget_set_valign(card, GTK_ALIGN_START);
 	if (s->card != NULL)
 		g_object_weak_unref(G_OBJECT(s->card), on_card_gone, s), session_unref(s);
 	s->card = card;

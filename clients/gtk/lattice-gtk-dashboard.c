@@ -47,6 +47,7 @@ struct _LatticeGtkDashboard
 	GHashTable            *cards;      /* LatticeWidgetInstance* -> card (ref) */
 	gchar                 *cursor;     /* the card the keys act on */
 	gboolean               pending_d;  /* the first d of d d */
+	gboolean               narrow;     /* one column: a phone, a narrow window */
 };
 
 static void rebuild(LatticeGtkDashboard *view);
@@ -104,7 +105,29 @@ add_drag(
 
 /* ── drawing ─────────────────────────────────────────────────────────── */
 
-/* the board's widgets into the grid, reusing their cards */
+/* reading order: by row, then by column */
+static gint
+compare_places(
+	gconstpointer a,
+	gconstpointer b
+){
+	LatticeWidgetInstance *one = *(LatticeWidgetInstance * const *)a;
+	LatticeWidgetInstance *two = *(LatticeWidgetInstance * const *)b;
+	guint c1;
+	guint r1;
+	guint c2;
+	guint r2;
+
+	lattice_widget_instance_get_geometry(one, &c1, &r1, NULL, NULL);
+	lattice_widget_instance_get_geometry(two, &c2, &r2, NULL, NULL);
+	if (r1 != r2)
+		return r1 < r2 ? -1 : 1;
+	return c1 < c2 ? -1 : (c1 > c2 ? 1 : 0);
+}
+
+/* the board's widgets into the grid, reusing their cards; in a narrow
+ * window one below the other, in reading order, whatever their columns
+ * (the board itself keeps its layout) */
 static void
 rebuild(
 	LatticeGtkDashboard *view
@@ -114,14 +137,20 @@ rebuild(
 	GtkWidget *child;
 	GHashTableIter iter;
 	gpointer key;
+	g_autoptr(GPtrArray) order = g_ptr_array_new_with_free_func(g_object_unref);
 	guint n = widgets != NULL ? g_list_model_get_n_items(widgets) : 0;
+	guint below = 0;
 	guint i;
 
+	for (i = 0; i < n; i++)
+		g_ptr_array_add(order, g_list_model_get_item(widgets, i));
+	if (view->narrow)
+		g_ptr_array_sort(order, compare_places);
 	while ((child = gtk_widget_get_first_child(view->grid)) != NULL)
 		gtk_grid_remove(GTK_GRID(view->grid), child);
 	for (i = 0; i < n; i++)
 	{
-		g_autoptr(LatticeWidgetInstance) w = g_list_model_get_item(widgets, i);
+		LatticeWidgetInstance *w = g_ptr_array_index(order, i);
 		GtkWidget *card = g_hash_table_lookup(view->cards, w);
 		guint c;
 		guint r;
@@ -136,6 +165,13 @@ rebuild(
 			g_hash_table_insert(view->cards, w, g_object_ref_sink(card));
 		}
 		lattice_widget_instance_get_geometry(w, &c, &r, &width, &height);
+		if (view->narrow)
+		{
+			c = 0;
+			r = below;
+			width = 1;
+			below += height;
+		}
 		gtk_widget_set_size_request(card, -1, (gint)(height * ROW_HEIGHT + (height - 1) * GAP));
 		gtk_grid_attach(GTK_GRID(view->grid), card, (gint)c, (gint)r, (gint)width, (gint)height);
 		g_hash_table_add(keep, w);
@@ -151,6 +187,28 @@ rebuild(
 		g_clear_pointer(&view->cursor, g_free);
 	else if (view->cursor != NULL)
 		gtk_widget_add_css_class(card_of(view, view->cursor), "lattice-widget-cursor");
+}
+
+/*
+ * lattice_gtk_dashboard_set_narrow:
+ *
+ * One column (a narrow window) or the board's own columns.  Arranging
+ * needs the columns, so its button goes with them.
+ */
+void
+lattice_gtk_dashboard_set_narrow(
+	LatticeGtkBackend *self,
+	gboolean           narrow
+){
+	LatticeGtkDashboard *view = self->dashboard;
+
+	if (view == NULL || view->narrow == narrow)
+		return;
+	view->narrow = narrow;
+	if (narrow)
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(view->edit), FALSE);
+	gtk_widget_set_visible(view->edit, !narrow);
+	rebuild(view);
 }
 
 static void
@@ -254,13 +312,14 @@ on_drop(
 	gpointer       user_data
 ){
 	LatticeGtkDashboard *view = user_data;
-	guint columns = lattice_dashboard_board_get_columns(view->board);
+	guint columns = view->board != NULL ? lattice_dashboard_board_get_columns(view->board) : 1;
 	gint width = gtk_widget_get_width(view->grid);
 	guint column;
 	guint row;
 
 	(void)target;
-	if (!G_VALUE_HOLDS_STRING(value) || width <= 0 || view->board == NULL)
+	/* one column says nothing about the columns of the board */
+	if (!G_VALUE_HOLDS_STRING(value) || width <= 0 || view->board == NULL || view->narrow)
 		return FALSE;
 	column = (guint)CLAMP(x / ((gdouble)width / columns), 0, columns - 1);
 	row = (guint)MAX(y / (ROW_HEIGHT + GAP), 0);
