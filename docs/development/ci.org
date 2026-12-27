@@ -1,30 +1,28 @@
 #+title: Continuous integration
-#+description: lattice CI on Forgejo Actions and GitLab CI: the Fedora container image, the jobs, the integration job and what its runner needs
+#+description: lattice CI on GitLab CI, and the Android build on Forgejo: the Fedora container image, the jobs, the integration job and what its runner needs
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
 * Overview
 
-lattice is hosted on Forgejo and GitLab, so it carries two CI definitions that do the same thing:
+| File | Forge | Builds |
+|------+-------+--------|
+| =.gitlab-ci.yml= | GitLab CI (Docker or podman executor) | the jobs below |
+| =.forgejo/workflows/android.yml= | Forgejo Actions | the Android app only, for version tags: [[file:android.org][android.org]], "The Forgejo build" |
 
-| File | Forge |
-|------+-------|
-| =.forgejo/workflows/ci.yml= | Forgejo Actions (=forgejo-runner=, a runner with the =docker= label; podman works as its container engine) |
-| =.gitlab-ci.yml= | GitLab CI (Docker or podman executor) |
-
-Neither holds build logic. Every job is one call of =ci/lattice-ci.sh <job>= (bash, ShellCheck-clean), so both forges, and a developer's own podman, run exactly the same commands. Every job runs in a Fedora container.
+The GitLab file holds no build logic. Every job is one call of =ci/lattice-ci.sh <job>= (bash, ShellCheck-clean), so GitLab and a developer's own podman run exactly the same commands. Every job runs in a Fedora container. The rest of this page is about these jobs.
 
 * The container image
 
 - Default: =registry.fedoraproject.org/fedora:latest=. Each job's first step (=ci/lattice-ci.sh deps=) installs what =make list-deps DISTRO=fedora= prints (the one package list, kept in =tools/lattice-install-deps.sh=) plus the CI extras: =mutter=, =dbus-daemon=, Mesa (a software EGL for headless mutter), fonts for screenshots, =tmux=, =python3-gobject= (gi-check), =podman= with =fuse-overlayfs=, =slirp4netns= / =passt=, =curl= and =openssl= (integration).
-- Faster: build =ci/Containerfile= once, push it to the forge's registry and point the =LATTICE_CI_IMAGE= variable at it (a Forgejo Actions variable, or a GitLab CI/CD variable). The image runs the same =deps= step at build time and leaves =/etc/lattice-ci-image= behind, which makes the per-job =deps= a no-op. It also creates the unprivileged =lattice-ci= user with subordinate ids for the integration job.
+- Faster: build =ci/Containerfile= once, push it to the forge's registry and point the =LATTICE_CI_IMAGE= variable at it (a GitLab CI/CD variable). The image runs the same =deps= step at build time and leaves =/etc/lattice-ci-image= behind, which makes the per-job =deps= a no-op. It also creates the unprivileged =lattice-ci= user with subordinate ids for the integration job.
 
 #+begin_src sh
 podman build -f ci/Containerfile -t lattice-ci .
 podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh build-tests
 #+end_src
 
-Submodules are fetched by the script (=git submodule update --init --recursive=, after marking the checkout a safe directory), not by the runner: GitLab sets =GIT_SUBMODULE_STRATEGY: none=, Forgejo checks out without submodules.
+Submodules are fetched by the script (=git submodule update --init --recursive=, after marking the checkout a safe directory), not by the runner: GitLab sets =GIT_SUBMODULE_STRATEGY: none=.
 
 * Jobs
 
@@ -48,18 +46,17 @@ GUI jobs follow the same rule as a developer's machine: =make screenshots= and =
 
 ** When jobs run
 
-| Event | Forgejo | GitLab |
-|-------+---------+--------|
-| push, merge/pull request | all but =integration= | all but =integration= (=integration= appears as a manual job) |
-| nightly schedule | everything (=cron: 17 3 * * *= in the workflow) | everything (create a pipeline schedule in the project settings) |
-| by hand | everything (=workflow_dispatch=) | =integration= on "Run pipeline" (=CI_PIPELINE_SOURCE == web=) or its manual button |
+| Event | Jobs |
+|-------+------|
+| push, merge request | all but =integration= (=integration= appears as a manual job) |
+| nightly schedule | everything (create a pipeline schedule in the project settings) |
+| by hand | =integration= on "Run pipeline" (=CI_PIPELINE_SOURCE == web=) or its manual button |
 
 * The image sandbox (SELinux)
 
 Fedora's gdk-pixbuf decodes through glycin, which runs every image loader in bubblewrap (=bwrap --unshare-all --dev /dev=, a seccomp filter of its own). On an SELinux host a container runs as =container_t=, which may not mount devpts (=bwrap: Can't mount devpts on /dev/pts: Permission denied=), so every image test fails with "the image could not be read" (=test-e2ee=, =test-export=, =test-qr=). The decoder sandbox stays on: lattice never sets =GLYCIN_DISABLE_SANDBOX= (and Fedora's glycin ignores it anyway). The job container is started with =--security-opt label=disable= instead (seccomp and capabilities stay at the engine defaults), which lets bwrap build its own, stricter sandbox inside:
 
-- Forgejo: every job has =options: --security-opt label=disable= (the runner must allow container options, the default). =web-smoke= needs it as well: WebKitGTK runs its web process in bubblewrap too, so the job checks =bwrap= first (=require_bwrap=).
-- GitLab: the runner's executor sets =security_opt = ["label=disable"]= in =[runners.docker]= of =config.toml=; it cannot be set per job. Runners on hosts without SELinux need nothing.
+- The runner's executor sets =security_opt = ["label=disable"]= in =[runners.docker]= of =config.toml=; it cannot be set per job. =web-smoke= needs it as well: WebKitGTK runs its web process in bubblewrap too, so the job checks =bwrap= first (=require_bwrap=). Runners on hosts without SELinux need nothing.
 
 =ci/lattice-ci.sh build-tests= and =sanitizers= check bwrap first (=require_bwrap=) and stop with that explanation rather than three confusing test failures. Found by running the jobs locally in =ci/Containerfile= on a fresh clone (below), together with the missing =libasan= / =libubsan= (now in the image).
 
@@ -69,7 +66,7 @@ Fedora's gdk-pixbuf decodes through glycin, which runs every image loader in bub
 
 Podman inside a container needs more than the other jobs:
 
-- *A privileged job container* (or at least user namespaces, =/dev/fuse= and =CAP_SYS_ADMIN= inside it): Forgejo runs the job with =options: --privileged --device /dev/fuse=, which the runner must allow (=container.privileged: true= in the =forgejo-runner= config, or a runner whose engine is rootless podman, where "privileged" stays inside the runner user's namespace). GitLab needs a runner whose executor sets =privileged = true= (Docker executor) or the podman executor. Give such runners a tag and add it to the job if shared runners must not pick it up.
+- *A privileged job container* (or at least user namespaces, =/dev/fuse= and =CAP_SYS_ADMIN= inside it): GitLab needs a runner whose executor sets =privileged = true= (Docker executor) or the podman executor. Give such runners a tag and add it to the job if shared runners must not pick it up.
 - *Network* to pull the pinned Synapse image (=SYNAPSE_IMAGE= in =tools/lattice-integration.sh=) on the first run; a runner can pre-pull it as =lattice-ci=.
 - *Time*: the run takes a few minutes, mostly Synapse starting.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lattice-ci.sh - the CI jobs, one function each, shared by Forgejo and GitLab
+# lattice-ci.sh - the CI jobs, one function each (.gitlab-ci.yml)
 #
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later

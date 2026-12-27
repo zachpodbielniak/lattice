@@ -17,6 +17,9 @@
 #   LIBREDROID      the libredroid program (default: LIBREDROID_DIR's, else PATH's)
 #   ANDROID_TOOLCHAIN  container (podman; nothing to install) or sdk
 #                      (ANDROID_HOME and `toolchain/build.sh --rust`)
+#   ANDROID_KEYSTORE   the release key's file: signs with it instead of the
+#                      debug key; its password is ANDROID_KEYSTORE_PASSWORD
+#                      in the environment, never an argument
 
 LIBREDROID_DIR    ?=
 LIBREDROID        ?= $(if $(LIBREDROID_DIR),$(LIBREDROID_DIR)/build/release/libredroid,libredroid)
@@ -27,6 +30,15 @@ ANDROID_YAML       = $(OUTDIR)/libredroid.yaml
 ANDROID_WORK       = $(OUTDIR)/libredroid
 ANDROID_ASSETS     = $(OUTDIR)/assets
 ANDROID_APK        = $(OUTDIR)/lattice.apk
+# the release key: where `keystore` makes it, and its certificate's SHA-256
+# (public, in git), which `verify` and every signed build check
+ANDROID_KEYSTORE     ?=
+ANDROID_KEYSTORE_OUT ?= $(HOME)/.local/share/lattice-android/release.p12
+ANDROID_CERT_FILE     = data/android/release-cert.sha256
+ANDROID_CERT          = $(shell cat $(ANDROID_CERT_FILE) 2>/dev/null)
+ANDROID_DIST          = $(OUTDIR)/dist/lattice-$(VERSION)-$(ANDROID_ARCH).apk
+# the image the Forgejo job runs in (ci/android/Containerfile)
+ANDROID_CI_IMAGE     ?= git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-$(LIBREDROID_MIN)
 # with symbols, for llvm-symbolizer and ndk-stack; the APK's is stripped
 ANDROID_PROGRAM    = $(ANDROID_WORK)/$(ANDROID_ABI)/src/$(BIN_TARGET)
 
@@ -57,6 +69,47 @@ $(ANDROID_YAML): data/android/libredroid.yaml.in config.mk android.mk FORCE
 	@cp data/themes/*.css $(ANDROID_ASSETS)/share/lattice/themes/
 	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TARGET@|$(BIN_TARGET)|' -e 's|@ARCH@|$(ANDROID_ARCH)|' \
 		-e 's|@DEBUG@|$(DEBUG)|' -e 's|@ASSETS@|$(ANDROID_ASSETS)|' -e 's|@TOOLCHAIN@|$(ANDROID_TOOLCHAIN)|' $< > $@
+	@$(if $(ANDROID_KEYSTORE)$(ANDROID_SIGNING),printf '%s\n' 'signing:' '  keystore_env: ANDROID_KEYSTORE' \
+		'  alias: lattice' '  password_env: ANDROID_KEYSTORE_PASSWORD' \
+		$(if $(ANDROID_CERT),'  cert_sha256: $(ANDROID_CERT)') >> $@,:)
+
+# libredroid reads the path from the environment
+export ANDROID_KEYSTORE
+
+.PHONY: keystore  ## Make the release key, once (asks for a password)
+keystore: ANDROID_SIGNING = 1
+keystore: ANDROID_KEYSTORE = $(ANDROID_KEYSTORE_OUT)
+keystore: ANDROID_CERT =
+keystore: $(ANDROID_YAML) android-check
+	@tools/lattice-android-keystore.sh $(LIBREDROID) $(OUTDIR) $(ANDROID_KEYSTORE_OUT) $(ANDROID_CERT_FILE)
+
+.PHONY: verify  ## Check that the APK is this version, signed by the release key
+verify: ANDROID_SIGNING = 1
+verify: $(ANDROID_YAML)
+	@test -n "$(ANDROID_CERT)" || { echo "lattice: no $(ANDROID_CERT_FILE); make ANDROID=1 keystore writes it" >&2; exit 1; }
+	$(LIBREDROID) verify $(ANDROID_APK) $(OUTDIR)
+
+.PHONY: dist  ## Build the APK as build/.../dist/lattice-VERSION-ARCH.apk, with its .sha256
+dist: all
+	@rm -rf $(dir $(ANDROID_DIST)) && mkdir -p $(dir $(ANDROID_DIST))
+	cp $(ANDROID_APK) $(ANDROID_DIST)
+	cd $(dir $(ANDROID_DIST)) && sha256sum $(notdir $(ANDROID_DIST)) > $(notdir $(ANDROID_DIST)).sha256
+
+# The committed state of both, so that the image says what is in it.
+.PHONY: ci-image  ## Build the image of the Forgejo job (after one build with LIBREDROID_DIR)
+ci-image: android-check
+	$(if $(LIBREDROID_DIR),,$(error ci-image needs LIBREDROID_DIR=/path/to/libredroid))
+	@test -z "$$(git -C $(LIBREDROID_DIR) status --porcelain)" || { \
+		echo "lattice: $(LIBREDROID_DIR) has changes that are not committed" >&2; exit 1; }
+	@rm -rf $(OUTDIR)/ci-image && mkdir -p $(OUTDIR)/ci-image/src/libredroid $(OUTDIR)/ci-image/src/yaml-glib
+	git -C $(LIBREDROID_DIR) archive HEAD | tar -x -C $(OUTDIR)/ci-image/src/libredroid
+	git -C $(YAML_GLIB_DIR) archive HEAD | tar -x -C $(OUTDIR)/ci-image/src/yaml-glib
+	@t=$$(podman images --filter label=org.libredroid.toolchain=1 --filter dangling=false \
+		--format '{{.Repository}}:{{.Tag}}' | grep /libredroid-toolchain: | head -n 1); \
+	test -n "$$t" || { echo "lattice: no toolchain image yet; run make ANDROID=1 all first" >&2; exit 1; }; \
+	set -x; podman build -f ci/android/Containerfile --build-arg TOOLCHAIN="$$t" \
+		--build-arg LIBREDROID_COMMIT="$$(git -C $(LIBREDROID_DIR) rev-parse HEAD)" \
+		-t $(ANDROID_CI_IMAGE) $(OUTDIR)/ci-image
 
 .PHONY: clean  ## Remove this Android build
 clean:
@@ -70,7 +123,7 @@ version:
 help:
 	@echo "lattice $(VERSION) for Android: make ANDROID=1 [TARGET] [OPTION=VALUE]..."
 	@awk -F'  ## ' '/^\.PHONY: .*  ## / { sub(/^\.PHONY: /, "", $$1); printf "  %-14s %s\n", $$1, $$2 }' android.mk
-	@echo "Options: ANDROID_ARCH=aarch64|x86_64 DEBUG=1 LIBREDROID_DIR=/path LIBREDROID=/path ANDROID_TOOLCHAIN=container|sdk"
+	@echo "Options: ANDROID_ARCH=aarch64|x86_64 DEBUG=1 LIBREDROID_DIR=/path LIBREDROID=/path ANDROID_TOOLCHAIN=container|sdk ANDROID_KEYSTORE=/path"
 
 .PHONY: FORCE
 FORCE:

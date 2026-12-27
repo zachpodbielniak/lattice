@@ -42,7 +42,7 @@ make test-integration   # when podman and the network are available (pulls the p
 
 The =GTK=0 TUI=0= build proves liblattice has no toolkit dependency. =make clean= removes only one build type, so the gate rebuilds release, debug and the toolkit-free release explicitly. A problem a later gate run finds is fixed in its own change and released as its own micro.
 
-CI ([[file:ci.org][ci.org]]) runs the same gate on Forgejo and GitLab for every push, split into jobs (=ci/lattice-ci.sh=), plus the screenshots and both smoke tests; the integration run is nightly or manual there. A green pipeline does not replace running the gate before a tag, but it catches a broken master early.
+CI ([[file:ci.org][ci.org]]) runs the same gate on GitLab for every push, split into jobs (=ci/lattice-ci.sh=), plus the screenshots and both smoke tests; the integration run is nightly or manual there. A green pipeline does not replace running the gate before a tag, but it catches a broken master early.
 
 * Releasing a worktree merge (the usual case)
 

@@ -51,7 +51,57 @@ All files are in the app's internal storage, which no other app and no computer 
 
 * The key that signs the app
 
-Without more, libredroid signs with a debug key it makes on this computer. Android installs an update only when the same key signed it, so a build from another computer cannot update the app; it must be uninstalled first, with its sign-ins and keys. For an app you mean to keep, add a =signing:= section with your own key (libredroid, =docs/signing.org=).
+Without more, libredroid signs with a debug key it makes on this computer. Android installs an update only when the same key signed it, so a build from another computer cannot update the app; it must be uninstalled first, with its sign-ins and keys. For an app you mean to keep, make the release key, once:
+
+#+begin_src sh
+make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid keystore
+#+end_src
+
+It asks for a password and writes two files:
+
+- =~/.local/share/lattice-android/release.p12= (=ANDROID_KEYSTORE_OUT=), the key. Back it up together with its password, and never commit it: when it is lost, no installed app can be updated again. An existing file is never replaced.
+- =data/android/release-cert.sha256=, the SHA-256 of its certificate. It is public: commit it. Every build signed by the key, and =make ANDROID=1 verify=, refuse an APK with another certificate.
+
+To build with it, name the file, and put the password in the environment (never on the command line, which other users can read):
+
+#+begin_src sh
+read -rs ANDROID_KEYSTORE_PASSWORD && export ANDROID_KEYSTORE_PASSWORD
+make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ANDROID_KEYSTORE=$HOME/.local/share/lattice-android/release.p12 dist verify
+#+end_src
+
+=dist= copies the APK to =build/release-android-aarch64/dist/lattice-VERSION-aarch64.apk= with its =.sha256=.
+
+* The Forgejo build
+
+=.forgejo/workflows/android.yml= builds the arm64 APK for every version tag (=v*=), and by hand (Actions, android, Run workflow; Forgejo shows that button once the file is on the default branch). The APK and its =.sha256= are the artifact =lattice-android-aarch64= of the run; for a tag they are also attached to the tag's release, which is made when there is none. A tag that is not =v= plus the version in =config.mk= is refused.
+
+** Secrets
+
+In the repository's Settings, Actions, Secrets:
+
+| Secret | Needed | What |
+|--------+--------+------|
+| =RELEASE_KEYSTORE_BASE64= | for a release | =base64 -w0 ~/.local/share/lattice-android/release.p12= |
+| =RELEASE_KEYSTORE_PASSWORD= | for a release | the password given to =keystore= |
+| =RELEASE_TOKEN= | only if the attach step answers 403 | a token with the =write:repository= scope; without it the job's own token is used |
+
+Without the first one the build still runs, but a debug key that is new in every run signs the APK. Such an APK is good for a look, cannot update an installed app, and is therefore never attached to a release. The key is decoded into a file only the job reads, and shredded before anything is uploaded.
+
+** The image
+
+The job runs in =git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-VERSION= (=ci/android/Containerfile=): libredroid's toolchain image, libredroid, node, git and jq. The job needs no privileges and no podman, and compiles lattice only. The image is built here and pushed by hand, once for each new libredroid:
+
+#+begin_src sh
+make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all        # makes the toolchain image, when there is none
+make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ci-image
+podman login git.podbielniak.com                             # a token with the write:package scope
+podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.9.0
+#+end_src
+
+- =ci-image= takes libredroid and yaml-glib as they are committed, and records libredroid's commit in the label =org.lattice.libredroid.commit=.
+- The image is over 5 GB before compression, and x86_64 only, as the NDK is.
+- It holds parts of Google's Android SDK, whose licence does not allow passing them on. A public account's registry is public, so think about who can pull it.
+- The variable =LATTICE_ANDROID_IMAGE= (Settings, Actions, Variables) names another image. When =LIBREDROID_MIN= in =android.mk= goes up, change the default in the workflow too.
 
 * What the app has and lacks
 

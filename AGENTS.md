@@ -292,8 +292,8 @@ tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c fro
 tools/lattice-install-deps.sh distro package lists / installer
 android.mk, data/android/    make ANDROID=1: libredroid's configuration and the APK (docs/development/android.org)
 Formula/lattice.rb           the Homebrew formula: this repository is its own tap (docs/development/macos.org)
-ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every CI job; both forges call it)
-.forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
+ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every GitLab CI job); ci/android/: the image and release step of the Android job
+.forgejo/workflows/android.yml  Forgejo Actions: the APK of a version tag;  .gitlab-ci.yml: GitLab CI (the test jobs)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local); .lrg2d.desktop.in: "Lattice (lrg2d)", with LRG_BACKEND=1
 data/logo.png                the logo (1024x1024, transparent); data/logo-256x256.png is the desktop icon

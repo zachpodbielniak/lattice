@@ -5,8 +5,7 @@
 #
 # Every job runs in a Fedora container (registry.fedoraproject.org/
 # fedora:latest, or the prebuilt image from ci/Containerfile when
-# LATTICE_CI_IMAGE names it) and calls ci/lattice-ci.sh, the same script
-# .forgejo/workflows/ci.yml calls.  Submodules are fetched by the script
+# LATTICE_CI_IMAGE names it) and calls ci/lattice-ci.sh.  Submodules are fetched by the script
 # (git submodule update --init --recursive), not by the runner.  The
 # integration job (a real Synapse in rootless podman) runs on schedules
 # or by hand, on a runner whose executor allows privileged containers.
