@@ -18,6 +18,9 @@
  * "dentist" is in one recent message, in the one worth finding six weeks
  * back, and in the second; every 150th message is encrypted with a key
  * nobody has.
+ *
+ * Profiles can be changed (a name, a picture), and every picture asked for
+ * is a line "download <media id>" on stdout: the smoke test counts them.
  */
 
 #include "lattice-test-e2ee.h"
@@ -142,12 +145,80 @@ add_long_room(
 	server->timeline_limit = MOCK_LONG_SYNC;
 }
 
+/* The profile of @user: "Alice Liddell" and "Bob Moreno", no pictures. */
+static JsonObject *
+profile_of(
+	JsonObject  *profiles,
+	const gchar *user
+){
+	if (!json_object_has_member(profiles, user))
+	{
+		JsonObject *profile = json_object_new();
+
+		json_object_set_string_member(profile, "displayname",
+		                              g_str_equal(user, TH_BOB) ? "Bob Moreno" : "Alice Liddell");
+		json_object_set_object_member(profiles, user, profile);
+	}
+	return json_object_get_object_member(profiles, user);
+}
+
+/* GET, PUT and DELETE /profile/{user}[/{field}] */
+static void
+on_profile(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	g_auto(GStrv) parts = g_strsplit(request->path + strlen("/_matrix/client/v3/profile/"), "/", 2);
+	g_autofree gchar *user = g_uri_unescape_string(parts[0] != NULL ? parts[0] : "", NULL);
+	JsonObject *profile = profile_of(user_data, user != NULL ? user : "");
+	const gchar *field = parts[0] != NULL ? parts[1] : NULL;
+	g_autofree gchar *reply = NULL;
+
+	(void)mock;
+	if (g_str_equal(request->method, "GET"))
+	{
+		reply = e2_text(profile);
+		th_respond(msg, 200, reply);
+		return;
+	}
+	if (field != NULL)
+	{
+		g_autoptr(JsonObject) body = e2_parse(request->body);
+		const gchar *value = body != NULL ? json_object_get_string_member_with_default(body, field, "") : "";
+
+		/* an empty value is none */
+		if (*value != '\0')
+			json_object_set_string_member(profile, field, value);
+		else if (json_object_has_member(profile, field))
+			json_object_remove_member(profile, field);
+	}
+	th_respond(msg, 200, "{}");
+}
+
+/* A picture, whole also as a thumbnail; said on stdout. */
+static void
+on_media(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	const gchar *slash = strrchr(request->path, '/');
+
+	printf("download %s\n", slash != NULL ? slash + 1 : "");
+	fflush(stdout);
+	h_download(mock, msg, request, user_data);
+}
+
 int
 main(
 	int    argc,
 	char **argv
 ){
 	E2Server *server;
+	g_autoptr(JsonObject) profiles = json_object_new();
 	g_autoptr(GMainLoop) loop = NULL;
 	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
 	guint64 n_long = 0;
@@ -160,6 +231,11 @@ main(
 		return 2;
 	}
 	server = e2_server_new();
+	mock_homeserver_add_handler(server->th->mock, "GET", "/_matrix/client/v3/profile/*", on_profile, profiles);
+	mock_homeserver_add_handler(server->th->mock, "PUT", "/_matrix/client/v3/profile/*", on_profile, profiles);
+	mock_homeserver_add_handler(server->th->mock, "DELETE", "/_matrix/client/v3/profile/*", on_profile, profiles);
+	mock_homeserver_add_handler(server->th->mock, "GET", "/_matrix/client/v1/media/download/*", on_media, server);
+	mock_homeserver_add_handler(server->th->mock, "GET", "/_matrix/client/v1/media/thumbnail/*", on_media, server);
 	e2_create_room(server, "!lobby:mock.test", both);
 	add_event(server, "!lobby:mock.test", "m.room.name", "", TH_BOB, "{\"name\":\"Smoke test lobby\"}");
 	add_event(server, "!lobby:mock.test", "m.room.topic", "", TH_BOB,
