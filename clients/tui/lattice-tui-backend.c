@@ -187,6 +187,8 @@ apply_theme(
 	init_pair(PAIR_ERROR, error, view_bg);
 	init_pair(PAIR_LINK, link, view_bg);
 	init_pair(PAIR_CODE, accent, card);
+	init_pair(PAIR_CODE_PILL, error, card);
+	init_pair(PAIR_CODE_BOX, view_fg, card);
 	init_pair(PAIR_MENTION, view_fg, mention_bg);
 	init_pair(PAIR_SIDEBAR_DIM, dim, side_bg);
 	init_pair(PAIR_SIDEBAR_SEL, view_fg, card);

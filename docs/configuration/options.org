@@ -24,6 +24,9 @@ User interface settings shared by every backend.
   - Type: string; default =""=
   - Optional; example =JetBrains Mono 10=
 
+- =ui.code_style= :: How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone, blocks highlighted; slack puts inline code in a bordered pill and blocks in a bordered box, their text in one colour; claude-code colours inline code and sets blocks off by indentation, highlighted, with no box around either.
+  - One of =plain|slack|claude-code=; default =plain=
+
 - =ui.chat_width= :: Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); a number is a fixed maximum in pixels (at least 360), wider windows centre it.
   - Type: integer 0..4000; default =0=
 

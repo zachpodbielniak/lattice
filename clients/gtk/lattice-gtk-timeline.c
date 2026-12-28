@@ -132,15 +132,17 @@ lattice_gtk_markup_label(
 }
 
 /*
- * quote_blocks:
+ * rich_blocks:
  *
- * A message with a quote, as lattice_rich_text_get_n_blocks() splits
- * it: one label per block, a quote's label inside one .lattice-quote box
- * per level (the left border is its bar), so the bar runs down every
- * line the label wraps onto.  "▎ " in one label marked only the first.
+ * A message with a quote, or with code drawn apart from its text
+ * (ui.code_style), as lattice_rich_text_get_n_blocks() splits it: one
+ * label per block, a quote's label inside one .lattice-quote box per
+ * level (the left border is its bar), so the bar runs down every line
+ * the label wraps onto ("▎ " in one label marked only the first), a code
+ * block in its own box, as wide as the message column.
  */
 static GtkWidget *
-quote_blocks(
+rich_blocks(
 	LatticeRichText *rich,
 	gboolean         notice
 ){
@@ -154,11 +156,21 @@ quote_blocks(
 	n = lattice_rich_text_get_n_blocks(rich);
 	for (i = 0; i < n; i++)
 	{
+		const gchar *markup = lattice_rich_text_get_block_markup(rich, i);
+		gboolean code = lattice_rich_text_get_block_is_code(rich, i);
 		GtkWidget *block;
 		guint depth;
 		guint d;
 
-		block = lattice_gtk_markup_label(lattice_rich_text_get_block_markup(rich, i), "");
+		if (code)
+		{
+			block = lattice_gtk_code_block(markup, lattice_rich_text_get_block_language(rich, i));
+			gtk_widget_set_halign(box, GTK_ALIGN_FILL);
+		}
+		else if (lattice_rich_text_get_block_inline_code(rich, i) != NULL)
+			block = lattice_gtk_code_text(markup, lattice_rich_text_get_block_inline_code(rich, i));
+		else
+			block = lattice_gtk_markup_label(markup, "");
 		if (notice)
 			gtk_widget_add_css_class(block, "lattice-notice");
 		depth = lattice_rich_text_get_block_quote_depth(rich, i);
@@ -167,7 +179,7 @@ quote_blocks(
 			GtkWidget *quote = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
 			gtk_widget_add_css_class(quote, "lattice-quote");
-			gtk_widget_set_halign(quote, GTK_ALIGN_START);
+			gtk_widget_set_halign(quote, code ? GTK_ALIGN_FILL : GTK_ALIGN_START);
 			gtk_box_append(GTK_BOX(quote), block);
 			block = quote;
 		}
@@ -457,11 +469,17 @@ static GtkWidget *
 caption_label(
 	LatticeTimelineItem *item
 ){
+	LatticeRichText *rich;
 	GtkWidget *label;
 
 	if (lattice_timeline_item_get_caption(item) == NULL)
 		return NULL;
-	label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_caption(item));
+	rich = lattice_timeline_item_get_rich_text(item);
+	if (rich != NULL && lattice_rich_text_get_n_blocks(rich) > 0)
+		label = rich_blocks(rich, FALSE);
+	else
+		label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item),
+		                                 lattice_timeline_item_get_caption(item));
 	gtk_widget_add_css_class(label, "lattice-media-caption");
 	gtk_widget_set_halign(label, GTK_ALIGN_START);
 	return label;
@@ -763,10 +781,10 @@ text_block(
 	default:
 		break;
 	}
-	/* a quote in it: blocks, each quote with a bar beside all of its lines */
+	/* a quote or code in it: blocks, each drawn on its own */
 	rich = lattice_timeline_item_get_rich_text(item);
 	if (rich != NULL && lattice_rich_text_get_n_blocks(rich) > 0)
-		return quote_blocks(rich, kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE);
+		return rich_blocks(rich, kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE);
 	label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_body(item));
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
 		gtk_widget_add_css_class(label, "lattice-notice");

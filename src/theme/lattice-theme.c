@@ -208,6 +208,21 @@ static const gchar structure_css[] =
 	".lattice-quote { border-left: 3px solid alpha(currentColor, 0.35); padding-left: 8px; }\n"
 	".lattice-bubble.own .lattice-quote { border-left-color: alpha(currentColor, 0.6); }\n"
 	".lattice-bubble.own .lattice-reply-quote .lattice-reply-sender { color: inherit; }\n"
+	/* code in a message (ui.code_style).  The ink is what inline code is
+	 * written in: an invisible node of its own, since a label's text has
+	 * no node (lattice-gtk-code.c) */
+	".lattice-code-ink.slack { color: @error_color; }\n"
+	".lattice-code-ink.claude-code { color: @accent_color; }\n"
+	/* on the own bubble's accent those would not read: Slack's pill sets
+	 * code apart by itself, Claude Code's gets a tint */
+	".lattice-bubble.own .lattice-code-ink.slack { color: @lattice_bubble_own_fg; }\n"
+	".lattice-bubble.own .lattice-code-ink.claude-code"
+	" { color: mix(@lattice_bubble_own_fg, @warning_color, 0.2); }\n"
+	".lattice-code-block.slack { background-color: alpha(currentColor, 0.05);"
+	" border: 1px solid alpha(currentColor, 0.18); border-radius: 6px; padding: 7px 10px; margin: 2px 0; }\n"
+	".lattice-code-block.claude-code { padding-left: 14px; margin: 5px 0; }\n"
+	".lattice-code-language { color: @lattice_dim_fg; font-size: smaller; }\n"
+	".lattice-bubble.own .lattice-code-language { color: alpha(currentColor, 0.7); }\n"
 	/* a theme's swatch in the preferences */
 	".lattice-theme-swatch { border-radius: 5px; box-shadow: 0 0 0 1px alpha(currentColor, 0.25); }\n"
 	".lattice-media { border-radius: 12px; background-color: @card_bg_color; }\n"

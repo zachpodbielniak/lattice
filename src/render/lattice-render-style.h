@@ -15,6 +15,39 @@
 
 G_BEGIN_DECLS
 
+/**
+ * LatticeCodeStyle:
+ * @LATTICE_CODE_STYLE_PLAIN: monospace text in the message's own colour,
+ *   blocks highlighted, nothing drawn around either
+ * @LATTICE_CODE_STYLE_SLACK: inline code in a bordered pill of its own
+ *   colour, blocks in a bordered box, their text in one neutral colour
+ * @LATTICE_CODE_STYLE_CLAUDE_CODE: inline code coloured, without a box;
+ *   blocks indented under their language, highlighted, without a box
+ *
+ * How inline code and code blocks in messages look (`ui.code_style`).
+ * Append-only.
+ */
+typedef enum
+{
+	LATTICE_CODE_STYLE_PLAIN,
+	LATTICE_CODE_STYLE_SLACK,
+	LATTICE_CODE_STYLE_CLAUDE_CODE
+} LatticeCodeStyle;
+
+GType
+lattice_code_style_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_CODE_STYLE (lattice_code_style_get_type ())
+
+LatticeCodeStyle
+lattice_code_style_from_string(
+	const gchar *value
+);
+
+const gchar *
+lattice_code_style_get_web_css(
+	LatticeCodeStyle style
+);
+
 #define LATTICE_TYPE_RENDER_STYLE (lattice_render_style_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeRenderStyle, lattice_render_style, LATTICE, RENDER_STYLE, GObject)
 
@@ -41,6 +74,17 @@ lattice_render_style_set_monospace(
 
 const gchar *
 lattice_render_style_get_monospace(
+	LatticeRenderStyle *self
+);
+
+void
+lattice_render_style_set_code_style(
+	LatticeRenderStyle *self,
+	LatticeCodeStyle    style
+);
+
+LatticeCodeStyle
+lattice_render_style_get_code_style(
 	LatticeRenderStyle *self
 );
 

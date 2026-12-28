@@ -65,7 +65,7 @@
 | =lattice-sticker.h= | =src/sticker/= | =LatticeSticker=, =LatticeStickerUsage=, image and URI validation |
 | =lattice-sticker-pack.h= | =src/sticker/= | =LatticeStickerPack=, the MSC2545 event type names |
 | =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
-| =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT=, quote blocks (=lattice_rich_text_get_n_blocks()=, =_get_block_markup()=, =_get_block_quote_depth()=) |
+| =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT=, quote blocks (=lattice_rich_text_get_n_blocks()=, =_get_block_markup()=, =_get_block_quote_depth()=), code apart from the text (=_get_block_is_code()=, =_get_block_language()=, =_get_block_inline_code()=, =LATTICE_RICH_TEXT_MAX_INLINE_CODE=) |
 | =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
 | =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_render_mentions()= (pills), =lattice_markdown_next_mention()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
 | =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
@@ -556,7 +556,7 @@ Final =GObject=.
 
 * lattice-rich-text.h — LatticeRichText, LatticeTextSpan
 
-Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=LATTICE_TYPE_TEXT_STYLE=, append-only): =NONE=, =BOLD=, =ITALIC=, =UNDERLINE=, =STRIKETHROUGH=, =CODE=, =LINK=, =SPOILER=, =QUOTE=, =HEADING=, =SUPERSCRIPT=, =SUBSCRIPT=, =MATHS=, =DIM=, =MENTION=.
+Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=LATTICE_TYPE_TEXT_STYLE=, append-only): =NONE=, =BOLD=, =ITALIC=, =UNDERLINE=, =STRIKETHROUGH=, =CODE=, =LINK=, =SPOILER=, =QUOTE=, =HEADING=, =SUPERSCRIPT=, =SUBSCRIPT=, =MATHS=, =DIM=, =MENTION=, =EMOTE=, =CODE_BLOCK=, =TABLE=.
 
 | Function | Notes |
 |----------+-------|
@@ -565,9 +565,11 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 | =lattice_rich_text_get_display_html= | transfer none; the sanitized HTML with the anti-phishing link targets, to show (never to send on) |
 | =lattice_rich_text_get_spans(self)= | transfer none, a =GListModel= of =LatticeTextSpan= in text order |
 | =lattice_rich_text_get_truncated(self)= | a size cap was hit |
-| =lattice_rich_text_get_n_blocks(self)= | quote blocks: 0 for a text with no quote |
+| =lattice_rich_text_get_n_blocks(self)= | blocks: quotes, and with =ui.code_style= other than =plain= code; 0 for a text with nothing to set apart |
 | =lattice_rich_text_get_block_markup(self, index)= | transfer none, nullable; the block's markup without its "▎ " bars |
 | =lattice_rich_text_get_block_quote_depth(self, index)= | 0 text, 1 a quote, 2 a quote in a quote |
+| =lattice_rich_text_get_block_is_code(self, index)= / =_get_block_language(self, index)= | whether it is a code block; the language it names (transfer none, nullable: a short plain word) |
+| =lattice_rich_text_get_block_inline_code(self, index)= | transfer none, nullable; a =GListModel= of =LatticeTextSpan= over the text the block's markup shows; never code in a spoiler |
 | =lattice_text_span_new(start, end, style, foreground, background, link)= | transfer full |
 | =lattice_text_span_get_start= / =_get_end= / =_get_style= / =_get_foreground= / =_get_background= / =_get_link= | byte offsets into the text; colours =#rrggbb= or =NULL= |
 | =lattice_text_span_get_heading_level(self)= | 1 (=h1=) .. 6 on a =HEADING= span, else 0 |
@@ -1156,5 +1158,8 @@ One per process (=lattice_render_style_get_default()=): what message rendering t
 | =lattice_render_style_set_code_colors(self, colors)= | one "#rrggbb" per =LatticeCodeToken= from =KEYWORD= on (anything else: no colour); =NULL= for none |
 | =lattice_render_style_get_code_color(self, token)= | transfer none, nullable |
 | =lattice_render_style_set_monospace(self, font)= / =_get_monospace()= | the code font, a Pango description; =NULL= for "monospace" |
+| =lattice_render_style_set_code_style(self, style)= / =_get_code_style()= | the look of code: =LatticeCodeStyle= (=PLAIN=, =SLACK=, =CLAUDE_CODE=), set by the app from =ui.code_style= |
+| =lattice_code_style_from_string(value)= | the option's value; =PLAIN= for anything unknown |
+| =lattice_code_style_get_web_css(style)= | transfer none: the browser's rules for the look, "" for =PLAIN= |
 | =lattice_theme_get_code_color(theme, token)= / =lattice_theme_get_code_colors(theme)= | transfer full: the theme's =lattice_code_*= colours or its palette's (see themes) |
 | =lattice_text_span_get_token(span)= | the =LatticeCodeToken= of a piece of a highlighted code block |

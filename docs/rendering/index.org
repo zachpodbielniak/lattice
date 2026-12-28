@@ -63,6 +63,8 @@ The builder drops, from every output: C0 control characters other than newline a
 | =SUPERSCRIPT=, =SUBSCRIPT= | =sup=, =sub= | =rise= and =size="smaller"= | none |
 | =MATHS= | =data-mx-maths= | monospace | none |
 | =DIM= | text lattice added: bullets, quote bars, rules, cell separators, =[image: alt]=, shown link targets | =alpha="60%"= | dim |
+| =CODE_BLOCK= | with =CODE=: in a =pre= | as =CODE= | see [[*The look of code (=ui.code_style=)][the look of code]] |
+| =TABLE= | with =CODE=: in a table's grid | as =CODE= | as =CODE= |
 | =EMOTE= | =img data-mx-emoticon= with an =mxc://= source: the text is the shortcode (its =alt=, else =:emoji:=), =LatticeTextSpan:link= the image; one run per emoji, never merged | plain text (no =<a>=; GTK replaces the run by the image) | the shortcode, bold |
 
 The monospace family is a parameter (=ui.monospace_font=, see =lattice_timeline_model_set_monospace_family()=); Pango's =<tt>= is never used because it cannot be themed.
@@ -119,22 +121,40 @@ HTML whitespace is collapsed (outside =pre=, where text is kept verbatim minus o
 
 ** Quote blocks
 
-A frontend that draws the whole text in one =GtkLabel= cannot put the "▎ " of a quoted line on the lines the label wraps it onto. So a text with a quote also comes in blocks: runs of lines at one quote depth, in order, each with its own Pango markup *without* the bars (list indentation and every style kept) and its depth (0 text, 1 quote, 2 a quote in a quote). A blank line inside a quote stays in its block; one between two depths is left out (the frontend spaces blocks). A text with no quote has no blocks (=lattice_rich_text_get_n_blocks()= is 0) and is drawn from =lattice_rich_text_get_markup()= as before. The builder records where it wrote each line's prefix; the blocks cut =LATTICE_RICH_QUOTE_BAR= out of those prefixes and move the runs with an offset map.
+A frontend that draws the whole text in one =GtkLabel= cannot put the "▎ " of a quoted line on the lines the label wraps it onto. So a text with a quote also comes in blocks: runs of lines at one quote depth, in order, each with its own Pango markup *without* the bars (list indentation and every style kept) and its depth (0 text, 1 quote, 2 a quote in a quote). A blank line inside a quote stays in its block; one between two depths is left out (the frontend spaces blocks). A text with no quote (and no code drawn apart: [[*The look of code (=ui.code_style=)][below]]) has no blocks (=lattice_rich_text_get_n_blocks()= is 0) and is drawn from =lattice_rich_text_get_markup()= as before. The builder records where it wrote each line's prefix; the blocks cut =LATTICE_RICH_QUOTE_BAR= out of those prefixes and move the runs with an offset map.
 
 - GTK: one label per block, a quote's label inside one =.lattice-quote= box per level, whose left border (theme CSS) is the bar, so it runs down every wrapped line. Own bubbles cap every block label at 56 characters, as the single label was.
 - Terminal: =lattice_tui_wrap()= repeats a hard line's leading bars (and a list's indent before them) on each line it wraps onto, in the same dim style; it needs no blocks.
 - =hr=: a dim rule of eight "─".
+
+* The look of code (=ui.code_style=)
+
+Three looks, switched while running (in GTK's Preferences, or by changing the option). The library decides what is code, where it is and whether it is highlighted; the frontends draw.
+
+| | =plain= (default) | =slack= | =claude-code= |
+|---+---+---+---|
+| inline code | the code font | a rounded, bordered pill, the text in the error colour | the text in the accent colour, no box |
+| code block | the code font, highlighted | a rounded, bordered, lightly filled box as wide as the message column, one neutral colour | indented, highlighted, no box, the language it names over it in small dim letters |
+
+- *What is what*: a run of =CODE= in a =<pre>= also has =CODE_BLOCK=, one in a table's grid =TABLE=; =CODE= with neither is inline code. A space between two words of inline code is code as well (one pill for =git status=, and the code font's width in every look).
+- *Blocks*: with a look other than =plain=, a text with code comes in blocks as one with a quote does (above): each code block is one (=lattice_rich_text_get_block_is_code()=, =_get_block_language()=), without the list indentation before its lines, its blank lines kept; the inline code of the others is listed as ranges of the text their markup shows (=lattice_rich_text_get_block_inline_code()=). With =plain= nothing changes: no blocks but quotes.
+- *Untrusted input*: a code block's text is escaped as all text is, the language is a word of at most 32 characters out of =A-Za-z0-9_+#.-= and shown as text. At most 64 code blocks are set apart in a message (each is widgets) and 512 pieces of inline code listed per block; the rest stays in the text's flow, monospace. Inline code in a spoiler is never listed, and the browser's rules leave its colour alone: a colour of its own would show what the spoiler hides.
+- *GTK* (=lattice-gtk-code.c=): see [[file:../frontends/gtk.org][gtk.org]]. *Terminal*: a cell has no border, so Slack's pill and box are the card colour behind the text (no fill to the right edge), and Claude Code's blocks are indented two columns, without the language. *Web*: =lattice_code_style_get_web_css()=, appended to =/theme.css=; a page takes a new look when it is loaded again, and shows no language. *libregnum* has its one look and ignores the option.
+- *Where it differs from the originals*: colours are the theme's, not Slack's or Claude Code's; Slack's pill has padding inside the line, here it reaches 2 px over the space beside it, since Pango has no padding; a long line in a block wraps.
+- Not in the chosen look (GTK): a message with custom emoji and a =/me= action, which are one label each and stay as with =plain=.
+- Tests: =/code/style/*= (=tests/test-code-highlight.c=), =/web/code-style=.
 
 * Highlighted code blocks
 
 A fenced block that names its language (=```c=, arriving as =<pre><code class="language-c">=) is highlighted; inline code, a block with no language and a language not in the table stay plain.
 
 - *The lexer* (=src/render/lattice-code-highlight.c=, internal) is table-driven, not a parser: per language its comments (line and block), string quotes (Python's triple quotes, a shell's backquotes), keywords, types and constants, and a few rules: an identifier before =(= is a function, a capitalised one a type where that is the convention (C++, Python, Rust, Tallow, Java and kin, Haskell, Ruby, PHP), a key before =:= in JSON and YAML or before === in TOML, the symbol after =(= in Lisp, a C =#include= line, a decorator, a shell =$variable=. HTML and XML get tag names, attributes, values, comments and entities; a diff its file headers, hunk headers and added and removed lines. Languages: C, C++, Python, shell (bash, sh, zsh), JavaScript and TypeScript, Rust, Tallow (=tallow= or =tlw=: the language of lattice's suet plugins, with tallowc's own keyword, primitive and builtin lists, =/* */= comments only, Capitalised names as types), Go, Java, Kotlin, Scala, C#, Swift, Dart, Haskell, Lisp (Emacs Lisp, Scheme, Clojure, Racket), Lua, Ruby, PHP, SQL, JSON, YAML, TOML/INI, CSS, Make, Containerfile, HTML/XML/SVG, diff; aliases (=py=, =sh=, =rs=, =el=, =yml=...) in any case.
+- *Slack's look* (=ui.code_style: slack=) leaves the tokens uncoloured.
 - *Kinds*: =LatticeCodeToken= — =KEYWORD=, =TYPE=, =FUNCTION=, =STRING=, =NUMBER=, =CONSTANT=, =COMMENT=, =PREPROC=; everything else has none.
 - *Untrusted input*: the lexer looks at bytes, so tokens begin and end on character boundaries; at most 64 KiB of a block is looked at and at most 16384 tokens are kept (the rest stays plain text), and the runs are split in one walk over runs and tokens, so the work grows with the block's size, never its square; an unclosed string ends at its line and an unclosed comment at the block's end.
 - *Where it lands*: the sanitizer marks the block's text range for the rich-text builder (=lattice_rich_builder_mark_code()=), which splits that range's runs at the token edges: each run then carries its token (=lattice_text_span_get_token()=, for the terminal) and the Pango markup gets the token's colour (comments also italic). The block's HTML, when it is plain escaped text, is written again with each token in =<span class="hl-keyword">= (and =hl-type=, =hl-function=, =hl-string=, =hl-number=, =hl-constant=, =hl-comment=, =hl-preproc=), for the web frontend; past the output cap it stays plain.
 - *Colours* come from the theme (=lattice_theme_get_code_color()=, see [[file:../themes/index.org][themes]]) through =LatticeRenderStyle= (=lattice-render-style.h=), one per process: the app sets its code colours from the active theme and its code font from =ui.monospace_font=, and =::changed= makes every timeline render its messages again (each item keeps the =formatted_body= it was rendered from), so a new theme or code font shows at once in every open room. The terminal maps tokens to its pairs; the browser's stylesheet colours the classes from =--code-*= properties.
-- Tests: =/code/c=, =/code/languages=, =/code/plain= (no language, unknown, inline, hostile markup in code, a block past the limit), =/code/linear= (hostile blocks and quotes, the work counted), =/code/pieces= (emphasis inside a token, two blocks), =/code/theme=, =/code/rerender= (=tests/test-code-highlight.c=).
+- Tests: =/code/c=, =/code/languages=, =/code/plain= (no language, unknown, inline, hostile markup in code, a block past the limit), =/code/linear= (hostile blocks and quotes, the work counted), =/code/pieces= (emphasis inside a token, two blocks), =/code/theme=, =/code/rerender=, =/code/style/*= (=tests/test-code-highlight.c=).
 
 * Plain bodies
 
