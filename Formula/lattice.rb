@@ -10,14 +10,15 @@
 
 # The submodules are pinned by the commit that is built, so nothing is
 # pinned twice here.  .gitmodules names them by their SSH addresses, which
-# need a key; this fetches the ones a macOS build uses over HTTPS.  Tallow
-# (Linux only) and ai-glib (AI=1 only) are left out.
+# need a key; this fetches the ones a macOS build uses over HTTPS.
+# ai-glib (AI=1 only) is left out.
 class LatticeGitDownloadStrategy < GitDownloadStrategy
   SUBMODULES = %w[
     deps/htmx-glib
     deps/libre-query-language
     deps/matrix-glib
     deps/orm-glib
+    deps/tallow
     deps/yaml-glib
   ].freeze
 
@@ -80,7 +81,7 @@ class Lattice < Formula
   def install
     # Named, not auto-detected: a library that is not found fails the build
     # instead of quietly dropping a feature
-    features = %w[GTK TUI WEB GIR LUA ARCHIVE PIXBUF QRENCODE ZBAR SPELL CALLS GST].map { |name| "#{name}=1" }
+    features = %w[GTK TUI WEB GIR LUA SUET ARCHIVE PIXBUF QRENCODE ZBAR SPELL CALLS GST].map { |name| "#{name}=1" }
     args = ["PREFIX=#{prefix}", "SYSCONFDIR=#{etc}", *features]
 
     system "gmake", "all", *args
