@@ -76,6 +76,7 @@ class Lattice < Formula
   depends_on "openssl@4" # the one sqlcipher and gstreamer use
   depends_on "qrencode"
   depends_on "sqlcipher"
+  depends_on "webp-pixbuf-loader"
   depends_on "zbar"
 
   def install
