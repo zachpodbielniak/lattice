@@ -392,7 +392,8 @@ on_account_state(
 ){
 	(void)object;
 	(void)pspec;
-	lattice_gtk_sidebar_update_status(user_data);
+	/* the switcher's face and the status line */
+	lattice_gtk_accounts_refresh(user_data);
 }
 
 /* Moves the account signals over to the (new) active account. */
@@ -416,6 +417,7 @@ watch_active(
 	g_signal_connect(active, "notify::sync-state", G_CALLBACK(on_account_state), self);
 	g_signal_connect(active, "notify::error", G_CALLBACK(on_account_state), self);
 	g_signal_connect(active, "notify::display-name", G_CALLBACK(on_account_state), self);
+	g_signal_connect(active, "notify::avatar-mxc", G_CALLBACK(on_account_state), self);
 }
 
 /* The room list is another object now (sign-in, switch, demo). */
@@ -1043,7 +1045,47 @@ fill_popover(
 	gtk_menu_button_set_popover(menu_button, popover);
 }
 
-/* The switcher's face: the active account's avatar, or a generic icon. */
+/*
+ * update_face:
+ *
+ * The switcher's face: the active account's avatar (initials until the
+ * picture arrives, or without one), or a generic icon with no account.
+ * Runs on every change of the account's state, so the picture is loaded
+ * again only when it is another one or did not arrive (offline).
+ */
+static void
+update_face(
+	LatticeGtkBackend *self,
+	LatticeAccount    *active
+){
+	GtkMenuButton *button = GTK_MENU_BUTTON(self->account_button);
+	GtkWidget *avatar = gtk_menu_button_get_child(button);
+	const gchar *mxc;
+
+	if (active == NULL)
+	{
+		if (avatar != NULL || gtk_menu_button_get_icon_name(button) == NULL)
+			gtk_menu_button_set_icon_name(button, "system-users-symbolic");
+		return;
+	}
+	if (avatar == NULL || !ADW_IS_AVATAR(avatar))
+	{
+		avatar = adw_avatar_new(24, NULL, TRUE);
+		gtk_menu_button_set_child(button, avatar);
+	}
+	adw_avatar_set_text(ADW_AVATAR(avatar), lattice_account_get_display_name(active));
+	mxc = lattice_account_get_avatar_mxc(active);
+	if (g_strcmp0(mxc, g_object_get_data(G_OBJECT(avatar), "lattice-face-mxc")) == 0 &&
+	    (mxc == NULL || adw_avatar_get_custom_image(ADW_AVATAR(avatar)) != NULL))
+		return;
+	g_object_set_data_full(G_OBJECT(avatar), "lattice-face-mxc", g_strdup(mxc), g_free);
+	/* without the key a picture still on its way is not drawn over this one */
+	g_object_set_data(G_OBJECT(avatar), "lattice-media-key", NULL);
+	adw_avatar_set_custom_image(ADW_AVATAR(avatar), NULL);
+	lattice_gtk_media_load_avatar(self, avatar, mxc);
+}
+
+/* The active account changed, or something about it did. */
 void
 lattice_gtk_accounts_refresh(
 	LatticeGtkBackend *self
@@ -1056,6 +1098,7 @@ lattice_gtk_accounts_refresh(
 	active = lattice_app_get_active_account(self->app);
 	tooltip = (active != NULL) ? lattice_account_get_label(active) : g_strdup("Accounts");
 	gtk_widget_set_tooltip_text(self->account_button, tooltip);
+	update_face(self, active);
 	lattice_gtk_sidebar_update_status(self);
 }
 
