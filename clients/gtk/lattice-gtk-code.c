@@ -515,9 +515,9 @@ on_copy_clicked(
  *
  * A code block: its label (which wraps, as every message does: a long
  * line never makes the conversation scroll sideways) in a box the
- * structural CSS draws, as wide as the column.  Claude Code's look has a
- * button beside the code that copies it, and the language it names over
- * it, in small dim letters (nullable; text, never markup).
+ * structural CSS draws, as wide as the column, with a button beside the
+ * code that copies it.  Claude Code's look has the language the block names
+ * over it, in small dim letters (nullable; text, never markup).
  */
 GtkWidget *
 lattice_gtk_code_block(
@@ -527,6 +527,7 @@ lattice_gtk_code_block(
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
 	GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
 	GtkWidget *label = lattice_gtk_markup_label(markup, "");
+	GtkWidget *copy = gtk_button_new_from_icon_name("edit-copy-symbolic");
 	gboolean claude = lattice_render_style_get_code_style(lattice_render_style_get_default()) ==
 	                  LATTICE_CODE_STYLE_CLAUDE_CODE;
 
@@ -545,18 +546,13 @@ lattice_gtk_code_block(
 		gtk_box_append(GTK_BOX(column), tag);
 	}
 	gtk_box_append(GTK_BOX(column), label);
-	if (claude)
-	{
-		GtkWidget *copy = gtk_button_new_from_icon_name("edit-copy-symbolic");
-
-		gtk_widget_add_css_class(copy, "flat");
-		gtk_widget_add_css_class(copy, "lattice-code-copy");
-		gtk_widget_set_valign(copy, GTK_ALIGN_START);
-		gtk_widget_set_tooltip_text(copy, "Copy the code");
-		gtk_accessible_update_property(GTK_ACCESSIBLE(copy), GTK_ACCESSIBLE_PROPERTY_LABEL, "Copy the code", -1);
-		/* the label is in the same box: it lives as long as the button */
-		g_signal_connect_object(copy, "clicked", G_CALLBACK(on_copy_clicked), label, 0);
-		gtk_box_append(GTK_BOX(box), copy);
-	}
+	gtk_widget_add_css_class(copy, "flat");
+	gtk_widget_add_css_class(copy, "lattice-code-copy");
+	gtk_widget_set_valign(copy, GTK_ALIGN_START);
+	gtk_widget_set_tooltip_text(copy, "Copy the code");
+	gtk_accessible_update_property(GTK_ACCESSIBLE(copy), GTK_ACCESSIBLE_PROPERTY_LABEL, "Copy the code", -1);
+	/* the label is in the same box: it lives as long as the button */
+	g_signal_connect_object(copy, "clicked", G_CALLBACK(on_copy_clicked), label, 0);
+	gtk_box_append(GTK_BOX(box), copy);
 	return box;
 }

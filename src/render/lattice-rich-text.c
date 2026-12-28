@@ -1529,11 +1529,9 @@ append_markup_attrs(
 	else
 	{
 		/* Colours were validated as #rrggbb by whoever made the run; a
-		 * code token takes the render style's colour (the theme's), but
-		 * Slack's blocks are one neutral colour */
+		 * code token takes the render style's colour (the theme's) */
 		LatticeRenderStyle *look = lattice_render_style_get_default();
-		guint token = (lattice_render_style_get_code_style(look) != LATTICE_CODE_STYLE_SLACK)
-		              ? run->token : LATTICE_CODE_TOKEN_NONE;
+		guint token = run->token;
 		const gchar *token_fg = (run->fg == NULL && token != LATTICE_CODE_TOKEN_NONE)
 		                        ? lattice_render_style_get_code_color(look, token) : NULL;
 

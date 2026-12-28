@@ -488,16 +488,8 @@ test_style_blocks(void)
 		g_assert_null(lattice_rich_text_get_block_language(rich, 0));
 		g_assert_null(lattice_rich_text_get_block_inline_code(rich, 1));
 		markup = lattice_rich_text_get_block_markup(rich, 1);
-		if (styles[s] == LATTICE_CODE_STYLE_SLACK)
-		{
-			g_assert_null(strstr(markup, "foreground"));
-			g_assert_null(strstr(markup, "italic"));
-		}
-		else
-		{
-			g_assert_nonnull(strstr(markup, "foreground=\"#111111\""));
-			g_assert_nonnull(strstr(markup, "italic"));
-		}
+		g_assert_nonnull(strstr(markup, "foreground=\"#111111\""));
+		g_assert_nonnull(strstr(markup, "italic"));
 		g_assert_nonnull(strstr(markup, "font_family=\"monospace\""));
 		/* what is copied and sent on is the same in every look */
 		g_assert_cmpstr(lattice_rich_text_get_text(rich), ==,

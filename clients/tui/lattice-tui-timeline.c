@@ -234,9 +234,7 @@ rich_segs(
 			add_text(segs, "  ", A_NORMAL, PAIR_VIEW);
 			code_line = TRUE;
 		}
-		/* Slack's blocks are one colour */
-		if (look != LATTICE_CODE_STYLE_SLACK)
-			token_to_curses(lattice_text_span_get_token(span), &attr, &pair);
+		token_to_curses(lattice_text_span_get_token(span), &attr, &pair);
 		/* a terminal has one text size: h1 and h2 are also underlined */
 		if (lattice_text_span_get_heading_level(span) >= 1 && lattice_text_span_get_heading_level(span) <= 2)
 			attr |= A_UNDERLINE;

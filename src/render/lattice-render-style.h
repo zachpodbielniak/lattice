@@ -20,9 +20,9 @@ G_BEGIN_DECLS
  * @LATTICE_CODE_STYLE_PLAIN: monospace text in the message's own colour,
  *   blocks highlighted, nothing drawn around either
  * @LATTICE_CODE_STYLE_SLACK: inline code in a bordered pill of its own
- *   colour, blocks in a bordered box, their text in one neutral colour
- * @LATTICE_CODE_STYLE_CLAUDE_CODE: inline code coloured, without a box;
- *   blocks indented under their language, highlighted, without a box
+ *   colour, blocks in a bordered box, highlighted
+ * @LATTICE_CODE_STYLE_CLAUDE_CODE: inline code on a grey pill; blocks in a
+ *   rounded box under their language, highlighted
  *
  * How inline code and code blocks in messages look (`ui.code_style`).
  * Append-only.

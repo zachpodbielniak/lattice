@@ -77,8 +77,7 @@ lattice_code_style_get_web_css(
 	switch (style)
 	{
 	case LATTICE_CODE_STYLE_SLACK:
-		/* a block's tokens take its one colour: their classes read --code-*.
-		 * A browser without light-dark() keeps the line before it */
+		/* A browser without light-dark() keeps the line before it */
 		return "body .body .content code { color: var(--error-color); color: light-dark(rgb(224 30 90), rgb(232 145 45));"
 		       " background: color-mix(in srgb, var(--view-bg-color), var(--view-fg-color) 5%);"
 		       " border: 1px solid color-mix(in srgb, var(--view-bg-color), var(--view-fg-color) 20%);"
@@ -91,8 +90,7 @@ lattice_code_style_get_web_css(
 		       " background: color-mix(in srgb, var(--view-bg-color), var(--view-fg-color) 4%);"
 		       " border: 1px solid color-mix(in srgb, var(--view-bg-color), var(--view-fg-color) 20%);"
 		       " border-radius: 5px; padding: 0.5rem 0.75rem; }\n"
-		       "body .body .content pre code { color: inherit; background: none; border: none; padding: 0; }\n"
-		       "body .body .content pre [class^=\"hl-\"] { color: inherit; font-style: inherit; }\n";
+		       "body .body .content pre code { color: inherit; background: none; border: none; padding: 0; }\n";
 	case LATTICE_CODE_STYLE_CLAUDE_CODE:
 		return "body .body .content code { color: inherit;"
 		       " background: color-mix(in srgb, currentColor 15%, transparent);"
