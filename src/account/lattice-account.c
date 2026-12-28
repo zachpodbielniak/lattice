@@ -5280,6 +5280,20 @@ lattice_account_query_directory_finish(
 
 /* ── profile ─────────────────────────────────────────────────────────── */
 
+/* The change is made; now the account shows it, too, before the caller
+ * hears so.  A profile that does not come back does not undo it. */
+static void
+on_profile_read_back(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+
+	on_profile(source, result, g_object_ref(g_task_get_source_object(task)));
+	g_task_return_boolean(task, TRUE);
+}
+
 static void
 on_profile_set(
 	GObject      *source,
@@ -5306,7 +5320,11 @@ on_profile_set(
 		return;
 	}
 	if (self->client != NULL)
-		matrix_client_get_profile_async(self->client, self->user_id, NULL, on_profile, g_object_ref(self));
+	{
+		matrix_client_get_profile_async(self->client, self->user_id, NULL, on_profile_read_back,
+		                                g_steal_pointer(&task));
+		return;
+	}
 	g_task_return_boolean(task, TRUE);
 }
 
