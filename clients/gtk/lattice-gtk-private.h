@@ -187,6 +187,7 @@ struct _LatticeGtkBackend
 	GObject             *notifier;         /* LatticeNotifier */
 	GObject             *prompt;           /* LatticeSecretPrompt */
 	LatticeSystemKey    *system_key;       /* Android's; NULL elsewhere */
+	gboolean             accounts_loading; /* the accounts are being read and unlocked */
 	gboolean             sign_in_again;    /* its key was lost: once the accounts are listed */
 	LatticeAccount      *watched;          /* the active account we follow */
 	gchar               *pending_room;     /* select when it appears (room-joined) */
@@ -196,6 +197,7 @@ struct _LatticeGtkBackend
 	GtkWidget           *sidebar_title;
 	GtkWidget           *sync_bar;         /* first-sync progress, under the header */
 	GtkWidget           *room_stack;
+	GtkWidget           *room_empty;       /* its page without rooms */
 	GtkWidget           *room_search;
 	GtkListView         *room_view;
 	GListModel                *room_sections;   /* the rooms as a GtkSectionModel (group headers) */
@@ -553,6 +555,18 @@ lattice_gtk_profile_dialog(
 );
 
 gboolean
+lattice_gtk_window_in_front(
+	GtkWidget *window
+);
+
+void
+lattice_gtk_window_follow_front(
+	GtkWidget *window,
+	GCallback  callback,
+	gpointer   user_data
+);
+
+gboolean
 lattice_gtk_window_in_use(
 	LatticeGtkBackend *self
 );
@@ -768,6 +782,11 @@ lattice_gtk_join_room_show(
 /* lattice-gtk-sidebar.c */
 GtkWidget *
 lattice_gtk_sidebar_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_sidebar_update_empty(
 	LatticeGtkBackend *self
 );
 

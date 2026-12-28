@@ -154,6 +154,9 @@ look_at(
 	if (GTK_IS_POPOVER(widget))
 		labels = gtk_widget_has_css_class(widget, "lattice-text-bar") ? look->bar
 		         : gtk_widget_has_css_class(widget, "lattice-touch-tip") ? look->tip : look->menu;
+	/* it has icons only: named here, so that it is seen */
+	if (GTK_IS_POPOVER(widget) && gtk_widget_has_css_class(widget, "touch-selection"))
+		g_string_append(look->menu, "[GTK's own]");
 	/* their buttons are places too, and what they say is no state */
 	if (widget == look->backend->mb_buttons || gtk_widget_has_css_class(widget, "lattice-video-card"))
 		labels = look->other;
@@ -259,6 +262,19 @@ on_look(
 	look_at(look, self->window, NULL);
 	if (gtk_widget_get_mapped(GTK_WIDGET(self->chat->text)))
 		place(look, "composer", GTK_WIDGET(self->chat->text), 14, gtk_widget_get_height(GTK_WIDGET(self->chat->text)) / 2);
+	if (gtk_widget_get_mapped(GTK_WIDGET(self->chat->text)))
+	{
+		GtkTextIter cursor;
+		GdkRectangle at;
+		gint x;
+		gint y;
+
+		/* the drop that hangs under it, for a finger */
+		gtk_text_buffer_get_iter_at_mark(self->chat->buffer, &cursor, gtk_text_buffer_get_insert(self->chat->buffer));
+		gtk_text_view_get_iter_location(self->chat->text, &cursor, &at);
+		gtk_text_view_buffer_to_window_coords(self->chat->text, GTK_TEXT_WINDOW_WIDGET, at.x, at.y + at.height, &x, &y);
+		place(look, "handle", GTK_WIDGET(self->chat->text), x, y + 6);
+	}
 	if (gtk_widget_get_mapped(self->room_search))
 		place(look, "search", self->room_search, gtk_widget_get_width(self->room_search) / 2,
 		      gtk_widget_get_height(self->room_search) / 2);

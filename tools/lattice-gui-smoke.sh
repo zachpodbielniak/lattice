@@ -214,6 +214,9 @@ touch_check () {
 	pids+=("$!")
 	touch_run "${build}" prompt '!weekend:lattice.demo' 'composer~ @Back [Download] @Back [Download] [Cancel] @Back' &
 	pids+=("$!")
+	touch_run "${build}" handle '!lattice-dev:lattice.demo' \
+		'message~ [Copy_text] composer~ [Paste] handle [Select_all] [Cut] composer~ [Paste] handle~' &
+	pids+=("$!")
 	touch_run "${build}" game '!games:lattice.demo' '172,300:0,260 172,300:0,260 square =1' &
 	pids+=("$!")
 	for name in "${pids[@]}"
@@ -250,6 +253,18 @@ touch_check () {
 	touch_expect "${log}" '[Cancel]' 'gui-smoke: touch: room, transcript at its end, menu none, bar none, tip none, selected "", composer "", typing in the composer, dialog "", prompt ""'
 	touch_expect "${log}" '@Back' 'prompt "", side pane closed'
 	touch_expect "${log}" '@Back' 'gui-smoke: touch: room list,'
+	# the drop under the cursor: the bar, and never GTK's menu over it
+	log="${build}/gui-smoke-touch-handle.log"
+	touch_expect "${log}" 'handle' 'menu none, bar [Paste][Select all]'
+	touch_expect "${log}" '[Select_all]' 'bar [Cut][Copy][Paste]'
+	touch_expect "${log}" '[Cut]' 'bar none, tip none, selected "", composer "",'
+	touch_expect "${log}" 'handle~' 'menu none, bar '
+	if grep -q "GTK's own" "${log}"
+	then
+		grep -E '^(real-touch|gui-smoke: touch):' "${log}" >&2
+		echo "gui-smoke: touch: GTK's own menu came up over the bar" >&2
+		exit 1
+	fi
 	touch_expect "${build}/gui-smoke-touch-game.log" 'square' 'windows 2'
 	echo 'gui-smoke: real touches: scroll, hold, copy and paste, a prompt, a game, Back: as expected'
 }

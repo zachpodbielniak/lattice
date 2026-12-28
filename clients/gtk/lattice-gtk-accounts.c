@@ -275,6 +275,52 @@ lattice_gtk_prompt_init(
 
 /* ── following the active account ────────────────────────────────────── */
 
+/**
+ * lattice_gtk_window_in_front:
+ * @window: a window
+ *
+ * GTK calls a window active once a key or a finger reached it, and on
+ * Android it stays so when another app is opened.  There the surface knows
+ * better: Android tells it when the window gets and loses the focus.
+ *
+ * Returns: whether @window has the focus
+ */
+gboolean
+lattice_gtk_window_in_front(
+	GtkWidget *window
+){
+#ifdef __ANDROID__
+	GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
+
+	return surface != NULL && GDK_IS_TOPLEVEL(surface) &&
+	       (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_FOCUSED) != 0;
+#else
+	return gtk_window_is_active(GTK_WINDOW(window));
+#endif
+}
+
+/**
+ * lattice_gtk_window_follow_front:
+ * @window: a window
+ * @callback: called like a "notify" handler, when
+ *   lattice_gtk_window_in_front() may have changed; its first argument is
+ *   the object that told it, not always @window
+ * @user_data: data for @callback
+ */
+void
+lattice_gtk_window_follow_front(
+	GtkWidget *window,
+	GCallback  callback,
+	gpointer   user_data
+){
+#ifdef __ANDROID__
+	gtk_widget_realize(window);
+	g_signal_connect(gtk_native_get_surface(GTK_NATIVE(window)), "notify::state", callback, user_data);
+#else
+	g_signal_connect(window, "notify::is-active", callback, user_data);
+#endif
+}
+
 /* Whether the user is at the window right now: it is open (not hidden in
  * the tray), has the focus, and no lock page covers it. */
 gboolean
@@ -282,7 +328,7 @@ lattice_gtk_window_in_use(
 	LatticeGtkBackend *self
 ){
 	return self->window != NULL && !self->closing && gtk_widget_get_visible(self->window) &&
-	       gtk_window_is_active(GTK_WINDOW(self->window)) && !lattice_gtk_is_locked(self);
+	       lattice_gtk_window_in_front(self->window) && !lattice_gtk_is_locked(self);
 }
 
 /* Whether the user is looking at @room_id right now. */
@@ -423,6 +469,9 @@ on_loaded(
 	g_autoptr(GError) error = NULL;
 
 	self = user_data;
+	self->accounts_loading = FALSE;
+	if (self->window != NULL)
+		lattice_gtk_sidebar_update_empty(self);
 	if (!lattice_account_manager_load_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error) &&
 	    self->window != NULL)
 	{
@@ -447,6 +496,11 @@ void
 lattice_gtk_accounts_load(
 	LatticeGtkBackend *self
 ){
+	/* until then nobody can tell whether there is an account: the empty
+	 * pages do not ask to sign in */
+	self->accounts_loading = TRUE;
+	lattice_gtk_sidebar_update_empty(self);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_update_welcome);
 	lattice_account_manager_load_async(lattice_app_get_accounts(self->app), NULL, on_loaded, self);
 }
 

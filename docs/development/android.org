@@ -47,6 +47,8 @@ libredroid copies *the files git tracks*, as they are in the worktree: =git add=
 
 Android has no Secret Service, so =security.secret_backend= is always the passphrase store there, as on macOS ([[file:../accounts/index.org][accounts]]). Nobody types that passphrase: it is random, and a key in the Android Keystore seals it (=<data>/secrets/system-key=). At each start Android asks for the fingerprint, with the phone's PIN, pattern or password as the other way in, and only then lets lattice use that key. lattice never sees the fingerprint or the PIN. The rules are liblattice's ([[file:../accounts/index.org::*The system's key][The system's key]]); =clients/gtk/lattice-gtk-system-key.c= is the Android side, over libredroid's =libredroid-device-key.h= (permission =fingerprint=).
 
+The question comes as soon as the window is in front, about a second after the start. GTK calls a window active on Android only once it was touched (and still does with another app in front), so lattice asks the window's surface instead (=lattice_gtk_window_in_front()=); what is "seen", and the presence, follow it too. Until the accounts are open the empty pages say so and do not offer to sign in.
+
 - *A new install*: the first sign-in brings up Android's prompt once, to seal the passphrase. Who closes it chooses a passphrase to type instead.
 - *Updating from 0.63.2 or older*: lattice asks for the typed passphrase one last time, then for the fingerprint. The passphrase keeps working as a second way.
 - *A phone without a screen lock*: Android has nothing to ask for, so lattice opens without a question. Once there is a screen lock, the next start seals the passphrase again with a key that needs it.
