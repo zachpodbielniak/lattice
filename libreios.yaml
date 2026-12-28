@@ -2,9 +2,11 @@
 app:
   name: Lattice
   id: org.lattice.Client
-  version: 0.65.1
+  version: 0.66.1
   icon: data/logo-256x256.png
+  face_id: Unlock lattice with your face instead of a passphrase.
 mode: local
+assets: [data/ios/share]
 build:
   system: make
   target: build/release-ios/lattice

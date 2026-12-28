@@ -657,6 +657,8 @@ ifeq ($(IOS),1)
     # GIO's TLS backend, which an app cannot load as a module (ios_init())
     CLIENT_CFLAGS   += $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libreios-tls 2>/dev/null))
     BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-tls 2>/dev/null)
+    # the Keychain and Face ID (clients/web/lattice-web-device-key.m)
+    BIN_SYSTEM_LIBS += -framework Foundation -framework LocalAuthentication -framework Security -framework UIKit
 endif
 GENCONFIG    = $(OUTDIR)/lattice-genconfig
 
@@ -686,7 +688,7 @@ LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(OPT_
              -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
              -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
              -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" -DLATTICE_DATADIR=\"$(DATADIR)/lattice\" \
-             $(if $(filter 1,$(ANDROID)),,-DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\") \
+             $(if $(filter 1,$(ANDROID) $(IOS)),,-DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\") \
              -Isrc -I$(OUTDIR)
 
 # Clients see only <lattice.h> plus their toolkit; no LATTICE_COMPILATION,

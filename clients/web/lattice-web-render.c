@@ -454,9 +454,93 @@ lattice_web_render_pane(
 
 /* ── the room list ───────────────────────────────────────────────────── */
 
+/* A round initial for @name in @id's sender colour; lattice.css shows it on
+ * a narrow page.  Decoration: the name is always beside it. */
+static HtmxSpan *
+initial(
+	const gchar *id,
+	const gchar *name
+){
+	g_autofree gchar *cls = g_strdup_printf("avatar hue-%u", lattice_text_sender_hue(id));
+	const gchar *at = name != NULL ? name : "";
+	gchar letter[8] = "#";
+	HtmxSpan *mark;
+
+	/* the first letter or digit: names start with #, @ or an emoji too */
+	for (; *at != '\0'; at = g_utf8_next_char(at))
+	{
+		gunichar c = g_utf8_get_char(at);
+
+		if (g_unichar_isalnum(c))
+		{
+			letter[g_unichar_to_utf8(g_unichar_toupper(c), letter)] = '\0';
+			break;
+		}
+	}
+	mark = span(cls, letter);
+	htmx_element_set_attribute(HTMX_ELEMENT(mark), "aria-hidden", "true");
+	return mark;
+}
+
+/*
+ * show_picture:
+ *
+ * Puts a room's picture (or, with @event_id, that message's sender's) over
+ * its initial, which stays when there is none or it cannot be loaded.  The
+ * browser gets no mxc address: GET /avatar looks it up again.  The id
+ * names the place and the picture, so htmx keeps the loaded image when the
+ * list or the timeline is drawn anew, and takes another one for a change.
+ */
+static void
+show_picture(
+	LatticeWebBackend *self,
+	HtmxSpan          *mark,
+	const gchar       *room_id,
+	const gchar       *event_id,
+	const gchar       *mxc
+){
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *sum = NULL;
+	g_autofree gchar *id = NULL;
+	g_autofree gchar *room = NULL;
+	g_autofree gchar *url = NULL;
+	HtmxImg *image;
+
+	if (mxc == NULL || *mxc == '\0' || room_id == NULL ||
+	    !lattice_config_get_boolean(lattice_app_get_config(self->app), "ui.show_avatars"))
+		return;
+	key = g_strjoin("\n", room_id, event_id != NULL ? event_id : "", mxc, NULL);
+	sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, key, -1);
+	id = g_strconcat("pic-", sum, NULL);
+	room = g_uri_escape_string(room_id, NULL, FALSE);
+	if (event_id != NULL)
+	{
+		g_autofree gchar *event = g_uri_escape_string(event_id, NULL, FALSE);
+
+		url = g_strdup_printf("/avatar?room=%s&event=%s&v=%s", room, event, sum);
+	}
+	else
+		url = g_strdup_printf("/avatar?room=%s&v=%s", room, sum);
+	image = htmx_img_new_with_src(url, "");
+	htmx_element_set_id(HTMX_ELEMENT(image), id);
+	htmx_element_set_attribute(HTMX_ELEMENT(image), "loading", "lazy");
+	htmx_element_set_attribute(HTMX_ELEMENT(image), "hx-preserve", "true");
+	adopt(mark, image);
+}
+
+/* lattice_web_initial: initial() for lattice-web-*.c. */
+HtmxSpan *
+lattice_web_initial(
+	const gchar *id,
+	const gchar *name
+){
+	return initial(id, name);
+}
+
 /* One room row: name, last message, the unread badge. */
 static HtmxLi *
 room_row(
+	LatticeWebBackend   *self,
 	LatticeRoomListItem *room,
 	const gchar         *selected
 ){
@@ -515,6 +599,12 @@ room_row(
 	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-target", "#chat");
 	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-swap", "outerHTML");
 	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-push-url", href);
+	{
+		HtmxSpan *mark = initial(room_id, lattice_room_list_item_get_name(room));
+
+		show_picture(self, mark, room_id, NULL, lattice_room_list_item_get_avatar_mxc(room));
+		adopt(link, mark);
+	}
 	adopt(link, span("room-name", lattice_room_list_item_get_name(room)));
 	/* a direct chat's other person: a dot and, for screen readers and
 	 * the tooltip, the words (text only, escaped by the node) */
@@ -608,7 +698,7 @@ lattice_web_render_rooms(
 			}
 			group_headings(self, list, above, group, room_id);
 		}
-		adopt(list, room_row(room, room_id));
+		adopt(list, room_row(self, room, room_id));
 	}
 	/* the collapsed groups after the last room (or all of them) */
 	if (self->rooms != NULL)
@@ -668,7 +758,7 @@ lattice_web_render_rooms(
 
 			adopt(status, pane_link("/", "/held", "security-link held-link", text));
 		}
-		/* the browser cannot verify or set up recovery: say where to */
+		/* emoji work here, setting up recovery does not: say where to */
 		{
 			LatticeSecurityCenter *security = lattice_app_get_security(self->app);
 
@@ -678,8 +768,8 @@ lattice_web_render_rooms(
 				                   "so others can verify you"));
 			else if (security != NULL && lattice_security_center_needs_verification(security))
 				adopt(status, span("security-hint",
-				                   "Verify this session from the desktop or terminal app to read your "
-				                   "encrypted history"));
+				                   "Verify this session with another of yours in Security & Privacy to read "
+				                   "your encrypted history"));
 		}
 		adopt(nav, status);
 	}
@@ -1145,6 +1235,16 @@ timeline_row(
 		                                        lattice_text_sender_hue(lattice_timeline_item_get_sender_id(item)));
 
 		dress(head, "msg-head", NULL);
+		if (!lattice_timeline_item_get_is_own(item))
+		{
+			HtmxSpan *mark = initial(lattice_timeline_item_get_sender_id(item),
+			                         lattice_timeline_item_get_sender_name(item));
+
+			if (lattice_timeline_item_get_event_id(item) != NULL)
+				show_picture(self, mark, room_id, lattice_timeline_item_get_event_id(item),
+				             lattice_timeline_item_get_avatar_mxc(item));
+			adopt(head, mark);
+		}
 		adopt(head, span(lattice_timeline_item_get_is_own(item) ? "sender own" : hue,
 		                 lattice_timeline_item_get_sender_name(item)));
 		adopt(head, dress(htmx_time_new(), "time", at));
@@ -1686,7 +1786,12 @@ lattice_web_render_chat(
 
 			adopt(header, dress(htmx_h2_new(), NULL, lattice_room_list_item_get_name(room)));
 			if ((lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
-				adopt(header, span("encrypted", "\xf0\x9f\x94\x92 end-to-end encrypted"));
+			{
+				HtmxSpan *lock = span("encrypted", "\xf0\x9f\x94\x92");
+
+				adopt(lock, span("encrypted-words", " end-to-end encrypted"));
+				adopt(header, lock);
+			}
 			adopt(header, pane_link(href, threads, "header-link", "Threads"));
 			{
 				g_autofree gchar *info = url_with("/room/info", "room", room_id);
@@ -2322,6 +2427,28 @@ session_row(
 
 
 
+/* Whether the device asks for the user before lattice opens. */
+static HtmxSection *
+device_card(
+	LatticeWebBackend *self
+){
+	const gchar *method = lattice_web_device_key_get_method(self->device_key);
+	gboolean asks = lattice_web_device_key_get_asks(self->device_key);
+	HtmxSection *card = htmx_section_new();
+	g_autofree gchar *heading = g_strdup_printf("Unlock with %s", method);
+	g_autofree gchar *text = asks
+		? g_strdup_printf("On: lattice asks for your %s when it opens and when you come back to it.", method)
+		: g_strdup("Off: lattice opens without asking. Its key is in this device's Keychain.");
+	g_autofree gchar *vals = vals_json("", NULL, asks ? "off" : "on");
+
+	dress(card, "card", NULL);
+	adopt(card, dress(htmx_h3_new(), NULL, heading));
+	adopt(card, dress(htmx_p_new(), "dim", text));
+	adopt(card, action_button(self->device_busy ? "Waiting for you\xe2\x80\xa6" : asks ? "Turn off" : "Turn on",
+	                          "act", "/device/ask", vals, "#security", NULL));
+	return card;
+}
+
 /**
  * lattice_web_render_security:
  * @self: the backend
@@ -2353,6 +2480,10 @@ lattice_web_render_security(
 	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-get", "/security?part=1");
 	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-trigger", "lattice-refresh");
 	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-swap", "outerHTML");
+
+	if (self->device_key != NULL &&
+	    lattice_account_manager_get_system_key_opens(lattice_app_get_accounts(self->app)))
+		adopt(part, device_card(self));
 
 	security = lattice_app_get_security(self->app);
 	if (security == NULL)
@@ -2423,6 +2554,7 @@ lattice_web_render_security(
 		htmx_element_set_id(HTMX_ELEMENT(chat), "chat");
 		dress(chat, "chat security-page", NULL);
 		dress(header, "chat-header", NULL);
+		adopt(header, lattice_web_account_back());
 		adopt(header, dress(htmx_h2_new(), NULL, "Security & Privacy"));
 		adopt(chat, header);
 		dress(body, "chat-body", NULL);
@@ -2757,6 +2889,30 @@ lattice_web_needs_gate(
 	return account == NULL || !lattice_account_get_signed_in(account);
 }
 
+/* The device's key opens the store, so the gate can ask for it. */
+static gboolean
+device_opens(
+	LatticeWebBackend *self
+){
+	return self->device_key != NULL &&
+	       lattice_account_manager_get_system_key_opens(lattice_app_get_accounts(self->app));
+}
+
+/* "Unlock with Face ID". */
+static HtmxForm *
+device_form(
+	LatticeWebBackend *self,
+	const gchar       *csrf
+){
+	HtmxForm *form = gate_form("/device/unlock", csrf);
+	g_autofree gchar *label = g_strdup_printf("Unlock with %s", lattice_web_device_key_get_method(self->device_key));
+	HtmxButton *go = htmx_button_new_with_label(self->unlock_busy ? "Checking\xe2\x80\xa6" : label);
+
+	htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
+	adopt(form, go);
+	return form;
+}
+
 /*
  * lattice_web_render_gate:
  *
@@ -2782,6 +2938,13 @@ lattice_web_render_gate(
 		card = gate_card("lattice is locked", "Rooms stay hidden until it is unlocked.");
 		if (self->unlock_error != NULL)
 			adopt(card, dress(htmx_p_new(), "error", self->unlock_error));
+		if (!pin && device_opens(self))
+		{
+			adopt(card, device_form(self, csrf));
+			/* one lattice made up is no use to ask for */
+			if (!lattice_account_manager_get_passphrase_known(lattice_app_get_accounts(self->app)))
+				return finish(card);
+		}
 		form = gate_form("/unlock", csrf);
 		adopt(form, field(pin ? "PIN" : "Passphrase", HTMX_INPUT_PASSWORD, "secret", NULL, "off"));
 		go = htmx_button_new_with_label(self->unlock_busy ? "Checking\xe2\x80\xa6" : "Unlock");
@@ -2800,12 +2963,37 @@ lattice_web_render_gate(
 		                                     : "lattice's secrets are kept under a passphrase.");
 		if (self->pass_error != NULL)
 			adopt(card, dress(htmx_p_new(), "error", self->pass_error));
+		if (!self->loaded && device_opens(self))
+			adopt(card, device_form(self, csrf));
 		form = gate_form("/passphrase", csrf);
 		adopt(form, field("Passphrase", HTMX_INPUT_PASSWORD, "passphrase", NULL,
 		                  self->pass_create ? "new-password" : "current-password"));
 		if (self->pass_create)
 			adopt(form, field("Again", HTMX_INPUT_PASSWORD, "passphrase2", NULL, "new-password"));
 		go = htmx_button_new_with_label("Unlock");
+		htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
+		adopt(form, go);
+		adopt(card, form);
+		return finish(card);
+	}
+
+	/* the device's key: being asked, refused, or gone */
+	if (self->device_key != NULL && !self->loaded)
+		return finish(gate_card("lattice", "Opening\xe2\x80\xa6"));
+	if (self->locked_out == LATTICE_WEB_LOCKED_OUT_CLOSED)
+	{
+		card = gate_card("lattice is locked", "Rooms stay hidden until it is unlocked.");
+		adopt(card, device_form(self, csrf));
+		return finish(card);
+	}
+	if (self->locked_out == LATTICE_WEB_LOCKED_OUT_LOST)
+	{
+		card = gate_card("Sign in again",
+		                 "This device no longer has the key to lattice's data; a restored or new device never "
+		                 "gets it. After you sign in, your recovery key or another device brings back your "
+		                 "encrypted messages.");
+		form = gate_form("/device/start-over", csrf);
+		go = htmx_button_new_with_label("Sign in again");
 		htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
 		adopt(form, go);
 		adopt(card, form);
@@ -2928,6 +3116,29 @@ lattice_web_render_gate(
 	return finish(card);
 }
 
+/* A tab of the bar at the bottom of a narrow page: a drawing of ours and
+ * its name.  lattice.css marks the one that is open. */
+static HtmxA *
+tab(
+	const gchar *cls,
+	const gchar *url,
+	const gchar *label,
+	const gchar *icon
+){
+	g_autofree gchar *classes = g_strdup_printf("tab %s", cls);
+	g_autofree gchar *svg = g_strdup_printf("<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">%s</svg>", icon);
+	/* the rooms are on the page already: the script shows them */
+	HtmxA *link = url != NULL ? pane_link("/", url, classes, NULL) : htmx_a_new_with_href("/");
+	HtmxSpan *art = span("tab-icon", NULL);
+
+	if (url == NULL)
+		dress(link, classes, NULL);
+	htmx_node_set_html_content(HTMX_NODE(art), svg);
+	adopt(link, art);
+	adopt(link, span("tab-name", label));
+	return link;
+}
+
 /*
  * lattice_web_render_page:
  *
@@ -2993,6 +3204,7 @@ lattice_web_render_page(
 		htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Panes");
 		adopt(nav, pane_link("/", "/dashboard", "header-link", "Dashboard"));
 		adopt(nav, pane_link("/", "/query", "header-link", "Query"));
+		adopt(nav, pane_link("/?pane=account", "/account", "header-link", "Account"));
 		adopt(side, nav);
 		htmx_input_set_name(search, "q");
 		htmx_element_set_id(HTMX_ELEMENT(search), "quick-search");
@@ -3049,6 +3261,8 @@ lattice_web_render_page(
 			chat = lattice_web_render_dashboard(self, NULL, TRUE, NULL);
 		else if (g_strcmp0(pane, "query") == 0)
 			chat = lattice_web_render_query(self, TRUE, NULL);
+		else if (g_strcmp0(pane, "account") == 0)
+			chat = lattice_web_render_account(self, NULL);
 		else if (g_strcmp0(pane, "ai") == 0)
 			chat = lattice_web_render_ai(self, TRUE);
 		else
@@ -3057,6 +3271,30 @@ lattice_web_render_page(
 		dress(holder, "chat-holder", NULL);
 		adopt(app, back);
 		adopt(app, holder);
+	}
+	/* a narrow page has these instead of the links over the rooms */
+	{
+		HtmxNav *bar = htmx_nav_new();
+
+		dress(bar, "tabs", NULL);
+		htmx_element_set_attribute(HTMX_ELEMENT(bar), "aria-label", "Sections");
+		adopt(bar, tab("tab-chats", NULL, "Chats",
+		               "<path d=\"M12 4c-5 0-9 3.2-9 7.3 0 2.4 1.4 4.5 3.5 5.8L6 21l4-2.5c.7.1 1.3.1 2 .1 "
+		               "5 0 9-3.2 9-7.3S17 4 12 4Z\"/>"));
+		adopt(bar, tab("tab-dashboard", "/dashboard", "Dashboard",
+		               "<rect x=\"4\" y=\"4\" width=\"7\" height=\"9\" rx=\"2\"/><rect x=\"13\" y=\"4\" width=\"7\" "
+		               "height=\"5\" rx=\"2\"/><rect x=\"4\" y=\"15\" width=\"7\" height=\"5\" rx=\"2\"/>"
+		               "<rect x=\"13\" y=\"11\" width=\"7\" height=\"9\" rx=\"2\"/>"));
+		adopt(bar, tab("tab-query", "/query", "Query",
+		               "<circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"m16 16 4.5 4.5\"/>"));
+		{
+			HtmxA *me = pane_link("/?pane=account", "/account", "tab tab-account", NULL);
+
+			adopt(me, lattice_web_account_face(self));
+			adopt(me, span("tab-name", "Account"));
+			adopt(bar, me);
+		}
+		adopt(app, bar);
 	}
 	content = finish(app);
 	return page_shell("lattice", csrf, state, content);

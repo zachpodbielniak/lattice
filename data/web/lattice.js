@@ -126,6 +126,10 @@
 		source.addEventListener("rooms", function () {
 			refresh("rooms");
 		});
+		/* the account has another picture */
+		source.addEventListener("me", function () {
+			refresh("tab-face");
+		});
 		source.addEventListener("timeline", function (event) {
 			if (event.data === currentRoom()) {
 				refresh("timeline");
@@ -287,8 +291,16 @@
 		}
 	}
 
+	/* a picture that cannot be loaded: the initial under it shows again */
+	document.addEventListener("error", function (event) {
+		var image = event.target;
+		if (image && image.matches && image.matches(".avatar img")) {
+			image.remove();
+		}
+	}, true);
+
 	document.addEventListener("click", function (event) {
-		var back = event.target && event.target.closest ? event.target.closest("#to-rooms") : null;
+		var back = event.target && event.target.closest ? event.target.closest("#to-rooms, .tab-chats") : null;
 		if (back) {
 			event.preventDefault();
 			showChat(false);

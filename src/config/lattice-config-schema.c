@@ -17,6 +17,16 @@
 
 #include <string.h>
 #include <stdlib.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
+/* the iOS app starts in the colours of its icon and its sign-in screen */
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define DEFAULT_THEME "catppuccin-mocha"
+#else
+#define DEFAULT_THEME "system"
+#endif
 
 #define S  LATTICE_CONFIG_TYPE_SECTION
 #define B  LATTICE_CONFIG_TYPE_BOOLEAN
@@ -38,7 +48,7 @@ static const LatticeConfigOption schema[] = {
 	  "Frontend started when --backend is not given. `gtk` is an alias of `gtk4`; `htmx` is an alias of `web` (the browser frontend, see `web`).\n"
 	  "Precedence: --backend, then $LATTICE_BACKEND, then this option.\n"
 	  "When this is left at the default and no display is available, lattice falls back to `tui` with a notice." },
-	{ "ui.theme", T, NF, "system", NULL, 0, 0, NULL,
+	{ "ui.theme", T, NF, DEFAULT_THEME, NULL, 0, 0, NULL,
 	  "Colour theme nick. Built in: system, light, dark, catppuccin-mocha, catppuccin-latte, gruvbox-dark, nord.\n"
 	  "User themes are *.css files in ~/.config/lattice/themes/; the file name (without .css) is the nick.\n"
 	  "The same theme colours both the GTK and the terminal backend." },

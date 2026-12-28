@@ -21,7 +21,10 @@ libreios build . -t iphoneos-arm64      # an iPhone; signing is set in libreios.
 - No daemon: an iOS app cannot start another program, so lattice always runs as with =--standalone=.
 - TLS is linked in (=libreios-tls=), with the certificate authorities the app carries.
 - =src/compat/ios/sys/random.h= stands in for the header iOS lacks, through =CCRandomGenerateBytes()=.
-- Secrets are kept under the start-up passphrase, as on macOS.
+- Nobody types the passphrase of the secret store: it is in the Keychain, readable only while the device is unlocked and never in a backup or iCloud ([[file:../accounts/index.org][accounts]], "The system's key"; =clients/web/lattice-web-device-key.m=). An install that had a typed one asks for it once more.
+- Security & Privacy has a switch, off at first, to unlock with Face ID, Touch ID or the passcode. iOS then guards the Keychain item itself, and the app lock closes each time the app leaves the screen. Turning it on or off needs the user's face, too.
+- The app carries the themes of =data/themes= in =assets/share= (=data/ios/share=, a link).
+- =ui.theme= is =catppuccin-mocha= unless set, the colours of the icon and the sign-in screen.
 
 * What is missing
 

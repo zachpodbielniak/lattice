@@ -31,7 +31,7 @@
  *
  * Live updates are server-sent events on /events (HtmxSseConnection):
  * "rooms" when the room list changes, "timeline" with a room id when
- * that room's timeline does, "theme" when the theme changes, "widgets"
+ * that room's timeline does, "me" when the account's picture does, "theme" when the theme changes, "widgets"
  * when a shown widget or the room info changed, "query" when the query
  * pane's state did, "ai" when the AI pane's did and "ai-delta" with
  * each piece of an answer being written (text, appended as text).  The page's
@@ -189,6 +189,9 @@ push_now(
 	}
 	if (self->rooms_dirty)
 		broadcast(self, "rooms", "1");
+	if (self->me_dirty)
+		broadcast(self, "me", "1");
+	self->me_dirty = FALSE;
 	if (self->security_dirty)
 		broadcast(self, "security", "1");
 	if (self->widgets_dirty)
@@ -589,6 +592,37 @@ follow_security(
 	g_signal_connect(security, "verification-requested", G_CALLBACK(on_verification_requested), self);
 }
 
+static void
+on_picture_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+
+	(void)object;
+	(void)pspec;
+	self->me_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+}
+
+/* Follows the active account's picture: the Account tab shows it. */
+static void
+follow_account(
+	LatticeWebBackend *self
+){
+	LatticeAccount *account = (self->app != NULL) ? lattice_app_get_active_account(self->app) : NULL;
+
+	if (account == self->account)
+		return;
+	if (self->account != NULL)
+		g_signal_handlers_disconnect_by_func(self->account, on_picture_changed, self);
+	g_set_object(&self->account, account);
+	if (account != NULL)
+		g_signal_connect(account, "notify::avatar-mxc", G_CALLBACK(on_picture_changed), self);
+	self->me_dirty = TRUE;
+}
+
 /* The active account changed: the list repaints, the notice follows. */
 static void
 on_active_account(
@@ -597,6 +631,7 @@ on_active_account(
 	gpointer    user_data
 ){
 	follow_security(LATTICE_WEB_BACKEND(user_data));
+	follow_account(LATTICE_WEB_BACKEND(user_data));
 	on_app_notify(object, pspec, user_data);
 }
 
@@ -913,7 +948,7 @@ body_limit(
 	LatticeWebBackend *self,
 	const gchar       *path
 ){
-	return g_strcmp0(path, "/upload") == 0 ? lattice_web_upload_bound(self) : self->max_body;
+	return g_strcmp0(path, "/upload") == 0 || g_strcmp0(path, "/account/avatar") == 0 ? lattice_web_upload_bound(self) : self->max_body;
 }
 
 /* Headers every answer carries, set on the message before anything runs. */
@@ -1361,6 +1396,9 @@ web_shutdown(
 	if (self->held != NULL)
 		g_signal_handlers_disconnect_by_data(self->held, self);
 	g_clear_object(&self->held);
+	if (self->account != NULL)
+		g_signal_handlers_disconnect_by_data(self->account, self);
+	g_clear_object(&self->account);
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
 	g_clear_object(&self->security);
@@ -1479,6 +1517,7 @@ web_run(
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
 		g_signal_connect_swapped(app, "plugin-media-picker", G_CALLBACK(lattice_web_picker_show), self)));
 	follow_security(self);
+	follow_account(self);
 	/* tests and captures of the demo only: Alice asks to verify us */
 	if (self->security != NULL && lattice_app_get_demo(self->app) &&
 	    g_strcmp0(g_getenv("LATTICE_WEB_VERIFY_REQUEST"), "1") == 0)

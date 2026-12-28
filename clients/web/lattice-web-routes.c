@@ -203,6 +203,13 @@ lattice_web_not_found(void)
 	return not_found();
 }
 
+/* lattice_web_see_page: back to the page, after a gate's form. */
+HtmxResponse *
+lattice_web_see_page(void)
+{
+	return see_page();
+}
+
 /* lattice_web_gated: the refresh a fragment gets behind the gate, else NULL. */
 HtmxResponse *
 lattice_web_gated(
@@ -1028,6 +1035,78 @@ on_media_done(
 	media_job_free(job);
 }
 
+/* The item of @event_id in @room_id's timeline or one of its threads. */
+static LatticeTimelineItem *
+find_event(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id
+){
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+
+	timeline = lattice_app_get_timeline(self->app, room_id);
+	item = (timeline != NULL) ? lattice_timeline_model_lookup(timeline, event_id, NULL) : NULL;
+	/* a reply in a thread lives in the thread's timeline */
+	if (item == NULL)
+	{
+		GListModel *threads = lattice_app_get_threads(self->app, room_id);
+		guint i;
+
+		for (i = 0; item == NULL && threads != NULL && i < g_list_model_get_n_items(threads); i++)
+		{
+			g_autoptr(LatticeThread) t = g_list_model_get_item(threads, i);
+			LatticeTimelineModel *tl = lattice_app_get_thread_timeline(self->app, room_id,
+			                                                           lattice_thread_get_root_id(t));
+
+			item = (tl != NULL) ? lattice_timeline_model_lookup(tl, event_id, NULL) : NULL;
+		}
+	}
+	return item;
+}
+
+/*
+ * handle_room_avatar:
+ *
+ * GET /avatar?room=ROOM[&event=EVENT]: the picture of a room of the
+ * active account (a direct chat's is the other person's), or of the
+ * sender of one event there.  As with /media, the address is the
+ * library's, never the request's.
+ */
+static HtmxResponse *
+handle_room_avatar(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	const gchar *room_id = lattice_web_valid_id(htmx_request_get_query_param(request, "room"));
+	const gchar *event = htmx_request_get_query_param(request, "event");
+	const gchar *mxc = NULL;
+	HtmxResponse *gate;
+
+	(void)params;
+	if ((gate = lattice_web_gated(self)) != NULL)
+		return gate;
+	if (room_id == NULL)
+		return not_found();
+	if (event != NULL)
+	{
+		LatticeTimelineItem *item = lattice_web_valid_id(event) != NULL ? find_event(self, room_id, event) : NULL;
+
+		mxc = item != NULL ? lattice_timeline_item_get_avatar_mxc(item) : NULL;
+	}
+	else
+	{
+		LatticeRoomListItem *room = self->rooms != NULL ? lattice_room_list_model_lookup(self->rooms, room_id) : NULL;
+
+		mxc = room != NULL ? lattice_room_list_item_get_avatar_mxc(room) : NULL;
+	}
+	if (mxc == NULL || *mxc == '\0')
+		return not_found();
+	return lattice_web_picture(self, mxc, LATTICE_WEB_AVATAR_SIZE);
+}
+
 /*
  * handle_media:
  *
@@ -1051,7 +1130,6 @@ handle_media(
 	const gchar *room_id;
 	const gchar *event_id;
 	const gchar *mxc;
-	LatticeTimelineModel *timeline;
 	LatticeTimelineItem *item;
 	LatticeTimelineItemKind kind;
 	const gchar *inline_src;
@@ -1067,23 +1145,7 @@ handle_media(
 	event_id = lattice_web_valid_id(htmx_request_get_query_param(request, "event"));
 	if (room_id == NULL || event_id == NULL)
 		return not_found();
-	timeline = lattice_app_get_timeline(self->app, room_id);
-	item = (timeline != NULL) ? lattice_timeline_model_lookup(timeline, event_id, NULL) : NULL;
-	/* a reply in a thread lives in the thread's timeline */
-	if (item == NULL)
-	{
-		GListModel *threads = lattice_app_get_threads(self->app, room_id);
-		guint i;
-
-		for (i = 0; item == NULL && threads != NULL && i < g_list_model_get_n_items(threads); i++)
-		{
-			g_autoptr(LatticeThread) t = g_list_model_get_item(threads, i);
-			LatticeTimelineModel *tl = lattice_app_get_thread_timeline(self->app, room_id,
-			                                                           lattice_thread_get_root_id(t));
-
-			item = (tl != NULL) ? lattice_timeline_model_lookup(tl, event_id, NULL) : NULL;
-		}
-	}
+	item = find_event(self, room_id, event_id);
 	if (item == NULL)
 		return not_found();
 	mxc = lattice_timeline_item_get_media_mxc(item);
@@ -1121,6 +1183,22 @@ handle_media(
 	                                 thumb ? (size != 0 ? size : LATTICE_WEB_THUMB_HEIGHT) : 0,
 	                                 htmx_response_get_cancellable(job->deferred), on_media_done, job);
 	return g_object_ref(job->deferred);
+}
+
+/* lattice_web_picture: @mxc, an address the library gave, as a thumbnail. */
+HtmxResponse *
+lattice_web_picture(
+	LatticeWebBackend *self,
+	const gchar       *mxc,
+	guint              size
+){
+	MediaJob *job = g_new0(MediaJob, 1);
+	g_autoptr(HtmxResponse) deferred = htmx_response_new_deferred();
+
+	job->deferred = g_object_ref(deferred);
+	lattice_app_download_media_async(self->app, mxc, size, size, htmx_response_get_cancellable(deferred),
+	                                 on_media_done, job);
+	return g_steal_pointer(&deferred);
 }
 
 /* The timeline's newest rows as an out-of-band swap ("" if there are none). */
@@ -1678,6 +1756,14 @@ pass_finish(
 	else
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "no passphrase given");
 	g_object_unref(task);
+}
+
+/* lattice_web_passphrase_cancel: ends the library's question without an answer. */
+void
+lattice_web_passphrase_cancel(
+	LatticeWebBackend *self
+){
+	pass_finish(self, NULL);
 }
 
 /* POST /passphrase: answers the library's question. */
@@ -2285,7 +2371,15 @@ on_loaded(
 			return;
 		}
 		if (self->app != NULL)
-			lattice_web_set_status(self, error->message);
+		{
+			if (lattice_web_device_load_failed(self, error))
+			{
+				g_object_unref(self);
+				return;
+			}
+			if (self->locked_out == LATTICE_WEB_LOCKED_OUT_NO)
+				lattice_web_set_status(self, error->message);
+		}
 	}
 	self->loaded = TRUE;
 	if (self->app != NULL)
@@ -2294,6 +2388,19 @@ on_loaded(
 		lattice_web_queue_push(self, NULL);
 	}
 	g_object_unref(self);
+}
+
+/* lattice_web_accounts_load: opens the secret store and loads what is in it. */
+void
+lattice_web_accounts_load(
+	LatticeWebBackend *self
+){
+	self->loaded = FALSE;
+	self->locked_out = LATTICE_WEB_LOCKED_OUT_NO;
+	self->device_again = FALSE;
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+	lattice_account_manager_load_async(lattice_app_get_accounts(self->app), NULL, on_loaded, g_object_ref(self));
 }
 
 /*
@@ -2325,7 +2432,8 @@ lattice_web_accounts_start(
 	self->notifier = G_OBJECT(notifier);
 	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
 	lattice_app_set_notifier(self->app, LATTICE_NOTIFIER(notifier));
-	lattice_account_manager_load_async(manager, NULL, on_loaded, g_object_ref(self));
+	lattice_web_device_start(self);
+	lattice_web_accounts_load(self);
 }
 
 /* Undoes lattice_web_accounts_start() before the frontend goes away. */
@@ -2337,6 +2445,7 @@ lattice_web_accounts_stop(
 		g_cancellable_cancel(self->signin_cancel);
 	g_clear_object(&self->signin_cancel);
 	pass_finish(self, NULL);
+	lattice_web_device_stop(self);
 	if (self->prompt != NULL)
 	{
 		LATTICE_WEB_PROMPT(self->prompt)->backend = NULL;
@@ -2367,6 +2476,7 @@ lattice_web_routes_register(
 	htmx_router_get(router, "/timeline", handle_timeline, self);
 	htmx_router_post(router, "/read", handle_read, self);
 	htmx_router_get(router, "/media", handle_media, self);
+	htmx_router_get(router, "/avatar", handle_room_avatar, self);
 	htmx_router_get(router, "/thread", handle_thread, self);
 	htmx_router_get(router, "/complete", handle_complete, self);
 	htmx_router_get(router, "/room-settings", handle_room_settings, self);
@@ -2398,6 +2508,8 @@ lattice_web_routes_register(
 	htmx_router_post(router, "/signin/qr/cancel", handle_signin_qr_cancel, self);
 	htmx_router_post(router, "/passphrase", handle_passphrase, self);
 	htmx_router_post(router, "/unlock", handle_unlock, self);
+	lattice_web_device_register(self, router);
+	lattice_web_account_register(self, router);
 	lattice_web_widgets_register(self, router);
 	lattice_web_query_register(self, router);
 	lattice_web_ai_register(self, router);

@@ -355,7 +355,8 @@ CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c clients/lattice-lo
 
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
-                 $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o)
+                 $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o) \
+                 $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/web/lattice-web-device-key.o)
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
 # tests/test-lrgui*.c lay out the real libregnum frontend: only with LRG_BACKEND=1
 TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c) $(if $(filter 1,$(LRG_BACKEND)),,$(wildcard tests/test-lrgui*.c)),$(wildcard tests/test-*.c))
@@ -391,10 +392,11 @@ $(OUTDIR)/lattice-version-generated.h: config.mk $(BUILD_FLAGS_STAMP) | $(OBJ_DI
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # data/default-config.yaml embedded as a C string: the binary carries its
-# own defaults and `--generate-yaml-config` prints exactly this file.
-$(OUTDIR)/lattice-default-config.h: data/default-config.yaml | $(OBJ_DIRS_STAMP)
+# own defaults and `--generate-yaml-config` prints exactly this file (on iOS
+# with the theme of DEFAULT_THEME, src/config/lattice-config-schema.c).
+$(OUTDIR)/lattice-default-config.h: data/default-config.yaml Makefile | $(OBJ_DIRS_STAMP)
 	@echo 'static const gchar lattice_default_config_yaml[] =' > $@
-	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@
+	@sed '$(if $(filter 1,$(IOS)),s/^  theme: "system"/  theme: "catppuccin-mocha"/; )s/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@
 	@echo ';' >> $@
 
 # src/plugin/lattice-tallow-host.tlw, the `lattice` module a Tallow plugin
@@ -533,6 +535,10 @@ $(OBJDIR)/clients/web/lattice-web-resources.o: $(WEB_RESOURCES_C) $(BUILD_FLAGS_
 
 $(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(HTMX_GLIB_LIB)
 	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
+
+# the iOS Keychain and Face ID (IOS=1)
+$(OBJDIR)/clients/web/%.o: clients/web/%.m $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(HTMX_GLIB_LIB)
+	$(CC) $(CLIENT_ALL_CFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 
 # ── libregnum (LRG_BACKEND=1) ──────────────────────────────────────────
 #

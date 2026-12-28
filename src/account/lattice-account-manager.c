@@ -1485,8 +1485,13 @@ ask_passphrase(
 	if (create)
 		why = "lattice encrypts your sign-in tokens and keys with it. It cannot be recovered.";
 	else if (g_object_get_data(G_OBJECT(task), "lattice-seal") != NULL)
+#if defined(__APPLE__)
+		why = "Type the passphrase you chose for lattice, not your account's password. This device remembers it "
+		      "after that.";
+#else
 		why = "Type the passphrase you chose for lattice, not your account's password. After that the fingerprint "
 		      "or the screen lock of this device unlocks lattice.";
+#endif
 	lattice_secret_prompt_ask_passphrase_async(self->prompt, create ? "Choose a passphrase" : "Unlock lattice", why,
 	                                           twice, cancellable, on_passphrase, task);
 }

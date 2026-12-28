@@ -106,7 +106,7 @@ On macOS there is no Secret Service, so both values mean =passphrase= there ([[f
 
 ** The system's key
 
-Where the operating system keeps keys and asks for the user itself, the passphrase need not be typed. A frontend implements =LatticeSystemKey= (=seal=, =open=) and sets it with =lattice_account_manager_set_system_key()=; GTK does on Android ([[file:../development/android.org][android.org]]). The sealed passphrase is =secrets/system-key= (0600): a format line, =only= or =beside=, and the sealed bytes in base64.
+Where the operating system keeps keys and asks for the user itself, the passphrase need not be typed. A frontend implements =LatticeSystemKey= (=seal=, =open=) and sets it with =lattice_account_manager_set_system_key()=; GTK does on Android ([[file:../development/android.org][android.org]]) and the web frontend on iOS ([[file:../development/ios.org][ios.org]]), where the sealed bytes are only the name of a Keychain item. The sealed passphrase is =secrets/system-key= (0600): a format line, =only= or =beside=, and the sealed bytes in base64.
 
 | The store | At an unlock |
 |-----------+--------------|
