@@ -111,7 +111,7 @@ When the visible text of a link is not its target, the target follows it in the 
 
 ** Layout in text and markup
 
-HTML whitespace is collapsed (outside =pre=, where text is kept verbatim minus one leading newline). Blocks become line breaks: a paragraph is followed by a blank line; =div=, headings, lists, items, quotes, tables, rows, =pre=, =details= and =summary= start on a fresh line. Breaks never appear at the start or the end.
+HTML whitespace is collapsed (outside =pre=, where text is kept verbatim minus one leading newline); a space between two words of inline code is code too. Blocks become line breaks: a paragraph is followed by a blank line; =div=, headings, lists, items, quotes, tables, rows, =pre=, =details= and =summary= start on a fresh line. Breaks never appear at the start or the end.
 
 - Lists: "• " for =ul=, "N. " for =ol= (from =start=), continuation lines and nested lists indented two spaces per level.
 - Block quotes: every line prefixed "▎ " (dim), nested quotes stack bars; text inside carries =QUOTE=. The bar is at the start of each /hard/ line only; frontends that wrap carry it down the wrapped lines (below).

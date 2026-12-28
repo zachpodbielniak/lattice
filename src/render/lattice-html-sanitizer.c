@@ -876,6 +876,7 @@ typedef struct
 	GArray             *stack;
 	Tokenizer           t;
 	gboolean            pending_space;
+	gboolean            space_in_code; /* and it was met inside code */
 	guint               pre_depth;
 	gboolean            pre_fresh;   /* just inside <pre>: drop one newline */
 	gboolean            truncated;
@@ -1160,6 +1161,8 @@ emit_decoration(
  *
  * Text into the builder: verbatim inside <pre>, otherwise with runs of
  * HTML whitespace collapsed to one space and no space at a line start.
+ * A space between two words of code is code too: it has their font, and
+ * `git status` is one piece of code, not two.
  */
 static void
 emit_text(
@@ -1188,6 +1191,9 @@ emit_text(
 
 		if (is_space(*p))
 		{
+			/* the first of a run is the one that is kept */
+			if (!s->pending_space)
+				s->space_in_code = (style & LATTICE_TEXT_STYLE_CODE) != 0;
 			s->pending_space = TRUE;
 			p++;
 			continue;
@@ -1196,8 +1202,16 @@ emit_text(
 		while (*p != '\0' && !is_space(*p))
 			p++;
 		if (s->pending_space && !lattice_rich_builder_at_line_start(s->b))
-			lattice_rich_builder_append(s->b, " ", 1, style & LATTICE_TEXT_STYLE_QUOTE, NULL, NULL, NULL);
+		{
+			if (s->space_in_code && (style & LATTICE_TEXT_STYLE_CODE) != 0)
+				lattice_rich_builder_append(s->b, " ", 1,
+				                            style & ~(guint)(LATTICE_TEXT_STYLE_LINK | LATTICE_TEXT_STYLE_MENTION),
+				                            fg, bg, NULL);
+			else
+				lattice_rich_builder_append(s->b, " ", 1, style & LATTICE_TEXT_STYLE_QUOTE, NULL, NULL, NULL);
+		}
 		s->pending_space = FALSE;
+		s->space_in_code = FALSE;
 		lattice_rich_builder_append(s->b, word, p - word, style, fg, bg, link);
 	}
 }

@@ -257,6 +257,15 @@ test_basic_formatting(void)
 	g_assert_nonnull(strstr(lattice_rich_text_get_markup(rt), "weight=\"bold\""));
 	g_assert_nonnull(strstr(lattice_rich_text_get_markup(rt), "font_family=\"monospace\""));
 	g_assert_false(lattice_rich_text_get_truncated(rt));
+	/* a space inside code is code, the one before it is not */
+	{
+		g_autoptr(LatticeRichText) words = lattice_html_sanitize("a <code> b  c</code> d", -1, NULL);
+
+		g_assert_cmpstr(lattice_rich_text_get_text(words), ==, "a b c d");
+		g_assert_cmpuint(style_at(words, 1), ==, 0);
+		g_assert_cmpuint(style_at(words, 3), ==, LATTICE_TEXT_STYLE_CODE);
+		g_assert_cmpuint(style_at(words, 5), ==, 0);
+	}
 }
 
 static void
