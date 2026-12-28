@@ -452,6 +452,10 @@ test_first_login_unlocks(void)
 	ThServer *th;
 	GAsyncResult *result;
 
+#ifdef __APPLE__
+	g_test_skip("macOS has no keyring backend: every store asks for the passphrase");
+	return;
+#endif
 	/* the keyring backend: no unlock call, the server answers */
 	th = th_server_new(FALSE);
 	config = th_config_new();

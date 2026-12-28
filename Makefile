@@ -1033,7 +1033,7 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
-	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \
+	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null || stat -f %Lp $(SMOKE_TMP)/smoke-export.org)" = 600 \
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
 	# the app lock and the mouse: a PIN (in memory: no keyring in tmux),
 	# /lock, a click on Matrix HQ's row, then the PIN.  The click must be
@@ -1349,6 +1349,32 @@ define lattice_unit_file
 	chmod 0644 "$(2).tmp" && mv -f "$(2).tmp" "$(2)" && \
 	echo "systemd user unit: $(2) -> $$bin (not enabled)"
 endef
+
+# macOS takes the Dock's and Cmd-Tab's icon and the name from a bundle; a
+# bare program shows a generic one.  Homebrew's libraries stay where they
+# are, so the bundle is for this computer.  Signed last (ad hoc).
+APP_BUNDLE = $(OUTDIR)/Lattice.app
+APP_ICONSET = $(OUTDIR)/lattice.iconset
+
+.PHONY: app  ## macOS: build/release/Lattice.app, with the icon for the Dock and Cmd-Tab
+app: $(BIN_TARGET)
+ifeq ($(DARWIN),1)
+	rm -rf "$(APP_BUNDLE)" "$(APP_ICONSET)"
+	mkdir -p "$(APP_BUNDLE)/Contents/MacOS" "$(APP_BUNDLE)/Contents/Resources" "$(APP_ICONSET)"
+	set -e; for s in 16 32 128 256 512; do \
+		sips -z $$s $$s data/logo.png --out "$(APP_ICONSET)/icon_$${s}x$${s}.png" >/dev/null; \
+		sips -z $$((s * 2)) $$((s * 2)) data/logo.png --out "$(APP_ICONSET)/icon_$${s}x$${s}@2x.png" >/dev/null; \
+	done
+	iconutil -c icns -o "$(APP_BUNDLE)/Contents/Resources/lattice.icns" "$(APP_ICONSET)"
+	rm -rf "$(APP_ICONSET)"
+	sed 's|@VERSION@|$(VERSION)|g' data/macos/Info.plist.in > "$(APP_BUNDLE)/Contents/Info.plist"
+	plutil -lint -s "$(APP_BUNDLE)/Contents/Info.plist"
+	install -m 0755 $(BIN_TARGET) "$(APP_BUNDLE)/Contents/MacOS/lattice"
+	codesign --force --sign - "$(APP_BUNDLE)"
+	@echo "app: $(APP_BUNDLE)"
+else
+	@echo "make app is for macOS; use make install-local here" >&2; exit 1
+endif
 
 .PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry, icon and the built-in plugins, no libraries
 install-local: all install-plugins

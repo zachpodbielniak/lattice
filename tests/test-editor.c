@@ -43,8 +43,10 @@ fake_editor(void)
 	const gchar *script =
 		"#!/bin/sh\n"
 		"mode=\"$1\"; draft=\"$2\"; dir=$(dirname \"$draft\")\n"
-		"stat -c '%a' \"$draft\" > \"$FAKE_EDITOR_LOG\"\n"
-		"stat -c '%a' \"$dir\" >> \"$FAKE_EDITOR_LOG\"\n"
+		/* GNU's stat, else macOS's */
+		"mode_of() { stat -c '%a' \"$1\" 2>/dev/null || stat -f '%Lp' \"$1\"; }\n"
+		"mode_of \"$draft\" > \"$FAKE_EDITOR_LOG\"\n"
+		"mode_of \"$dir\" >> \"$FAKE_EDITOR_LOG\"\n"
 		"echo \"$dir\" >> \"$FAKE_EDITOR_LOG\"\n"
 		"cat \"$draft\" >> \"$FAKE_EDITOR_LOG\"\n"
 		"echo swap > \"$dir/.draft.md.swp\"\n"

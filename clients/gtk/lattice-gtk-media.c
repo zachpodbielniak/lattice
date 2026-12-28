@@ -76,6 +76,28 @@ cache(
 	return self->textures;
 }
 
+/* How the picture @target asked for is doing. */
+static void
+set_load_state(
+	GObject             *target,
+	LatticeGtkLoadState  state
+){
+	g_object_set_data(target, "lattice-media-state", GINT_TO_POINTER(state));
+}
+
+/**
+ * lattice_gtk_media_get_load_state:
+ * @widget: a widget a picture was loaded into
+ *
+ * Returns: whether the picture last asked for is on its way, or failed
+ */
+LatticeGtkLoadState
+lattice_gtk_media_get_load_state(
+	GtkWidget *widget
+){
+	return (LatticeGtkLoadState)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "lattice-media-state"));
+}
+
 /* Puts @texture into @target if it still asks for @key. */
 static void
 apply(
@@ -85,6 +107,7 @@ apply(
 ){
 	if (g_strcmp0(g_object_get_data(target, "lattice-media-key"), key) != 0)
 		return;
+	set_load_state(target, LATTICE_GTK_LOAD_NONE);
 	if (ADW_IS_AVATAR(target))
 		adw_avatar_set_custom_image(ADW_AVATAR(target), GDK_PAINTABLE(texture));
 	else if (GTK_IS_PICTURE(target))
@@ -107,6 +130,23 @@ texture_from_result(
 	return gdk_memory_texture_new((gint)width, (gint)height, GDK_MEMORY_R8G8B8A8, rgba, (gsize)width * 4);
 }
 
+/* The picture did not arrive: its widget may ask again. */
+static void
+load_failed(
+	Load   *load,
+	GError *error
+){
+	g_autoptr(GObject) target = g_weak_ref_get(&load->target);
+
+	if (error != NULL)
+		g_debug("media %s: %s", load->avatar ? "avatar" : "thumbnail", error->message);
+	if (target == NULL || g_strcmp0(g_object_get_data(target, "lattice-media-key"), load->key) != 0)
+		return;
+	set_load_state(target, LATTICE_GTK_LOAD_FAILED);
+	if (load->avatar)
+		lattice_gtk_accounts_avatar_failed(load->backend, GTK_WIDGET(target));
+}
+
 static void on_decoded(GObject *source, GAsyncResult *result, gpointer user_data);
 
 /* the bytes are in: decoded on a worker thread, never the UI thread */
@@ -123,8 +163,7 @@ on_downloaded(
 	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
 	if (bytes == NULL)
 	{
-		if (error != NULL)
-			g_debug("media %s: %s", load->avatar ? "avatar" : "thumbnail", error->message);
+		load_failed(load, error);
 		load_free(load);
 		return;
 	}
@@ -154,8 +193,8 @@ on_decoded(
 		if (target != NULL)
 			apply(target, load->key, texture);
 	}
-	else if (error != NULL)
-		g_debug("media %s: %s", load->avatar ? "avatar" : "thumbnail", error->message);
+	else
+		load_failed(load, error);
 	load_free(load);
 }
 
@@ -190,6 +229,7 @@ load_into(
 	load->w = w;
 	load->h = h;
 	load->avatar = avatar;
+	set_load_state(target, LATTICE_GTK_LOAD_RUNNING);
 	lattice_app_download_media_async(self->app, mxc, w, h, NULL, on_downloaded, load);
 }
 

@@ -3029,6 +3029,11 @@ smoke_tick(
 				        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
 				return smoke_keys_typed(self);
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_FACE") != NULL)
+			{
+				lattice_gtk_accounts_smoke_face(self);
+				return G_SOURCE_REMOVE;
+			}
 			/* the Send later menu and the "Scheduled (N)" button first */
 			if (self->chat != NULL && !smoke_send_later(self))
 				return G_SOURCE_CONTINUE;

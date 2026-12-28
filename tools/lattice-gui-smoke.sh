@@ -18,6 +18,9 @@
 # events, as after a night offline); the run fails unless the frontend
 # loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
+# Then the account button's face (account_face below): initials, a picture,
+# initials again, another account.
+#
 # Then a second mock with a chat of months (--long), signed in to again:
 # searching it says how far back it reached, and fetching the older
 # messages from the prompt finds the one from six weeks ago (<build dir>/
@@ -298,6 +301,51 @@ start_mock () {
 	esac
 }
 
+# account_face <build dir>:
+# The account button's face (LATTICE_GUI_SMOKE_FACE), signed in to a mock
+# homeserver of its own: the initials of an account without a picture, the
+# picture once one is set, the initials again when it is removed, and the
+# other account's after a switch.  The picture is downloaded once, however
+# often the account's state changes meanwhile (the mock counts).
+account_face () {
+	local build="${1}"
+	local fhome="${home}/face"
+	local log="${build}/gui-smoke-face.log"
+	local line
+	local downloads
+
+	mkdir -p "${fhome}/.config/lattice"
+	stop_mock
+	start_mock "${build}" "${fhome}"
+	"${build}/lattice" --generate-yaml-config \
+		| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		> "${fhome}/.config/lattice/config.yaml"
+	tools/lattice-headless.sh env HOME="${fhome}" XDG_CONFIG_HOME="${fhome}/.config" \
+		XDG_DATA_HOME="${fhome}/.local/share" XDG_STATE_HOME="${fhome}/.local/state" \
+		XDG_CACHE_HOME="${fhome}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+		LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+		LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_GUI_SMOKE_FACE="${PWD}/data/logo-256x256.png" \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-face.png")" \
+		"${build}/lattice" --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+	for line in 'initials: initials, "Alice Liddell"' 'picture: a picture, "Alice Liddell"' \
+		'removed: initials, "Alice Liddell"' 'switched: initials, "Bob Moreno"'
+	do
+		if ! grep -qxF "gui-smoke: face: ${line}" "${log}"
+		then
+			grep '^gui-smoke:' "${log}" >&2
+			echo "gui-smoke: the account button never showed: ${line}" >&2
+			exit 1
+		fi
+	done
+	downloads="$(grep -c '^download ' "${fhome}/mock.out" || true)"
+	if [[ "${downloads}" -ne 1 ]]
+	then
+		echo "gui-smoke: the account's picture was downloaded ${downloads} times, not once" >&2
+		exit 1
+	fi
+	grep '^gui-smoke: face' "${log}"
+}
+
 # search_back <build dir>:
 # A chat of months, of which the first sync brought the newest messages
 # (lattice-mock-hs --long): C-c s says the day it searched back to and
@@ -434,6 +482,7 @@ main () {
 	fi
 	grep '^gui-smoke:' "${log}"
 
+	account_face "${build}"
 	search_back "${build}"
 
 	# the demo's call view, headless (test patterns only, no capture device)

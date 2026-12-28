@@ -64,6 +64,7 @@ class Lattice < Formula
   depends_on "json-glib"
   depends_on "libadwaita"
   depends_on "libarchive"
+  depends_on "libnice-gstreamer" # nicesrc: without it no call can be joined
   depends_on "libsecret"
   depends_on "libsoup"
   depends_on "libspelling"

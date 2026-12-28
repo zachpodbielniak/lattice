@@ -54,6 +54,10 @@ $(OUTDIR)/tests/test-web-signin: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(absp
                                                      $(if $(filter 1,$(WEB)),-DLATTICE_TEST_WEB=1)
 $(OUTDIR)/tests/test-web-signin: $(if $(filter 1,$(WEB)),$(BIN_TARGET) $(MOCK_HS))
 
+# test-daemon-start runs `lattice daemon start` by the binary's path
+$(OUTDIR)/tests/test-daemon-start: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(abspath $(BIN_TARGET))"'
+$(OUTDIR)/tests/test-daemon-start: $(BIN_TARGET)
+
 # test-voice records through GStreamer (audiotestsrc, never a microphone) when GST=1
 $(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
 # a call's pictures: the library's objects, for what only GStreamer calls

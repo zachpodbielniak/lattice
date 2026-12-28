@@ -572,6 +572,17 @@ lattice_gtk_accounts_refresh(
 );
 
 void
+lattice_gtk_accounts_avatar_failed(
+	LatticeGtkBackend *self,
+	GtkWidget         *avatar
+);
+
+void
+lattice_gtk_accounts_smoke_face(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_profile_dialog(
 	LatticeGtkBackend *self
 );
@@ -1771,6 +1782,20 @@ lattice_gtk_media_load_avatar(
 	LatticeGtkBackend *self,
 	GtkWidget         *avatar,
 	const gchar       *mxc
+);
+
+/* A picture on its way into a widget; NONE once it is shown, or when none
+ * was asked for. */
+typedef enum
+{
+	LATTICE_GTK_LOAD_NONE,
+	LATTICE_GTK_LOAD_RUNNING,
+	LATTICE_GTK_LOAD_FAILED
+} LatticeGtkLoadState;
+
+LatticeGtkLoadState
+lattice_gtk_media_get_load_state(
+	GtkWidget *widget
 );
 
 gboolean
