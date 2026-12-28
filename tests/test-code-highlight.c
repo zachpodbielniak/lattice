@@ -708,6 +708,8 @@ test_style_web(void)
 
 		g_assert_null(strstr(css, "#"));
 		g_assert_null(strstr(css, "url("));
+		/* inline code stands on a ground of its own in both looks */
+		g_assert_nonnull(strstr(css, "background: color-mix("));
 		g_assert_nonnull(strstr(css, "[data-mx-spoiler] code { color: inherit;"));
 		for (p = css; *p != '\0'; p++)
 		{

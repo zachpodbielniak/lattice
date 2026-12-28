@@ -48,8 +48,9 @@ static const LatticeConfigOption schema[] = {
 	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
 	{ "ui.code_style", E, NF, "plain", "plain|slack|claude-code", 0, 0, NULL,
 	  "How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone, blocks "
-	  "highlighted; slack puts inline code in a bordered pill and blocks in a bordered box, their text in one colour; "
-	  "claude-code colours inline code and sets blocks off by indentation, highlighted, with no box around either." },
+	  "highlighted; slack writes inline code red (orange on dark) in a bordered pill and puts blocks in a bordered box, "
+	  "their text in one colour; claude-code puts inline code on a grey pill and blocks, highlighted, in a rounded "
+	  "box with a button that copies them." },
 	{ "ui.chat_width", I, NF, "0", NULL, 0, 4000, NULL,
 	  "Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); "
 	  "a number is a fixed maximum in pixels (at least 360), wider windows centre it." },

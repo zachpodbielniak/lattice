@@ -217,7 +217,8 @@ With =slack= or =claude-code= a message with code is drawn from its blocks (=ric
 
 - *Code blocks*: a label in a =.lattice-code-block= box (=.slack= or =.claude-code=, styled by the structural CSS). Long lines wrap, as every message does. Text is selected within one block at a time, as with quotes.
 - *Inline code*: Pango can only put a bare rectangle behind a run, and a widget in the middle of a line would end its wrapping and its selection. So =LatticeGtkCodeLabel= holds an ordinary wrapping, selectable label and draws the pills behind it, around where Pango laid the code out: one per line it wraps onto, found when the label is allocated and only drawn after that, at most 2048.
-- *Colours* are the structural CSS's: an invisible child with =.lattice-code-ink= takes a colour from it (the theme, light or dark; in an own bubble one that reads on its ground) and the label's ranges get that colour. Links and text the sender coloured keep their own.
+- *Colours* are the structural CSS's: invisible children with =.lattice-code-ink=, =.lattice-code-ground= and =.lattice-code-edge= take a colour each from it (=.dark= on them when the desktop or theme is dark), for the text, the pill and its border. Links and text the sender coloured keep their own.
+- *Copy* (Claude Code's look): the button beside a block puts its text on the clipboard and shows a tick for a moment.
 
 ** Image viewer and player (=lattice-gtk-viewer.c=, =lattice-gtk-player.c=)
 

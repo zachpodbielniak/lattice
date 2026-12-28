@@ -39,7 +39,7 @@ ui:
   # type: string, default: ""
   # monospace_font: "JetBrains Mono 10"
 
-  # How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone, blocks highlighted; slack puts inline code in a bordered pill and blocks in a bordered box, their text in one colour; claude-code colours inline code and sets blocks off by indentation, highlighted, with no box around either.
+  # How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone, blocks highlighted; slack writes inline code red (orange on dark) in a bordered pill and puts blocks in a bordered box, their text in one colour; claude-code puts inline code on a grey pill and blocks, highlighted, in a rounded box with a button that copies them.
   # one of: plain|slack|claude-code, default: plain
   code_style: plain
 

@@ -15,10 +15,15 @@
  * out: one per line a piece of code wraps onto.  They are worked out when
  * the label is allocated and only drawn afterwards.
  *
- * The colours are the structural CSS's.  A label's text has no CSS node,
- * so a child that shows nothing carries .lattice-code-ink, and what the
- * CSS makes of it (the theme, light or dark, an own bubble) is given to
- * the ranges.
+ * The text beside a piece of code is spaced out by what the pill reaches
+ * over (a letter spacing on that one character), so the pill has room
+ * around its text and the words beside it keep their distance.
+ *
+ * The colours are the structural CSS's.  A label's text and a pill have no
+ * CSS node, so children that show nothing carry .lattice-code-ink,
+ * .lattice-code-ground and .lattice-code-edge, and what the CSS makes of
+ * their colour (the theme, light or dark) is what the text, the pill and
+ * its border are drawn in.
  */
 
 #include "lattice-gtk-private.h"
@@ -30,14 +35,13 @@
 #define MAX_PILLS (2048)
 
 /* How far a pill reaches past its text at each side, and stays within its
- * line's height, in pixels. */
-#define PILL_OUTSET (2)
+ * line's height (the CSS gives such a label taller lines), in pixels. */
+#define PILL_OUTSET (5)
 #define PILL_INSET  (1)
-#define PILL_RADIUS (4)
+#define PILL_RADIUS (5)
 
-/* The pill's ground and border: the text's colour, so thin. */
-#define PILL_FILL_ALPHA   (0.08f)
-#define PILL_BORDER_ALPHA (0.22f)
+/* how long the copy button shows that it copied, in milliseconds */
+#define COPIED_MS (1500)
 
 static const gchar *
 style_class(void)
@@ -46,7 +50,41 @@ style_class(void)
 	       ? "slack" : "claude-code";
 }
 
-/* ── the ink: a node for the CSS to colour ───────────────────────────── */
+/* .dark on a widget whose colours differ between light and dark in more
+ * than the theme's own */
+static void
+follow_dark(
+	GtkWidget *widget
+){
+	if (adw_style_manager_get_dark(adw_style_manager_get_default()))
+		gtk_widget_add_css_class(widget, "dark");
+	else
+		gtk_widget_remove_css_class(widget, "dark");
+}
+
+static void
+watch_dark(
+	GtkWidget *widget
+){
+	follow_dark(widget);
+	g_signal_connect_object(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(follow_dark), widget,
+	                        G_CONNECT_SWAPPED);
+}
+
+/* ── the ink: nodes for the CSS to colour ────────────────────────────── */
+
+/* what each of a label's nodes is the colour of */
+typedef enum
+{
+	INK_TEXT = 0,
+	INK_GROUND,
+	INK_EDGE,
+	N_INKS
+} InkKind;
+
+static const gchar * const ink_classes[N_INKS] = {
+	"lattice-code-ink", "lattice-code-ground", "lattice-code-edge"
+};
 
 #define LATTICE_TYPE_GTK_CODE_INK (lattice_gtk_code_ink_get_type())
 G_DECLARE_FINAL_TYPE(LatticeGtkCodeInk, lattice_gtk_code_ink, LATTICE, GTK_CODE_INK, GtkWidget)
@@ -60,7 +98,7 @@ G_DEFINE_FINAL_TYPE(LatticeGtkCodeInk, lattice_gtk_code_ink, GTK_TYPE_WIDGET)
 
 static void code_label_take_ink(GtkWidget *label);
 
-/* another theme, light or dark: the ranges take the new colour */
+/* another theme, light or dark: the code takes the new colours */
 static void
 lattice_gtk_code_ink_css_changed(
 	GtkWidget         *widget,
@@ -70,7 +108,10 @@ lattice_gtk_code_ink_css_changed(
 
 	GTK_WIDGET_CLASS(lattice_gtk_code_ink_parent_class)->css_changed(widget, change);
 	if (parent != NULL)
+	{
 		code_label_take_ink(parent);
+		gtk_widget_queue_draw(parent);
+	}
 }
 
 static void
@@ -105,15 +146,75 @@ struct _LatticeGtkCodeLabel
 	GtkWidget  parent_instance;
 
 	GtkWidget *label;
-	GtkWidget *ink;
+	GtkWidget *inks[N_INKS];
 	GArray    *ranges;    /* CodeRange, in order */
-	gboolean   boxed;     /* draw the pills */
 	GArray    *pills;     /* graphene_rect_t, of the last allocation */
 	GdkRGBA    color;     /* the ink the ranges have */
 	gboolean   has_color;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeGtkCodeLabel, lattice_gtk_code_label, GTK_TYPE_WIDGET)
+
+/*
+ * add_room:
+ *
+ * Spaces out the character at @at (a byte offset into @text) by what a
+ * pill beside it reaches over.  Pango puts half of a letter's spacing on
+ * each side of it: a space needs no more, a letter or a bracket twice as
+ * much.  @pills: how many pills touch it (a space between two of them: 2).
+ */
+static void
+add_room(
+	PangoAttrList *attrs,
+	const gchar   *text,
+	gsize          at,
+	gint           pills
+){
+	gunichar ch = g_utf8_get_char(text + at);
+	PangoAttribute *attr;
+
+	if (ch == 0 || ch == '\n' || ch == '\t')
+		return;
+	attr = pango_attr_letter_spacing_new(PILL_OUTSET * PANGO_SCALE * ((ch == ' ') ? pills : 2));
+	attr->start_index = (guint)at;
+	attr->end_index = (guint)(at + (gsize)g_unichar_to_utf8(ch, NULL));
+	pango_attr_list_insert(attrs, attr);
+}
+
+/* The room every pill needs beside it. */
+static void
+add_rooms(
+	LatticeGtkCodeLabel *self,
+	PangoAttrList       *attrs
+){
+	const gchar *text = gtk_label_get_text(GTK_LABEL(self->label));
+	gsize length = strlen(text);
+	gsize done = G_MAXSIZE;   /* the character the last pill spaced out after it */
+	guint i;
+
+	for (i = 0; i < self->ranges->len; i++)
+	{
+		const CodeRange *range = &g_array_index(self->ranges, CodeRange, i);
+		const CodeRange *next = (i + 1 < self->ranges->len) ? &g_array_index(self->ranges, CodeRange, i + 1) : NULL;
+		gsize start = (gsize)range->start;
+		gsize end = (gsize)range->end;
+
+		if (start > 0 && (i == 0 || (gsize)g_array_index(self->ranges, CodeRange, i - 1).end < start))
+		{
+			gsize before = (gsize)(g_utf8_find_prev_char(text, text + start) - text);
+
+			if (before != done)
+				add_room(attrs, text, before, 1);
+		}
+		if (end < length && (next == NULL || (gsize)next->start > end))
+		{
+			gsize after = (gsize)(g_utf8_next_char(text + end) - text);
+
+			add_room(attrs, text, end, (next != NULL && (gsize)next->start == after) ? 2 : 1);
+			done = end;
+		}
+	}
+}
 
 /* Gives the ranges the ink's colour, when it is another one. */
 static void
@@ -125,14 +226,15 @@ code_label_take_ink(
 	GdkRGBA color;
 	guint i;
 
-	if (self->label == NULL || self->ink == NULL)
+	if (self->label == NULL || self->inks[INK_TEXT] == NULL)
 		return;
-	gtk_widget_get_color(self->ink, &color);
+	gtk_widget_get_color(self->inks[INK_TEXT], &color);
 	if (self->has_color && gdk_rgba_equal(&color, &self->color))
 		return;
 	self->color = color;
 	self->has_color = TRUE;
 	attrs = pango_attr_list_new();
+	add_rooms(self, attrs);
 	for (i = 0; i < self->ranges->len; i++)
 	{
 		const CodeRange *range = &g_array_index(self->ranges, CodeRange, i);
@@ -230,8 +332,10 @@ lattice_gtk_code_label_dispose(
 	GObject *object
 ){
 	LatticeGtkCodeLabel *self = LATTICE_GTK_CODE_LABEL(object);
+	guint i;
 
-	g_clear_pointer(&self->ink, gtk_widget_unparent);
+	for (i = 0; i < N_INKS; i++)
+		g_clear_pointer(&self->inks[i], gtk_widget_unparent);
 	g_clear_pointer(&self->label, gtk_widget_unparent);
 	g_clear_pointer(&self->ranges, g_array_unref);
 	g_clear_pointer(&self->pills, g_array_unref);
@@ -273,13 +377,14 @@ lattice_gtk_code_label_size_allocate(
 	int        baseline
 ){
 	LatticeGtkCodeLabel *self = LATTICE_GTK_CODE_LABEL(widget);
+	guint i;
 
 	if (self->label == NULL)
 		return;
 	gtk_widget_allocate(self->label, width, height, baseline, NULL);
-	gtk_widget_allocate(self->ink, 0, 0, -1, NULL);
-	if (self->boxed)
-		find_pills(self);
+	for (i = 0; i < N_INKS; i++)
+		gtk_widget_allocate(self->inks[i], 0, 0, -1, NULL);
+	find_pills(self);
 }
 
 static void
@@ -294,10 +399,8 @@ lattice_gtk_code_label_snapshot(
 
 	if (self->label == NULL)
 		return;
-	gtk_widget_get_color(self->label, &fill);
-	edge = fill;
-	fill.alpha *= PILL_FILL_ALPHA;
-	edge.alpha *= PILL_BORDER_ALPHA;
+	gtk_widget_get_color(self->inks[INK_GROUND], &fill);
+	gtk_widget_get_color(self->inks[INK_EDGE], &edge);
 	for (i = 0; i < self->pills->len; i++)
 	{
 		const gfloat widths[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -353,8 +456,8 @@ lattice_gtk_code_text(
 	guint i;
 
 	self = g_object_new(LATTICE_TYPE_GTK_CODE_LABEL, NULL);
-	self->boxed = lattice_render_style_get_code_style(lattice_render_style_get_default()) == LATTICE_CODE_STYLE_SLACK;
 	self->label = lattice_gtk_markup_label(markup, "");
+	gtk_widget_add_css_class(GTK_WIDGET(self), "lattice-code-text");
 	gtk_widget_set_halign(GTK_WIDGET(self), GTK_ALIGN_START);
 	length = (gint)strlen(gtk_label_get_text(GTK_LABEL(self->label)));
 	for (i = 0; i < n; i++)
@@ -372,11 +475,39 @@ lattice_gtk_code_text(
 		g_array_append_val(self->ranges, range);
 	}
 	gtk_widget_set_parent(self->label, GTK_WIDGET(self));
-	self->ink = g_object_new(LATTICE_TYPE_GTK_CODE_INK, NULL);
-	gtk_widget_add_css_class(self->ink, "lattice-code-ink");
-	gtk_widget_add_css_class(self->ink, style_class());
-	gtk_widget_set_parent(self->ink, GTK_WIDGET(self));
+	for (i = 0; i < N_INKS; i++)
+	{
+		GtkWidget *ink = g_object_new(LATTICE_TYPE_GTK_CODE_INK, NULL);
+
+		gtk_widget_add_css_class(ink, ink_classes[i]);
+		gtk_widget_add_css_class(ink, style_class());
+		watch_dark(ink);
+		self->inks[i] = ink;
+		gtk_widget_set_parent(ink, GTK_WIDGET(self));
+	}
+	code_label_take_ink(GTK_WIDGET(self));
 	return GTK_WIDGET(self);
+}
+
+/* ── a block ─────────────────────────────────────────────────────────── */
+
+/* the button's own icon again */
+static gboolean
+on_copied_shown(
+	gpointer user_data
+){
+	gtk_button_set_icon_name(GTK_BUTTON(user_data), "edit-copy-symbolic");
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_copy_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(button)), gtk_label_get_text(GTK_LABEL(user_data)));
+	gtk_button_set_icon_name(button, "object-select-symbolic");
+	g_timeout_add_full(G_PRIORITY_DEFAULT, COPIED_MS, on_copied_shown, g_object_ref(button), g_object_unref);
 }
 
 /*
@@ -384,29 +515,48 @@ lattice_gtk_code_text(
  *
  * A code block: its label (which wraps, as every message does: a long
  * line never makes the conversation scroll sideways) in a box the
- * structural CSS draws, as wide as the column.  Claude Code's look has
- * the language it names over it, in small dim letters (nullable; text,
- * never markup).
+ * structural CSS draws, as wide as the column.  Claude Code's look has a
+ * button beside the code that copies it, and the language it names over
+ * it, in small dim letters (nullable; text, never markup).
  */
 GtkWidget *
 lattice_gtk_code_block(
 	const gchar *markup,
 	const gchar *language
 ){
-	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	GtkWidget *label = lattice_gtk_markup_label(markup, "");
+	gboolean claude = lattice_render_style_get_code_style(lattice_render_style_get_default()) ==
+	                  LATTICE_CODE_STYLE_CLAUDE_CODE;
 
 	gtk_widget_add_css_class(box, "lattice-code-block");
 	gtk_widget_add_css_class(box, style_class());
-	if (language != NULL && lattice_render_style_get_code_style(lattice_render_style_get_default()) ==
-	                        LATTICE_CODE_STYLE_CLAUDE_CODE)
+	watch_dark(box);
+	gtk_widget_set_hexpand(column, TRUE);
+	gtk_box_append(GTK_BOX(box), column);
+	if (language != NULL && claude)
 	{
 		GtkWidget *tag = gtk_label_new(language);
 
 		gtk_label_set_xalign(GTK_LABEL(tag), 0.0f);
 		gtk_label_set_ellipsize(GTK_LABEL(tag), PANGO_ELLIPSIZE_END);
 		gtk_widget_add_css_class(tag, "lattice-code-language");
-		gtk_box_append(GTK_BOX(box), tag);
+		gtk_box_append(GTK_BOX(column), tag);
 	}
-	gtk_box_append(GTK_BOX(box), lattice_gtk_markup_label(markup, ""));
+	gtk_box_append(GTK_BOX(column), label);
+	if (claude)
+	{
+		GtkWidget *copy = gtk_button_new_from_icon_name("edit-copy-symbolic");
+
+		gtk_widget_add_css_class(copy, "flat");
+		gtk_widget_add_css_class(copy, "lattice-code-copy");
+		gtk_widget_set_valign(copy, GTK_ALIGN_START);
+		gtk_widget_set_tooltip_text(copy, "Copy the code");
+		gtk_accessible_update_property(GTK_ACCESSIBLE(copy), GTK_ACCESSIBLE_PROPERTY_LABEL, "Copy the code", -1);
+		/* the label is in the same box: it lives as long as the button */
+		g_signal_connect_object(copy, "clicked", G_CALLBACK(on_copy_clicked), label, 0);
+		gtk_box_append(GTK_BOX(box), copy);
+	}
 	return box;
 }
