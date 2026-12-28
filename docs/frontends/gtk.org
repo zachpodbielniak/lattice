@@ -430,6 +430,8 @@ GTK takes a finger for a mouse button held down: it selected text where one mean
 
 A controller on each window sees every event first. As a finger lands it makes the widgets under it ready (GTK's own gestures of a label or a field off, ours added once); the next mouse button puts them back. So a new label, field or button needs nothing. A new gesture that starts a *drag* must let fingers pass: return nothing from its =prepare= when =lattice_gtk_gesture_is_touch()=.
 
+The text bar is the only menu a finger gets in a field. GTK has one of its own (icons), which came up over the bar when the drop under the cursor was touched; it is closed as it opens. The bar's buttons use the field's signals (=paste-clipboard= and so on) and not GTK's actions of that name, which GTK switches off by what it found when its own menu last came up: with text from a web page, which Android offers as HTML alone, Paste stayed off.
+
 *The touch layout* (=lattice_gtk_is_touch()=): on Android, on a display whose only pointing device is a touchscreen, and with =LATTICE_GTK_TOUCH=1= in the environment (=0= turns it off). Beside larger rows and menus:
 
 - Enter on the on-screen keyboard is a new line, as in other phone apps (=composer.touch_enter_sends=).

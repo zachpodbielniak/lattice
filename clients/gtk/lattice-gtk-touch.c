@@ -406,6 +406,41 @@ selection_area(
 	}
 }
 
+/*
+ * bar_do:
+ *
+ * Does @action to @text, without asking GTK's action of that name: GTK
+ * turns those off by what it found when its own menu last came up (no
+ * selection, no text, a clipboard that offers HTML alone, as text copied
+ * from a web page does on Android) and looks again only for that menu.
+ * A tap on a button of the bar then did nothing.
+ */
+static void
+bar_do(
+	GtkWidget   *text,
+	const gchar *action
+){
+	if (strcmp(action, "clipboard.cut") == 0)
+		g_signal_emit_by_name(text, "cut-clipboard");
+	else if (strcmp(action, "clipboard.copy") == 0)
+		g_signal_emit_by_name(text, "copy-clipboard");
+	else if (strcmp(action, "clipboard.paste") == 0)
+		g_signal_emit_by_name(text, "paste-clipboard");
+	else if (GTK_IS_TEXT_VIEW(text))
+	{
+		GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(text));
+		GtkTextIter start;
+		GtkTextIter end;
+
+		gtk_text_buffer_get_bounds(buffer, &start, &end);
+		gtk_text_buffer_select_range(buffer, &start, &end);
+	}
+	else if (GTK_IS_TEXT(text))
+		gtk_editable_select_region(GTK_EDITABLE(text), 0, -1);
+	else
+		gtk_label_select_region(GTK_LABEL(text), 0, -1);
+}
+
 static void
 on_bar_button(
 	GtkButton *button,
@@ -420,7 +455,7 @@ on_bar_button(
 		bar_close(t);
 		return;
 	}
-	gtk_widget_activate_action(text, action, NULL);
+	bar_do(text, action);
 	if (strcmp(action, "selection.select-all") == 0)
 	{
 		/* the bar again, over all of it */
@@ -1009,6 +1044,59 @@ on_view_tap(
 		bar_show(t, view);
 }
 
+/* ── GTK's own menu for fingers ──────────────────────────────────────── */
+
+/*
+ * on_popover_show, on_text_children, no_gtk_menu:
+ *
+ * GtkText and GtkTextView have a small menu of icons for fingers, which
+ * comes up a moment after one of their handles was touched: right over the
+ * bar, so that a tap meant for Paste met that menu, or nothing.  It is a
+ * new popover each time, a child of the text, and is closed as it opens.
+ */
+static void
+on_popover_show(
+	GtkWidget *popover,
+	gpointer   user_data
+){
+	(void)user_data;
+	/* the magnifier and the menu of a mouse are popovers there too */
+	if (gtk_widget_has_css_class(popover, "touch-selection"))
+		gtk_widget_set_visible(popover, FALSE);
+}
+
+static void
+on_text_children(
+	GListModel *children,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	guint i;
+
+	(void)removed;
+	(void)user_data;
+	for (i = position; i < position + added; i++)
+	{
+		g_autoptr(GObject) child = g_list_model_get_item(children, i);
+
+		/* it gets its style class only after this */
+		if (GTK_IS_POPOVER(child))
+			g_signal_connect_after(child, "show", G_CALLBACK(on_popover_show), NULL);
+	}
+}
+
+static void
+no_gtk_menu(
+	GtkWidget *text
+){
+	GListModel *children = gtk_widget_observe_children(text);
+
+	g_signal_connect(children, "items-changed", G_CALLBACK(on_text_children), NULL);
+	g_object_set_data_full(G_OBJECT(text), "lattice-touch-children", children, g_object_unref);
+}
+
 /* ── making what is under the finger ready ───────────────────────────── */
 
 /* A gesture of ours on @widget: fingers only. */
@@ -1222,6 +1310,7 @@ make_ready(
 		own_gestures(widget, FALSE);
 		if (ready)
 			return;
+		no_gtk_menu(widget);
 		add_tap(widget, G_CALLBACK(on_text_tap));
 		add_hold(widget, G_CALLBACK(on_text_hold));
 		slide = gtk_gesture_drag_new();
@@ -1235,6 +1324,7 @@ make_ready(
 		if (ready)
 			return;
 		watch_view_drag(widget);
+		no_gtk_menu(widget);
 		add_tap(widget, G_CALLBACK(on_view_tap));
 		add_hold(widget, G_CALLBACK(on_view_hold));
 		g_signal_connect_object(gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget)), "changed",
