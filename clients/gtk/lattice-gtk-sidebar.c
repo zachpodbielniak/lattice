@@ -681,6 +681,38 @@ on_room_activated(
  */
 static void rooms_hold_top(LatticeGtkBackend *self);
 
+/*
+ * lattice_gtk_sidebar_update_empty:
+ *
+ * What stands where the rooms would be: nothing matches the search, the
+ * accounts are being opened (and Android asks for the fingerprint), there
+ * is no room, or nobody is signed in.
+ */
+void
+lattice_gtk_sidebar_update_empty(
+	LatticeGtkBackend *self
+){
+	const gchar *title = "No rooms yet";
+	const gchar *text = "Rooms you join or create are listed here";
+
+	if (self->room_empty == NULL)
+		return;
+	if (*gtk_editable_get_text(GTK_EDITABLE(self->room_search)) != '\0')
+	{
+		title = "No room found";
+		text = "Nothing here matches the search";
+	}
+	else if (self->accounts_loading)
+	{
+		title = "Opening your accounts\xe2\x80\xa6";
+		text = "";
+	}
+	else if (!lattice_app_get_demo(self->app) && lattice_app_get_active_account(self->app) == NULL)
+		text = "Sign in to see your chats";
+	adw_status_page_set_title(ADW_STATUS_PAGE(self->room_empty), title);
+	adw_status_page_set_description(ADW_STATUS_PAGE(self->room_empty), text);
+}
+
 static void
 on_rooms_changed(
 	GListModel *model,
@@ -697,6 +729,7 @@ on_rooms_changed(
 	(void)added;
 	self = user_data;
 	rooms_hold_top(self);
+	lattice_gtk_sidebar_update_empty(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
 	                                 g_list_model_get_n_items(model) > 0 ? "rooms" : "empty");
 	/* a room joined or created on request opens once it is listed */
@@ -1149,6 +1182,7 @@ on_search_changed(
 
 	self = user_data;
 	lattice_room_list_model_set_filter_text(self->rooms, gtk_editable_get_text(GTK_EDITABLE(entry)));
+	lattice_gtk_sidebar_update_empty(self);
 }
 
 /* Enter in the search opens the first match. */
@@ -1200,6 +1234,7 @@ lattice_gtk_sidebar_bind(
 	self->groups_changed_id = g_signal_connect_swapped(rooms, "groups-changed",
 	                                                   G_CALLBACK(lattice_gtk_room_groups_refresh), self);
 	lattice_gtk_room_groups_refresh(self);
+	lattice_gtk_sidebar_update_empty(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
 	                                 lattice_room_list_model_get_n_rooms(rooms) > 0 ? "rooms" : "empty");
 	lattice_gtk_sidebar_update_status(self);
@@ -1292,8 +1327,8 @@ lattice_gtk_sidebar_new(
 	gtk_widget_set_vexpand(self->room_stack, TRUE);
 	empty = adw_status_page_new();
 	adw_status_page_set_icon_name(ADW_STATUS_PAGE(empty), "system-users-symbolic");
-	adw_status_page_set_title(ADW_STATUS_PAGE(empty), "No rooms yet");
-	adw_status_page_set_description(ADW_STATUS_PAGE(empty), "Sign in to see your chats");
+	self->room_empty = empty;
+	lattice_gtk_sidebar_update_empty(self);
 	gtk_widget_add_css_class(empty, "compact");
 	gtk_stack_add_named(GTK_STACK(self->room_stack), empty, "empty");
 

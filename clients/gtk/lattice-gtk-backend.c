@@ -3348,16 +3348,18 @@ screenshot_room_info(
  */
 static void
 on_window_active(
-	GObject    *window,
+	GObject    *object,
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
 	LatticeGtkBackend *self = user_data;
-	gboolean active = gtk_window_is_active(GTK_WINDOW(window)) && gtk_widget_get_visible(GTK_WIDGET(window));
+	gboolean active;
 
+	(void)object;
 	(void)pspec;
-	if (self->app == NULL)
+	if (self->app == NULL || self->window == NULL)
 		return;
+	active = lattice_gtk_window_in_front(self->window) && gtk_widget_get_visible(self->window);
 	lattice_app_set_user_active(self->app, active);
 	if (active)
 		lattice_gtk_mark_all_seen(self);
@@ -3415,7 +3417,7 @@ on_activate(
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL)
 		g_signal_connect(self->window, "map", G_CALLBACK(on_smoke_first_map), self);
 	/* presence follows the window's focus (shared only with security.send_presence) */
-	g_signal_connect(self->window, "notify::is-active", G_CALLBACK(on_window_active), self);
+	lattice_gtk_window_follow_front(self->window, G_CALLBACK(on_window_active), self);
 	gtk_window_set_title(GTK_WINDOW(self->window), "lattice");
 	width = 1100;
 	height = 720;

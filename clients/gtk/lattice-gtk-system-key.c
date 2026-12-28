@@ -46,6 +46,7 @@ G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeGtkSystemKey, lattice_gtk_system_key, G_TYP
 typedef struct
 {
 	GtkWindow *window;    /* ref */
+	GObject   *surface;   /* ref: its state tells when Android gives the focus */
 	GBytes    *input;     /* the passphrase or the sealed one */
 	gboolean   seal;
 	gboolean   outdated;  /* the answer's */
@@ -60,7 +61,8 @@ ask_free(
 	Ask *ask = data;
 
 	if (ask->active_id != 0)
-		g_signal_handler_disconnect(ask->window, ask->active_id);
+		g_signal_handler_disconnect(ask->surface, ask->active_id);
+	g_clear_object(&ask->surface);
 	g_clear_handle_id(&ask->timeout_id, g_source_remove);
 	g_clear_pointer(&ask->input, g_bytes_unref);
 	g_object_unref(ask->window);
@@ -102,7 +104,7 @@ ask_now(
 
 	if (ask->active_id != 0)
 	{
-		g_signal_handler_disconnect(ask->window, ask->active_id);
+		g_signal_handler_disconnect(ask->surface, ask->active_id);
 		ask->active_id = 0;
 	}
 	g_clear_handle_id(&ask->timeout_id, g_source_remove);
@@ -115,13 +117,16 @@ ask_now(
 }
 
 static void
-on_window_active(
-	GtkWindow  *window,
+on_surface_state(
+	GObject    *surface,
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
+	Ask *ask = g_task_get_task_data(user_data);
+
+	(void)surface;
 	(void)pspec;
-	if (gtk_window_is_active(window))
+	if (lattice_gtk_window_in_front(GTK_WIDGET(ask->window)))
 		ask_now(user_data);
 }
 
@@ -136,7 +141,8 @@ on_active_timeout(
 	return G_SOURCE_REMOVE;
 }
 
-/* Asks Android once the window is in front: at start-up it is not yet. */
+/* Asks Android once the window is in front: at start-up it is not yet.
+ * GTK's own "is-active" would wait for the first touch. */
 static void
 ask_start(
 	LatticeSystemKey    *key,
@@ -161,12 +167,16 @@ ask_start(
 	ask->input = g_bytes_ref(input);
 	ask->seal = seal;
 	g_task_set_task_data(task, ask, ask_free);
-	if (gtk_window_is_active(ask->window))
+	if (lattice_gtk_window_in_front(self->window))
 	{
 		ask_now(task);
 		return;
 	}
-	ask->active_id = g_signal_connect(ask->window, "notify::is-active", G_CALLBACK(on_window_active), task);
+	if (gtk_native_get_surface(GTK_NATIVE(ask->window)) != NULL)
+	{
+		ask->surface = g_object_ref(G_OBJECT(gtk_native_get_surface(GTK_NATIVE(ask->window))));
+		ask->active_id = g_signal_connect(ask->surface, "notify::state", G_CALLBACK(on_surface_state), task);
+	}
 	ask->timeout_id = g_timeout_add(ACTIVE_TIMEOUT_MS, on_active_timeout, task);
 }
 

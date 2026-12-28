@@ -1305,6 +1305,8 @@ lattice_gtk_chat_update_welcome(
 		desc = g_strdup_printf("Pick a room on the left.\nSigned in as %s \xc2\xb7 lattice %s", label,
 		                       lattice_get_version());
 	}
+	else if (chat->backend->accounts_loading)
+		desc = g_strdup_printf("Opening your accounts\xe2\x80\xa6\nlattice %s", lattice_get_version());
 	else
 		desc = g_strdup_printf("End-to-end encrypted Matrix chat.\nTheme: %s \xc2\xb7 lattice %s",
 		                       lattice_theme_get_label(theme), lattice_get_version());
@@ -1312,7 +1314,8 @@ lattice_gtk_chat_update_welcome(
 	 * display name, as the homeserver gives it) and a theme's label are text */
 	escaped = g_markup_escape_text(desc, -1);
 	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), escaped);
-	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL);
+	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL &&
+	                       !chat->backend->accounts_loading);
 	/* with an account (or the demo), the dashboard where this pane holds it */
 	if (chat->home_stack != NULL)
 		gtk_stack_set_visible_child_name(GTK_STACK(chat->home_stack),
