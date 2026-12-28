@@ -59,6 +59,7 @@ static const struct
 	{ "matrix", "Network", "network-server-symbolic" },
 	{ "security", "Privacy", "security-high-symbolic" },
 	{ "media", "Media", "image-x-generic-symbolic" },
+	{ "media.macos", "macOS", "image-x-generic-symbolic" },   /* a group: its name only */
 	{ "plugins", "Plugins", "application-x-addon-symbolic" },
 	{ "stickers", "Stickers", "face-smile-symbolic" },
 	{ "ai", "AI", "starred-symbolic" },

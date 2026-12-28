@@ -3596,6 +3596,12 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.tab_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_typing", G_CALLBACK(on_appearance_changed), self, 0);
+	/* what plays in the open conversation, and how */
+	g_signal_connect_object(config, "changed::ui.gif_autoplay", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::media.macos.animate_unencrypted", G_CALLBACK(on_appearance_changed),
+	                        self, 0);
+	g_signal_connect_object(config, "changed::media.macos.animate_encrypted", G_CALLBACK(on_appearance_changed),
+	                        self, 0);
 
 	/* the home screen, held by the main pane (lattice-gtk-dashboard.c) */
 	lattice_gtk_dashboard_new(self);
