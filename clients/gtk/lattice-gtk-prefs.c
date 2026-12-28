@@ -1632,6 +1632,47 @@ prefs_free(
 	g_free(prefs);
 }
 
+static void
+on_choice_setup(
+	GtkSignalListItemFactory *factory,
+	GtkListItem              *item,
+	gpointer                  user_data
+){
+	(void)factory;
+	(void)user_data;
+	gtk_list_item_set_child(item, gtk_label_new(NULL));
+}
+
+static void
+on_choice_bind(
+	GtkSignalListItemFactory *factory,
+	GtkListItem              *item,
+	gpointer                  user_data
+){
+	(void)factory;
+	(void)user_data;
+	gtk_label_set_text(GTK_LABEL(gtk_list_item_get_child(item)),
+	                   gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item))));
+}
+
+/*
+ * The chosen value of an enum row, never cut short: libadwaita's own label
+ * gives way to a long subtitle until only "..." is left.  The values are the
+ * schema's, a word or two.  The open list keeps libadwaita's rows, with
+ * their mark.
+ */
+static void
+show_choice_whole(
+	AdwComboRow *row
+){
+	g_autoptr(GtkListItemFactory) shown = gtk_signal_list_item_factory_new();
+
+	adw_combo_row_set_list_factory(row, adw_combo_row_get_factory(row));
+	g_signal_connect(shown, "setup", G_CALLBACK(on_choice_setup), NULL);
+	g_signal_connect(shown, "bind", G_CALLBACK(on_choice_bind), NULL);
+	adw_combo_row_set_factory(row, shown);
+}
+
 static GtkWidget *
 option_row(
 	Prefs                     *prefs,
@@ -1674,6 +1715,7 @@ option_row(
 		guint i;
 
 		row = adw_combo_row_new();
+		show_choice_whole(ADW_COMBO_ROW(row));
 		adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(gtk_string_list_new((const gchar * const *)choices)));
 		for (i = 0; choices[i] != NULL; i++)
 			if (g_strcmp0(choices[i], value) == 0)
