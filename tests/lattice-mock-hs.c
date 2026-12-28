@@ -197,7 +197,19 @@ on_profile(
 	th_respond(msg, 200, "{}");
 }
 
-/* A picture, whole also as a thumbnail; said on stdout. */
+/* How long a picture takes: longer than the client needs to ask twice, so
+ * that asking again for one on its way is seen in the count. */
+#define MOCK_PICTURE_MS (200)
+
+static gboolean
+send_picture(
+	gpointer user_data
+){
+	soup_server_message_unpause(user_data);
+	return G_SOURCE_REMOVE;
+}
+
+/* A picture, whole also as a thumbnail, after a moment; said on stdout. */
 static void
 on_media(
 	MockHomeserver    *mock,
@@ -210,6 +222,9 @@ on_media(
 	printf("download %s\n", slash != NULL ? slash + 1 : "");
 	fflush(stdout);
 	h_download(mock, msg, request, user_data);
+	/* only this answer waits, not the server */
+	soup_server_message_pause(msg);
+	g_timeout_add_full(G_PRIORITY_DEFAULT, MOCK_PICTURE_MS, send_picture, g_object_ref(msg), g_object_unref);
 }
 
 int
