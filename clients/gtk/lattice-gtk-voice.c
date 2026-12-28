@@ -318,8 +318,9 @@ lattice_gtk_voice_card(
 	samples = lattice_timeline_item_get_waveform(item, &n);
 	card->wave = wave_area(samples, n);
 	gtk_widget_set_hexpand(card->wave, FALSE);
-	/* 240 wide when there is room, down to 80 in a narrow pane */
-	gtk_box_append(GTK_BOX(box), lattice_gtk_size_bin_new(card->wave, 80, 240, 0.0));
+	/* 240 wide when there is room, down to 50 in a narrow pane (an hour's
+	 * message with large text on a phone) */
+	gtk_box_append(GTK_BOX(box), lattice_gtk_size_bin_new(card->wave, 50, 240, 0.0));
 
 	time = lattice_voice_format_duration(lattice_timeline_item_get_audio_duration(item));
 	card->time = gtk_label_new(time);

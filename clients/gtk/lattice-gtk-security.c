@@ -394,6 +394,7 @@ emoji_grid(
 		gtk_widget_add_css_class(symbol, "lattice-sas-emoji");
 		gtk_widget_add_css_class(name, "lattice-sas-name");
 		gtk_label_set_wrap(GTK_LABEL(name), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(name), PANGO_WRAP_WORD_CHAR);
 		gtk_label_set_justify(GTK_LABEL(name), GTK_JUSTIFY_CENTER);
 		gtk_label_set_max_width_chars(GTK_LABEL(name), 9);
 		gtk_box_append(GTK_BOX(tile), symbol);

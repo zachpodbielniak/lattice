@@ -18,7 +18,11 @@
  *
  * LATTICE_GUI_SMOKE_FIT_ROOMS=1 opens every room instead, and looks at the
  * whole window at each step through its loaded history: one message that is
- * too wide pushes the header's buttons and the room list off the screen.
+ * too wide is drawn smaller than the others.  The user's own messages with
+ * every kind of preview are added first: they have the least room.
+ * LATTICE_GUI_SMOKE_FIT_TEXT=1.3 makes the text larger, as a phone's
+ * settings do, and LATTICE_GUI_SMOKE_LINKS_OUT=1 draws video links as
+ * Android does.
  *
  * Each failure is a line "gui-smoke: fit: NAME: ..." that names the
  * widget; the last line is "gui-smoke: fit: N checked, M do not fit".
@@ -532,6 +536,31 @@ count_outside(
 	return n;
 }
 
+static void print_chain(const gchar *name, GtkWidget *wide);
+
+/* Messages under @widget drawn smaller because something in them does not
+ * get as narrow as the list (lattice_gtk_squeeze_bin_new()), printed. */
+static guint
+count_squeezed(
+	const gchar *name,
+	GtkWidget   *widget
+){
+	GtkWidget *child;
+	guint n = 0;
+
+	if (!gtk_widget_get_mapped(widget))
+		return 0;
+	if (LATTICE_IS_GTK_SIZE_BIN(widget) && lattice_gtk_size_bin_get_squeezed(LATTICE_GTK_SIZE_BIN(widget)))
+	{
+		g_print("gui-smoke: fit: %s: a message is drawn smaller: it has %d px\n", name, gtk_widget_get_width(widget));
+		print_chain(name, widget);
+		return 1;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_squeezed(name, child);
+	return n;
+}
+
 /* @widget as it draws, into the folder LATTICE_GUI_SMOKE_FIT names. */
 static void
 save_picture(
@@ -625,6 +654,7 @@ check(
 	}
 	if (inside)
 		bad += count_outside(name, content, window, width, height);
+	bad += count_squeezed(name, content);
 	fit.checked++;
 	if (bad > 0)
 		fit.failed++;
@@ -920,8 +950,21 @@ void
 lattice_gtk_fit_smoke(
 	LatticeGtkBackend *self
 ){
+	const gchar *text = g_getenv("LATTICE_GUI_SMOKE_FIT_TEXT");
+
 	fit.backend = self;
 	/* a sheet that still slides in is below the screen */
 	g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE, NULL);
+	if (text != NULL)
+	{
+		gint dpi = 0;
+
+		g_object_get(gtk_settings_get_default(), "gtk-xft-dpi", &dpi, NULL);
+		if (dpi > 0)
+			g_object_set(gtk_settings_get_default(), "gtk-xft-dpi",
+			             (gint)(dpi * CLAMP(g_ascii_strtod(text, NULL), 0.5, 3.0)), NULL);
+	}
+	if (g_getenv("LATTICE_GUI_SMOKE_FIT_ROOMS") != NULL)
+		lattice_app_add_demo_previews(self->app);
 	g_timeout_add(FIT_SETTLE_MS, g_getenv("LATTICE_GUI_SMOKE_FIT_ROOMS") != NULL ? rooms_tick : fit_tick, NULL);
 }

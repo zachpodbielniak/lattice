@@ -20,6 +20,8 @@
 
 #include "lattice-gtk-private.h"
 
+#include <math.h>
+
 struct _LatticeGtkSizeBin
 {
 	GtkWidget  parent_instance;
@@ -31,6 +33,8 @@ struct _LatticeGtkSizeBin
 	gdouble    ratio;          /* height / width, or 0: the child's height */
 	gint       wanted;         /* the height last asked for the dialog */
 	guint      wanted_id;
+	gboolean   squeeze;        /* never asks for its child's width (see below) */
+	gboolean   squeezed;       /* it had to draw its child smaller */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeGtkSizeBin, lattice_gtk_size_bin, GTK_TYPE_WIDGET)
@@ -70,6 +74,28 @@ lattice_gtk_size_bin_measure(
 
 	*minimum_baseline = -1;
 	*natural_baseline = -1;
+	if (self->squeeze)
+	{
+		gtk_widget_measure(self->child, GTK_ORIENTATION_HORIZONTAL, -1, &child_min, &child_nat, NULL, NULL);
+		if (orientation == GTK_ORIENTATION_HORIZONTAL)
+		{
+			*minimum = MIN(self->min_width, child_min);
+			*natural = child_nat;
+			return;
+		}
+		/* too narrow for it: its height at its own minimum, drawn smaller */
+		if (for_size > 0 && for_size < child_min)
+		{
+			gdouble scale = (gdouble)for_size / child_min;
+
+			gtk_widget_measure(self->child, orientation, child_min, &child_min, &child_nat, NULL, NULL);
+			*minimum = (gint)ceil(child_min * scale);
+			*natural = MAX(*minimum, (gint)ceil(child_nat * scale));
+			return;
+		}
+		gtk_widget_measure(self->child, orientation, for_size, minimum, natural, NULL, NULL);
+		return;
+	}
 	if (orientation == GTK_ORIENTATION_HORIZONTAL)
 	{
 		/* a ratio's child (a picture) has no say in the width */
@@ -141,6 +167,23 @@ lattice_gtk_size_bin_size_allocate(
 ){
 	LatticeGtkSizeBin *self = LATTICE_GTK_SIZE_BIN(widget);
 
+	if (self->squeeze)
+	{
+		gint need = 0;
+		gint tall = 0;
+
+		gtk_widget_measure(self->child, GTK_ORIENTATION_HORIZONTAL, -1, &need, NULL, NULL, NULL);
+		self->squeezed = width > 0 && need > width;
+		if (self->squeezed)
+		{
+			gfloat scale = (gfloat)width / (gfloat)need;
+
+			gtk_widget_measure(self->child, GTK_ORIENTATION_VERTICAL, need, &tall, NULL, NULL, NULL);
+			gtk_widget_allocate(self->child, need, MAX(tall, (gint)((gfloat)height / scale)), -1,
+			                    gsk_transform_scale(NULL, scale, scale));
+			return;
+		}
+	}
 	if (self->child != NULL && gtk_widget_should_layout(self->child))
 		gtk_widget_allocate(self->child, width, height, baseline, NULL);
 	/* AdwDialog takes the height its content has at the content's natural
@@ -209,6 +252,46 @@ lattice_gtk_size_bin_new(
 	self->child = child;
 	gtk_widget_set_parent(child, GTK_WIDGET(self));
 	return GTK_WIDGET(self);
+}
+
+/*
+ * lattice_gtk_squeeze_bin_new:
+ * @child: (transfer floating): what it holds
+ *
+ * A bin that never widens what it is in.  A list view is as wide as its
+ * widest row's minimum, so one message with something in it that cannot
+ * get narrower pushed every message, the header and the text bar past the
+ * edge of a phone.  In this bin such a message is drawn smaller, whole,
+ * and all the others stay where they are.
+ *
+ * It is the last resort: what a message holds should wrap or shorten its
+ * text (lattice_gtk_size_bin_get_squeezed(), make gui-smoke).
+ *
+ * Returns: (transfer floating): the bin
+ */
+GtkWidget *
+lattice_gtk_squeeze_bin_new(
+	GtkWidget *child
+){
+	GtkWidget *bin = lattice_gtk_size_bin_new(child, 1, 0, 0.0);
+
+	LATTICE_GTK_SIZE_BIN(bin)->squeeze = TRUE;
+	return bin;
+}
+
+/*
+ * lattice_gtk_size_bin_get_squeezed:
+ * @self: the bin
+ *
+ * Returns: whether its child needed more width than there was and is drawn
+ *   smaller (lattice_gtk_squeeze_bin_new())
+ */
+gboolean
+lattice_gtk_size_bin_get_squeezed(
+	LatticeGtkSizeBin *self
+){
+	g_return_val_if_fail(LATTICE_IS_GTK_SIZE_BIN(self), FALSE);
+	return self->squeezed;
 }
 
 /*

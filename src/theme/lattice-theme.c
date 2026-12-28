@@ -213,7 +213,7 @@ static const gchar structure_css[] =
 	".lattice-media { border-radius: 12px; background-color: @card_bg_color; }\n"
 	".lattice-media-badge { background-color: alpha(black, 0.45); color: white; border-radius: 999px;"
 	" padding: 2px 8px; font-size: smaller; }\n"
-	".lattice-file-card { background-color: @card_bg_color; border-radius: 12px; padding: 8px 12px;"
+	".lattice-file-card { background-color: @card_bg_color; color: @card_fg_color; border-radius: 12px; padding: 8px 12px;"
 	" border: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-file-card .lattice-file-name { font-weight: bold; }\n"
 	".lattice-media-caption { margin-top: 2px; }\n"
