@@ -106,7 +106,20 @@ lattice_animation_is_animated(
 );
 
 gboolean
+lattice_media_run_loader(
+	gint    argc,
+	gchar **argv,
+	gint   *status
+);
+
+gboolean
 lattice_media_can_decode_animation(void);
+
+gboolean
+lattice_media_can_animate_in_room(
+	LatticeConfig *config,
+	gboolean       encrypted
+);
 
 gboolean
 lattice_media_is_animatable_mime(

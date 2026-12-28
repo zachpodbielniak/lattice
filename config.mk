@@ -299,6 +299,12 @@ PIXBUF ?= $(shell pkg-config --exists $(PIXBUF_PKG_DEPS) 2>/dev/null && echo 1 |
 #             fails with LATTICE_ERROR_NOT_SUPPORTED).  Auto-detected.
 GLYCIN_PKG_DEPS = glycin-2
 GLYCIN ?= $(shell pkg-config --exists $(GLYCIN_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+# macOS has no glycin: the system's ImageIO, in a sandboxed process
+IMAGEIO     := $(if $(filter 1,$(DARWIN)),$(if $(filter 1,$(GLYCIN)),0,1),0)
+IMAGEIO_LIBS :=
+ifeq ($(IMAGEIO),1)
+    IMAGEIO_LIBS := -Wl,-framework,ImageIO -Wl,-framework,CoreGraphics -Wl,-framework,CoreFoundation
+endif
 
 # QRENCODE=0|1  QR codes for verification (libqrencode); without it the
 #               verification dialogs offer emoji comparison only.
@@ -324,11 +330,13 @@ OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG
                $(if $(filter 1,$(LUA)),-DLATTICE_HAVE_LUA=1) \
                $(if $(filter 1,$(PIXBUF)),-DLATTICE_HAVE_PIXBUF=1) \
                $(if $(filter 1,$(GLYCIN)),-DLATTICE_HAVE_GLYCIN=1) \
+               $(if $(filter 1,$(IMAGEIO)),-DLATTICE_HAVE_IMAGEIO=1) \
                $(if $(filter 1,$(QRENCODE)),-DLATTICE_HAVE_QRENCODE=1) \
                $(if $(filter 1,$(ZBAR)),-DLATTICE_HAVE_ZBAR=1) \
                $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1) \
                $(if $(filter 1,$(SPELL)),-DLATTICE_HAVE_SPELL=1)
 OPT_LIBS    := $(shell pkg-config --libs $(OPT_PKG_DEPS) 2>/dev/null)
+OPT_LIBS    += $(IMAGEIO_LIBS)
 ifeq ($(ANDROID),1)
     OPT_CFLAGS += -isystem $(LUAJIT_DIR)/src
 endif

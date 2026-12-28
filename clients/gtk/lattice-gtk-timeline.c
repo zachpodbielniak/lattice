@@ -424,7 +424,7 @@ media_open(
 	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
 		lattice_gtk_media_play(chat->backend, item);
 	else
-		lattice_gtk_media_view(chat->backend, item);
+		lattice_gtk_media_view(chat->backend, chat->room_id, item);
 }
 
 static void
@@ -562,7 +562,7 @@ media_block(
 
 		if ((sticker || lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE) &&
 		    lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(item)) &&
-		    lattice_media_can_decode_animation() && mode != LATTICE_GIF_AUTOPLAY_NEVER)
+		    lattice_gtk_media_can_animate(chat->backend, chat->room_id) && mode != LATTICE_GIF_AUTOPLAY_NEVER)
 			lattice_gtk_media_load_animated(chat->backend, picture, lattice_timeline_item_get_media_mxc(item),
 			                                (guint)w, (guint)h, mode, frame,
 			                                lattice_timeline_item_get_media_filename(item));

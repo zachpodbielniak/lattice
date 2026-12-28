@@ -248,6 +248,13 @@ static const LatticeConfigOption schema[] = {
 	  "Remove EXIF/GPS metadata from images before upload." },
 	{ "media.compress_images", B, NF, "true", NULL, 0, 0, NULL,
 	  "Downscale large images before upload (the original can still be sent as a file)." },
+	{ "media.macos", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Only macOS reads these. It has no glycin, so animated images (GIF, WebP, APNG) are decoded by the system's "
+	  "ImageIO, in a process of their own that is sandboxed before it reads one. Off: the first frame is shown." },
+	{ "media.macos.animate_unencrypted", B, NF, "true", NULL, 0, 0, NULL,
+	  "Play animated images in unencrypted rooms, as ui.gif_autoplay says." },
+	{ "media.macos.animate_encrypted", B, SC, "false", NULL, 0, 0, NULL,
+	  "Play animated images in end-to-end encrypted rooms, and wherever the room is not known (a profile picture)." },
 	{ "media.video", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Video links (YouTube, X, Odysee, Vimeo, ...) and video messages: played in the chat, in a window of their "
 	  "own, or in your video player. Links are described by yt-dlp; nothing is fetched until you ask (see load)." },

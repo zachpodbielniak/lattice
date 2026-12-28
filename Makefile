@@ -153,6 +153,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
 	src/media/lattice-animation.c \
+	src/media/lattice-animation-darwin.c \
 	src/media/lattice-voice.c \
 	src/media/lattice-video.c \
 	src/media/lattice-external-player.c \

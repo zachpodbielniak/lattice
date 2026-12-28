@@ -340,6 +340,17 @@ media:
   # type: boolean, default: true
   compress_images: true
 
+  # Only macOS reads these. It has no glycin, so animated images (GIF, WebP, APNG) are decoded by the system's ImageIO, in a process of their own that is sandboxed before it reads one. Off: the first frame is shown.
+  macos:
+
+    # Play animated images in unencrypted rooms, as ui.gif_autoplay says.
+    # type: boolean, default: true
+    animate_unencrypted: true
+
+    # Play animated images in end-to-end encrypted rooms, and wherever the room is not known (a profile picture).
+    # type: boolean, default: false
+    animate_encrypted: false
+
   # Video links (YouTube, X, Odysee, Vimeo, ...) and video messages: played in the chat, in a window of their own, or in your video player. Links are described by yt-dlp; nothing is fetched until you ask (see load).
   video:
 

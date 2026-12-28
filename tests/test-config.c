@@ -189,6 +189,11 @@ test_secure_defaults(void)
 	g_assert_false(lattice_config_get_boolean(c, "calls.allow_unencrypted"));
 	g_assert_false(lattice_config_get_boolean(c, "calls.default_camera_on"));
 	g_assert_true(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "true"));
+	/* macOS: strangers' animations stay still in encrypted rooms */
+	g_assert_true(lattice_config_get_boolean(c, "media.macos.animate_unencrypted"));
+	g_assert_false(lattice_config_get_boolean(c, "media.macos.animate_encrypted"));
+	g_assert_true(lattice_config_needs_confirmation(c, "media.macos.animate_encrypted", "true"));
+	g_assert_false(lattice_config_needs_confirmation(c, "media.macos.animate_encrypted", "false"));
 	/* the tray puts an unread count (encrypted rooms too) on the session bus */
 	g_assert_false(lattice_config_get_boolean(c, "ui.tray"));
 	g_assert_true(lattice_config_needs_confirmation(c, "ui.tray", "true"));

@@ -1700,7 +1700,7 @@ smoke_viewer(
 			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(items, i);
 
 			if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE)
-				dialog = lattice_gtk_media_view(self, item);
+				dialog = lattice_gtk_media_view(self, self->chat->room_id, item);
 		}
 		if (dialog == NULL)
 		{

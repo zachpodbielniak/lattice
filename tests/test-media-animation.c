@@ -658,6 +658,81 @@ test_not_supported(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
 }
 
+/* where animations play: macOS has an option per room kind, the others none */
+static void
+test_rooms(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	gboolean can = lattice_media_can_decode_animation();
+#ifdef __APPLE__
+	gboolean options = TRUE;
+#else
+	gboolean options = FALSE;
+#endif
+
+	g_assert_cmpint(lattice_media_can_animate_in_room(NULL, FALSE), ==, can);
+	g_assert_cmpint(lattice_media_can_animate_in_room(NULL, TRUE), ==, can && !options);
+	g_assert_cmpint(lattice_media_can_animate_in_room(config, FALSE), ==, can);
+	g_assert_cmpint(lattice_media_can_animate_in_room(config, TRUE), ==, can && !options);
+
+	/* each option is its own room kind's alone */
+	g_assert_true(lattice_config_set_boolean(config, "media.macos.animate_encrypted", TRUE, NULL));
+	g_assert_true(lattice_config_set_boolean(config, "media.macos.animate_unencrypted", FALSE, NULL));
+	g_assert_cmpint(lattice_media_can_animate_in_room(config, TRUE), ==, can);
+	g_assert_cmpint(lattice_media_can_animate_in_room(config, FALSE), ==, can && !options);
+}
+
+/* cut short or flipped at every kind of place: an error or a sane result,
+ * and the next good image still decodes */
+static void
+test_hostile_webp_apng(void)
+{
+	const struct
+	{
+		const guint8 *data;
+		gsize         len;
+	} cases[] = {
+		{ ANIM_WEBP, sizeof(ANIM_WEBP) - 1 },
+		{ ANIM_PNG, sizeof(ANIM_PNG) - 1 },
+	};
+	guint i;
+
+	if (!need_decoder())
+		return;
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		gsize at;
+
+		for (at = 12; at < cases[i].len; at += 11)
+		{
+			g_autofree guint8 *copy = g_memdup2(cases[i].data, cases[i].len);
+			g_autoptr(GBytes) cut = g_bytes_new(cases[i].data, at);
+			g_autoptr(GBytes) flipped = NULL;
+			g_autoptr(LatticeAnimation) a = NULL;
+			g_autoptr(LatticeAnimation) b = NULL;
+			g_autoptr(GError) error_a = NULL;
+			g_autoptr(GError) error_b = NULL;
+
+			copy[at] ^= 0xff;
+			flipped = g_bytes_new(copy, cases[i].len);
+			a = lattice_media_decode_animation(cut, 64, 64, &error_a);
+			b = lattice_media_decode_animation(flipped, 64, 64, &error_b);
+			g_assert_true((a != NULL) != (error_a != NULL));
+			g_assert_true((b != NULL) != (error_b != NULL));
+			if (b != NULL)
+				g_assert_cmpuint(lattice_animation_get_width(b), <=, 64);
+		}
+	}
+	{
+		g_autoptr(GBytes) good = make_gif(2, 4, 4, 10, 0, 0);
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeAnimation) anim = lattice_media_decode_animation(good, 64, 64, &error);
+
+		g_assert_no_error(error);
+		g_assert_cmpuint(lattice_animation_get_n_frames(anim), ==, 2);
+	}
+}
+
 static void
 test_animatable_mime(void)
 {
@@ -696,6 +771,11 @@ main(
 	int   argc,
 	char *argv[]
 ){
+	gint status;
+
+	/* macOS: this program is its own image loader */
+	if (lattice_media_run_loader(argc, argv, &status))
+		return status;
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/animation/gif-frames", test_gif_frames);
 	g_test_add_func("/animation/still", test_still);
@@ -712,6 +792,8 @@ main(
 	g_test_add_func("/animation/async", test_async);
 	g_test_add_func("/animation/async-cancelled", test_async_cancelled);
 	g_test_add_func("/animation/not-supported", test_not_supported);
+	g_test_add_func("/animation/rooms", test_rooms);
+	g_test_add_func("/animation/hostile-webp-apng", test_hostile_webp_apng);
 	g_test_add_func("/animation/animatable-mime", test_animatable_mime);
 	g_test_add_func("/animation/autoplay-enum", test_autoplay_enum);
 	return g_test_run();
