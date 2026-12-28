@@ -893,7 +893,7 @@ lattice_media_can_decode(void)
 
 /* ── decoding for display ────────────────────────────────────────────── */
 
-#ifdef LATTICE_HAVE_PIXBUF
+#if defined(LATTICE_HAVE_PIXBUF) && !defined(__ANDROID__)
 typedef struct
 {
 	guint    max_w;
@@ -974,7 +974,10 @@ lattice_media_decode_image(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an image lattice draws");
 		return NULL;
 	}
-#ifdef LATTICE_HAVE_PIXBUF
+#ifdef __ANDROID__
+	return lattice_media_decode_still_android(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, width,
+	                                          height, error);
+#elif defined(LATTICE_HAVE_PIXBUF)
 	{
 		g_autoptr(GdkPixbufLoader) loader = NULL;
 		g_autoptr(GdkPixbuf) rgba = NULL;
@@ -1181,6 +1184,52 @@ lattice_media_upload_free(
 }
 
 #ifdef LATTICE_HAVE_PIXBUF
+#ifdef __ANDROID__
+/* the user's own photo may be larger than a stranger's image: 200 megapixel cameras */
+#define OWN_IMAGE_MAX_PIXELS (4 * LATTICE_MEDIA_MAX_DECODE_PIXELS)
+
+/*
+ * Decodes @data scaled to fit @max, honouring the EXIF orientation.  The
+ * decoder turns the picture itself, for the types whose tag it reads; the
+ * tag is therefore taken out first and applied here, once for all types.
+ */
+static GdkPixbuf *
+decode_fit(
+	GBytes  *data,
+	guint    max,
+	GError **error
+){
+	g_autoptr(GBytes) plain = NULL;
+	g_autoptr(GBytes) rgba = NULL;
+	g_autoptr(GdkPixbuf) pixbuf = NULL;
+	const gchar *type;
+	guint orientation;
+	guint width = 0;
+	guint height = 0;
+
+	type = magic_image_type(g_bytes_get_data(data, NULL), g_bytes_get_size(data));
+	orientation = type != NULL ? read_orientation(data, type) : 1;
+	if (orientation > 1)
+		plain = lattice_media_strip_metadata(data, type, NULL, NULL);
+	if (plain == NULL)
+	{
+		plain = g_bytes_ref(data);
+		orientation = 1;
+	}
+	rgba = lattice_media_decode_still_android(plain, max, max, OWN_IMAGE_MAX_PIXELS, &width, &height, error);
+	if (rgba == NULL)
+		return NULL;
+	pixbuf = gdk_pixbuf_new_from_bytes(rgba, GDK_COLORSPACE_RGB, TRUE, 8, (gint)width, (gint)height,
+	                                   (gint)width * 4);
+	if (orientation > 1)
+	{
+		gchar text[2] = { (gchar)('0' + orientation), '\0' };
+
+		gdk_pixbuf_set_option(pixbuf, "orientation", text);
+	}
+	return gdk_pixbuf_apply_embedded_orientation(pixbuf);
+}
+#else
 typedef struct
 {
 	guint max;      /* fit within max x max */
@@ -1254,6 +1303,7 @@ decode_fit(
 	}
 	return gdk_pixbuf_apply_embedded_orientation(pixbuf);
 }
+#endif
 
 /* A 4x3 BlurHash of @data, from a decode at most 64 pixels wide. */
 static gchar *
@@ -1294,7 +1344,8 @@ compress_image(
 	pixbuf = decode_fit(upload->data, LATTICE_MEDIA_COMPRESS_MAX_DIMENSION, error);
 	if (pixbuf == NULL)
 		return FALSE;
-	alpha = gdk_pixbuf_get_has_alpha(pixbuf);
+	/* Android's decoder always gives an alpha channel; a JPEG has none */
+	alpha = gdk_pixbuf_get_has_alpha(pixbuf) && g_strcmp0(upload->mimetype, "image/jpeg") != 0;
 	buffer = NULL;
 	if (!gdk_pixbuf_save_to_buffer(pixbuf, &buffer, &size, alpha ? "png" : "jpeg", error,
 	                               alpha ? NULL : "quality", alpha ? NULL : "85", NULL))

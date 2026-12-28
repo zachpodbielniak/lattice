@@ -86,8 +86,9 @@ G_BEGIN_DECLS
 /* The largest a media placeholder is drawn. */
 #define LATTICE_GTK_MEDIA_MAX_W (340)
 /* the narrowest an image, a video or an audio card goes in a narrow pane
- * (lattice-gtk-size-bin.c) */
-#define LATTICE_GTK_MEDIA_MIN_W (160)
+ * (lattice-gtk-size-bin.c): a video card in an own bubble has 140 px left
+ * on the narrowest phone (344 px), with the receipts beside it */
+#define LATTICE_GTK_MEDIA_MIN_W (120)
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
 typedef struct _LatticeGtkHeld LatticeGtkHeld;
@@ -129,6 +130,27 @@ lattice_gtk_size_bin_set_shape(
 	gint               min_width,
 	gint               natural_width,
 	gdouble            ratio
+);
+
+void
+lattice_gtk_split_set_min_sidebar_width(
+	AdwOverlaySplitView *split,
+	gdouble              width
+);
+
+void
+lattice_gtk_split_follow_text(
+	AdwOverlaySplitView *split
+);
+
+GtkWidget *
+lattice_gtk_squeeze_bin_new(
+	GtkWidget *child
+);
+
+gboolean
+lattice_gtk_size_bin_get_squeezed(
+	LatticeGtkSizeBin *self
 );
 
 #define LATTICE_TYPE_GTK_BACKEND (lattice_gtk_backend_get_type ())

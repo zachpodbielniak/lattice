@@ -95,7 +95,8 @@ fit_run () {
 # one run cannot open another does; only the camera may be missing.  Then
 # the dialogs again as a phone draws them (LATTICE_GTK_TOUCH=1), and every
 # room with its panes through its whole history: upright, on its side, on
-# the unfolded screen (690 px) and in a desktop's window.
+# the unfolded screen (690 px), in a desktop's window, and upright with
+# larger text (130 %).
 fit_phone () {
 	local build
 	local name
@@ -127,11 +128,14 @@ fit_phone () {
 	pids=()
 	fit_run "${build}" touch 344x780 LATTICE_GTK_TOUCH=1 'LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo' -- --demo &
 	pids+=("$!")
-	fit_run "${build}" rooms-upright 344x780 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	fit_run "${build}" rooms-upright 344x780 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
-	fit_run "${build}" rooms-side 835x321 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	fit_run "${build}" rooms-text 344x780 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_TEXT=1.3 \
+		LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
-	fit_run "${build}" rooms-unfolded 690x830 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	fit_run "${build}" rooms-side 835x321 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	pids+=("$!")
+	fit_run "${build}" rooms-unfolded 690x830 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
 	fit_run "${build}" rooms-desktop 1000x640 LATTICE_GTK_TOUCH=0 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
@@ -139,7 +143,7 @@ fit_phone () {
 	do
 		wait "${name}" || failed=1
 	done
-	for name in upright side games mock touch rooms-upright rooms-side rooms-unfolded rooms-desktop
+	for name in upright side games mock touch rooms-upright rooms-text rooms-side rooms-unfolded rooms-desktop
 	do
 		if ! grep -qE '^gui-smoke: fit: [0-9]+ checked, 0 do not fit$' "${build}/gui-smoke-fit-${name}.log" ||
 			grep -qE 'exceeds|Gtk-CRITICAL' "${build}/gui-smoke-fit-${name}.log"

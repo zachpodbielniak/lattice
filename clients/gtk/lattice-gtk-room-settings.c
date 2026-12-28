@@ -830,8 +830,17 @@ lattice_gtk_invite_bar_new(
 	GtkWidget *bar;
 	GtkWidget *label;
 	GtkWidget *button;
+	GtkWidget *answers;
 
-	bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	/* the answers go below the text where both do not fit (larger text on
+	 * a phone) */
+	bar = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(bar), 12);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(bar), 8);
+	adw_wrap_box_set_wrap_policy(ADW_WRAP_BOX(bar), ADW_WRAP_MINIMUM);
+	answers = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_set_halign(answers, GTK_ALIGN_END);
+	gtk_widget_set_valign(answers, GTK_ALIGN_CENTER);
 	gtk_widget_add_css_class(bar, "toolbar");
 	gtk_widget_set_margin_start(bar, 12);
 	gtk_widget_set_margin_end(bar, 12);
@@ -840,18 +849,20 @@ lattice_gtk_invite_bar_new(
 	label = gtk_label_new("You were invited to this room.");
 	g_object_set_data(G_OBJECT(bar), "lattice-invite-label", label);
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_width_chars(GTK_LABEL(label), 20);
 	gtk_widget_set_hexpand(label, TRUE);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-	gtk_box_append(GTK_BOX(bar), label);
+	adw_wrap_box_append(ADW_WRAP_BOX(bar), label);
 	button = gtk_button_new_with_label("Decline");
 	g_object_set_data(G_OBJECT(button), "lattice-answer", (gpointer)"decline");
 	g_signal_connect(button, "clicked", G_CALLBACK(on_invite_answer), chat);
-	gtk_box_append(GTK_BOX(bar), button);
+	gtk_box_append(GTK_BOX(answers), button);
 	button = gtk_button_new_with_label("Accept");
 	gtk_widget_add_css_class(button, "suggested-action");
 	g_object_set_data(G_OBJECT(button), "lattice-answer", (gpointer)"accept");
 	g_signal_connect(button, "clicked", G_CALLBACK(on_invite_answer), chat);
-	gtk_box_append(GTK_BOX(bar), button);
+	gtk_box_append(GTK_BOX(answers), button);
+	adw_wrap_box_append(ADW_WRAP_BOX(bar), answers);
 	gtk_widget_set_visible(bar, FALSE);
 	return bar;
 }

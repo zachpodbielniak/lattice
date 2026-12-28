@@ -67,6 +67,20 @@ lattice_media_prepare_sync(
 	GError       **error
 );
 
+#ifdef __ANDROID__
+/* lattice-animation.c */
+G_GNUC_INTERNAL GBytes *
+lattice_media_decode_still_android(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	gint64   max_pixels,
+	guint   *width,
+	guint   *height,
+	GError **error
+);
+#endif
+
 G_END_DECLS
 
 #endif /* LATTICE_MEDIA_PRIVATE_H */

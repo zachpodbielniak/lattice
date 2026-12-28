@@ -721,6 +721,7 @@ lattice_gtk_space_browser_show(
 		GtkWidget *topic = gtk_label_new(lattice_room_get_topic(space));
 
 		gtk_label_set_wrap(GTK_LABEL(topic), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(topic), PANGO_WRAP_WORD_CHAR);
 		gtk_label_set_xalign(GTK_LABEL(topic), 0.0f);
 		gtk_widget_add_css_class(topic, "dim-label");
 		gtk_box_append(GTK_BOX(box), topic);

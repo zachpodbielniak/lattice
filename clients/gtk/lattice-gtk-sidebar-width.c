@@ -39,6 +39,54 @@ configured_width(
 	return (gint)lattice_config_get_int(lattice_app_get_config(self->app), "ui.sidebar_width");
 }
 
+/*
+ * lattice_gtk_split_set_min_sidebar_width:
+ * @split: a split view
+ * @width: the narrowest its sidebar goes, in sp
+ *
+ * The width grows with the text, but never past DEFAULT_MIN px: a split
+ * view asks for it even while its sidebar is hidden, and at 130 % text the
+ * whole window was wider than a phone.
+ */
+void
+lattice_gtk_split_set_min_sidebar_width(
+	AdwOverlaySplitView *split,
+	gdouble              width
+){
+	gdouble most = adw_length_unit_from_px(ADW_LENGTH_UNIT_SP, DEFAULT_MIN, gtk_widget_get_settings(GTK_WIDGET(split)));
+
+	adw_overlay_split_view_set_min_sidebar_width(split, MIN(width, most));
+}
+
+/* The text is larger or smaller now: @user_data's sidebar follows. */
+static void
+on_text_size(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	/* its width is in sp: no less than now, no more than DEFAULT_MIN px */
+	lattice_gtk_split_set_min_sidebar_width(ADW_OVERLAY_SPLIT_VIEW(user_data), DEFAULT_MIN);
+}
+
+/*
+ * lattice_gtk_split_follow_text:
+ * @split: a split view
+ *
+ * Gives its sidebar the default minimum width, now and whenever the size
+ * of the text changes (the zoom, the desktop's setting).
+ */
+void
+lattice_gtk_split_follow_text(
+	AdwOverlaySplitView *split
+){
+	lattice_gtk_split_set_min_sidebar_width(split, DEFAULT_MIN);
+	g_signal_connect_object(gtk_widget_get_settings(GTK_WIDGET(split)), "notify::gtk-xft-dpi",
+	                        G_CALLBACK(on_text_size), split, 0);
+}
+
 /* Gives the room list @width (sp); 0, or a list sliding over the
  * conversation, has the default. */
 static void
@@ -49,7 +97,7 @@ apply_width(
 	gboolean chosen = width > 0 && !adw_overlay_split_view_get_collapsed(self->split);
 
 	adw_overlay_split_view_set_sidebar_width_fraction(self->split, chosen ? 1.0 : DEFAULT_FRACTION);
-	adw_overlay_split_view_set_min_sidebar_width(self->split, chosen ? MIN(width, DEFAULT_MIN) : DEFAULT_MIN);
+	lattice_gtk_split_set_min_sidebar_width(self->split, chosen ? MIN(width, DEFAULT_MIN) : DEFAULT_MIN);
 	adw_overlay_split_view_set_max_sidebar_width(self->split, chosen ? width : DEFAULT_MAX);
 }
 
@@ -271,6 +319,7 @@ void
 lattice_gtk_sidebar_width_init(
 	LatticeGtkBackend *self
 ){
+	lattice_gtk_split_follow_text(self->split);
 	g_signal_connect(self->split, "notify::collapsed", G_CALLBACK(on_split_changed), self);
 	g_signal_connect(self->split, "notify::show-sidebar", G_CALLBACK(on_split_changed), self);
 	g_signal_connect_object(lattice_app_get_config(self->app), "changed::ui.sidebar_width",

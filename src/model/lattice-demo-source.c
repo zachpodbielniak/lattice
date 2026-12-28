@@ -1602,6 +1602,82 @@ lattice_demo_source_set_url_previews(
 	lattice_timeline_model_set_url_preview(tl, "$rel-2", preview);
 }
 
+/* One of the user's own messages with media, for the function below. */
+static void
+post_own_media(
+	LatticeTimelineModel    *tl,
+	const gchar             *event_id,
+	gint64                   ts,
+	LatticeTimelineItemKind  kind,
+	const gchar             *mxc,
+	const gchar             *mimetype,
+	guint                    width,
+	guint                    height,
+	const gchar             *filename
+){
+	LatticeEventData *data = message(event_id, &user_you, ts, kind, NULL, FALSE);
+
+	lattice_event_data_set_body(data, filename, NULL);
+	lattice_event_data_set_media(data, mxc, mimetype, 2812345, width, height, NULL);
+	lattice_event_data_set_media_filename(data, filename);
+	lattice_event_data_set_reply(data, "$w-1v", NULL);
+	post(tl, data);
+}
+
+/**
+ * lattice_demo_source_add_own_previews:
+ * @self: a #LatticeDemoSource
+ *
+ * Adds the user's own messages with everything that shows a preview to the
+ * weekend room: a video link, a link with a preview (long words, a
+ * picture), an image, an animation, a video, an audio file, a file and a
+ * voice message, most of them replies.  An own message has the least room,
+ * so it is the first that does not fit a phone; the demo itself only has
+ * other people's.  For the frontends' checks (make gui-smoke).
+ */
+void
+lattice_demo_source_add_own_previews(
+	LatticeDemoSource *self
+){
+	static const gchar page[] = "https://lattice.demo/a_page_whose_address_goes_on_and_on_without_any_place_to_break_it";
+	static const gchar long_name[] = "a_photo_from_the_trail_with_a_name_no_phone_can_show_on_one_line.png";
+	LatticeTimelineModel *tl;
+	LatticeEventData *data;
+	g_autoptr(LatticeUrlPreview) preview = NULL;
+	gint64 ts;
+
+	g_return_if_fail(LATTICE_IS_DEMO_SOURCE(self));
+	tl = g_hash_table_lookup(self->timelines, "!weekend:lattice.demo");
+	if (tl == NULL)
+		return;
+	ts = self->now_ms - 60000;
+	data = message("$own-link", &user_you, ts, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "https://www.youtube.com/watch?v=lattice-demo", FALSE);
+	lattice_event_data_set_reply(data, "$w-1v", NULL);
+	post(tl, data);
+	data = message("$own-page", &user_you, ts + 1000, LATTICE_TIMELINE_ITEM_KIND_TEXT, page, FALSE);
+	lattice_event_data_set_reply(data, "$w-1v", NULL);
+	post(tl, data);
+	preview = lattice_url_preview_new(page, "Donaudampfschifffahrtselektrizitaetenhauptbetriebswerk",
+	                                  "https://lattice.demo/another_address_that_goes_on_and_on_without_a_break",
+	                                  "a.very.long.name.of.a.site.lattice.demo", "mxc://lattice.demo/ridge-at-dusk",
+	                                  800, 500);
+	lattice_timeline_model_set_url_preview(tl, "$own-page", preview);
+	post_own_media(tl, "$own-image", ts + 2000, LATTICE_TIMELINE_ITEM_KIND_IMAGE, "mxc://lattice.demo/ridge-at-dusk",
+	               "image/png", 1600, 1000, long_name);
+	post_own_media(tl, "$own-tall", ts + 3000, LATTICE_TIMELINE_ITEM_KIND_IMAGE, "mxc://lattice.demo/ridge-at-dusk",
+	               "image/png", 0, 0, long_name);
+	post_own_media(tl, "$own-gif", ts + 4000, LATTICE_TIMELINE_ITEM_KIND_IMAGE, DEMO_GIF_MXC, "image/gif", DEMO_GIF_W,
+	               DEMO_GIF_H, "lattice-drift.gif");
+	post_own_media(tl, "$own-video", ts + 5000, LATTICE_TIMELINE_ITEM_KIND_VIDEO, DEMO_VIDEO_MXC, "video/x-msvideo",
+	               DEMO_VIDEO_W, DEMO_VIDEO_H, long_name);
+	post_own_media(tl, "$own-audio", ts + 6000, LATTICE_TIMELINE_ITEM_KIND_AUDIO, DEMO_AUDIO_MXC, "audio/wav", 0, 0,
+	               long_name);
+	post_own_media(tl, "$own-file", ts + 7000, LATTICE_TIMELINE_ITEM_KIND_FILE, "mxc://lattice.demo/lattice-0.2.0",
+	               "application/x-xz", 0, 0, long_name);
+	post(tl, demo_voice("$own-voice", &user_you, ts + 8000, 3605000, 5));
+}
+
 /**
  * lattice_demo_source_get_threads:
  * @self: a #LatticeDemoSource

@@ -323,7 +323,7 @@ lattice_gtk_threads_wrap(
 	adw_overlay_split_view_set_sidebar_position(threads->split, GTK_PACK_END);
 	adw_overlay_split_view_set_content(threads->split, content);
 	adw_overlay_split_view_set_sidebar(threads->split, threads->stack);
-	adw_overlay_split_view_set_min_sidebar_width(threads->split, 300);
+	lattice_gtk_split_follow_text(threads->split);
 	adw_overlay_split_view_set_max_sidebar_width(threads->split, 420);
 	adw_overlay_split_view_set_sidebar_width_fraction(threads->split, 0.4);
 	adw_overlay_split_view_set_show_sidebar(threads->split, FALSE);

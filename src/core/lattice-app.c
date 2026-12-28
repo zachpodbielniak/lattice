@@ -1344,6 +1344,22 @@ lattice_app_open_demo_media_picker(
 }
 
 /**
+ * lattice_app_add_demo_previews:
+ * @self: a #LatticeApp
+ *
+ * Under `--demo`, lattice_demo_source_add_own_previews(); else nothing.
+ * For the frontends' checks.
+ */
+void
+lattice_app_add_demo_previews(
+	LatticeApp *self
+){
+	g_return_if_fail(LATTICE_IS_APP(self));
+	if (self->demo != NULL)
+		lattice_demo_source_add_own_previews(self->demo);
+}
+
+/**
  * lattice_app_get_plugins:
  * @self: a #LatticeApp
  *

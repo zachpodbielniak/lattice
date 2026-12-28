@@ -546,6 +546,11 @@ lattice_app_preload(
 );
 
 void
+lattice_app_add_demo_previews(
+	LatticeApp *self
+);
+
+void
 lattice_app_open_demo_media_picker(
 	LatticeApp  *self,
 	const gchar *room_id

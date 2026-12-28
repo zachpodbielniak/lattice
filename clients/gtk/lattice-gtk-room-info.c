@@ -684,6 +684,7 @@ lattice_gtk_room_info_new(
 	gtk_widget_add_css_class(info->topic, "flat");
 	gtk_widget_set_tooltip_text(info->topic, "Change the topic (room settings)");
 	gtk_label_set_wrap(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(info->topic))), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(info->topic))), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_use_markup(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(info->topic))), FALSE);
 	g_signal_connect(info->topic, "clicked", G_CALLBACK(on_topic_clicked), info);
 	gtk_box_append(GTK_BOX(box), info->avatar);

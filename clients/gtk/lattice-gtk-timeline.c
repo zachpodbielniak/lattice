@@ -746,13 +746,16 @@ text_block(
 		GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
 		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-password-symbolic"));
-		gtk_box_append(GTK_BOX(line), caption("Unable to decrypt this message", NULL));
+		label = caption("Unable to decrypt this message", NULL);
+		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_box_append(GTK_BOX(line), label);
 		gtk_widget_add_css_class(line, "lattice-undecryptable");
 		gtk_box_append(GTK_BOX(box), line);
 		if (detail != NULL)
 		{
 			label = caption(detail, "lattice-meta");
 			gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+			gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 			gtk_box_append(GTK_BOX(box), label);
 		}
 		return box;
@@ -797,12 +800,15 @@ url_preview_card(
 	if (lattice_url_preview_get_image_mxc(preview) != NULL)
 	{
 		GtkWidget *picture = gtk_picture_new();
+		GtkWidget *square;
 
 		gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-		gtk_widget_set_size_request(picture, 72, 72);
-		gtk_widget_set_valign(picture, GTK_ALIGN_START);
 		gtk_widget_add_css_class(picture, "lattice-url-preview-image");
-		gtk_box_append(GTK_BOX(card), picture);
+		/* a picture asks for its own width when its height is fixed, and
+		 * took the room from the text; small beside it on a phone */
+		square = lattice_gtk_size_bin_new(picture, 40, chat->narrow ? 40 : 72, 1.0);
+		gtk_widget_set_valign(square, GTK_ALIGN_START);
+		gtk_box_append(GTK_BOX(card), square);
 		lattice_gtk_media_load_picture(chat->backend, picture, lattice_url_preview_get_image_mxc(preview), 72, 72);
 	}
 	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
@@ -820,6 +826,7 @@ url_preview_card(
 		gtk_widget_add_css_class(label, "heading");
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0);
 		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 		gtk_label_set_lines(GTK_LABEL(label), 2);
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 		gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
@@ -830,6 +837,7 @@ url_preview_card(
 		label = gtk_label_new(lattice_url_preview_get_description(preview));
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0);
 		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 		gtk_label_set_lines(GTK_LABEL(label), 3);
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 		gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
@@ -1834,6 +1842,7 @@ build_state(
 
 	label = gtk_label_new(lattice_timeline_item_get_body(item));
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
 	gtk_widget_add_css_class(label, "lattice-state-event");
 	gtk_widget_set_margin_top(label, 6);
@@ -1909,6 +1918,7 @@ build_warning(
 	gtk_box_append(GTK_BOX(card), head);
 	body = caption(lattice_timeline_item_get_body(item), NULL);
 	gtk_label_set_wrap(GTK_LABEL(body), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(body), PANGO_WRAP_WORD_CHAR);
 	gtk_box_append(GTK_BOX(card), body);
 	actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	button = gtk_button_new_with_label("Verify\xe2\x80\xa6");
@@ -2104,6 +2114,7 @@ on_bind(
 	GtkListItem *list_item;
 	LatticeTimelineItem *item;
 	GtkWidget *row;
+	GtkWidget *inner;
 	gboolean run_start;
 
 	(void)factory;
@@ -2122,27 +2133,31 @@ on_bind(
 	gtk_widget_set_margin_top(row, 0);
 	gtk_widget_set_margin_bottom(row, 0);
 
+	/* what the message holds, never wider than the list */
+	inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(row), lattice_gtk_squeeze_bin_new(inner));
+
 	switch (lattice_timeline_item_get_kind(item))
 	{
 	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
 		gtk_widget_set_margin_start(row, 0);
 		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
-		gtk_box_append(GTK_BOX(row), divider(lattice_timeline_item_get_body(item), "lattice-day-divider"));
+		gtk_box_append(GTK_BOX(inner), divider(lattice_timeline_item_get_body(item), "lattice-day-divider"));
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
 		gtk_widget_set_margin_start(row, 0);
 		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
 		gtk_widget_set_margin_bottom(row, 2);
-		gtk_box_append(GTK_BOX(row), divider("New messages", "lattice-unread-marker"));
+		gtk_box_append(GTK_BOX(inner), divider("New messages", "lattice-unread-marker"));
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_STATE:
 	case LATTICE_TIMELINE_ITEM_KIND_CALL:
-		with_receipts(chat, item, row, build_state_row);
+		with_receipts(chat, item, inner, build_state_row);
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING:
-		build_warning(chat, item, row);
+		build_warning(chat, item, inner);
 		return;
 	default:
 		break;
@@ -2154,12 +2169,12 @@ on_bind(
 	if (chat->compact)
 	{
 		gtk_widget_set_margin_top(row, run_start ? 6 : 1);
-		with_receipts(chat, item, row, build_compact);
+		with_receipts(chat, item, inner, build_compact);
 	}
 	else if (lattice_timeline_item_get_is_own(item))
-		with_receipts(chat, item, row, build_own);
+		with_receipts(chat, item, inner, build_own);
 	else
-		with_receipts(chat, item, row, build_other);
+		with_receipts(chat, item, inner, build_other);
 }
 
 static void
