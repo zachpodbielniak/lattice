@@ -183,6 +183,9 @@ test_secure_defaults(void)
 
 	g_assert_cmpstr(share, ==, "verified");
 	g_assert_cmpstr(fwd, ==, "own_verified");
+	g_assert_false(lattice_config_get_boolean(c, "security.verify_unencrypted"));
+	g_assert_true(lattice_config_needs_confirmation(c, "security.verify_unencrypted", "true"));
+	g_assert_false(lattice_config_needs_confirmation(c, "security.verify_unencrypted", "false"));
 	g_assert_false(lattice_config_get_boolean(c, "security.url_previews"));
 	g_assert_false(lattice_config_get_boolean(c, "matrix.allow_insecure_loopback"));
 	g_assert_true(lattice_config_get_boolean(c, "media.strip_metadata"));

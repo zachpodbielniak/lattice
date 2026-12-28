@@ -39,6 +39,7 @@
  *   media.cache_max_mb           the encrypted media cache size
  *   security.share_keys_with     MatrixCryptoPolicy (who gets room keys)
  *   security.accept_forwarded_keys  MatrixCryptoPolicy (forwarded keys)
+ *   security.verify_unencrypted  MatrixCryptoMachine:verification-allow-plaintext
  *
  * End-to-end encryption.  Every signed-in account runs a
  * MatrixCryptoMachine (matrix-glib) on its client: it is made and started
@@ -1275,6 +1276,8 @@ lattice_account_apply_config_internal(
 		    matrix_crypto_policy_get_share_keys_with(current) != matrix_crypto_policy_get_share_keys_with(wanted) ||
 		    matrix_crypto_policy_get_accept_forwarded(current) != matrix_crypto_policy_get_accept_forwarded(wanted))
 			matrix_crypto_machine_set_policy(self->machine, wanted);
+		matrix_crypto_machine_set_verification_allow_plaintext(self->machine,
+		                                                       cfg_bool(self, "security.verify_unencrypted"));
 	}
 }
 
@@ -1610,6 +1613,8 @@ start_crypto(
 	self->machine = matrix_crypto_machine_new(self->client, NULL);
 	policy = lattice_security_policy_from_config(account_config(self));
 	matrix_crypto_machine_set_policy(self->machine, policy);
+	matrix_crypto_machine_set_verification_allow_plaintext(self->machine,
+	                                                       cfg_bool(self, "security.verify_unencrypted"));
 	lattice_security_center_bind_internal(self->security, self->client, self->machine);
 	g_clear_object(&self->machine_start);
 	self->machine_start = g_cancellable_new();

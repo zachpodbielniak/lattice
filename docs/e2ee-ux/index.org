@@ -214,6 +214,7 @@ When a user's master key changes (=MatrixCryptoMachine::identity-changed=), the 
 |--------+---------+---------|
 | =security.share_keys_with= | =MatrixCryptoPolicy= share mode: =verified= → =MATRIX_KEY_SHARE_VERIFIED=, =cross_signed= → =CROSS_SIGNED=, =all= → =ALL= | =verified= |
 | =security.accept_forwarded_keys= | =own_verified= → =MATRIX_FORWARDED_KEYS_OWN_VERIFIED=, =none= → =NONE= | =own_verified= |
+| =security.verify_unencrypted= | =MatrixCryptoMachine:verification-allow-plaintext=; when off and the other side answers in the clear, the status text says so instead of waiting for the timeout | =false= |
 | =security.warn_unverified_devices= | the send gate above | =true= |
 | =security.key_backup= | recovery setup also turns on key backup | =true= |
 

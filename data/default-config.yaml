@@ -258,6 +258,10 @@ security:
   # one of: own_verified|none, default: own_verified
   accept_forwarded_keys: own_verified
 
+  # Verify with apps that send the steps of a verification unencrypted, as Element does between two sessions. Off, lattice takes only steps that arrive encrypted from the session being verified, so verifying with Element fails. On, anybody on the server can send a step, and only comparing the emoji on both screens proves the other session.
+  # type: boolean, default: false
+  verify_unencrypted: false
+
   # Warn before sending into a room where a member has an unverified device.
   # type: boolean, default: true
   warn_unverified_devices: true

@@ -204,6 +204,10 @@ Encryption and privacy. Defaults are the strictest reasonable choice; loosening 
   - One of =own_verified|none=; default =own_verified=
   - Security-relevant: loosening it asks for confirmation
 
+- =security.verify_unencrypted= :: Verify with apps that send the steps of a verification unencrypted, as Element does between two sessions. Off, lattice takes only steps that arrive encrypted from the session being verified, so verifying with Element fails. On, anybody on the server can send a step, and only comparing the emoji on both screens proves the other session.
+  - Type: boolean; default =false=
+  - Security-relevant: loosening it asks for confirmation
+
 - =security.warn_unverified_devices= :: Warn before sending into a room where a member has an unverified device.
   - Type: boolean; default =true=
 

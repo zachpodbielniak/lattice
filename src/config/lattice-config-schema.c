@@ -199,6 +199,11 @@ static const LatticeConfigOption schema[] = {
 	  "`verified`: devices you or your cross-signing verified. `cross_signed`: devices their owner cross-signed. `all`: every device (Matrix default, weakest)." },
 	{ "security.accept_forwarded_keys", E, SC, "own_verified", "own_verified|none", 0, 0, NULL,
 	  "Which forwarded room keys to accept. `own_verified`: only from your own verified devices. `none`: never." },
+	{ "security.verify_unencrypted", B, SC, "false", NULL, 0, 0, NULL,
+	  "Verify with apps that send the steps of a verification unencrypted, as Element does between two sessions. "
+	  "Off, lattice takes only steps that arrive encrypted from the session being verified, so verifying with Element "
+	  "fails. On, anybody on the server can send a step, and only comparing the emoji on both screens proves the "
+	  "other session." },
 	{ "security.warn_unverified_devices", B, NF, "true", NULL, 0, 0, NULL,
 	  "Warn before sending into a room where a member has an unverified device." },
 	{ "security.key_backup", B, NF, "true", NULL, 0, 0, NULL,

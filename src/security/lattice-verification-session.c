@@ -43,6 +43,7 @@ struct _LatticeVerificationSession
 	gboolean                   incoming;
 	gboolean                   local_only;  /* verifying someone else stays on this session */
 	gulong                     state_id;
+	gulong                     refused_id;
 
 	/* a verification the daemon runs: @id is set, and the last it said */
 	gchar                     *id;
@@ -114,6 +115,7 @@ lattice_verification_session_dispose(
 	if (self->request != NULL)
 	{
 		g_clear_signal_handler(&self->state_id, self->request);
+		g_clear_signal_handler(&self->refused_id, self->request);
 		g_clear_object(&self->request);
 	}
 	G_OBJECT_CLASS(lattice_verification_session_parent_class)->dispose(object);
@@ -336,6 +338,8 @@ lattice_verification_session_new_internal(
 	self->incoming = !matrix_verification_request_is_we_started(request);
 	set_title(self);
 	self->state_id = g_signal_connect(request, "notify::state", G_CALLBACK(on_request_state), self);
+	/* no other state, but another status text */
+	self->refused_id = g_signal_connect(request, "notify::plaintext-refused", G_CALLBACK(on_request_state), self);
 	return self;
 }
 
@@ -746,6 +750,13 @@ lattice_verification_session_dup_status_text(
 
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), NULL);
 	own = lattice_verification_session_get_is_self(self);
+	/* the other side answers, but in the clear, so matrix-glib drops it:
+	 * without a word the flow would seem to wait until it times out */
+	if (self->request != NULL && !lattice_verification_session_is_finished(self) &&
+	    matrix_verification_request_get_plaintext_refused(self->request))
+		return g_strdup("The other session answers without encryption, as Element does, and "
+		                "\"Verify with Element\" (security.verify_unencrypted) is off, so this verification "
+		                "cannot finish. Cancel it, turn that setting on and verify again.");
 	switch (lattice_verification_session_get_state(self))
 	{
 	case LATTICE_VERIFICATION_STATE_REQUESTED:
