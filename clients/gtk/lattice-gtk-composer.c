@@ -287,6 +287,9 @@ completion_update(
 	if (chat->suppress_completion || chat->controller == NULL)
 		return;
 	text = buffer_text(chat);
+	/* plugins load after the first room opened, or are turned on later */
+	if (text[0] == '/')
+		lattice_chat_controller_update_completion(chat->controller, chat->completion);
 	g_clear_object(&chat->completion_items);
 	chat->completion_items = lattice_composer_completion_complete(chat->completion, text, cursor_offset(chat),
 	                                                              COMPLETION_ROWS);

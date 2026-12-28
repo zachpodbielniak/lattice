@@ -187,6 +187,9 @@ lattice_tui_composer_update_completion(
 	self->completion_active = 0;
 	if (self->controller == NULL || self->line->len == 0)
 		return;
+	/* plugins load after the first room opened, or are turned on later */
+	if (self->line->str[0] == '/')
+		lattice_chat_controller_update_completion(self->controller, self->completion);
 	self->completion_items = lattice_composer_completion_complete(self->completion, self->line->str,
 	                                                              cursor_chars(self), COMPLETION_ROWS);
 	if (g_list_model_get_n_items(self->completion_items) == 0)
