@@ -131,7 +131,7 @@ A frontend that draws the whole text in one =GtkLabel= cannot put the "▎ " of 
 
 Three looks, switched while running (in GTK's Preferences, or by changing the option). The library decides what is code, where it is and whether it is highlighted; the frontends draw.
 
-| | =plain= (default) | =slack= | =claude-code= |
+| | =plain= | =slack= (default) | =claude-code= |
 |---+---+---+---|
 | inline code | the code font | a rounded, bordered pill in a grey of the view, the text red on a light theme and orange on a dark one | a rounded grey pill without a border, the text in the message's own colour |
 | code block | the code font, highlighted | a rounded, bordered, lightly filled box as wide as the message column, highlighted, with a button that copies it (GTK) | a rounded, bordered box as wide as the message column (darker than the view on a dark theme), highlighted, with a button that copies it (GTK) and the language it names over it in small dim letters |

@@ -730,11 +730,11 @@ test_security_headers(void)
 		g_assert_nonnull(strstr(css->body, "--window-bg-color: #"));
 		g_assert_nonnull(strstr(css->body, "--accent-color: #"));
 	}
-	/* ui.code_style: the default look is the stylesheet's own */
+	/* ui.code_style: Slack's look is the default */
 	{
 		g_autoptr(Reply) css = request("GET", "/theme.css", NULL, TRUE, NULL);
 
-		g_assert_null(strstr(css->body, ".content code"));
+		g_assert_nonnull(strstr(css->body, lattice_code_style_get_web_css(LATTICE_CODE_STYLE_SLACK)));
 	}
 	/* htmx is served from here */
 	{
@@ -2852,7 +2852,8 @@ test_gif_autoplay_modes(void)
 	}
 }
 
-/* ui.code_style: theme.css carries the library's rules for the look.
+/* ui.code_style: theme.css carries the library's rules for the look;
+ * `plain` is the stylesheet's own and adds none.
  * Restarts the server with its config; runs with the last. */
 static void
 test_code_style(void)
@@ -2861,11 +2862,11 @@ test_code_style(void)
 
 	REQUIRE_SERVER();
 	stop_server();
-	g_assert_true(start_server("ui:\n  code_style: slack\n"));
+	g_assert_true(start_server("ui:\n  code_style: plain\n"));
 	ensure_session();
 	css = request("GET", "/theme.css", NULL, TRUE, NULL);
 	g_assert_cmpuint(css->status, ==, 200);
-	g_assert_nonnull(strstr(css->body, lattice_code_style_get_web_css(LATTICE_CODE_STYLE_SLACK)));
+	g_assert_null(strstr(css->body, ".content code"));
 }
 
 /* How often @needle is in @text. */
