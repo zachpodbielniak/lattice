@@ -62,6 +62,11 @@ lattice_sticker_usage_get_type(void) G_GNUC_CONST;
 
 G_DECLARE_FINAL_TYPE(LatticeSticker, lattice_sticker, LATTICE, STICKER, GObject)
 
+gchar *
+lattice_sticker_suggest_shortcode(
+	const gchar *filename
+);
+
 gboolean
 lattice_sticker_validate_shortcode(
 	const gchar  *shortcode,

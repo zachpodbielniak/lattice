@@ -111,6 +111,17 @@ The content must be an object with an =images= object; anything else fails with 
 
 Publishing builds a =MatrixEmotePack= image by image: an image with an =mxc://= URL is added as it is; a local image is prepared like an attachment (=media.strip_metadata=, refused over the server's upload limit), uploaded once and remembered by its SHA-256 in the account's sync bridge, so sending the same sticker later (or publishing again) reuses the upload. Each image carries its body and an =ImageInfo= (mimetype, size, dimensions); its own usage, or the pack's.
 
+** Adding and removing emoji
+
+=lattice_account_add_emoji_async(account, room_id, shortcode, path)= makes a custom emoji of a picture on this computer, and =lattice_account_remove_emoji_async(account, room_id, state_key, shortcode)= takes one out again; both end in =lattice_account_change_emoji_finish()=. =lattice_account_add_emojis_async(account, room_id, shortcodes, paths)= adds several, at most =LATTICE_ACCOUNT_MAX_NEW_EMOJI= (50). With =room_id= =NULL= it is the user's own pack, usable in every room and on every device; with a room it is the room's default pack (state key ""), for everyone there, and needs the power to change it (=LATTICE_ERROR_DENIED= before anything is read or sent). =lattice_account_list_own_emoji()= lists the packs the user may change where they are.
+
+- *The picture*: PNG, JPEG, GIF or WebP by its bytes, scaled down to 256 pixels a side (needs gdk-pixbuf; one that may be animated is kept as it is), its metadata removed (=media.strip_metadata=), at most =stickers.max_size_kb= after that and never over the server's limit. All of it off the main loop.
+- *The name*: a shortcode as above. =lattice_sticker_suggest_shortcode()= makes one of a file name. A name the pack has already is refused, as nobody expects a new emoji to replace an old one.
+- *Several*: one change. Every picture is checked before the first is uploaded, and the pack is written once, with all of them or none; the error names the one that could not be added, or every name that is taken. The GTK dialog takes several files at once, names them after the files (=cat= and =cat_2= for =cat.png= and =cat.gif=) and lets the names be changed; =M-x add-emoji= takes one.
+- *The others in the pack*: MSC2545 stores a pack whole, so whoever writes it replaces all of it. The pack is read again when the pictures are uploaded, right before it is written; nothing is written before the account has synced (a pack not read yet would look like none); one change runs at a time per account; and a room's pack that was just sent counts until the room's state shows it. Two devices that write in the same moment can still undo each other: the format has no way to say "add one".
+
+What others see: the emoji goes into a message as =<img data-mx-emoticon src="mxc://...">= with =:name:= as its text (below), so the picture travels with the message and nobody needs the pack to see it. Clients that draw such images (FluffyChat, Cinny, Nheko, SchildiChat and others) show it; one that does not shows =:name:=. Picking it from a list needs a client that reads MSC2545 packs. The picture itself is not encrypted, also when the message is: packs are stored in the open on the homeserver.
+
 * Custom emoji
 
 - *Inbound*: =<img data-mx-emoticon src="mxc://..." alt=":name:">= passes the sanitizer as an emoji (see [[file:../rendering/index.org][rendering]]): the HTML keeps it, the text gets the shortcode as one =LATTICE_TEXT_STYLE_EMOTE= run whose link is the image. GTK draws the image at text height inline (a read-only text view for such rows only; images through the authenticated media path, decoded at display size); the terminal draws the shortcode, bold.
@@ -134,9 +145,10 @@ Publishing builds a =MatrixEmotePack= image by image: an image with an =mxc://= 
 
 * Frontends
 
-- GTK: the sticker picker lists local and server packs (remote images as mxc:// thumbnails); each pack header offers *Publish* (to the account) and *To room* (when the library allows it) for a local pack, and an *Everywhere* toggle for a room pack. =/sticker NAME= sends the best match; =/sticker= or the composer's sticker button opens the picker, a dialog inside the window (=lattice-gtk-stickers.c=) with a search and the keys of =ui.keymap=. Custom emoji are drawn inline and completed.
+- GTK: the sticker picker lists local and server packs (remote images as mxc:// thumbnails); each pack header offers *Publish* (to the account) and *To room* (when the library allows it) for a local pack, and an *Everywhere* toggle for a room pack. =/sticker NAME= sends the best match; =/sticker= or the composer's sticker button opens the picker, a dialog inside the window (=lattice-gtk-stickers.c=) with a search and the keys of =ui.keymap=. Custom emoji are drawn inline and completed; the emoji button's popover has them under the Unicode ones, with "Add emoji…", the dialog that adds and removes them (=lattice-gtk-emoji.c=).
 - Terminal: =/sticker NAME= sends the best match; =/sticker= opens the picker, a list (shortcode, description, pack) with a filter and the keys of =ui.keymap=. Custom emoji are completed and drawn as their shortcode.
 - Both: =M-x sticker-picker= (=C-c i s=, doom =SPC i s=) offers the same stickers in the minibuffer, with their images in GTK. The keys of all of these: [[file:../keys/index.org::*Stickers][keys]].
+- All with a minibuffer (GTK, terminal, libregnum): =M-x add-emoji= asks for the picture, its name and, where the user may change the room's emoji, for whom; =M-x remove-emoji= offers the user's own and the room's. The web frontend has neither yet.
 
 - libregnum ([[file:../frontends/lrg/conversation.org][lattice --lrg]]): a grid with a search over it for stickers, another for emoji with the packs' custom ones first; the same picker keys. Publishing and turning packs on or off not yet. =M-x sticker-packs= publishes a pack, offers a room's everywhere, or deletes one.
 

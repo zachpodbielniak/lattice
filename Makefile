@@ -175,6 +175,7 @@ LIB_SOURCES = \
 	src/account/lattice-account-saver.c \
 	src/account/lattice-pushers.c \
 	src/account/lattice-qr-login.c \
+	src/account/lattice-account-emoji.c \
 	src/account/lattice-account-emotes.c \
 	src/account/lattice-space.c \
 	src/account/lattice-room-preview.c \

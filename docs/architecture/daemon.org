@@ -95,7 +95,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =admin.*= | | password, e-mail addresses, deactivation |
 | =pushers.list=, =.add=, =.remove= | | push gateways |
 | =notifications.set_enabled=, =.set_room_level=, =.add_keyword=, =.remove_keyword= | | notification rules |
-| =emotes.open=, =.publish=, =.enable=, =.delete= | | emoji and sticker packs of the account and of rooms |
+| =emotes.open=, =.publish=, =.enable=, =.delete=, =.add=, =.remove= | | emoji and sticker packs of the account and of rooms |
 | =space.children=, =.create=, =.add_child= | | spaces |
 | =scheduled.send_now=, =.cancel=; =live.open= | | scheduled messages; who shares a live location |
 | =held.send=, =.discard= | =room= (none: every room) | messages an earlier run did not send; the account's state lists their rooms (=held=) |

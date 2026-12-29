@@ -2510,6 +2510,7 @@ lattice_gtk_composer_new(
 	chooser = gtk_emoji_chooser_new();
 	lattice_gtk_touch_browse_first(chooser);
 	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_insert), chat);
+	lattice_gtk_emoji_extend_chooser(chat, chooser);
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(emoji), chooser);
 	gtk_box_append(GTK_BOX(frame), emoji);
 
