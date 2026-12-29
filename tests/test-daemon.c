@@ -952,6 +952,10 @@ test_trust_gate(void)
 	/* a real client: its own gate asks, the user agrees, it is sent */
 	client_init(&c, &side, "test");
 	TH_WAIT_UNTIL((controller = lattice_app_get_chat_controller(c.app, E2_ROOM)) != NULL);
+	/* encrypted from the first look: the room list says so before the
+	 * daemon tells the rest (what plays, and what AI may see, goes by it) */
+	g_assert_nonnull(lattice_app_get_room(c.app, E2_ROOM));
+	g_assert_true(lattice_room_get_encrypted(lattice_app_get_room(c.app, E2_ROOM)));
 	TH_WAIT_UNTIL(lattice_chat_controller_get_unverified(controller) != NULL);
 	g_assert_true(lattice_chat_controller_get_encrypted(controller));
 	g_assert_false(lattice_chat_controller_send_text(controller, "asked first", NULL, &error));
@@ -2019,6 +2023,14 @@ test_host_settings(void)
 
 	/* the options: read, checked, and a protection is not lowered unasked */
 	raw_says(&raw, &id, "config.list", "{}", "\"notifications.show_content\"");
+	{
+		/* those only another system reads are not in it */
+		g_autofree gchar *listed = raw_ask(&raw, ++id, "config.list", "{}");
+
+		g_assert_cmpint(strstr(listed, "\"media.macos.animate_encrypted\"") != NULL, ==,
+		                lattice_config_option_is_for_this_system(
+		                	lattice_config_schema_lookup("media.macos.animate_encrypted")));
+	}
 	raw_refuses(&raw, &id, "config.set", "{\"key\":\"no.such\",\"value\":\"1\"}", "no such option");
 	raw_refuses(&raw, &id, "config.set", "{\"key\":\"notifications.sound\",\"value\":\"perhaps\"}", NULL);
 	raw_says(&raw, &id, "config.set", "{\"key\":\"notifications.sound\",\"value\":\"false\"}", NULL);

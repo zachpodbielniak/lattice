@@ -14,10 +14,13 @@
 
 static gchar *opt_yaml = NULL;
 static gchar *opt_org = NULL;
+static gchar *opt_system_yaml = NULL;
 
 static GOptionEntry entries[] = {
 	{ "yaml", 0, 0, G_OPTION_ARG_FILENAME, &opt_yaml, "Write the default YAML config to PATH", "PATH" },
 	{ "org", 0, 0, G_OPTION_ARG_FILENAME, &opt_org, "Write the org option reference to PATH", "PATH" },
+	{ "system-yaml", 0, 0, G_OPTION_ARG_FILENAME, &opt_system_yaml,
+	  "Write the default YAML config to PATH, without other systems' options", "PATH" },
 	{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
 };
 
@@ -53,7 +56,7 @@ main(
 		g_printerr("lattice-genconfig: %s\n", error->message);
 		return EXIT_FAILURE;
 	}
-	if (opt_yaml == NULL && opt_org == NULL)
+	if (opt_yaml == NULL && opt_org == NULL && opt_system_yaml == NULL)
 	{
 		g_print("%s", lattice_config_schema_render_yaml());
 		return EXIT_SUCCESS;
@@ -61,6 +64,8 @@ main(
 	if (opt_yaml != NULL && !write_text(opt_yaml, lattice_config_schema_render_yaml()))
 		return EXIT_FAILURE;
 	if (opt_org != NULL && !write_text(opt_org, lattice_config_schema_render_org()))
+		return EXIT_FAILURE;
+	if (opt_system_yaml != NULL && !write_text(opt_system_yaml, lattice_config_schema_render_system_yaml()))
 		return EXIT_FAILURE;
 	return EXIT_SUCCESS;
 }

@@ -60,7 +60,7 @@ It gets no environment, 20 seconds of processor time, and is killed when an imag
 
 A program that uses liblattice calls =lattice_media_run_loader()= first in its =main()=: that is where a loader begins, and how the library learns which program to start. One that does not (a Python script) shows first frames on macOS; =lattice_media_can_decode_animation()= says so.
 
-Two options, read on macOS only, say where animations play; =lattice_media_can_animate_in_room()= decides for every frontend, and a room that is not known (a profile picture) counts as encrypted:
+Two options, read and shown on macOS only, say where animations play; =lattice_app_can_animate_in_room()= decides for every frontend that decodes frames (GTK, libregnum), and a room that is not known (a profile picture) counts as encrypted:
 
 | Option | Default | |
 |--------+---------+-|

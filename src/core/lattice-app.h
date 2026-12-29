@@ -302,6 +302,12 @@ lattice_app_get_room(
 	const gchar *room_id
 );
 
+gboolean
+lattice_app_can_animate_in_room(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
 void
 lattice_app_open_room(
 	LatticeApp  *self,

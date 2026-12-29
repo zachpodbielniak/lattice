@@ -278,10 +278,12 @@ Only macOS reads these. It has no glycin, so animated images (GIF, WebP, APNG) a
 
 - =media.macos.animate_unencrypted= :: Play animated images in unencrypted rooms, as ui.gif_autoplay says.
   - Type: boolean; default =true=
+  - macOS only: not shown on other systems
 
 - =media.macos.animate_encrypted= :: Play animated images in end-to-end encrypted rooms, and wherever the room is not known (a profile picture).
   - Type: boolean; default =false=
   - Security-relevant: loosening it asks for confirmation
+  - macOS only: not shown on other systems
 
 ** =media.video=
 

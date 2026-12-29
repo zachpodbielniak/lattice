@@ -1536,7 +1536,11 @@ run_config(
 		JsonArray *list = json_array_new();
 
 		for (i = 0; i < lattice_config_schema_get_n_options(); i++)
-			json_array_add_object_element(list, describe_option(config, lattice_config_schema_get_option(i)));
+		{
+			option = lattice_config_schema_get_option(i);
+			if (lattice_config_option_is_for_this_system(option))
+				json_array_add_object_element(list, describe_option(config, option));
+		}
 		json_object_set_array_member(o, "options", list);
 		lattice_ipc_set_string(o, "path", lattice_config_get_save_path(config));
 		lattice_ipc_call_return(call, o);

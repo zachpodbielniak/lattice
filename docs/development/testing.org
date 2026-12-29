@@ -82,7 +82,8 @@ Rules for tests:
 
 | Test | Covers |
 |------+--------|
-| =/schema/no-drift= | =data/default-config.yaml=, the copy embedded in the library and the YAML renderer agree; =docs/configuration/options.org= and the org renderer agree. Fix a failure with =make config-files=. |
+| =/schema/other-systems= | an option of another system (=media.macos= on Linux) is in the reference but not in the generated or a newly saved config file, and the options around it are |
+| =/schema/no-drift= | =data/default-config.yaml= and the YAML renderer agree; =docs/configuration/options.org= and the org renderer agree. Fix a failure with =make config-files=. |
 | =/schema/defaults-valid= | more than 40 options, unique keys, every row documented, lookup consistent, every default and example validates |
 | =/schema/sections-order= | every option's parent is a section declared earlier |
 | =/schema/rendered-parses-clean= | the rendered default parses with zero warnings, sets every non-commented key and no commented one |

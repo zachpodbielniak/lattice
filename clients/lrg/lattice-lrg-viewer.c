@@ -36,6 +36,7 @@ enum
 typedef struct
 {
 	gchar              *key;      /* the message; NULL for an avatar */
+	gchar              *room_id;  /* the room it was sent in, or NULL */
 	gchar              *mxc;
 	gchar              *mime;
 	gchar              *title;
@@ -54,6 +55,7 @@ viewer_free(
 	Viewer *v = data;
 
 	g_free(v->key);
+	g_free(v->room_id);
 	g_free(v->mxc);
 	g_free(v->mime);
 	g_free(v->title);
@@ -85,10 +87,12 @@ lattice_lrg_close_viewer(
 	lattice_lrg_wake(self);
 }
 
-/* Shows any picture, e.g. an avatar. */
+/* Shows any picture, e.g. an avatar.  @room_id: the room it was sent in,
+ * which says whether it may play, or NULL. */
 void
 lattice_lrg_view_picture(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *mxc,
 	const gchar       *mime,
 	const gchar       *title
@@ -100,6 +104,7 @@ lattice_lrg_view_picture(
 	lattice_lrg_close_viewer(self);
 	lattice_lrg_close_menu(self);
 	v = g_new0(Viewer, 1);
+	v->room_id = g_strdup(room_id);
 	v->mxc = g_strdup(mxc);
 	v->mime = g_strdup(mime);
 	v->title = g_strdup(title != NULL ? title : "Picture");
@@ -122,7 +127,8 @@ lattice_lrg_view_message(
 
 	if (!lattice_lrg_is_picture(item))
 		return;
-	lattice_lrg_view_picture(self, lattice_timeline_item_get_media_mxc(item), lattice_timeline_item_get_media_mimetype(item),
+	lattice_lrg_view_picture(self, self->pane != NULL ? self->pane->room_id : NULL,
+	                         lattice_timeline_item_get_media_mxc(item), lattice_timeline_item_get_media_mimetype(item),
 	                         name != NULL && *name != '\0' ? name : lattice_timeline_item_get_body(item));
 	v = viewer_of(self);
 	if (v != NULL)
@@ -190,7 +196,7 @@ viewer_paint(
 		return;
 	veil = lattice_lrg_color(p->window, 0.86 * CLAMP(v->open.value, 0.0f, 1.0f));
 	lrg_paint_list_rect(list, x, y, width, height, 0.0f, &veil);
-	texture = lattice_lrg_media_get_original(self, v->mxc, v->mime, &failed);
+	texture = lattice_lrg_media_get_original(self, v->room_id, v->mxc, v->mime, &failed);
 	if (texture != NULL)
 	{
 		gfloat shown = 0.94f + 0.06f * v->open.value;

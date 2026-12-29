@@ -104,7 +104,6 @@ Under =build/release/= (or =build/debug/=):
 | =lattice= | the binary: self-contained (liblattice and deps/ statically linked, only system libraries shared, no rpath) |
 | =lattice-genconfig= | build tool for =make config-files= |
 | =lattice-version-generated.h= | version macros from =config.mk= and the git SHA |
-| =lattice-default-config.h= | =data/default-config.yaml= as a C string |
 | =obj/= | objects and dependency files |
 | =tests/= | test binaries (=-rpath '$ORIGIN/..'=) |
 
@@ -113,7 +112,7 @@ Under =build/release/= (or =build/debug/=):
 | File | Generated from | By | Checked in |
 |------+----------------+----+------------|
 | =lattice-version-generated.h= | =VERSION_*= in =config.mk=, =git rev-parse= (=-UNSTAGED= for a dirty tree) | every build (rewritten only when it changes) | no |
-| =lattice-default-config.h= | =data/default-config.yaml= | every build (=sed= into a C string) | no |
+| =default-config.yaml= (installed) | the schema, without other systems' options | =make install= | no |
 | =data/default-config.yaml= | the schema | =make config-files= | yes |
 | =docs/configuration/options.org= | the schema | =make config-files= | yes |
 | =docs/screenshots/*.png= | the GTK frontend | =make screenshots= | yes |

@@ -1,7 +1,8 @@
 # lattice configuration
 #
 # Generated from the option schema (src/config/lattice-config-schema.c) by
-# `make config-files`; `lattice --generate-yaml-config` prints the same text.
+# `make config-files`; `lattice --generate-yaml-config` prints the options that
+# are read on your system.
 #
 # lattice reads the first of: --config PATH, $LATTICE_CONFIG,
 # $XDG_CONFIG_HOME/lattice/config.yaml (~/.config/lattice/config.yaml),

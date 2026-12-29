@@ -680,6 +680,20 @@ test_rooms(void)
 	g_assert_true(lattice_config_set_boolean(config, "media.macos.animate_unencrypted", FALSE, NULL));
 	g_assert_cmpint(lattice_media_can_animate_in_room(config, TRUE), ==, can);
 	g_assert_cmpint(lattice_media_can_animate_in_room(config, FALSE), ==, can && !options);
+
+	/* what frontends ask: a room nobody knows counts as encrypted */
+	{
+		g_autoptr(LatticeConfig) defaults = lattice_config_new();
+		g_autoptr(LatticeApp) app = lattice_app_new(defaults);
+
+		g_assert_cmpint(lattice_app_can_animate_in_room(app, NULL), ==, can && !options);
+		g_assert_cmpint(lattice_app_can_animate_in_room(app, "!nowhere:mock.test"), ==, can && !options);
+		lattice_app_activate_demo(app);
+		g_assert_cmpint(lattice_app_can_animate_in_room(app, "!nowhere:lattice.demo"), ==, can && !options);
+		g_assert_nonnull(lattice_app_get_room(app, LATTICE_DEMO_ROOM_ID));
+		g_assert_cmpint(lattice_app_can_animate_in_room(app, LATTICE_DEMO_ROOM_ID), ==,
+		                can && !(options && lattice_room_get_encrypted(lattice_app_get_room(app, LATTICE_DEMO_ROOM_ID))));
+	}
 }
 
 /* cut short or flipped at every kind of place: an error or a sane result,

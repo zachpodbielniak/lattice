@@ -18,7 +18,7 @@ Options are parsed with GLib's =GOptionContext= in =clients/main.c=. Unknown opt
 | =-b=, =--backend= | =NAME= | Frontend to run: =gtk4= (alias =gtk=), =tui=, =web= (alias =htmx=) or =libregnum= (alias =lrg=), matched case-insensitively. An explicit choice must exist in this build and be able to run here, or lattice exits with an error; it never silently runs a different frontend. |
 | | =--lrg= | =[MODE]= | The libregnum frontend, as =--backend libregnum=. =MODE= is =2d= (the default); =3d=, =3dvr= and =vr= are reserved and refused. Not together with another =--backend=. Needs a build with =LRG_BACKEND=1= ([[file:../frontends/lrg/index.org][lrg]]) |
 | =-c=, =--config= | =PATH= | Read configuration from =PATH= instead of searching. The file must exist. Settings changed in the UI are saved back to =PATH=. |
-| =--generate-yaml-config= | | Print the complete, commented default configuration (the text of =data/default-config.yaml=) and exit. Reads no config file. |
+| =--generate-yaml-config= | | Print the complete, commented default configuration (the text of =data/default-config.yaml=, without other systems' options) and exit. Reads no config file. |
 | =--list-backends= | | List the frontends compiled into this binary with their descriptions; an unusable one shows =[unavailable: reason]=. |
 | =--list-themes= | | List built-in and user themes as =nick label=, marking the active one with =(active)=. |
 | =--list-plugins= | | Discover and load the plugins (=plugins.*=), then list each as =id version runtime state granted=[...] requested=[...]= with the reason when it is disabled or failed, then the registered =/commands=; problems (invalid manifests, shadowed ids, bad grants) go to stderr. |

@@ -29,6 +29,7 @@
 #define RS LATTICE_CONFIG_FLAG_RESTART
 #define SC LATTICE_CONFIG_FLAG_SECURITY
 #define DY LATTICE_CONFIG_FLAG_DYNAMIC
+#define MC LATTICE_CONFIG_FLAG_MACOS
 
 static const LatticeConfigOption schema[] = {
 	/* ── ui ─────────────────────────────────────────────────────────── */
@@ -248,12 +249,12 @@ static const LatticeConfigOption schema[] = {
 	  "Remove EXIF/GPS metadata from images before upload." },
 	{ "media.compress_images", B, NF, "true", NULL, 0, 0, NULL,
 	  "Downscale large images before upload (the original can still be sent as a file)." },
-	{ "media.macos", S, NF, NULL, NULL, 0, 0, NULL,
+	{ "media.macos", S, MC, NULL, NULL, 0, 0, NULL,
 	  "Only macOS reads these. It has no glycin, so animated images (GIF, WebP, APNG) are decoded by the system's "
 	  "ImageIO, in a process of their own that is sandboxed before it reads one. Off: the first frame is shown." },
-	{ "media.macos.animate_unencrypted", B, NF, "true", NULL, 0, 0, NULL,
+	{ "media.macos.animate_unencrypted", B, MC, "true", NULL, 0, 0, NULL,
 	  "Play animated images in unencrypted rooms, as ui.gif_autoplay says." },
-	{ "media.macos.animate_encrypted", B, SC, "false", NULL, 0, 0, NULL,
+	{ "media.macos.animate_encrypted", B, SC | MC, "false", NULL, 0, 0, NULL,
 	  "Play animated images in end-to-end encrypted rooms, and wherever the room is not known (a profile picture)." },
 	{ "media.video", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Video links (YouTube, X, Odysee, Vimeo, ...) and video messages: played in the chat, in a window of their "
@@ -907,18 +908,34 @@ append_doc_comment(
 }
 
 /**
- * lattice_config_schema_render_yaml:
+ * lattice_config_option_is_for_this_system:
+ * @option: an option or a section
  *
- * Renders the complete, commented default configuration: every option is
- * present, optional ones commented out with an example, and each carries
- * its documentation, type and allowed values.  This is exactly the text
- * of data/default-config.yaml and of `lattice --generate-yaml-config`.
+ * Whether @option is read on the system lattice runs on.  What lists the
+ * options for a person (preferences, settings, a new config file) leaves
+ * out the others; one that is in the user's file is kept there.
  *
- * Returns: (transfer full): the YAML text
+ * Returns: %FALSE for an option of another system
+ *
+ * Since: 0.67.1
  */
-gchar *
-lattice_config_schema_render_yaml(void)
-{
+gboolean
+lattice_config_option_is_for_this_system(
+	const LatticeConfigOption *option
+){
+	g_return_val_if_fail(option != NULL, FALSE);
+#ifdef __APPLE__
+	return TRUE;
+#else
+	return (option->flags & LATTICE_CONFIG_FLAG_MACOS) == 0;
+#endif
+}
+
+/* The commented configuration: of every system, or of this one. */
+static gchar *
+render_yaml(
+	gboolean every_system
+){
 	GString *out;
 	guint i;
 
@@ -927,7 +944,8 @@ lattice_config_schema_render_yaml(void)
 		"# lattice configuration\n"
 		"#\n"
 		"# Generated from the option schema (src/config/lattice-config-schema.c) by\n"
-		"# `make config-files`; `lattice --generate-yaml-config` prints the same text.\n"
+		"# `make config-files`; `lattice --generate-yaml-config` prints the options that\n"
+		"# are read on your system.\n"
 		"#\n"
 		"# lattice reads the first of: --config PATH, $LATTICE_CONFIG,\n"
 		"# $XDG_CONFIG_HOME/lattice/config.yaml (~/.config/lattice/config.yaml),\n"
@@ -948,6 +966,8 @@ lattice_config_schema_render_yaml(void)
 		gboolean commented;
 
 		o = &schema[i];
+		if (!every_system && !lattice_config_option_is_for_this_system(o))
+			continue;
 		indent = g_strnfill(key_depth(o->key) * 2, ' ');
 		commented = (o->flags & LATTICE_CONFIG_FLAG_COMMENTED) != 0;
 
@@ -1023,6 +1043,40 @@ lattice_config_schema_render_yaml(void)
 }
 
 /**
+ * lattice_config_schema_render_yaml:
+ *
+ * Renders the complete, commented default configuration: every option is
+ * present, optional ones commented out with an example, and each carries
+ * its documentation, type and allowed values.  This is exactly the text
+ * of data/default-config.yaml, the same on every system.
+ *
+ * Returns: (transfer full): the YAML text
+ */
+gchar *
+lattice_config_schema_render_yaml(void)
+{
+	return render_yaml(TRUE);
+}
+
+/**
+ * lattice_config_schema_render_system_yaml:
+ *
+ * lattice_config_schema_render_yaml() without the options that are only
+ * read on other systems (lattice_config_option_is_for_this_system()): the
+ * text of `lattice --generate-yaml-config`, of a new config file and of
+ * the installed default-config.yaml.
+ *
+ * Returns: (transfer full): the YAML text
+ *
+ * Since: 0.67.1
+ */
+gchar *
+lattice_config_schema_render_system_yaml(void)
+{
+	return render_yaml(FALSE);
+}
+
+/**
  * lattice_config_schema_render_org:
  *
  * Renders the option reference for docs/configuration/options.org.
@@ -1086,6 +1140,8 @@ lattice_config_schema_render_org(void)
 			g_string_append(out, "  - Takes effect after a restart\n");
 		if (o->flags & LATTICE_CONFIG_FLAG_SECURITY)
 			g_string_append(out, "  - Security-relevant: loosening it asks for confirmation\n");
+		if (o->flags & LATTICE_CONFIG_FLAG_MACOS)
+			g_string_append(out, "  - macOS only: not shown on other systems\n");
 	}
 	return g_string_free(out, FALSE);
 }
@@ -1108,6 +1164,7 @@ static const GFlagsValue config_flags_values[] = {
 	{ LATTICE_CONFIG_FLAG_RESTART, "LATTICE_CONFIG_FLAG_RESTART", "restart" },
 	{ LATTICE_CONFIG_FLAG_SECURITY, "LATTICE_CONFIG_FLAG_SECURITY", "security" },
 	{ LATTICE_CONFIG_FLAG_DYNAMIC, "LATTICE_CONFIG_FLAG_DYNAMIC", "dynamic" },
+	{ LATTICE_CONFIG_FLAG_MACOS, "LATTICE_CONFIG_FLAG_MACOS", "macos" },
 	{ 0, NULL, NULL }
 };
 

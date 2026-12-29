@@ -14,7 +14,7 @@ lattice has one configuration file in YAML. Every option is declared once, in th
 3. =$XDG_CONFIG_HOME/lattice/config.yaml= (normally =~/.config/lattice/config.yaml=), if it is a regular file;
 4. each =$XDG_CONFIG_DIRS= entry's =lattice/config.yaml= in order (normally =/etc/xdg/lattice/config.yaml=);
 5. =$(SYSCONFDIR)/lattice/config.yaml= (=/etc/lattice/config.yaml= by default; =SYSCONFDIR= is set at build time);
-6. otherwise the built-in defaults: the text of =data/default-config.yaml=, compiled into the library.
+6. otherwise the built-in defaults: the text of =data/default-config.yaml=, which the library renders from the same schema, without the options of other systems.
 
 =lattice_config_find_path()= returns the file steps 2 to 5 would pick (or =NULL=), and =lattice_config_get_user_path()= returns step 3's path.
 
@@ -114,9 +114,9 @@ To add an option:
 
 1. Add one row to =src/config/lattice-config-schema.c=, inside its section: a section row precedes its children and children are contiguous.
 2. Pick flags: =LATTICE_CONFIG_FLAG_COMMENTED= for an optional setting (rendered commented out with =example=; the default applies until uncommented), =LATTICE_CONFIG_FLAG_RESTART= if it only takes effect after a restart, =LATTICE_CONFIG_FLAG_SECURITY= if changing it away from the default weakens a protection (then also add it to [[file:../security/secure-defaults.org][secure-defaults.org]]).
-3. Run =make config-files=. It builds =tools/lattice-genconfig= and regenerates =data/default-config.yaml= and =docs/configuration/options.org=. The next build embeds the new default config into the library.
+3. Run =make config-files=. It builds =tools/lattice-genconfig= and regenerates =data/default-config.yaml= and =docs/configuration/options.org=. An option that one system alone reads gets that system's flag (=LATTICE_CONFIG_FLAG_MACOS=): both files have it, and every list of options a person sees elsewhere leaves it out.
 4. Run =make tests=. =test-config-schema= checks:
-   - =/schema/no-drift=: the checked-in YAML, the copy embedded in the library and the renderer agree, and so do =options.org= and its renderer;
+   - =/schema/no-drift=: the checked-in YAML and the renderer agree, and so do =options.org= and its renderer;
    - =/schema/defaults-valid=: keys are unique, every row is documented, every default and example validates;
    - =/schema/sections-order=: every option's parent section exists and comes earlier;
    - =/schema/rendered-parses-clean=: the rendered default parses with zero warnings, sets every non-commented key and no commented one.
@@ -125,7 +125,7 @@ Never hand-edit =data/default-config.yaml= or =options.org=. Renaming or removin
 
 * The generated default config
 
-=lattice --generate-yaml-config= prints exactly =data/default-config.yaml=. Its layout:
+=lattice --generate-yaml-config= prints =data/default-config.yaml= without the options that are only read on other systems (=media.macos= anywhere but on macOS). Its layout:
 
 - a header explaining the search order, write-back and that secrets never belong in the file;
 - each top-level section introduced by a rule line and its documentation;

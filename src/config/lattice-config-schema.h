@@ -58,6 +58,8 @@ lattice_config_type_get_type(void) G_GNUC_CONST;
  *   (the models a provider has, the effort levels a model takes); the UI
  *   offers them in a drop-down filled by lattice_ai_list_choices_async(),
  *   never as free text
+ * @LATTICE_CONFIG_FLAG_MACOS: read on macOS only: no other system shows it
+ *   (lattice_config_option_is_for_this_system())
  *
  * Per-option flags.
  */
@@ -67,7 +69,8 @@ typedef enum /*< flags >*/
 	LATTICE_CONFIG_FLAG_COMMENTED = 1 << 0,
 	LATTICE_CONFIG_FLAG_RESTART   = 1 << 1,
 	LATTICE_CONFIG_FLAG_SECURITY  = 1 << 2,
-	LATTICE_CONFIG_FLAG_DYNAMIC   = 1 << 3
+	LATTICE_CONFIG_FLAG_DYNAMIC   = 1 << 3,
+	LATTICE_CONFIG_FLAG_MACOS     = 1 << 4
 } LatticeConfigFlags;
 
 GType
@@ -121,6 +124,11 @@ lattice_config_schema_lookup(
 );
 
 gboolean
+lattice_config_option_is_for_this_system(
+	const LatticeConfigOption *option
+);
+
+gboolean
 lattice_config_option_validate(
 	const LatticeConfigOption  *option,
 	const gchar                *value,
@@ -149,6 +157,9 @@ lattice_config_option_get_section(
 
 gchar *
 lattice_config_schema_render_yaml(void);
+
+gchar *
+lattice_config_schema_render_system_yaml(void);
 
 gchar *
 lattice_config_schema_render_org(void);

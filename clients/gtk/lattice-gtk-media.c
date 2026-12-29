@@ -736,18 +736,14 @@ on_original(
  * @self: the backend
  * @room_id: (nullable): the room an image is shown in
  *
- * lattice_media_can_animate_in_room() for that room; one that is not known
- * counts as encrypted.
+ * lattice_app_can_animate_in_room(), for the frontend's files.
  */
 gboolean
 lattice_gtk_media_can_animate(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
 ){
-	LatticeRoom *room = room_id != NULL ? lattice_app_get_room(self->app, room_id) : NULL;
-
-	return lattice_media_can_animate_in_room(lattice_app_get_config(self->app),
-	                                         room == NULL || lattice_room_get_encrypted(room));
+	return lattice_app_can_animate_in_room(self->app, room_id);
 }
 
 /**
