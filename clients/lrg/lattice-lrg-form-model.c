@@ -389,6 +389,8 @@ lattice_lrg_prefs_rows(
 		LatticeLrgFormRow *row;
 		guint k;
 
+		if (!lattice_config_option_is_for_this_system(option))
+			continue;
 		if (option->type == LATTICE_CONFIG_TYPE_SECTION)
 		{
 			(void)lattice_lrg_form_add(rows, LATTICE_LRG_FORM_HEADING, page, NULL, title, summary);

@@ -46,6 +46,29 @@ glycin keeps loader processes for reuse. One that a hostile image has just kille
 
 gdk-pixbuf (=PIXBUF=1=) also decodes GIF frames (through glycin since 2.44), but its animation API is deprecated: lattice's zero-warnings rule rules it out. Without glycin (=GLYCIN=0=) =lattice_media_decode_animation()= fails with =LATTICE_ERROR_NOT_SUPPORTED= (=lattice_media_can_decode_animation()= says so first) and every frontend shows the first frame.
 
+** macOS
+
+Homebrew has no glycin. The system's own ImageIO decodes the frames of GIF, WebP and APNG (=src/media/lattice-animation-darwin.c=, =LATTICE_HAVE_IMAGEIO=, set by =config.mk= when =GLYCIN=0=), but never in lattice's process: the program is started again as a loader, one process per image. The loader
+
+1. has ImageIO decode five 1×1 images compiled into lattice, because it loads its readers on first use and cannot do so later;
+2. gives up everything (=sandbox_init()= with =(deny default)=) and checks that it did: opening files, starting processes, connecting and sending are refused from then on;
+3. only then reads the image from its standard input, and answers with plain pixels on its standard output.
+
+It gets no environment, 20 seconds of processor time, and is killed when an image takes longer than 30 seconds or the request is cancelled. lattice trusts nothing it says: the size and the number of frames are checked against the bounds above before any frame is decoded, lattice says at which size to draw, and every frame is a length known beforehand. A loader a hostile image crashes ends without a crash report, and the image "could not be read". The next image has a new process, so nothing is retried.
+
+=sandbox_init()= has been marked deprecated since macOS 10.8 and has no replacement for a program outside the App Store. It is looked up at run time; without it, or if it did not hold, nothing is decoded and the first frame is shown.
+
+A program that uses liblattice calls =lattice_media_run_loader()= first in its =main()=: that is where a loader begins, and how the library learns which program to start. One that does not (a Python script) shows first frames on macOS; =lattice_media_can_decode_animation()= says so.
+
+Two options, read and shown on macOS only, say where animations play; =lattice_app_can_animate_in_room()= decides for every frontend that decodes frames (GTK, libregnum), and a room that is not known (a profile picture) counts as encrypted:
+
+| Option | Default | |
+|--------+---------+-|
+| =media.macos.animate_unencrypted= | =true= | unencrypted rooms |
+| =media.macos.animate_encrypted= | =false= | end-to-end encrypted rooms; security-flagged, so turning it on asks first |
+
+ImageIO differs from glycin in one thing seen so far: an area an earlier frame gave back to the background is black, not transparent, in a frame that has no transparent colour itself. The still picture is decoded as everywhere, by gdk-pixbuf in lattice's process.
+
 ** Android
 
 Android has no glycin. Its own =AImageDecoder= (NDK, Android 12) decodes the frames of GIF and WebP, in lattice's process and within the same bounds (=decode_android()=); an APNG gives its first frame. A phone draws at three times the size, so an animation over =LATTICE_ANIMATION_MAX_BYTES= is tried again at a half and a quarter of the size before GTK falls back to the first frame.

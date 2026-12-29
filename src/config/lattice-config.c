@@ -28,8 +28,6 @@
 #include <glib/gstdio.h>
 #include <yaml-glib.h>
 
-#include "lattice-default-config.h"
-
 /**
  * LatticeConfig:
  *
@@ -403,14 +401,19 @@ lattice_config_init(
  * lattice_config_get_default_yaml:
  *
  * Returns the built-in default configuration: the text of
- * data/default-config.yaml compiled into the library.
+ * data/default-config.yaml, without the options that are only read on
+ * other systems (lattice_config_schema_render_system_yaml()).
  *
  * Returns: (transfer none): the YAML text
  */
 const gchar *
 lattice_config_get_default_yaml(void)
 {
-	return lattice_default_config_yaml;
+	static gsize text = 0;
+
+	if (g_once_init_enter(&text))
+		g_once_init_leave(&text, (gsize)lattice_config_schema_render_system_yaml());
+	return (const gchar *)text;
 }
 
 /**
@@ -441,7 +444,7 @@ lattice_config_new(void)
 	g_autoptr(GError) error = NULL;
 
 	self = g_object_new(LATTICE_TYPE_CONFIG, NULL);
-	if (!parse_into(self, lattice_default_config_yaml, "built-in defaults", &error))
+	if (!parse_into(self, lattice_config_get_default_yaml(), "built-in defaults", &error))
 		g_error("built-in default config does not parse: %s", error->message);
 	self->save_path = lattice_config_get_user_path();
 	return self;

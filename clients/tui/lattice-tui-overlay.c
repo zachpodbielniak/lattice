@@ -706,7 +706,25 @@ settings_options(void)
 	out = g_array_new(FALSE, FALSE, sizeof(guint));
 	n = lattice_config_schema_get_n_options();
 	for (i = 0; i < n; i++)
-		if (lattice_config_schema_get_option(i)->type != LATTICE_CONFIG_TYPE_SECTION)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+
+		if (opt->type != LATTICE_CONFIG_TYPE_SECTION && lattice_config_option_is_for_this_system(opt))
+			g_array_append_val(out, i);
+	}
+	return out;
+}
+
+/* The rows of the list: the options and their sections' headers. */
+static GArray *
+settings_rows(void)
+{
+	GArray *out = g_array_new(FALSE, FALSE, sizeof(guint));
+	guint n = lattice_config_schema_get_n_options();
+	guint i;
+
+	for (i = 0; i < n; i++)
+		if (lattice_config_option_is_for_this_system(lattice_config_schema_get_option(i)))
 			g_array_append_val(out, i);
 	return out;
 }
@@ -972,8 +990,9 @@ draw_settings(
 	LatticeTuiBackend *self
 ){
 	g_autoptr(GArray) options = NULL;
-	guint n_rows;
-	guint selected_row;
+	g_autoptr(GArray) rows = NULL;
+	guint selected;
+	gint at = 0;
 	gint y;
 	gint x;
 	gint h;
@@ -987,23 +1006,25 @@ draw_settings(
 	h = self->rows - 2;
 	lattice_tui_draw_box(self, &y, &x, &h, &w, "Settings (every option of config.yaml)");
 	/* every schema entry is a row: sections are the headers */
-	n_rows = lattice_config_schema_get_n_options();
+	rows = settings_rows();
 	options = settings_options();
 	self->ov_sel = CLAMP(self->ov_sel, 0, (gint)options->len - 1);
-	selected_row = g_array_index(options, guint, self->ov_sel);
+	selected = g_array_index(options, guint, self->ov_sel);
+	while (at + 1 < (gint)rows->len && g_array_index(rows, guint, at) != selected)
+		at++;
 
 	/* keep the selection (and its section header) in view */
 	body = h - 7;
-	if ((gint)selected_row - 1 < self->ov_top)
-		self->ov_top = MAX(0, (gint)selected_row - 1);
-	if ((gint)selected_row >= self->ov_top + body)
-		self->ov_top = (gint)selected_row - body + 1;
+	if (at - 1 < self->ov_top)
+		self->ov_top = MAX(0, at - 1);
+	if (at >= self->ov_top + body)
+		self->ov_top = at - body + 1;
 
 	title_w = 26;
 	value_w = MIN(28, w / 4);
-	for (i = 0; i < body && self->ov_top + i < (gint)n_rows; i++)
+	for (i = 0; i < body && self->ov_top + i < (gint)rows->len; i++)
 	{
-		guint index = (guint)(self->ov_top + i);
+		guint index = g_array_index(rows, guint, self->ov_top + i);
 		const LatticeConfigOption *opt = lattice_config_schema_get_option(index);
 		gint row = y + 3 + i;
 
@@ -1013,7 +1034,7 @@ draw_settings(
 			continue;
 		}
 		{
-			gboolean sel = (index == selected_row);
+			gboolean sel = (index == selected);
 			gshort pair = sel ? PAIR_POPUP_SEL : PAIR_POPUP;
 			g_autofree gchar *title = lattice_config_option_get_title(opt);
 			g_autofree gchar *value = setting_value(self, opt);
@@ -1036,7 +1057,7 @@ draw_settings(
 	/* the editor, a question, or feedback; then the keys */
 	if (self->ov_editing)
 	{
-		const LatticeConfigOption *opt = lattice_config_schema_get_option(selected_row);
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(selected);
 		g_autofree gchar *label = g_strdup_printf("%s%s:", opt->key,
 		                                          opt->type == LATTICE_CONFIG_TYPE_STRING_LIST ? " (comma-separated)"
 		                                                                                       : "");

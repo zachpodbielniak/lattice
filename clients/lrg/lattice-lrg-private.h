@@ -740,6 +740,7 @@ lattice_lrg_media_has(
 GrlTexture *
 lattice_lrg_media_get_original(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *mxc,
 	const gchar       *mime,
 	gboolean          *failed
@@ -755,6 +756,7 @@ lattice_lrg_media_get_file(
 GrlTexture *
 lattice_lrg_media_animate(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *mxc,
 	guint              size,
 	gboolean           play,
@@ -1874,6 +1876,7 @@ lattice_lrg_attach_first_picture(
 void
 lattice_lrg_media_adopt(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *key,
 	GBytes            *bytes,
 	guint              size
@@ -2203,6 +2206,7 @@ lattice_lrg_viewer_is_open(
 void
 lattice_lrg_view_picture(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *mxc,
 	const gchar       *mime,
 	const gchar       *title

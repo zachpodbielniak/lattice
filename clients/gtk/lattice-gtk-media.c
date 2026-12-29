@@ -720,7 +720,7 @@ on_original(
 		original_free(load);
 		return;
 	}
-	if (load->animate && lattice_media_can_decode_animation())
+	if (load->animate)
 	{
 		load->bytes = g_bytes_ref(bytes);
 		lattice_media_decode_animation_async(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, NULL,
@@ -729,6 +729,21 @@ on_original(
 	}
 	lattice_media_decode_image_async(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, NULL,
 	                                 on_original_decoded, load);
+}
+
+/**
+ * lattice_gtk_media_can_animate:
+ * @self: the backend
+ * @room_id: (nullable): the room an image is shown in
+ *
+ * lattice_app_can_animate_in_room(), for the frontend's files.
+ */
+gboolean
+lattice_gtk_media_can_animate(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+){
+	return lattice_app_can_animate_in_room(self->app, room_id);
 }
 
 /**

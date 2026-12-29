@@ -596,7 +596,7 @@ on_poster(
 	(void)source;
 	if (bytes != NULL && !f->gone)
 	{
-		lattice_lrg_media_adopt(f->self, f->key, bytes, 960);
+		lattice_lrg_media_adopt(f->self, NULL, f->key, bytes, 960);
 		f->poster_came = TRUE;
 	}
 	film_unref(f);

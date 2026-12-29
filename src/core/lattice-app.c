@@ -2690,6 +2690,32 @@ lattice_app_get_room(
 }
 
 /**
+ * lattice_app_can_animate_in_room:
+ * @self: a #LatticeApp
+ * @room_id: (nullable): the room an image is shown in; %NULL when it is
+ *   not a room's (a profile picture)
+ *
+ * What a frontend asks before it decodes the frames of an animated image:
+ * lattice_media_can_animate_in_room() for that room.  One that is not
+ * known counts as encrypted.
+ *
+ * Returns: %TRUE when animations play there; else show the first frame
+ *
+ * Since: 0.67.1
+ */
+gboolean
+lattice_app_can_animate_in_room(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeRoom *room;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	room = room_id != NULL ? lattice_app_get_room(self, room_id) : NULL;
+	return lattice_media_can_animate_in_room(self->config, room == NULL || lattice_room_get_encrypted(room));
+}
+
+/**
  * lattice_app_open_room:
  * @self: a #LatticeApp
  * @room_id: (nullable): the room a frontend now shows, or %NULL when it

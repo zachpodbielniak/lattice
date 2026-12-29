@@ -59,6 +59,7 @@ static const struct
 	{ "matrix", "Network", "network-server-symbolic" },
 	{ "security", "Privacy", "security-high-symbolic" },
 	{ "media", "Media", "image-x-generic-symbolic" },
+	{ "media.macos", "macOS", "image-x-generic-symbolic" },   /* a group: its name only */
 	{ "plugins", "Plugins", "application-x-addon-symbolic" },
 	{ "stickers", "Stickers", "face-smile-symbolic" },
 	{ "ai", "AI", "starred-symbolic" },
@@ -1944,6 +1945,8 @@ page_fill_rows(
 		/* the next top-level section is another page's */
 		if (fill->next > fill->first && (strchr(opt->key, '.') == NULL || fill->no_ai))
 			break;
+		if (!lattice_config_option_is_for_this_system(opt))
+			continue;
 		if (rows == 0)
 			return FALSE;
 		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
@@ -2243,8 +2246,9 @@ smoke_prefs_report(
 	{
 		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
 
-		/* without AI its page is one explanation */
-		if (opt->type == LATTICE_CONFIG_TYPE_SECTION ||
+		/* without AI its page is one explanation; another system's
+		 * options have no row */
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION || !lattice_config_option_is_for_this_system(opt) ||
 		    (g_str_has_prefix(opt->key, "ai.") && !lattice_ai_is_supported()))
 			continue;
 		if (wanted < found->len && strcmp(g_ptr_array_index(found, wanted), opt->key) == 0)

@@ -1091,7 +1091,7 @@ test_viewer(void)
 	press(&c, "ESC");
 
 	/* never anything but mxc:// */
-	lattice_lrg_view_picture(c.self, "https://example.org/x.png", "image/png", "x");
+	lattice_lrg_view_picture(c.self, NULL, "https://example.org/x.png", "image/png", "x");
 	g_assert_false(lattice_lrg_viewer_is_open(c.self));
 
 	lattice_lrg_view_message(c.self, gif);

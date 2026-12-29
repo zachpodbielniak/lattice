@@ -480,6 +480,7 @@ frame_of(
 GrlTexture *
 lattice_lrg_media_animate(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *mxc,
 	guint              size,
 	gboolean           play,
@@ -490,7 +491,7 @@ lattice_lrg_media_animate(
 
 	*moves = FALSE;
 	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || self->animations == NULL || lattice_lrg_is_locked(self) ||
-	    !lattice_media_can_decode_animation())
+	    !lattice_app_can_animate_in_room(self->app, room_id))
 		return NULL;
 	key = g_strdup_printf("%s %u", mxc, size);
 	a = g_hash_table_lookup(self->animations, key);
@@ -522,6 +523,7 @@ lattice_lrg_media_animate(
 GrlTexture *
 lattice_lrg_media_get_original(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *mxc,
 	const gchar       *mime,
 	gboolean          *failed
@@ -532,7 +534,7 @@ lattice_lrg_media_get_original(
 	*failed = FALSE;
 	/* asked for with a click: it plays whatever ui.gif_autoplay says */
 	if (lattice_media_is_animatable_mime(mime))
-		texture = lattice_lrg_media_animate(self, mxc, VIEWER_SIDE, TRUE, &moves);
+		texture = lattice_lrg_media_animate(self, room_id, mxc, VIEWER_SIDE, TRUE, &moves);
 	return moves && texture != NULL ? texture : get(self, mxc, VIEWER_SIDE, TRUE, failed);
 }
 
@@ -603,6 +605,7 @@ lattice_lrg_media_clear(
 void
 lattice_lrg_media_adopt(
 	LatticeLrgBackend *self,
+	const gchar       *room_id,
 	const gchar       *key,
 	GBytes            *bytes,
 	guint              size
@@ -620,7 +623,7 @@ lattice_lrg_media_adopt(
 	r->key = g_strdup(key);
 	r->size = size;
 	lattice_media_decode_image_async(bytes, size, size, self->media_cancel, on_decoded, r);
-	if (!lattice_media_can_decode_animation())
+	if (!lattice_app_can_animate_in_room(self->app, room_id))
 		return;
 	g_hash_table_insert(self->animations, g_strdup(key), g_new0(LatticeLrgAnimation, 1));
 	r = g_new0(Request, 1);

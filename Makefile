@@ -153,6 +153,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
 	src/media/lattice-animation.c \
+	src/media/lattice-animation-darwin.c \
 	src/media/lattice-voice.c \
 	src/media/lattice-video.c \
 	src/media/lattice-external-player.c \
@@ -343,7 +344,7 @@ PUBLIC_HEADERS = \
 	src/call/lattice-screen-cast.h \
 	src/call/lattice-call.h
 
-GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
+GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h \
                     $(OUTDIR)/lattice-tallow-host.h $(OUTDIR)/lattice-scenes.h
 
 # ── the binary: presentation only ──────────────────────────────────────
@@ -390,13 +391,6 @@ $(OUTDIR)/lattice-version-generated.h: config.mk $(BUILD_FLAGS_STAMP) | $(OBJ_DI
 		'#define LATTICE_VERSION_STRING "$(VERSION)"' \
 		'#define LATTICE_GIT_SHA "$(GIT_SHA)"' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
-
-# data/default-config.yaml embedded as a C string: the binary carries its
-# own defaults and `--generate-yaml-config` prints exactly this file.
-$(OUTDIR)/lattice-default-config.h: data/default-config.yaml | $(OBJ_DIRS_STAMP)
-	@echo 'static const gchar lattice_default_config_yaml[] =' > $@
-	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@
-	@echo ';' >> $@
 
 # src/plugin/lattice-tallow-host.tlw, the `lattice` module a Tallow plugin
 # imports, embedded as a C string: an installed library needs no file for it.
@@ -602,6 +596,10 @@ $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MAT
 $(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \
               $(OBJDIR)/lib/core/lattice-error.o | $(OBJ_DIRS_STAMP)
 	$(CC) $(LIB_CFLAGS) -o $@ $^ $(LIB_PKG_LIBS)
+
+# the installed default config: without the options of other systems
+$(OUTDIR)/default-config.yaml: $(GENCONFIG)
+	$(GENCONFIG) --system-yaml $@
 
 .PHONY: emoji-table  ## Regenerate src/render/lattice-emoji-table.c from data/emoji/ (needs yq, gawk, iconv)
 emoji-table:
@@ -1399,7 +1397,7 @@ uninstall-local:
 	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
 
 .PHONY: install  ## Install lattice, liblattice, headers, .pc, GIR and data under PREFIX
-install: all
+install: all $(OUTDIR)/default-config.yaml
 	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR) \
 		$(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
 	install -m 0755 $(BIN_TARGET) $(DESTDIR)$(BINDIR)/
@@ -1415,7 +1413,7 @@ endif
 	cd src && for h in $(patsubst src/%,%,$(PUBLIC_HEADERS)); do \
 		$(INSTALL_FILE) 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
 	install -m 0644 $(OUTDIR)/lattice-version-generated.h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/
-	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
+	install -m 0644 $(OUTDIR)/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
 	install -d $(DESTDIR)$(DATADIR)/lattice/themes
 	install -m 0644 data/themes/*.css $(DESTDIR)$(DATADIR)/lattice/themes/
 	# the built-in plugins: installed, never on until the user turns one on

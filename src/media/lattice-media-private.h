@@ -77,6 +77,53 @@ lattice_media_prepare_sync(
 	GError       **error
 );
 
+#ifdef LATTICE_HAVE_IMAGEIO
+/* lattice-animation-darwin.c: ImageIO in a sandboxed process (macOS) */
+typedef struct _LatticeImageLoader LatticeImageLoader;
+
+G_GNUC_INTERNAL gboolean
+lattice_image_loader_available(void);
+
+G_GNUC_INTERNAL gboolean
+lattice_image_loader_main(
+	gint    argc,
+	gchar **argv,
+	gint   *status
+);
+
+G_GNUC_INTERNAL LatticeImageLoader *
+lattice_image_loader_new(
+	GBytes        *data,
+	GCancellable  *cancellable,
+	guint         *width,
+	guint         *height,
+	guint         *n_frames,
+	GError       **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_image_loader_set_size(
+	LatticeImageLoader  *self,
+	guint                width,
+	guint                height,
+	GError             **error
+);
+
+G_GNUC_INTERNAL GBytes *
+lattice_image_loader_next_frame(
+	LatticeImageLoader  *self,
+	guint               *delay_ms,
+	GError             **error
+);
+
+G_GNUC_INTERNAL void
+lattice_image_loader_free(
+	LatticeImageLoader *self
+);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeImageLoader, lattice_image_loader_free)
+#endif
+
 #ifdef __ANDROID__
 /* lattice-animation.c */
 G_GNUC_INTERNAL GBytes *

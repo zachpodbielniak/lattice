@@ -665,6 +665,9 @@ main(
 	GPtrArray *warnings;
 	guint i;
 
+	/* macOS: this process may be there for one image (sandboxed) */
+	if (lattice_media_run_loader(argc, argv, &status))
+		return status;
 	setlocale(LC_ALL, "");
 #ifdef __ANDROID__
 	if (!android_init())

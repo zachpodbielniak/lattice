@@ -1834,9 +1834,16 @@ lattice_gtk_media_load_original(
 	gpointer           data
 );
 
+gboolean
+lattice_gtk_media_can_animate(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
 AdwDialog *
 lattice_gtk_media_view(
 	LatticeGtkBackend   *self,
+	const gchar         *room_id,
 	LatticeTimelineItem *item
 );
 

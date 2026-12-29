@@ -102,7 +102,7 @@
 | =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
 | =lattice-demo-source.h= | =src/model/= | =LatticeDemoSource=, =LATTICE_DEMO_OWN_USER_ID=, =LATTICE_DEMO_ROOM_ID=, =LATTICE_DEMO_ACK_DELAY_MS= |
 | =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps, =lattice_media_check_upload_size()= (the server's limit, =LATTICE_ERROR_TOO_LARGE=), =lattice_media_check_playable()= (a downloaded file is a sound or film itself, not a list of addresses a player would fetch); decoding for display: =lattice_media_decode_image()= |
-| =lattice-animation.h= | =src/media/= | animated images for display: =LatticeAnimation= (frames, delays), =lattice_media_decode_animation()= / =_async()= (glycin, bounded: =LATTICE_ANIMATION_MAX_FRAMES=, =LATTICE_ANIMATION_MAX_BYTES=, =LATTICE_ANIMATION_MIN_DELAY_MS=), =lattice_media_can_decode_animation()=, =lattice_media_is_animatable_mime()=, =LatticeGifAutoplay= and =lattice_media_gif_autoplay_effective()= (=ui.gif_autoplay=) |
+| =lattice-animation.h= | =src/media/= | animated images for display: =LatticeAnimation= (frames, delays), =lattice_media_can_animate_in_room()= (behind =lattice_app_can_animate_in_room()=, what a frontend asks first), =lattice_media_run_loader()= (first in =main()=, for macOS), =lattice_media_decode_animation()= / =_async()= (glycin, bounded: =LATTICE_ANIMATION_MAX_FRAMES=, =LATTICE_ANIMATION_MAX_BYTES=, =LATTICE_ANIMATION_MIN_DELAY_MS=), =lattice_media_can_decode_animation()=, =lattice_media_is_animatable_mime()=, =LatticeGifAutoplay= and =lattice_media_gif_autoplay_effective()= (=ui.gif_autoplay=) |
 | =lattice-qr.h= | =src/security/= | =lattice_qr_encode()=, =lattice_qr_is_supported()=, =LATTICE_QR_MAX_INPUT=; decoding: =lattice_qr_can_decode()=, =lattice_qr_decode_image()=, =lattice_qr_decode_gray()=, =lattice_qr_payload_from_scanner()=, =LATTICE_QR_DECODE_MAX_BYTES=, =LATTICE_QR_DECODE_MAX_SIDE= |
 | =lattice-device.h= | =src/security/= | =LatticeDevice= |
 | =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |
@@ -131,7 +131,7 @@
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
 
-Generated (not hand-written, but installed): =lattice-version-generated.h= (=LATTICE_MAJOR_VERSION=, =LATTICE_MINOR_VERSION=, =LATTICE_MICRO_VERSION=, =LATTICE_VERSION_STRING=, =LATTICE_GIT_SHA=, from =config.mk=). Private to the library: =lattice-default-config.h= (=data/default-config.yaml= as a C string), =lattice-tallow-host.h= (=src/plugin/lattice-tallow-host.tlw= as a C string), and the uninstalled =lattice-plugin-private.h= and =lattice-sticker-private.h= (the host API shared by both runtimes, internal setters; =G_GNUC_INTERNAL=, not introspected).
+Generated (not hand-written, but installed): =lattice-version-generated.h= (=LATTICE_MAJOR_VERSION=, =LATTICE_MINOR_VERSION=, =LATTICE_MICRO_VERSION=, =LATTICE_VERSION_STRING=, =LATTICE_GIT_SHA=, from =config.mk=). Private to the library: =lattice-tallow-host.h= (=src/plugin/lattice-tallow-host.tlw= as a C string), and the uninstalled =lattice-plugin-private.h= and =lattice-sticker-private.h= (the host API shared by both runtimes, internal setters; =G_GNUC_INTERNAL=, not introspected).
 
 Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= in the =Makefile= (which feeds install and =g-ir-scanner=), give it the inclusion guard, and add it to the table above so =make docs-check= passes.
 
@@ -202,6 +202,7 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_get_active_account(self)= | transfer none, nullable | =NULL= in the demo or when signed out |
 | =lattice_app_set_notifier(self, notifier)= | | the frontend's =LatticeNotifier= |
 | =lattice_app_get_room(self, room_id)= | transfer none, nullable | the active account's =LatticeRoom=; an offline one in the demo |
+| =lattice_app_can_animate_in_room(self, room_id)= | whether animations play | what a frontend asks before it decodes frames; a room that is not known (or =NULL=) counts as encrypted |
 | =lattice_app_open_room(self, room_id)= / =lattice_app_mark_read(self, room_id)= | | the =room_opened= hook and the read marker (the demo clears the room's counts) |
 | =lattice_app_get_room_muted(self, room_id)= | whether the room is muted | the room itself is in =notifications.muted_rooms=: its messages never notify on this device |
 | =lattice_app_set_room_muted(self, room_id, muted, error)= | =TRUE= when in force | adds the room to that list or takes it out, saved in the background |
@@ -268,17 +269,19 @@ The icon registers with =org.kde.StatusNotifierWatcher= as =org.kde.StatusNotifi
 | Symbol | Notes |
 |--------+-------|
 | =LatticeConfigType= | =SECTION=, =BOOLEAN=, =INT=, =STRING=, =ENUM=, =STRING_LIST= (=LATTICE_TYPE_CONFIG_TYPE=) |
-| =LatticeConfigFlags= | =NONE=, =COMMENTED= (optional; rendered commented out), =RESTART= (takes effect after restart), =SECURITY= (loosening asks for confirmation) (=LATTICE_TYPE_CONFIG_FLAGS=) |
+| =LatticeConfigFlags= | =NONE=, =COMMENTED= (optional; rendered commented out), =RESTART= (takes effect after restart), =SECURITY= (loosening asks for confirmation), =DYNAMIC= (choices known at run time), =MACOS= (read on macOS only) (=LATTICE_TYPE_CONFIG_FLAGS=) |
 | =LatticeConfigOption= | static row: =key=, =type=, =flags=, =default_value= (YAML scalar text; comma-separated for lists; =NULL= for sections), =choices= (allowed values separated by vertical bars), =min=, =max=, =example=, =doc=. Boxed type =LATTICE_TYPE_CONFIG_OPTION= that copies by identity. |
 | =lattice_config_schema_get_n_options()= | number of rows, sections included |
 | =lattice_config_schema_get_option(index)= | transfer none, nullable (out of range) |
 | =lattice_config_schema_lookup(key)= | transfer none, nullable |
+| =lattice_config_option_is_for_this_system(option)= | =FALSE= for an option only another system reads: lists for a person leave it out |
 | =lattice_config_option_validate(option, value, error)= | booleans =true= / =false= (case-insensitive), ints fully parsed and within =min..max=, enums one of =choices=; strings and lists always pass; sections never take a value |
 | =lattice_config_option_get_title(option)= | transfer full: a settings-row title from the key's last part (=ui.show_avatars= → "Show avatars") |
 | =lattice_config_option_get_summary(option)= | transfer full: the first line of the doc |
 | =lattice_config_option_get_choices(option)= | transfer full, zero-terminated: an enum's values (empty otherwise) |
 | =lattice_config_option_get_section(option)= | transfer none: the section row the option belongs to (=ui.tui.keymap= → =ui.tui=) |
-| =lattice_config_schema_render_yaml()= | transfer full: the commented default config (=data/default-config.yaml=) |
+| =lattice_config_schema_render_yaml()= | transfer full: the commented default config (=data/default-config.yaml=), every system's options |
+| =lattice_config_schema_render_system_yaml()= | transfer full: the same without the options of other systems |
 | =lattice_config_schema_render_org()= | transfer full: =docs/configuration/options.org= |
 
 * lattice-config.h — LatticeConfig
@@ -292,7 +295,7 @@ Final =GObject=. Properties: =path= (read-only, the file read or =NULL=), =save-
 | =lattice_config_load(explicit_path, error)= | =--config= path or the search order; built-in defaults when nothing is found |
 | =lattice_config_find_path()= | transfer full, nullable: the first config in the search order |
 | =lattice_config_get_user_path()= | transfer full: =$XDG_CONFIG_HOME/lattice/config.yaml= |
-| =lattice_config_get_default_yaml()= | transfer none: the embedded default config text |
+| =lattice_config_get_default_yaml()= | transfer none: the default config text for this system |
 | =lattice_config_get_path(self)= / =lattice_config_get_save_path(self)= / =lattice_config_set_save_path(self, path)= | where it came from / where it goes |
 | =lattice_config_get_warnings(self)= | transfer none, =GPtrArray= of utf8: load problems |
 | =lattice_config_is_set(self, key)= | the file sets =key= itself (valid or not) |

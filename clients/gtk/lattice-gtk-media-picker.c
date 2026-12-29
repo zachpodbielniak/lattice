@@ -79,6 +79,7 @@ typedef struct
 {
 	GWeakRef            picture;
 	LatticeGifAutoplay  mode;
+	gboolean            animate; /* the room lets animations play */
 	GBytes             *bytes;   /* kept for the still fallback */
 } CellLoad;
 
@@ -165,6 +166,14 @@ on_preview(
 		cell_load_free(load);
 		return;
 	}
+	if (!load->animate)
+	{
+		GBytes *bytes = g_steal_pointer(&load->bytes);
+
+		lattice_media_decode_image_async(bytes, CELL_W * 2, CELL_H * 2, NULL, on_still, load);
+		g_bytes_unref(bytes);
+		return;
+	}
 	lattice_media_decode_animation_async(load->bytes, CELL_W * 2, CELL_H * 2, NULL, on_frames, load);
 }
 
@@ -238,6 +247,7 @@ on_bind(
 	load = g_new0(CellLoad, 1);
 	g_weak_ref_init(&load->picture, picture);
 	load->mode = mode;
+	load->animate = lattice_gtk_media_can_animate(view->backend, lattice_media_picker_get_room_id(view->picker));
 	g_object_set_data_full(G_OBJECT(picture), "lattice-pick-cancel", g_object_ref(cancel), g_object_unref);
 	lattice_media_picker_load_preview_async(view->picker, item, cancel, on_preview, load);
 }
