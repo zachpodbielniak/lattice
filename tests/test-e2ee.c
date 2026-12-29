@@ -1140,9 +1140,10 @@ test_unencrypted_verification(void)
 	Party *alice;
 	Party *bob;
 	Party *second;
-	const gchar *mine;
-	const gchar *device;
-	const gchar *others;
+	/* copies: what the daemon says of an account replaces the strings */
+	g_autofree gchar *mine = NULL;
+	g_autofree gchar *device = NULL;
+	g_autofree gchar *others = NULL;
 	guint i;
 
 	server = e2_server_new();
@@ -1156,9 +1157,9 @@ test_unencrypted_verification(void)
 	party_wait_ready(second, E2_ROOM);
 	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
 	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, NULL)) == 2);
-	mine = lattice_security_center_get_device_id(alice->security);
-	device = lattice_security_center_get_device_id(bob->security);
-	others = lattice_security_center_get_device_id(second->security);
+	mine = g_strdup(lattice_security_center_get_device_id(alice->security));
+	device = g_strdup(lattice_security_center_get_device_id(bob->security));
+	others = g_strdup(lattice_security_center_get_device_id(second->security));
 	g_signal_connect(alice->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
 
 	/* nobody is listed, then somebody else is: dropped, and said */
