@@ -3129,6 +3129,7 @@ smoke_tick(
 				lattice_gtk_fit_smoke(self);
 				return G_SOURCE_REMOVE;
 			}
+			lattice_gtk_accounts_smoke_start(self);
 			g_print("gui-smoke: welcome offers sign-in: %s\n",
 			        self->chat->welcome_actions != NULL && gtk_widget_get_visible(self->chat->welcome_actions)
 			        ? "yes" : "no");

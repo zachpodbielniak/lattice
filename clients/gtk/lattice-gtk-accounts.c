@@ -196,6 +196,8 @@ on_prompt_response(
  * While the window has only just come up, the question is there at once:
  * it is drawn for the first time, which takes too long to fade in (macOS
  * compiles shaders for it), and nothing can be done before it is answered.
+ * The setting is given back, not set to what it was: GTK stops following
+ * the desktop for one that the program has set.
  */
 static void
 present_prompt(
@@ -211,7 +213,7 @@ present_prompt(
 		g_object_set(settings, "gtk-enable-animations", FALSE, NULL);
 	adw_dialog_present(dialog, backend != NULL ? backend->window : NULL);
 	if (animations)
-		g_object_set(settings, "gtk-enable-animations", TRUE, NULL);
+		gtk_settings_reset_property(settings, "gtk-enable-animations");
 }
 
 static void
@@ -1310,4 +1312,96 @@ lattice_gtk_accounts_smoke_face(
 	smoke->backend = self;
 	smoke->since = g_get_monotonic_time();
 	g_timeout_add(5, face_tick, smoke);
+}
+
+/* ── make gui-smoke: what waits for the first use ────────────────────── */
+
+static void
+on_smoke_animations(
+	GtkSettings *settings,
+	GParamSpec  *pspec,
+	gpointer     user_data
+){
+	gboolean on = TRUE;
+
+	(void)pspec;
+	g_object_get(settings, "gtk-enable-animations", &on, NULL);
+	g_string_append(user_data, on ? " on" : " off");
+}
+
+/* the composer's emoji button under @widget, or NULL */
+static GtkWidget *
+smoke_find_emoji_button(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (GTK_IS_MENU_BUTTON(widget) &&
+	    g_strcmp0(gtk_menu_button_get_icon_name(GTK_MENU_BUTTON(widget)), "face-smile-symbolic") == 0)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL;
+	     child = gtk_widget_get_next_sibling(child))
+		found = smoke_find_emoji_button(child);
+	return found;
+}
+
+/* The page for "no room open", as it is with the accounts opened or not. */
+static void
+smoke_print_page(
+	LatticeGtkBackend *self,
+	gboolean           loading
+){
+	const gchar *text;
+
+	self->accounts_loading = loading;
+	lattice_gtk_chat_update_welcome(self->chat);
+	text = adw_status_page_get_description(ADW_STATUS_PAGE(self->chat->welcome));
+	g_print("gui-smoke: accounts %s: page %s, %s\n", loading ? "loading" : "opened",
+	        self->chat->home_stack != NULL ? gtk_stack_get_visible_child_name(GTK_STACK(self->chat->home_stack)) : "-",
+	        text != NULL && g_str_has_prefix(text, "Opening your accounts") ? "says so" : "says nothing of it");
+}
+
+/**
+ * lattice_gtk_accounts_smoke_start:
+ * @self: the backend, signed in, with a room open
+ *
+ * make gui-smoke: what a start shows and what it puts off.  The page
+ * while the accounts are being opened and after; the question for the
+ * passphrase, which turns animations off for itself alone; the emoji
+ * chooser, which is made when its button is first pressed.
+ */
+void
+lattice_gtk_accounts_smoke_start(
+	LatticeGtkBackend *self
+){
+	GtkSettings *settings = gtk_settings_get_default();
+	g_autoptr(GString) seen = g_string_new(NULL);
+	g_autoptr(LatticeSecretPrompt) prompt = g_object_new(LATTICE_TYPE_GTK_PROMPT, NULL);
+	GtkWidget *emoji = smoke_find_emoji_button(self->window);
+	AdwDialog *dialog;
+	gboolean before = FALSE;
+	gulong id;
+
+	smoke_print_page(self, TRUE);
+	LATTICE_GTK_PROMPT(prompt)->backend = self;
+	id = g_signal_connect(settings, "notify::gtk-enable-animations", G_CALLBACK(on_smoke_animations), seen);
+	lattice_secret_prompt_ask_passphrase_async(prompt, "gui-smoke", NULL, FALSE, NULL, NULL, NULL);
+	g_signal_handler_disconnect(settings, id);
+	dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+	g_print("gui-smoke: passphrase question %s, animations%s\n", dialog != NULL ? "shown" : "NOT SHOWN", seen->str);
+	if (dialog != NULL)
+		adw_dialog_close(dialog);
+	smoke_print_page(self, FALSE);
+
+	if (emoji == NULL)
+	{
+		g_print("gui-smoke: no emoji button\n");
+		return;
+	}
+	before = gtk_menu_button_get_popover(GTK_MENU_BUTTON(emoji)) != NULL;
+	gtk_menu_button_popup(GTK_MENU_BUTTON(emoji));
+	g_print("gui-smoke: emoji chooser %s at the start, %s once asked for\n", before ? "MADE" : "not made",
+	        gtk_menu_button_get_popover(GTK_MENU_BUTTON(emoji)) != NULL ? "made" : "NOT MADE");
+	gtk_menu_button_popdown(GTK_MENU_BUTTON(emoji));
 }

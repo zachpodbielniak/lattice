@@ -584,6 +584,11 @@ lattice_gtk_accounts_smoke_face(
 );
 
 void
+lattice_gtk_accounts_smoke_start(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_profile_dialog(
 	LatticeGtkBackend *self
 );
