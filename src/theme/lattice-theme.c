@@ -362,6 +362,7 @@ static const gchar structure_css[] =
 	".lattice-unread-badge { background-color: @accent_bg_color; color: @accent_fg_color;"
 	" border-radius: 999px; padding: 0 7px; min-height: 18px; font-size: smaller; font-weight: bold; }\n"
 	".lattice-unread-badge.highlight { background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"
+	".lattice-unread-dot { background-color: @accent_bg_color; border-radius: 999px; min-width: 10px; min-height: 10px; }\n"
 	".lattice-invite-badge { color: @accent_color; border: 1px solid @accent_color; border-radius: 999px;"
 	" padding: 0 7px; font-size: smaller; font-weight: bold; }\n"
 	".lattice-ai-mark { color: @accent_color; font-size: smaller; font-style: italic; }\n"

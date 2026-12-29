@@ -24,6 +24,7 @@ Each signed-in =LatticeAccount= owns one =LatticeMatrixBridge= (=src/bridge/latt
 | =canonical_alias=, =avatar_mxc=, =topic= | room state (validated by matrix-glib); a room with no =m.room.avatar= that is a direct chat or has at most two members shows the other person's avatar (Element's rule): the one other id in =m.heroes= (a server may list the own user; it is skipped), else the one other joined or invited member known; a group room keeps its initials. Member events refresh the row, so the other person changing their avatar changes it. Test: =/bridge/dm-avatar= |
 | =last_message=, =last_activity_ms= | the newest event that makes a preview: "You: …", "Bob: …", "* Bob waves", "Bob sent an image", "Bob: Encrypted message", "Bob deleted a message", a state summary; "Invitation" for invites |
 | =unread_count=, =highlight_count= | =unread_notifications= from sync; for encrypted rooms computed locally with the push rules after decryption (=matrix_room_compute_unread_counts()=) |
+| =flags=: =LATTICE_ROOM_FLAGS_UNREAD= | a message of somebody else after the user's read position (receipts, fully-read marker, own newest message), whether or not it notifies: a muted room's too. Not state, reactions, deleted messages or thread replies |
 | =flags= | =DM= (=m.direct=), =FAVOURITE= / =LOW_PRIORITY= (=m.tag=), =INVITE= (membership), =ENCRYPTED= (sticky), =SPACE= (=m.room.create= type) |
 | =spaces= | =m.space.parent= of the room, plus every joined space whose =m.space.child= lists it |
 

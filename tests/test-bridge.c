@@ -1705,6 +1705,70 @@ test_notifications(void)
 	fixture_clear(&f);
 }
 
+/* A room is unread from the first message after the user's read position,
+ * also one that does not notify (the server counts 0, as for a muted
+ * room), and until the receipt or the user's own message moves past it. */
+static void
+test_unread(void)
+{
+	Fixture f = { 0 };
+	LatticeRoomListItem *item;
+
+	fixture_init(&f);
+	item = room_item(&f, DM_ROOM);
+	g_assert_nonnull(item);
+
+	/* read up to here on another device */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"r1\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$r1\",\"origin_server_ts\":8000,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"one\"}}]},"
+	             "\"ephemeral\":{\"events\":[{\"type\":\"m.receipt\",\"content\":{\"$r1\":{\"m.read\":{"
+	             "\"" TH_ALICE "\":{\"ts\":8001}}}}}]},"
+	             "\"unread_notifications\":{\"notification_count\":0,\"highlight_count\":0}}}}}");
+	TH_WAIT_UNTIL(g_strrstr(lattice_room_list_item_get_last_message(item), "one") != NULL);
+	TH_WAIT_UNTIL(!lattice_room_list_item_get_unread(item));
+
+	/* a reaction and a changed topic are nothing to read */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"r2\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.reaction\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$r2\",\"origin_server_ts\":8002,"
+	             "\"content\":{\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$r1\",\"key\":\"x\"}}},"
+	             "{\"type\":\"m.room.topic\",\"state_key\":\"\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$r3\","
+	             "\"origin_server_ts\":8003,\"content\":{\"topic\":\"quiet\"}}]}}}}}");
+	TH_WAIT_UNTIL(g_strcmp0(lattice_room_list_item_get_topic(item), "quiet") == 0);
+	g_assert_false(lattice_room_list_item_get_unread(item));
+
+	/* a message that does not notify */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"r3\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$r4\",\"origin_server_ts\":8004,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"two\"}}]},"
+	             "\"unread_notifications\":{\"notification_count\":0,\"highlight_count\":0}}}}}");
+	TH_WAIT_UNTIL(lattice_room_list_item_get_unread(item));
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(item), ==, 0);
+	g_assert_cmpuint(lattice_room_list_item_get_highlight_count(item), ==, 0);
+
+	/* read on another device */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"r4\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"ephemeral\":{\"events\":["
+	             "{\"type\":\"m.receipt\",\"content\":{\"$r4\":{\"m.read\":{\"" TH_ALICE "\":{\"ts\":8005}}}}}]}}}}}");
+	TH_WAIT_UNTIL(!lattice_room_list_item_get_unread(item));
+
+	/* unread again, and answered from another device */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"r5\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$r5\",\"origin_server_ts\":8006,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"three\"}}]}}}}}");
+	TH_WAIT_UNTIL(lattice_room_list_item_get_unread(item));
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"r6\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$r6\",\"origin_server_ts\":8007,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"mine\"}}]}}}}}");
+	TH_WAIT_UNTIL(!lattice_room_list_item_get_unread(item));
+	fixture_clear(&f);
+}
+
 /* ── plugin hooks ────────────────────────────────────────────────────── */
 
 static void
@@ -2878,6 +2942,7 @@ main(
 	g_test_add_func("/bridge/url-preview", test_url_preview);
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);
 	g_test_add_func("/bridge/notifications", test_notifications);
+	g_test_add_func("/bridge/unread", test_unread);
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);
 	g_test_add_func("/bridge/load-older", test_load_older);
 	g_test_add_func("/bridge/room-actions", test_room_actions);

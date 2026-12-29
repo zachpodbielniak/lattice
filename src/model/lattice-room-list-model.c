@@ -656,7 +656,7 @@ matches(
 			return FALSE;
 		break;
 	case LATTICE_ROOM_FILTER_UNREAD:
-		if (lattice_room_list_item_get_unread_count(item) == 0 || (flags & LATTICE_ROOM_FLAGS_SPACE))
+		if (!lattice_room_list_item_get_unread(item) || (flags & LATTICE_ROOM_FLAGS_SPACE))
 			return FALSE;
 		break;
 	case LATTICE_ROOM_FILTER_FAVOURITES:

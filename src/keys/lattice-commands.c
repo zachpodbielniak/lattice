@@ -519,6 +519,8 @@ lattice_commands_room_candidates(
 
 		if (unread > 0)
 			detail = g_strdup_printf("%u unread \xc2\xb7 %s", unread, last != NULL ? last : "");
+		else if (lattice_room_list_item_get_unread(item))
+			detail = g_strdup_printf("unread \xc2\xb7 %s", last != NULL ? last : "");
 		else
 			detail = g_strdup(last);
 		c = lattice_candidate_new(LATTICE_CANDIDATE_ROOM, lattice_room_list_item_get_name(item), detail,
