@@ -260,6 +260,10 @@ on_invalidated(
 	/* only visible widgets of that type, and once for a burst */
 	if (!self->visible || g_strcmp0(type_id, self->type_id) != 0 || self->invalidate_id != 0)
 		return;
+	/* 0 where the type has an interval is the user's "by hand only"; where
+	 * the type has none either, it is live */
+	if (self->refresh == 0 && self->type != NULL && lattice_widget_type_get_default_refresh(self->type) != 0)
+		return;
 	self->invalidate_id = g_idle_add(on_invalidate_idle, self);
 }
 

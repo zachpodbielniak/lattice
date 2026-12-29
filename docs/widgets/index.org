@@ -74,9 +74,9 @@ An =UNAVAILABLE= widget is never removed and never turns a plugin on by itself. 
 
 - A refresh asks the provider for data asynchronously. Nothing blocks the main loop: LQL runs on its own thread, plugins run their hook under their instruction budget, Matrix widgets read models that are already in memory.
 - A new refresh cancels the one still running; an answer that arrives late (after a newer refresh started, or after the type went away) is dropped, never shown.
-- *Query widgets follow the search index.* =lql.query= and =lql.saved= run again when an account is opened and when new messages are in its index, at most every 30 s, whatever their interval: a widget drawn before the first sync does not stay empty.
+- *Query widgets follow the search index.* =lql.query= and =lql.saved= run again when an account is opened and when new messages are in its index, at most every 30 s, also when their interval is longer: a widget drawn before the first sync does not stay empty. One set to "by hand only" waits for the refresh button.
 - *Only visible widgets refresh on their own.* A frontend tells each widget whether it is on screen (=lattice_widget_instance_set_visible()=). A widget on a dashboard you are not looking at, or in a closed sidebar, does no work at all. When it becomes visible it refreshes at once if it has no data, if it failed, or if its data is older than its interval.
-- An interval of 0 means "by hand only" (the refresh button, or =widget-refresh=), or, for a type whose data changes on its own (the Matrix widgets), "live": the provider emits =::invalidated= when its data changes (at most once a second) and the visible widgets of that type redraw once.
+- An interval of 0 means "by hand only" (the refresh button, or =widget-refresh=), or, for a type whose data changes on its own (the Matrix widgets), "live": the provider emits =::invalidated= when its data changes (at most once a second) and the visible widgets of that type redraw once. A type with an interval of its own that emits it too (the query widgets, =matrix.files=) leaves alone the widgets the user set to 0.
 - Re-listing the same types (another plugin was turned on) keeps every widget's data; only a widget whose type comes back from =UNAVAILABLE= draws again.
 
 * The data format
