@@ -1,21 +1,25 @@
-/* lattice-account-emoji.c - one custom emoji at a time: add a picture, remove one
+/* lattice-account-emoji.c - custom emoji: add pictures, remove one
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * An image pack (MSC2545) is stored whole: whoever writes it replaces all
- * of it.  Adding one emoji is therefore reading the pack there is, putting
- * one image into it and writing it back, and the care here is for the
- * images that were there before:
+ * of it.  Adding emoji is therefore reading the pack there is, putting the
+ * images into it and writing it back, and the care here is for the images
+ * that were there before:
  *
  *   - nothing is written before the account has synced: a pack that was not
  *     read yet would look like none;
- *   - the pack is read when the picture is uploaded, right before it is
+ *   - the pack is read when the pictures are uploaded, right before it is
  *     written, not when the user asked;
  *   - one change at a time per account;
  *   - the account's own pack changes in matrix-glib's copy as soon as the
  *     server took it, but a room's state only comes back with a sync, so
  *     what was sent last is remembered until then.
+ *
+ * Several pictures are one change: every one is read and checked before
+ * the first is uploaded, and the pack is written once, with all of them or
+ * not at all.
  */
 
 #include "lattice.h"
@@ -45,12 +49,22 @@ typedef struct
 
 typedef struct
 {
-	MatrixClient       *client;     /* ref */
-	gchar              *room_id;    /* NULL: the user's own pack */
-	gchar              *state_key;
 	gchar              *shortcode;
-	MatrixEmotePack    *pack;       /* what is being written */
+	gchar              *path;
 	LatticeMediaUpload *upload;
+	gchar              *mxc;
+} EmojiPicture;
+
+typedef struct
+{
+	MatrixClient    *client;     /* ref */
+	gchar           *room_id;    /* NULL: the user's own pack */
+	gchar           *state_key;
+	MatrixEmotePack *pack;       /* what is being written */
+	GPtrArray       *pictures;   /* EmojiPicture: what is added */
+	guint            at;         /* the one being prepared, then uploaded */
+	gboolean         strip_metadata;
+	gsize            max_size;
 } EmojiJob;
 
 static void
@@ -89,6 +103,19 @@ emoji_state(
 }
 
 static void
+emoji_picture_free(
+	gpointer data
+){
+	EmojiPicture *picture = data;
+
+	g_free(picture->shortcode);
+	g_free(picture->path);
+	lattice_media_upload_free(picture->upload);
+	g_free(picture->mxc);
+	g_free(picture);
+}
+
+static void
 emoji_job_free(
 	gpointer data
 ){
@@ -97,9 +124,8 @@ emoji_job_free(
 	g_object_unref(job->client);
 	g_free(job->room_id);
 	g_free(job->state_key);
-	g_free(job->shortcode);
 	g_clear_object(&job->pack);
-	lattice_media_upload_free(job->upload);
+	g_ptr_array_unref(job->pictures);
 	g_free(job);
 }
 
@@ -226,20 +252,92 @@ write_pack(
 		                                 on_pack_written, task);
 }
 
-/* Whether the pack has room for the name: like a new emoji anywhere, it
- * never takes another's place. */
+/* Whether the pack has room for the names: like a new emoji anywhere, one
+ * never takes another's place.  The error names all that are taken. */
 static gboolean
 check_free(
 	MatrixEmotePack  *pack,
-	const gchar      *shortcode,
+	GPtrArray        *pictures,
 	GError          **error
 ){
-	if (pack == NULL || matrix_emote_pack_lookup(pack, shortcode) == NULL)
+	g_autoptr(GString) taken = g_string_new(NULL);
+	guint n = 0;
+	guint i;
+
+	for (i = 0; pack != NULL && i < pictures->len; i++)
+	{
+		const EmojiPicture *picture = g_ptr_array_index(pictures, i);
+
+		if (matrix_emote_pack_lookup(pack, picture->shortcode) != NULL)
+			g_string_append_printf(taken, "%s:%s:", n++ > 0 ? ", " : "", picture->shortcode);
+	}
+	if (n == 0)
 		return TRUE;
-	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
-	            "there is already an emoji called :%s:; choose another name, or remove that one first", shortcode);
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, n == 1
+	            ? "there is already an emoji called %s; choose another name, or remove that one first"
+	            : "there are already emoji called %s; choose other names, or remove those first", taken->str);
 	return FALSE;
 }
+
+/* Ends @task over one picture: with several, the error says which. */
+static void
+picture_failed(
+	GTask  *task,
+	GError *error
+){
+	EmojiJob *job = g_task_get_task_data(task);
+	const EmojiPicture *picture = g_ptr_array_index(job->pictures, job->at);
+
+	if (job->pictures->len > 1)
+		g_prefix_error(&error, ":%s: could not be added, so none was: ", picture->shortcode);
+	job_end(task, error);
+}
+
+/* Every picture is on the server: into the pack with them. */
+static void
+add_pictures(
+	GTask *task
+){
+	EmojiJob *job = g_task_get_task_data(task);
+	GError *error = NULL;
+	guint i;
+
+	/* the pack as it is by now: another device may have changed it */
+	job->pack = read_pack(g_task_get_source_object(task), job);
+	if (!check_free(job->pack, job->pictures, &error))
+	{
+		job_end(task, error);
+		return;
+	}
+	if (job->pack == NULL)
+		job->pack = matrix_emote_pack_new(job->room_id != NULL ? "Room emoji" : "My emoji");
+	for (i = 0; i < job->pictures->len; i++)
+	{
+		const EmojiPicture *picture = g_ptr_array_index(job->pictures, i);
+		g_autoptr(JsonObject) info = json_object_new();
+
+		json_object_set_string_member(info, "mimetype", picture->upload->mimetype);
+		json_object_set_int_member(info, "size", (gint64)g_bytes_get_size(picture->upload->data));
+		if (picture->upload->width > 0 && picture->upload->height > 0)
+		{
+			json_object_set_int_member(info, "w", picture->upload->width);
+			json_object_set_int_member(info, "h", picture->upload->height);
+		}
+		/* an emoji also in a pack of stickers */
+		if (!matrix_emote_pack_add_emote(job->pack, picture->shortcode, picture->mxc, NULL, info,
+		                                 MATRIX_EMOTE_USAGE_EMOTICON, &error))
+		{
+			job_end(task, error);
+			return;
+		}
+	}
+	write_pack(task);
+}
+
+static void
+upload_next(
+	GTask *task
+);
 
 static void
 on_picture_uploaded(
@@ -249,42 +347,41 @@ on_picture_uploaded(
 ){
 	GTask *task = G_TASK(user_data);
 	EmojiJob *job = g_task_get_task_data(task);
-	g_autofree gchar *mxc = NULL;
-	g_autoptr(JsonObject) info = NULL;
+	EmojiPicture *picture = g_ptr_array_index(job->pictures, job->at);
 	GError *error = NULL;
 
-	mxc = matrix_media_manager_upload_finish(MATRIX_MEDIA_MANAGER(source), result, &error);
-	if (mxc == NULL)
+	picture->mxc = matrix_media_manager_upload_finish(MATRIX_MEDIA_MANAGER(source), result, &error);
+	if (picture->mxc == NULL)
 	{
-		job_end(task, error);
+		picture_failed(task, error);
 		return;
 	}
-	/* the pack as it is by now: another device may have changed it */
-	job->pack = read_pack(g_task_get_source_object(task), job);
-	if (!check_free(job->pack, job->shortcode, &error))
-	{
-		job_end(task, error);
-		return;
-	}
-	if (job->pack == NULL)
-		job->pack = matrix_emote_pack_new(job->room_id != NULL ? "Room emoji" : "My emoji");
-	info = json_object_new();
-	json_object_set_string_member(info, "mimetype", job->upload->mimetype);
-	json_object_set_int_member(info, "size", (gint64)g_bytes_get_size(job->upload->data));
-	if (job->upload->width > 0 && job->upload->height > 0)
-	{
-		json_object_set_int_member(info, "w", job->upload->width);
-		json_object_set_int_member(info, "h", job->upload->height);
-	}
-	/* an emoji also in a pack of stickers */
-	if (!matrix_emote_pack_add_emote(job->pack, job->shortcode, mxc, NULL, info, MATRIX_EMOTE_USAGE_EMOTICON,
-	                                 &error))
-	{
-		job_end(task, error);
-		return;
-	}
-	write_pack(task);
+	job->at++;
+	upload_next(task);
 }
+
+static void
+upload_next(
+	GTask *task
+){
+	EmojiJob *job = g_task_get_task_data(task);
+	const EmojiPicture *picture;
+
+	if (job->at == job->pictures->len)
+	{
+		add_pictures(task);
+		return;
+	}
+	picture = g_ptr_array_index(job->pictures, job->at);
+	matrix_media_manager_upload_async(matrix_client_get_media_manager(job->client), picture->upload->data,
+	                                  picture->upload->mimetype, picture->upload->filename,
+	                                  g_task_get_cancellable(task), on_picture_uploaded, task);
+}
+
+static void
+prepare_next(
+	GTask *task
+);
 
 static void
 on_picture_prepared(
@@ -294,20 +391,39 @@ on_picture_prepared(
 ){
 	GTask *task = G_TASK(user_data);
 	EmojiJob *job = g_task_get_task_data(task);
+	EmojiPicture *picture = g_ptr_array_index(job->pictures, job->at);
 	GError *error = NULL;
 
 	(void)source;
-	job->upload = lattice_media_prepare_finish(result, &error);
-	if (job->upload == NULL ||
-	    !lattice_media_check_upload_size(g_bytes_get_size(job->upload->data),
+	picture->upload = lattice_media_prepare_finish(result, &error);
+	if (picture->upload == NULL ||
+	    !lattice_media_check_upload_size(g_bytes_get_size(picture->upload->data),
 	                                     lattice_account_get_upload_limit(g_task_get_source_object(task)), &error))
 	{
-		job_end(task, error);
+		picture_failed(task, error);
 		return;
 	}
-	matrix_media_manager_upload_async(matrix_client_get_media_manager(job->client), job->upload->data,
-	                                  job->upload->mimetype, job->upload->filename, g_task_get_cancellable(task),
-	                                  on_picture_uploaded, task);
+	job->at++;
+	prepare_next(task);
+}
+
+/* Reads and checks one picture after the other, then uploads them. */
+static void
+prepare_next(
+	GTask *task
+){
+	EmojiJob *job = g_task_get_task_data(task);
+	const EmojiPicture *picture;
+
+	if (job->at == job->pictures->len)
+	{
+		job->at = 0;
+		upload_next(task);
+		return;
+	}
+	picture = g_ptr_array_index(job->pictures, job->at);
+	lattice_media_prepare_emoji_async(picture->path, job->strip_metadata, job->max_size,
+	                                  g_task_get_cancellable(task), on_picture_prepared, task);
 }
 
 /*
@@ -322,8 +438,7 @@ job_start(
 	LatticeAccount *self,
 	GTask          *task,
 	const gchar    *room_id,
-	const gchar    *state_key,
-	const gchar    *shortcode
+	const gchar    *state_key
 ){
 	MatrixClient *client = lattice_account_get_client_internal(self);
 	EmojiState *st = emoji_state(self);
@@ -339,7 +454,7 @@ job_start(
 		error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
 		                            "you are not allowed to change this room's emoji");
 	else if (st->saving)
-		error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "another emoji is still being saved");
+		error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "other emoji are still being saved");
 	if (error != NULL)
 	{
 		g_task_return_error(task, error);
@@ -351,7 +466,7 @@ job_start(
 	job->client = g_object_ref(client);
 	job->room_id = g_strdup(room_id);
 	job->state_key = g_strdup(state_key != NULL ? state_key : "");
-	job->shortcode = g_strdup(shortcode);
+	job->pictures = g_ptr_array_new_with_free_func(emoji_picture_free);
 	g_task_set_task_data(task, job, emoji_job_free);
 	return TRUE;
 }
@@ -406,13 +521,8 @@ lattice_account_list_own_emoji(
  * @callback: completed with lattice_account_change_emoji_finish()
  * @user_data: data for @callback
  *
- * Makes a custom emoji of a picture: scaled down to 256 pixels (an
- * animation is kept as it is), its metadata removed
- * (`media.strip_metadata`), at most `stickers.max_size_kb`, uploaded, and
- * put into the user's own pack or the room's default one (MSC2545) beside
- * what is there.  A name that is taken is refused with
- * %LATTICE_ERROR_INVALID, a room the user may not change with
- * %LATTICE_ERROR_DENIED before anything is read or sent.
+ * Makes a custom emoji of a picture: lattice_account_add_emojis_async()
+ * with one.
  *
  * Since: 0.67.0
  */
@@ -426,47 +536,141 @@ lattice_account_add_emoji_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
+	const gchar *shortcodes[] = { shortcode, NULL };
+	const gchar *paths[] = { path, NULL };
+
+	g_return_if_fail(shortcode != NULL);
+	g_return_if_fail(path != NULL);
+	lattice_account_add_emojis_async(self, room_id, shortcodes, paths, cancellable, callback, user_data);
+}
+
+/* The names and pictures as @out, or the reason they cannot be added. */
+static gboolean
+read_pictures(
+	const gchar * const  *shortcodes,
+	const gchar * const  *paths,
+	GPtrArray            *out,
+	GError              **error
+){
+	g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+	guint n = g_strv_length((gchar **)shortcodes);
+	guint i;
+
+	if (n == 0 || n != g_strv_length((gchar **)paths))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "every emoji needs a name and a picture");
+		return FALSE;
+	}
+	if (n > LATTICE_ACCOUNT_MAX_NEW_EMOJI)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "at most %d emoji can be added at once",
+		            LATTICE_ACCOUNT_MAX_NEW_EMOJI);
+		return FALSE;
+	}
+	for (i = 0; i < n; i++)
+	{
+		EmojiPicture *picture;
+
+		if (!lattice_sticker_validate_shortcode(shortcodes[i], error))
+			return FALSE;
+		if (!g_hash_table_add(seen, (gpointer)shortcodes[i]))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "two of the emoji are called :%s:",
+			            shortcodes[i]);
+			return FALSE;
+		}
+		picture = g_new0(EmojiPicture, 1);
+		picture->shortcode = g_strdup(shortcodes[i]);
+		picture->path = g_strdup(paths[i]);
+		g_ptr_array_add(out, picture);
+	}
+	return TRUE;
+}
+
+/**
+ * lattice_account_add_emojis_async: (finish-func change_emoji_finish)
+ * @self: a signed-in #LatticeAccount
+ * @room_id: (nullable): the room whose members get the emoji, or %NULL for
+ *   the user alone (on every device)
+ * @shortcodes: (array zero-terminated=1): their names, without colons
+ * @paths: (array zero-terminated=1) (element-type filename): the picture of
+ *   each: a PNG, JPEG, GIF or WebP file
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_change_emoji_finish()
+ * @user_data: data for @callback
+ *
+ * Makes custom emoji of pictures: each scaled down to 256 pixels (an
+ * animation is kept as it is), its metadata removed
+ * (`media.strip_metadata`), at most `stickers.max_size_kb`, uploaded, and
+ * put into the user's own pack or the room's default one (MSC2545) beside
+ * what is there.
+ *
+ * It is one change: the pack gets all of them or none.  Every picture is
+ * checked before the first is uploaded.  A name that is taken, or given
+ * twice, and more than %LATTICE_ACCOUNT_MAX_NEW_EMOJI are refused with
+ * %LATTICE_ERROR_INVALID, a room the user may not change with
+ * %LATTICE_ERROR_DENIED, before anything is read or sent.
+ *
+ * Since: 0.67.0
+ */
+void
+lattice_account_add_emojis_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar * const *shortcodes,
+	const gchar * const *paths,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
 	LatticeAccountManager *manager;
 	LatticeConfig *config;
 	EmojiJob *job;
 	GTask *task;
 	GError *error = NULL;
-	g_autofree gchar *full = NULL;
+	g_autoptr(GPtrArray) full = NULL;
+	g_autoptr(GPtrArray) pictures = NULL;
 	g_autoptr(MatrixEmotePack) now = NULL;
+	guint i;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
-	g_return_if_fail(shortcode != NULL);
-	g_return_if_fail(path != NULL);
+	g_return_if_fail(shortcodes != NULL);
+	g_return_if_fail(paths != NULL);
 	/* the daemon has a working directory of its own */
-	full = g_canonicalize_filename(path, NULL);
-	if (lattice_remote_ask_internal(self, self, lattice_account_add_emoji_async, NULL, NULL, cancellable, callback,
-	                                user_data, "emotes.add", "room", 's', room_id, "shortcode", 's', shortcode,
-	                                "path", 's', full, NULL))
+	full = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; paths[i] != NULL; i++)
+		g_ptr_array_add(full, g_canonicalize_filename(paths[i], NULL));
+	g_ptr_array_add(full, NULL);
+	if (lattice_remote_ask_internal(self, self, lattice_account_add_emojis_async, NULL, NULL, cancellable, callback,
+	                                user_data, "emotes.add", "room", 's', room_id, "shortcodes", 'v', shortcodes,
+	                                "paths", 'v', full->pdata, NULL))
 		return;
 
 	task = g_task_new(self, cancellable, callback, user_data);
-	g_task_set_source_tag(task, lattice_account_add_emoji_async);
-	if (!lattice_sticker_validate_shortcode(shortcode, &error))
+	g_task_set_source_tag(task, lattice_account_add_emojis_async);
+	pictures = g_ptr_array_new_with_free_func(emoji_picture_free);
+	if (!read_pictures(shortcodes, (const gchar * const *)full->pdata, pictures, &error))
 	{
 		g_task_return_error(task, error);
 		g_object_unref(task);
 		return;
 	}
-	if (!job_start(self, task, room_id, NULL, shortcode))
+	if (!job_start(self, task, room_id, NULL))
 		return;
 	job = g_task_get_task_data(task);
+	g_ptr_array_unref(job->pictures);
+	job->pictures = g_steal_pointer(&pictures);
 	now = read_pack(self, job);
-	if (!check_free(now, shortcode, &error))
+	if (!check_free(now, job->pictures, &error))
 	{
 		job_end(task, error);
 		return;
 	}
 	manager = lattice_account_get_manager_internal(self);
 	config = manager != NULL ? lattice_account_manager_get_config(manager) : NULL;
-	lattice_media_prepare_emoji_async(full, config == NULL || lattice_config_get_boolean(config, "media.strip_metadata"),
-	                                  (gsize)(config != NULL ? lattice_config_get_int(config, "stickers.max_size_kb")
-	                                                         : 512) * 1024,
-	                                  cancellable, on_picture_prepared, task);
+	job->strip_metadata = config == NULL || lattice_config_get_boolean(config, "media.strip_metadata");
+	job->max_size = (gsize)(config != NULL ? lattice_config_get_int(config, "stickers.max_size_kb") : 512) * 1024;
+	prepare_next(task);
 }
 
 /**
@@ -509,7 +713,7 @@ lattice_account_remove_emoji_async(
 
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_remove_emoji_async);
-	if (!job_start(self, task, room_id, state_key, shortcode))
+	if (!job_start(self, task, room_id, state_key))
 		return;
 	job = g_task_get_task_data(task);
 	job->pack = read_pack(self, job);
@@ -527,7 +731,8 @@ lattice_account_remove_emoji_async(
  * @result: the result
  * @error: return location for a #GError
  *
- * Completes lattice_account_add_emoji_async() and
+ * Completes lattice_account_add_emoji_async(),
+ * lattice_account_add_emojis_async() and
  * lattice_account_remove_emoji_async().
  *
  * Returns: %TRUE when the server has the changed pack

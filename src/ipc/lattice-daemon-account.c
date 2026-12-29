@@ -404,6 +404,22 @@ run_notifications(
 	return TRUE;
 }
 
+/* Whether there are paths and none is relative: the daemon has a working
+ * directory of its own. */
+static gboolean
+all_absolute(
+	gchar **paths
+){
+	guint i;
+
+	for (i = 0; paths != NULL && paths[i] != NULL; i++)
+	{
+		if (!g_path_is_absolute(paths[i]))
+			return FALSE;
+	}
+	return paths != NULL;
+}
+
 static gboolean
 run_emotes(
 	LatticeWatch   *watch,
@@ -416,7 +432,8 @@ run_emotes(
 	const gchar *room_id = lattice_ipc_get_string(params, "room");
 	const gchar *state_key = lattice_ipc_get_string(params, "state_key");
 	const gchar *shortcode = lattice_ipc_get_string(params, "shortcode");
-	const gchar *path = lattice_ipc_get_string(params, "path");
+	g_auto(GStrv) shortcodes = lattice_ipc_get_strv(params, "shortcodes");
+	g_auto(GStrv) paths = lattice_ipc_get_strv(params, "paths");
 
 	if (strcmp(method, "emotes.open") == 0)
 		lattice_ipc_call_return(call, lattice_watch_open_emotes(watch, room_id));
@@ -432,9 +449,10 @@ run_emotes(
 			lattice_account_publish_sticker_pack_async(account, pack, room_id, state_key, c, on_done,
 			                                           pending_ok(call, (BoolFinish)lattice_account_publish_sticker_pack_finish));
 	}
-	else if (strcmp(method, "emotes.add") == 0 && shortcode != NULL && path != NULL && g_path_is_absolute(path))
-		lattice_account_add_emoji_async(account, room_id, shortcode, path, c, on_done,
-		                                pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));
+	else if (strcmp(method, "emotes.add") == 0 && shortcodes != NULL && all_absolute(paths))
+		lattice_account_add_emojis_async(account, room_id, (const gchar * const *)shortcodes,
+		                                 (const gchar * const *)paths, c, on_done,
+		                                 pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));
 	else if (strcmp(method, "emotes.remove") == 0 && shortcode != NULL)
 		lattice_account_remove_emoji_async(account, room_id, state_key, shortcode, c, on_done,
 		                                   pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));

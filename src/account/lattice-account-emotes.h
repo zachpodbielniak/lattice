@@ -16,6 +16,15 @@
 
 G_BEGIN_DECLS
 
+/**
+ * LATTICE_ACCOUNT_MAX_NEW_EMOJI:
+ *
+ * How many pictures lattice_account_add_emojis_async() takes at once.
+ *
+ * Since: 0.67.0
+ */
+#define LATTICE_ACCOUNT_MAX_NEW_EMOJI (50)
+
 guint64
 lattice_account_get_upload_limit(
 	LatticeAccount *self
@@ -80,6 +89,17 @@ lattice_account_add_emoji_async(
 	const gchar         *room_id,
 	const gchar         *shortcode,
 	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_account_add_emojis_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar * const *shortcodes,
+	const gchar * const *paths,
 	GCancellable        *cancellable,
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
