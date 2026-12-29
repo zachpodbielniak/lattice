@@ -1063,6 +1063,12 @@ lattice_gtk_spaces_rail_new(
 	LatticeGtkBackend *self
 );
 
+GtkWidget *
+lattice_gtk_spaces_mute_item(
+	LatticeGtkBackend *self,
+	const gchar       *space_id
+);
+
 void
 lattice_gtk_spaces_bind(
 	LatticeGtkBackend *self

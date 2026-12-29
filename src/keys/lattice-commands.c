@@ -19,6 +19,7 @@
  *   describe-bindings  C-h b: every key in force; runs the one chosen
  *   next-theme         the next theme (saved, comments kept)
  *   mark-all-read      every room read
+ *   mute-space         a space's rooms never notify on this device, or do again
  *   reply-last         reply to the newest message from someone else
  *   edit-last          edit your newest editable message
  *   sticker-picker     C-c i s: the room's stickers, with their images; RET
@@ -4206,6 +4207,66 @@ cmd_smart_folder_watch(
 	pick_folder(self, "Watch smart folder:", argument, watch_folder_next);
 }
 
+/* mute-space [NAME]: this device's notifications of a space, off or on again */
+static void
+on_mute_space_picked(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean muted;
+
+	(void)candidate;
+	if (value == NULL || self->app == NULL)
+		return;
+	muted = !lattice_app_get_space_muted(self->app, value);
+	if (!lattice_app_set_space_muted(self->app, value, muted, &error))
+		say(self, error->message);
+	else
+		say(self, muted ? "Muted on this device: rooms in this space no longer notify"
+		                : "Rooms in this space notify again");
+}
+
+static void
+cmd_mute_space(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autoptr(GListModel) spaces = NULL;
+	LatticeRoomListModel *rooms = self->app != NULL ? lattice_app_get_rooms(self->app) : NULL;
+	guint i;
+
+	(void)user_data;
+	spaces = rooms != NULL ? lattice_room_list_model_list_spaces(rooms) : NULL;
+	for (i = 0; spaces != NULL && i < g_list_model_get_n_items(spaces); i++)
+	{
+		g_autoptr(LatticeRoomListItem) space = g_list_model_get_item(spaces, i);
+		const gchar *id = lattice_room_list_item_get_room_id(space);
+		const gchar *name = lattice_room_list_item_get_name(space);
+
+		if (argument != NULL && *argument != '\0' &&
+		    (g_strcmp0(argument, id) == 0 || g_ascii_strcasecmp(argument, name) == 0))
+		{
+			on_mute_space_picked(id, NULL, self);
+			return;
+		}
+		g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, name,
+		                                               lattice_app_get_space_muted(self->app, id)
+		                                               ? "muted on this device" : "notifies", id));
+	}
+	if (choices->len == 0)
+	{
+		say(self, "No spaces");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Mute or unmute space:", NULL, choices, NULL, NULL, NULL, TRUE,
+	                        on_mute_space_picked, self, NULL);
+}
+
 /* smart-folder [NAME], and /folder [new QUERY | edit | delete | watch | NAME] */
 static void
 cmd_smart_folder(
@@ -4346,6 +4407,8 @@ lattice_commands_new(
 	                          NULL, NULL);
 	lattice_commands_register(self, "next-theme", "Switch to the next theme", cmd_next_theme, NULL, NULL);
 	lattice_commands_register(self, "mark-all-read", "Mark every room read", cmd_mark_all_read, NULL, NULL);
+	lattice_commands_register(self, "mute-space", "Mute a space's notifications on this device, or let them through",
+	                          cmd_mute_space, NULL, NULL);
 	lattice_commands_register(self, "reply-last", "Reply to the newest message from someone else", cmd_reply_last,
 	                          NULL, NULL);
 	lattice_commands_register(self, "open-video", "Play one of the room's video links in your video player",

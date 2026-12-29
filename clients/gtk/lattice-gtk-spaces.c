@@ -264,6 +264,50 @@ rail_select(
 	return FALSE;
 }
 
+static void
+on_mute_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	const gchar *space_id = g_object_get_data(G_OBJECT(button), "lattice-space-id");
+	gboolean muted = !lattice_app_get_space_muted(self->app, space_id);
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_app_set_space_muted(self->app, space_id, muted, &error))
+		lattice_gtk_toast(self, error->message);
+	else
+		lattice_gtk_toast(self, muted ? "Muted on this device: rooms in this space no longer notify"
+		                              : "Rooms in this space notify again");
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+}
+
+/**
+ * lattice_gtk_spaces_mute_item:
+ * @self: the backend
+ * @space_id: a space
+ *
+ * Returns: (transfer floating): the item of a space's menu that mutes it
+ *   on this device (notifications.muted_spaces), or lets it notify again
+ */
+GtkWidget *
+lattice_gtk_spaces_mute_item(
+	LatticeGtkBackend *self,
+	const gchar       *space_id
+){
+	GtkWidget *button = gtk_button_new_with_label(lattice_app_get_space_muted(self->app, space_id)
+	                                              ? "Unmute on this device" : "Mute on this device");
+
+	gtk_widget_add_css_class(button, "flat");
+	if (GTK_IS_LABEL(gtk_button_get_child(GTK_BUTTON(button))))
+		gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), 0.0f);
+	g_object_set_data_full(G_OBJECT(button), "lattice-space-id", g_strdup(space_id), g_free);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_mute_clicked), self);
+	return button;
+}
+
 /**
  * lattice_gtk_spaces_bind:
  * @self: the backend

@@ -213,6 +213,11 @@ notifications:
   # type: boolean, default: false
   mentions_only: false
 
+  # Spaces, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected.
+  # type: list of strings, default: empty
+  # muted_spaces:
+  #   - "!abcdefg:example.org"
+
 # ────────────────────────────────────────────────────────────────────
 # Protocol and network settings.
 matrix:

@@ -362,6 +362,34 @@ wait_for_written(
 	return g_file_test(path, G_FILE_TEST_EXISTS);
 }
 
+/* mute-space: a space from the prompt; the same again unmutes it */
+static void
+test_mute_space(void)
+{
+	Fixture f = { 0 };
+
+	fixture_setup(&f);
+	g_assert_true(lattice_commands_run(f.cmds, "mute-space"));
+	type(f.mb, "Friends");
+	g_assert_cmpstr(lattice_candidate_get_detail(lattice_minibuffer_get_match(f.mb, 0)), ==, "notifies");
+	keys(f.mb, "RET");
+	g_assert_true(lattice_app_get_space_muted(f.app, LATTICE_DEMO_SPACE_FRIENDS));
+	g_assert_false(lattice_app_get_space_muted(f.app, LATTICE_DEMO_SPACE_UPSTREAM));
+
+	g_assert_true(lattice_commands_run(f.cmds, "mute-space"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Mute or unmute space:");
+	type(f.mb, "Friends");
+	g_assert_cmpstr(lattice_candidate_get_detail(lattice_minibuffer_get_match(f.mb, 0)), ==, "muted on this device");
+	keys(f.mb, "RET");
+	g_assert_false(lattice_app_get_space_muted(f.app, LATTICE_DEMO_SPACE_FRIENDS));
+
+	/* leaving the prompt changes nothing */
+	g_assert_true(lattice_commands_run(f.cmds, "mute-space"));
+	keys(f.mb, "C-g");
+	g_assert_false(lattice_app_get_space_muted(f.app, LATTICE_DEMO_SPACE_FRIENDS));
+	fixture_teardown(&f);
+}
+
 static void
 test_rooms(void)
 {
@@ -1550,6 +1578,7 @@ main(
 	g_test_add_func("/minibuffer/echo", test_echo);
 	g_test_add_func("/minibuffer/candidate-image", test_candidate_image);
 	g_test_add_func("/commands/rooms", test_rooms);
+	g_test_add_func("/commands/mute-space", test_mute_space);
 	g_test_add_func("/commands/sticker-picker", test_sticker_picker);
 	g_test_add_func("/commands/find-file-attaches", test_find_file_attaches);
 	g_test_add_func("/commands/save", test_save);

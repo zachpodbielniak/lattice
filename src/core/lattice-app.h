@@ -82,6 +82,20 @@ lattice_app_list_themes(
 );
 
 gboolean
+lattice_app_get_space_muted(
+	LatticeApp  *self,
+	const gchar *space_id
+);
+
+gboolean
+lattice_app_set_space_muted(
+	LatticeApp   *self,
+	const gchar  *space_id,
+	gboolean      muted,
+	GError      **error
+);
+
+gboolean
 lattice_app_set_theme(
 	LatticeApp   *self,
 	const gchar  *nick,

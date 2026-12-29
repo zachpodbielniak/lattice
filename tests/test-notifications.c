@@ -316,6 +316,77 @@ test_decisions(void)
 	fixture_clear(&f);
 }
 
+/*
+ * test_muted_space:
+ *
+ * notifications.muted_spaces: a mention, the strongest reason there is,
+ * stays quiet in a room of the space, also when the space is only inside
+ * a muted one and when two spaces contain each other; other rooms notify,
+ * and so does the space's once it is taken off the list.
+ */
+#define SPACE_ROOM "!space:mock.test"
+#define OUTER_ROOM "!outer:mock.test"
+#define MENTION(batch, room, id, ts) \
+	"{\"next_batch\":\"" batch "\",\"rooms\":{\"join\":{" MSG(room, id, ts, "hey alice liddell, look") "}}}"
+
+static void
+test_muted_space(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) list = NULL;
+
+	fixture_init(&f);
+	push_and_wait(&f, MENTION("s1", MAIN_ROOM, "$before", "9000"));
+	g_assert_nonnull(shown_event(f.notifier, "$before"));
+
+	/* the room's own space */
+	g_assert_false(lattice_app_get_space_muted(f.app, SPACE_ROOM));
+	g_assert_true(lattice_app_set_space_muted(f.app, SPACE_ROOM, TRUE, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_app_get_space_muted(f.app, SPACE_ROOM));
+	push_and_wait(&f, MENTION("s2", MAIN_ROOM, "$quiet", "9100"));
+	g_assert_null(shown_event(f.notifier, "$quiet"));
+	/* a room outside it */
+	push_and_wait(&f, MENTION("s3", DM_ROOM, "$other", "9200"));
+	g_assert_nonnull(shown_event(f.notifier, "$other"));
+
+	/* twice is once, and unmuting takes it off the list */
+	g_assert_true(lattice_app_set_space_muted(f.app, SPACE_ROOM, TRUE, &error));
+	list = lattice_config_get_string_list(f.config, "notifications.muted_spaces");
+	g_assert_cmpuint(g_strv_length(list), ==, 1);
+	g_assert_true(lattice_app_set_space_muted(f.app, SPACE_ROOM, FALSE, &error));
+	push_and_wait(&f, MENTION("s4", MAIN_ROOM, "$again", "9300"));
+	g_assert_nonnull(shown_event(f.notifier, "$again"));
+
+	/* a space around the space, each claiming to contain the other */
+	push_and_wait(&f, "{\"next_batch\":\"s5\",\"rooms\":{\"join\":{\"" OUTER_ROOM "\":{\"state\":{\"events\":["
+	                  "{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"@alice:mock.test\",\"event_id\":\"$o0\","
+	                  "\"origin_server_ts\":500,\"content\":{\"creator\":\"@alice:mock.test\",\"room_version\":\"11\","
+	                  "\"type\":\"m.space\"}},"
+	                  "{\"type\":\"m.room.member\",\"state_key\":\"@alice:mock.test\",\"sender\":\"@alice:mock.test\","
+	                  "\"event_id\":\"$o1\",\"origin_server_ts\":501,\"content\":{\"membership\":\"join\"}},"
+	                  "{\"type\":\"m.space.child\",\"state_key\":\"" SPACE_ROOM "\",\"sender\":\"@alice:mock.test\","
+	                  "\"event_id\":\"$o2\",\"origin_server_ts\":502,\"content\":{\"via\":[\"mock.test\"]}}]},"
+	                  "\"timeline\":{\"events\":[]}},"
+	                  "\"" SPACE_ROOM "\":{\"timeline\":{\"events\":[{\"type\":\"m.space.child\",\"state_key\":\"" OUTER_ROOM
+	                  "\",\"sender\":\"@alice:mock.test\",\"event_id\":\"$o3\",\"origin_server_ts\":503,"
+	                  "\"content\":{\"via\":[\"mock.test\"]}}]}}}}}");
+	g_assert_true(lattice_app_set_space_muted(f.app, OUTER_ROOM, TRUE, &error));
+	push_and_wait(&f, MENTION("s6", MAIN_ROOM, "$nested", "9400"));
+	g_assert_null(shown_event(f.notifier, "$nested"));
+	/* the ring of spaces ends, for a list that names neither */
+	g_assert_true(lattice_app_set_space_muted(f.app, OUTER_ROOM, FALSE, &error));
+	g_assert_true(lattice_app_set_space_muted(f.app, "!elsewhere:mock.test", TRUE, &error));
+	push_and_wait(&f, MENTION("s7", MAIN_ROOM, "$ring", "9500"));
+	g_assert_nonnull(shown_event(f.notifier, "$ring"));
+
+	/* only a room id is a space */
+	g_assert_false(lattice_app_set_space_muted(f.app, "Our Space", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	fixture_clear(&f);
+}
+
 /* ── settings: requests ──────────────────────────────────────────────── */
 
 static gboolean
@@ -828,6 +899,7 @@ main(
 	g_test_add_func("/notifications/levels-parse", test_levels_parse);
 	g_test_add_func("/notifications/local", test_local);
 	g_test_add_func("/notifications/decisions", test_decisions);
+	g_test_add_func("/notifications/muted-space", test_muted_space);
 	g_test_add_func("/notifications/settings-requests", test_settings_requests);
 	g_test_add_func("/notifications/settings-reflect", test_settings_reflect);
 	g_test_add_func("/notifications/encrypted-after-decryption", test_encrypted_after_decryption);

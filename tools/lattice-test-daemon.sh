@@ -76,6 +76,7 @@ declare -A skip=(
 	[/qr-login/cancel-importing]="cancels at a step that lasts one turn of the daemon; a client gets the latest"
 	[/bridge/plugin-hooks]="message and room hooks run in the daemon's plugins"
 	[/notifications/decisions]="the daemon notifies, not its clients"
+	[/notifications/muted-space]="the daemon notifies, not its clients"
 	[/calls/rtc/disabled]="looks at a call before the daemon has described it"
 	[/dehydrated/rehydrate-offline-message]="needs the account offline: the daemon stays on"
 	[/dehydrated/toggle]="counts requests; the client and the daemon of the test share one configuration"

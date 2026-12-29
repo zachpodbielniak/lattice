@@ -1005,6 +1005,53 @@ event_mentions_me(
 	return mentions_me(matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)), own, own_name);
 }
 
+static gchar **spaces_of(LatticeMatrixBridge *self, RoomBridge *rb);
+
+/*
+ * in_muted_space:
+ *
+ * Whether the room is in a space of notifications.muted_spaces, or in a
+ * space that is in one.  Spaces are strangers' state and may contain each
+ * other: each is looked at once.
+ */
+static gboolean
+in_muted_space(
+	RoomBridge *rb
+){
+	LatticeMatrixBridge *self = rb->bridge;
+	LatticeConfig *config = bridge_config(self);
+	g_auto(GStrv) muted = NULL;
+	g_autoptr(GHashTable) seen = NULL;
+	g_autoptr(GQueue) queue = NULL;
+	RoomBridge *at;
+
+	muted = config != NULL ? lattice_config_get_string_list(config, "notifications.muted_spaces") : NULL;
+	if (muted == NULL || muted[0] == NULL)
+		return FALSE;
+	seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	queue = g_queue_new();
+	g_queue_push_tail(queue, rb);
+	while ((at = g_queue_pop_head(queue)) != NULL)
+	{
+		g_auto(GStrv) parents = spaces_of(self, at);
+		guint i;
+
+		for (i = 0; parents[i] != NULL; i++)
+		{
+			RoomBridge *space;
+
+			if (g_strv_contains((const gchar * const *)muted, parents[i]))
+				return TRUE;
+			if (!g_hash_table_add(seen, g_strdup(parents[i])))
+				continue;
+			space = g_hash_table_lookup(self->room_bridges, parents[i]);
+			if (space != NULL)
+				g_queue_push_tail(queue, space);
+		}
+	}
+	return FALSE;
+}
+
 /*
  * decide:
  *
@@ -1013,7 +1060,8 @@ event_mentions_me(
  * decrypted): -1 for none, else the reason.  A direct chat is DIRECT; a
  * highlighting rule is MENTION when the message names the user, else
  * HIGHLIGHT (keywords, @room); any other notifying rule is MESSAGE, which
- * notifications.mentions_only drops.
+ * notifications.mentions_only drops.  Nothing in a space muted on this
+ * device notifies (notifications.muted_spaces).
  *
  * Room-specific rules (the mute override, room rules) are matrix-glib's:
  * since v0.6.2 its evaluator falls back to the room's id for events
@@ -1042,7 +1090,7 @@ decide(
 	notify = matrix_push_result_get_notify(result);
 	highlight = matrix_push_result_get_highlight(result);
 	*sound = (matrix_push_result_get_sound(result) != NULL);
-	if (!notify)
+	if (!notify || in_muted_space(rb))
 	{
 		*sound = FALSE;
 		return -1;
