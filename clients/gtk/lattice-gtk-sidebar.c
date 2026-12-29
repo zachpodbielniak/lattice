@@ -230,6 +230,7 @@ read_menu_show(
 		gtk_widget_set_visible(open, !lattice_gtk_is_touch() || !adw_overlay_split_view_get_collapsed(self->split));
 		gtk_box_append(GTK_BOX(box), open);
 		lattice_gtk_room_groups_fill_room_menu(self, box, g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
+		lattice_gtk_spaces_fill_room_menu(self, box, g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
 	}
 	gtk_popover_set_child(GTK_POPOVER(popover), lattice_gtk_touch_menu_child(self->window, box));
 	gtk_widget_set_parent(popover, anchor);

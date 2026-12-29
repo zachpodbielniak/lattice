@@ -9,7 +9,9 @@
  * included).  Choosing one sets the room list's space filter; the
  * library decides what belongs to a space.  Right-click (or a long
  * press) offers "Mark all as read" for that space, or for every room on
- * "All rooms" (lattice_app_mark_all_read()).  The rail is a handful of
+ * "All rooms" (lattice_app_mark_all_read()).  A room dragged from the list
+ * onto a space is added to it; a room's right-click menu adds it to a space
+ * or takes it out.  The plus button makes a new space.  The rail is a handful of
  * buttons (a user has few spaces), rebuilt only when the spaces or their
  * counts change.
  *
@@ -131,6 +133,190 @@ space_highlight(
 	return FALSE;
 }
 
+/* ── putting rooms into spaces ───────────────────────────────────────── */
+
+static void
+on_child_added(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
+		lattice_gtk_toast(user_data, error->message);
+	else
+		lattice_gtk_toast(user_data, "Added to the space");
+}
+
+static void
+on_child_removed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
+		lattice_gtk_toast(user_data, error->message);
+	else
+		lattice_gtk_toast(user_data, "Removed from the space");
+}
+
+/* Whether the space itself lists @room_id (not one of its sub-spaces). */
+static gboolean
+space_lists(
+	LatticeGtkBackend *self,
+	const gchar       *space_id,
+	const gchar       *room_id
+){
+	g_autoptr(GListModel) items = lattice_room_list_model_list_in_space(self->rooms, space_id, TRUE);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(items); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(items, i);
+
+		if (g_strcmp0(lattice_room_list_item_get_room_id(item), room_id) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Adds @room_id to the space or takes it out; the library checks whether
+ * the user may, and the answer is a toast. */
+static gboolean
+space_change(
+	LatticeGtkBackend *self,
+	const gchar       *space_id,
+	const gchar       *room_id,
+	gboolean           add
+){
+	LatticeRoom *space;
+
+	if (lattice_app_get_active_account(self->app) == NULL)
+	{
+		lattice_gtk_toast(self, "The offline demo cannot change spaces");
+		return FALSE;
+	}
+	space = lattice_app_get_room(self->app, space_id);
+	if (space == NULL || room_id == NULL)
+		return FALSE;
+	if (add)
+		lattice_room_add_space_child_async(space, room_id, NULL, FALSE, NULL, on_child_added, self);
+	else
+		lattice_room_remove_space_child_async(space, room_id, NULL, on_child_removed, self);
+	return TRUE;
+}
+
+/* A room from the list, dropped on a space's button. */
+static gboolean
+on_space_drop(
+	GtkDropTarget *target,
+	const GValue  *value,
+	gdouble        x,
+	gdouble        y,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *button = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(target));
+	const gchar *space_id = g_object_get_data(G_OBJECT(button), "lattice-space-id");
+	LatticeRoomListItem *item = g_value_get_object(value);
+
+	(void)x;
+	(void)y;
+	if (item == NULL || space_id == NULL || self->rooms == NULL)
+		return FALSE;
+	if (space_lists(self, space_id, lattice_room_list_item_get_room_id(item)))
+	{
+		lattice_gtk_toast(self, "Already in this space");
+		return FALSE;
+	}
+	return space_change(self, space_id, lattice_room_list_item_get_room_id(item), TRUE);
+}
+
+static void
+on_space_item_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+
+	space_change(user_data, g_object_get_data(G_OBJECT(button), "lattice-space-id"),
+	             g_object_get_data(G_OBJECT(button), "lattice-room-id"),
+	             g_object_get_data(G_OBJECT(button), "lattice-add") != NULL);
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+}
+
+/**
+ * lattice_gtk_spaces_fill_room_menu:
+ * @self: the backend
+ * @box: a room's menu
+ * @room_id: the room
+ *
+ * Appends "Spaces": "Add to" or "Remove from" for each joined space whose
+ * rooms the user may change.  Nothing without such a space.
+ */
+void
+lattice_gtk_spaces_fill_room_menu(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *room_id
+){
+	g_autoptr(GListModel) spaces = NULL;
+	gboolean titled = FALSE;
+	guint i;
+
+	if (self->rooms == NULL || room_id == NULL || lattice_app_get_active_account(self->app) == NULL)
+		return;
+	spaces = lattice_room_list_model_list_spaces(self->rooms);
+	for (i = 0; i < g_list_model_get_n_items(spaces); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(spaces, i);
+		const gchar *space_id = lattice_room_list_item_get_room_id(item);
+		LatticeRoom *space = lattice_app_get_room(self->app, space_id);
+		gboolean listed = space_lists(self, space_id, room_id);
+		g_autofree gchar *label = NULL;
+		GtkWidget *button;
+		GtkWidget *text;
+
+		/* a space whose settings are still on their way is offered: the
+		 * library refuses what the user may not do */
+		if (space == NULL ||
+		    (lattice_room_get_ready(space) && !lattice_room_can(space, LATTICE_ROOM_PERMISSION_MANAGE_SPACE)))
+			continue;
+		if (!titled)
+		{
+			GtkWidget *title = gtk_label_new("Spaces");
+
+			gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+			gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+			gtk_widget_add_css_class(title, "dim-label");
+			gtk_widget_add_css_class(title, "caption-heading");
+			gtk_widget_set_margin_start(title, 12);
+			gtk_widget_set_margin_top(title, 6);
+			gtk_widget_set_margin_bottom(title, 3);
+			gtk_box_append(GTK_BOX(box), title);
+			titled = TRUE;
+		}
+		label = g_strdup_printf(listed ? "Remove from %s" : "Add to %s", lattice_room_list_item_get_name(item));
+		button = gtk_button_new();
+		text = gtk_label_new(label);
+		gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
+		/* a stranger may have named the space */
+		gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
+		gtk_label_set_max_width_chars(GTK_LABEL(text), 32);
+		gtk_button_set_child(GTK_BUTTON(button), text);
+		gtk_widget_add_css_class(button, "flat");
+		g_object_set_data_full(G_OBJECT(button), "lattice-space-id", g_strdup(space_id), g_free);
+		g_object_set_data_full(G_OBJECT(button), "lattice-room-id", g_strdup(room_id), g_free);
+		g_object_set_data(G_OBJECT(button), "lattice-add", listed ? NULL : button);
+		g_signal_connect(button, "clicked", G_CALLBACK(on_space_item_clicked), self);
+		gtk_box_append(GTK_BOX(box), button);
+	}
+}
+
 static void
 on_space_toggled(
 	GtkToggleButton *button,
@@ -213,6 +399,12 @@ rail_fill(
 		g_object_set_data_full(G_OBJECT(button), "lattice-space-id", g_strdup(id), g_free);
 		gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(button), GTK_TOGGLE_BUTTON(first));
 		g_signal_connect(button, "toggled", G_CALLBACK(on_space_toggled), r);
+		{
+			GtkDropTarget *target = gtk_drop_target_new(LATTICE_TYPE_ROOM_LIST_ITEM, GDK_ACTION_MOVE);
+
+			g_signal_connect(target, "drop", G_CALLBACK(on_space_drop), r->self);
+			gtk_widget_add_controller(button, GTK_EVENT_CONTROLLER(target));
+		}
 		gtk_box_append(GTK_BOX(r->rail), button);
 		if (g_strcmp0(id, current) == 0)
 		{
@@ -377,6 +569,17 @@ on_browse_clicked(
 		lattice_gtk_space_browser_show(r->self, lattice_room_list_model_get_space(r->rooms));
 }
 
+static void
+on_new_space_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Rail *r = user_data;
+
+	(void)button;
+	lattice_gtk_create_space_show(r->self);
+}
+
 /**
  * lattice_gtk_spaces_rail_new:
  * @self: the backend
@@ -390,6 +593,7 @@ lattice_gtk_spaces_rail_new(
 	Rail *r;
 	GtkWidget *column;
 	GtkWidget *scroller;
+	GtkWidget *add;
 
 	r = g_new0(Rail, 1);
 	r->self = self;
@@ -409,6 +613,11 @@ lattice_gtk_spaces_rail_new(
 	gtk_widget_set_sensitive(r->browse, FALSE);
 	g_signal_connect(r->browse, "clicked", G_CALLBACK(on_browse_clicked), r);
 	gtk_box_append(GTK_BOX(column), r->browse);
+	add = gtk_button_new_from_icon_name("list-add-symbolic");
+	gtk_widget_add_css_class(add, "flat");
+	gtk_widget_set_tooltip_text(add, "New space");
+	g_signal_connect(add, "clicked", G_CALLBACK(on_new_space_clicked), r);
+	gtk_box_append(GTK_BOX(column), add);
 	gtk_widget_set_visible(column, FALSE);
 	r->column = column;
 	return column;
@@ -510,20 +719,6 @@ on_child_activate(
 	gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
 	lattice_account_join_room_via_async(account, lattice_space_child_get_room_id(child),
 	                                    lattice_space_child_get_via(child), NULL, on_joined, b->self);
-}
-
-static void
-on_child_removed(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(GError) error = NULL;
-
-	if (!lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
-		lattice_gtk_toast(user_data, error->message);
-	else
-		lattice_gtk_toast(user_data, "Removed from the space");
 }
 
 static void
@@ -661,20 +856,6 @@ on_more(
 }
 
 static void
-on_child_added(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	g_autoptr(GError) error = NULL;
-
-	if (!lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
-		lattice_gtk_toast(user_data, error->message);
-	else
-		lattice_gtk_toast(user_data, "Added to the space");
-}
-
-static void
 on_add(
 	GtkButton *button,
 	gpointer   user_data
@@ -691,7 +872,7 @@ on_add(
 	                                   NULL, FALSE, NULL, on_child_added, b->self);
 }
 
-/* "Add a room": the joined rooms and spaces (not DMs) the space does not list yet. */
+/* "Add a room": the joined rooms, chats and spaces the space does not list yet. */
 static GtkWidget *
 add_group(
 	Browser *b
@@ -712,7 +893,7 @@ add_group(
 		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(all, i);
 		const gchar *id = lattice_room_list_item_get_room_id(item);
 
-		if ((lattice_room_list_item_get_flags(item) & (LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_DM)) ||
+		if ((lattice_room_list_item_get_flags(item) & (LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_SMART_FOLDER)) ||
 		    g_strcmp0(id, b->space_id) == 0 || g_strv_contains((const gchar * const *)children, id))
 			continue;
 		gtk_string_list_append(names, lattice_room_list_item_get_name(item));

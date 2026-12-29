@@ -1069,6 +1069,13 @@ lattice_gtk_spaces_rail_new(
 	LatticeGtkBackend *self
 );
 
+void
+lattice_gtk_spaces_fill_room_menu(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *room_id
+);
+
 GtkWidget *
 lattice_gtk_spaces_mute_item(
 	LatticeGtkBackend *self,
