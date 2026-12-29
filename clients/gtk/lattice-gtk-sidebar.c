@@ -769,7 +769,7 @@ static void rooms_hold_top(LatticeGtkBackend *self);
  *
  * What stands where the rooms would be: nothing matches the search, the
  * accounts are being opened (and Android asks for the fingerprint), there
- * is no room, or nobody is signed in.
+ * is no room, nobody is signed in, or the chosen space is empty.
  */
 void
 lattice_gtk_sidebar_update_empty(
@@ -792,6 +792,11 @@ lattice_gtk_sidebar_update_empty(
 	}
 	else if (!lattice_app_get_demo(self->app) && lattice_app_get_active_account(self->app) == NULL)
 		text = "Sign in to see your chats";
+	else if (self->rooms != NULL && lattice_room_list_model_get_space(self->rooms) != NULL)
+	{
+		title = "Nothing in this space yet";
+		text = "Drag chats here from \xe2\x80\x9c" "All rooms\xe2\x80\x9d, or right-click a chat";
+	}
 	adw_status_page_set_title(ADW_STATUS_PAGE(self->room_empty), title);
 	adw_status_page_set_description(ADW_STATUS_PAGE(self->room_empty), text);
 }

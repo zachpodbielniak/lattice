@@ -331,6 +331,8 @@ on_space_toggled(
 		return;
 	space_id = g_object_get_data(G_OBJECT(button), "lattice-space-id");
 	lattice_room_list_model_set_space(r->rooms, space_id);
+	/* from one empty list to another nothing changes in the list */
+	lattice_gtk_sidebar_update_empty(r->self);
 	gtk_widget_set_sensitive(r->browse, space_id != NULL);
 }
 
