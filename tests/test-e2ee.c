@@ -888,7 +888,8 @@ accept_plain_request(
 	TH_WAIT_UNTIL(*incoming != NULL);
 	g_assert_true(lattice_verification_session_accept(*incoming, &error));
 	g_assert_no_error(error);
-	g_assert_cmpint(lattice_verification_session_get_state(*incoming), ==, LATTICE_VERIFICATION_STATE_READY);
+	/* at once here, a moment later through the daemon */
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(*incoming) == LATTICE_VERIFICATION_STATE_READY);
 	return g_object_ref(*incoming);
 }
 
