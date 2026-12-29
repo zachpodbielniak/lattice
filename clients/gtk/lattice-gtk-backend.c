@@ -3769,6 +3769,16 @@ gtk_backend_run(
 
 	self = LATTICE_GTK_BACKEND(backend);
 	self->app = app;
+#ifdef GDK_WINDOWING_MACOS
+	/*
+	 * GTK drops what its renderer has not used for 15 seconds, compiled
+	 * shaders included.  Mesa keeps those on disk; macOS compiles them
+	 * again, for a second or two, so each menu, dialog and page opened
+	 * after a pause froze the window.  Kept for a working day instead.
+	 * Not -1, which would also stop GTK from freeing dead textures.
+	 */
+	g_setenv("GSK_CACHE_TIMEOUT", "28800", FALSE);
+#endif
 	/* gui-smoke only with the screenshot path, i.e. under lattice-headless.sh */
 	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;
 	/* a window on these accounts already: it is shown, and this one ends */
