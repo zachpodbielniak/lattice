@@ -32,8 +32,9 @@
 #define LABEL_OPEN @"open"
 /* what the file holds: this, then the item's name */
 #define SEALED_PREFIX "keychain:"
-/* how long iOS leaves the page to draw the lock before it stops the app */
-#define LEAVE_SECONDS (1.5)
+/* how long lattice goes on after it left the screen, to lock the page and to
+ * hear a verification request; iOS stops an app after about 30 */
+#define LEAVE_SECONDS (25)
 
 struct _LatticeWebDeviceKey
 {
@@ -502,8 +503,8 @@ tell(
 	g_main_context_invoke_full(self->context, G_PRIORITY_HIGH, emit, g_object_ref(self), g_object_unref);
 }
 
-/* Lets lattice run a moment longer, so that the page is locked before iOS
- * stops the app. */
+/* Lets lattice run a little longer, so that the page is locked before iOS
+ * stops the app, and a request that comes meanwhile is told. */
 static void
 stay_a_moment(void)
 {

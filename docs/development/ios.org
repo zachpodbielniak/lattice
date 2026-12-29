@@ -28,5 +28,5 @@ libreios build . -t iphoneos-arm64      # an iPhone; signing is set in libreios.
 
 * What is missing
 
-- Notifications: there is no push, and iOS stops the app in the background.
+- Notifications: there is no push. A verification request makes a local one, but iOS stops the app about half a minute after it left the screen, and nothing is told until it is back.
 - The gaps of the web frontend ([[file:../frontends/web.org][web.org]]), such as entering a recovery key.

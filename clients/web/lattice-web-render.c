@@ -732,9 +732,7 @@ lattice_web_render_rooms(
 		if (lattice_app_get_security(self->app) != NULL)
 		{
 			HtmxA *link;
-			gboolean waiting = self->verify != NULL && lattice_verification_session_get_incoming(self->verify) &&
-			                   lattice_verification_session_get_state(self->verify) ==
-			                   LATTICE_VERIFICATION_STATE_REQUESTED;
+			gboolean waiting = lattice_web_verification_waits(self);
 			g_autofree gchar *text = NULL;
 
 			if (waiting)
@@ -2396,6 +2394,45 @@ verification_card(
 	return card;
 }
 
+/*
+ * lattice_web_render_verify_ask:
+ *
+ * The popup of a waiting verification request, over whatever is open:
+ * "Show request" opens Security & Privacy with it at the top, "Not now"
+ * puts the popup away and leaves the request where it was.  Without one,
+ * the empty place that fills itself on the "security" event.
+ */
+gchar *
+lattice_web_render_verify_ask(
+	LatticeWebBackend *self
+){
+	HtmxDiv *place = htmx_div_new();
+
+	htmx_element_set_id(HTMX_ELEMENT(place), "verify-ask");
+	htmx_element_set_attribute(HTMX_ELEMENT(place), "hx-get", "/verify/ask");
+	htmx_element_set_attribute(HTMX_ELEMENT(place), "hx-trigger", "lattice-refresh");
+	htmx_element_set_attribute(HTMX_ELEMENT(place), "hx-swap", "outerHTML");
+	if (lattice_web_verification_waits(self) && self->verify_seen != self->verify_n)
+	{
+		HtmxDiv *box = htmx_div_new();
+		HtmxDiv *actions = htmx_div_new();
+		g_autofree gchar *status = lattice_verification_session_dup_status_text(self->verify);
+		g_autofree gchar *n = g_strdup_printf("%u", self->verify_n);
+		g_autofree gchar *vals = lattice_web_vals("n", n, NULL);
+
+		dress(box, "verify-ask", NULL);
+		htmx_element_set_attribute(HTMX_ELEMENT(box), "role", "alert");
+		adopt(box, dress(htmx_p_new(), "verify-ask-title", lattice_verification_session_get_title(self->verify)));
+		adopt(box, dress(htmx_p_new(), "verify-ask-text", status));
+		dress(actions, "verify-actions", NULL);
+		adopt(actions, pane_link("/", "/security", "verify-ask-open", "Show request"));
+		adopt(actions, action_button("Not now", "quiet", "/verify/later", vals, "#verify-ask", NULL));
+		adopt(box, actions);
+		adopt(place, box);
+	}
+	return finish(place);
+}
+
 /* One of our sessions: its name, id, trust, and Verify when it needs it. */
 static HtmxLi *
 session_row(
@@ -2481,6 +2518,10 @@ lattice_web_render_security(
 	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-trigger", "lattice-refresh");
 	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-swap", "outerHTML");
 
+	/* a verification in progress comes first: it is what somebody came for */
+	if (self->verify != NULL && lattice_app_get_security(self->app) != NULL)
+		adopt(part, verification_card(self->verify, self->verify_n));
+
 	if (self->device_key != NULL &&
 	    lattice_account_manager_get_system_key_opens(lattice_app_get_accounts(self->app)))
 		adopt(part, device_card(self));
@@ -2515,10 +2556,6 @@ lattice_web_render_security(
 			                  "app (Security & Privacy); it asks for your recovery key."));
 		if (lattice_security_center_get_recovery_warning(security) != NULL)
 			adopt(part, dress(htmx_p_new(), "warning", lattice_security_center_get_recovery_warning(security)));
-
-		/* a verification in progress */
-		if (self->verify != NULL)
-			adopt(part, verification_card(self->verify, self->verify_n));
 
 		/* our sessions */
 		{
@@ -3295,6 +3332,13 @@ lattice_web_render_page(
 			adopt(bar, me);
 		}
 		adopt(app, bar);
+	}
+	{
+		g_autofree gchar *ask = lattice_web_render_verify_ask(self);
+		HtmxDiv *holder = htmx_div_new();
+
+		htmx_node_set_html_content(HTMX_NODE(holder), ask);
+		adopt(app, holder);
 	}
 	content = finish(app);
 	return page_shell("lattice", csrf, state, content);

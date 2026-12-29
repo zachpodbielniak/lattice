@@ -481,13 +481,34 @@ on_devices_changed(
 	on_security_changed(G_OBJECT(security), NULL, user_data);
 }
 
+/* lattice_web_verification_waits: somebody asked, and nobody answered yet. */
+gboolean
+lattice_web_verification_waits(
+	LatticeWebBackend *self
+){
+	return self->verify != NULL && lattice_verification_session_get_incoming(self->verify) &&
+	       lattice_verification_session_get_state(self->verify) == LATTICE_VERIFICATION_STATE_REQUESTED;
+}
+
+static void
+on_verification_state(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	if (!lattice_web_verification_waits(LATTICE_WEB_BACKEND(user_data)))
+		lattice_web_notify_remove("verification");
+	on_security_changed(object, pspec, user_data);
+}
+
 /*
  * lattice_web_set_verification:
  * @self: the backend
  * @session: (nullable): the verification the security pane shows
  *
  * Follows @session's state (the pane refreshes on every step) and drops
- * the previous one; the sidebar shows a notice while a request waits.
+ * the previous one; while a request waits, the page has a popup, the
+ * sidebar a notice, and iOS a notification when the app is not in front.
  */
 void
 lattice_web_set_verification(
@@ -502,7 +523,11 @@ lattice_web_set_verification(
 	/* the buttons name the one they were drawn for */
 	self->verify_n++;
 	if (session != NULL)
-		g_signal_connect(session, "notify::state", G_CALLBACK(on_security_changed), self);
+		g_signal_connect(session, "notify::state", G_CALLBACK(on_verification_state), self);
+	if (lattice_web_verification_waits(self))
+		lattice_web_notify_show("verification", "Verification request", "Open lattice to answer it.");
+	else
+		lattice_web_notify_remove("verification");
 	self->security_dirty = TRUE;
 	self->rooms_dirty = TRUE;
 	lattice_web_queue_push(self, NULL);
@@ -512,8 +537,8 @@ lattice_web_set_verification(
  * on_verification_requested:
  *
  * Someone asks to verify us: the security pane shows the request (with
- * Accept), the sidebar a notice that opens it.  A browser has no modal
- * to interrupt typing with; the notice is the prompt.  A verification
+ * Accept), and a popup over whatever is open leads there.  It takes no
+ * focus, so nobody's typing is interrupted.  A verification
  * already under way keeps the pane, or emoji somebody is comparing would
  * turn into another person's; the new one waits until it is closed.
  */
@@ -618,6 +643,8 @@ follow_account(
 	if (self->account != NULL)
 		g_signal_handlers_disconnect_by_func(self->account, on_picture_changed, self);
 	g_set_object(&self->account, account);
+	if (account != NULL && !lattice_app_get_demo(self->app))
+		lattice_web_notify_prepare();
 	if (account != NULL)
 		g_signal_connect(account, "notify::avatar-mxc", G_CALLBACK(on_picture_changed), self);
 	self->me_dirty = TRUE;

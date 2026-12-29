@@ -919,6 +919,16 @@ test_security(void)
 		g_assert_nonnull(strstr(rooms->body, "hx-get=\"/security\""));
 	}
 
+	/* the popup is on the page, wherever it is; "Not now" to another
+	 * request leaves it, and opening the pane puts it away */
+	{
+		g_autoptr(Reply) page = request("GET", "/", NULL, TRUE, NULL);
+		g_autoptr(Reply) other = post_csrf("/verify/later", "n=4000");
+
+		g_assert_nonnull(strstr(page->body, "Show request"));
+		g_assert_nonnull(strstr(other->body, "Show request"));
+	}
+
 	/* the pane: summary, fingerprint, the request, our sessions */
 	{
 		g_autoptr(Reply) pane = request("GET", "/security", NULL, TRUE, NULL);
@@ -929,6 +939,12 @@ test_security(void)
 		g_assert_nonnull(strstr(pane->body, "Sessions (3)"));
 		g_assert_nonnull(strstr(pane->body, "LAPTOPOLD"));
 		g_assert_null(strstr(pane->body, "recovery key:"));
+	}
+	{
+		g_autoptr(Reply) ask = request("GET", "/verify/ask", NULL, TRUE, NULL);
+
+		g_assert_cmpuint(ask->status, ==, 200);
+		g_assert_null(strstr(ask->body, "Show request"));
 	}
 
 	/* without the CSRF token a step is refused and nothing moves */

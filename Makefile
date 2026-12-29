@@ -356,7 +356,8 @@ CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c clients/lattice-lo
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o) \
-                 $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/web/lattice-web-device-key.o)
+                 $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/web/lattice-web-device-key.o \
+                 $(OBJDIR)/clients/web/lattice-web-notify.o)
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
 # tests/test-lrgui*.c lay out the real libregnum frontend: only with LRG_BACKEND=1
 TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c) $(if $(filter 1,$(LRG_BACKEND)),,$(wildcard tests/test-lrgui*.c)),$(wildcard tests/test-*.c))

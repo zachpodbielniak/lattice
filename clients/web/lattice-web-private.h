@@ -151,6 +151,7 @@ struct _LatticeWebBackend
 	LatticeSecurityCenter *security;   /* the active account's, followed for the setup notice */
 	LatticeVerificationSession *verify; /* the verification the security pane shows (ref) */
 	guint            verify_n;         /* which one that is, counted: the buttons name it */
+	guint            verify_seen;      /* the one whose popup was answered or whose pane was opened */
 	guint            idle_id;          /* the app lock's idle check */
 
 	/* accounts (outside the demo) */
@@ -722,6 +723,32 @@ lattice_web_accounts_load(
 
 void
 lattice_web_passphrase_cancel(
+	LatticeWebBackend *self
+);
+
+/* lattice-web-notify.m (iOS), lattice-web-device.c */
+void
+lattice_web_notify_prepare(void);
+
+void
+lattice_web_notify_show(
+	const gchar *id,
+	const gchar *title,
+	const gchar *body
+);
+
+void
+lattice_web_notify_remove(
+	const gchar *id
+);
+
+gboolean
+lattice_web_verification_waits(
+	LatticeWebBackend *self
+);
+
+gchar *
+lattice_web_render_verify_ask(
 	LatticeWebBackend *self
 );
 

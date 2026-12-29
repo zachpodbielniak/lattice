@@ -10,7 +10,8 @@
  * is used is decided in liblattice (LatticeSystemKey); here are the calls
  * and the routes of the gate and of Security & Privacy.
  *
- * Elsewhere lattice_web_device_key_new() returns NULL, and nothing changes.
+ * Elsewhere lattice_web_device_key_new() returns NULL, and nothing changes;
+ * nor is there a notification (lattice-web-notify.m).
  */
 
 #include "lattice-web-private.h"
@@ -20,6 +21,29 @@
 #endif
 
 #if !(defined(__APPLE__) && TARGET_OS_IPHONE)
+
+void
+lattice_web_notify_prepare(void)
+{
+}
+
+void
+lattice_web_notify_show(
+	const gchar *id,
+	const gchar *title,
+	const gchar *body
+){
+	(void)id;
+	(void)title;
+	(void)body;
+}
+
+void
+lattice_web_notify_remove(
+	const gchar *id
+){
+	(void)id;
+}
 
 LatticeWebDeviceKey *
 lattice_web_device_key_new(void)

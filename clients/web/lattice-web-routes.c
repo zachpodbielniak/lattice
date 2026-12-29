@@ -829,7 +829,53 @@ handle_security(
 	if (htmx_request_get_query_param(request, "part") == NULL)
 		lattice_web_widgets_hide(self);
 	part = g_strcmp0(htmx_request_get_query_param(request, "part"), "1") == 0;
+	/* somebody looks at the request: its popup goes from every page */
+	if (self->verify_seen != self->verify_n)
+	{
+		self->verify_seen = self->verify_n;
+		self->security_dirty = TRUE;
+		lattice_web_queue_push(self, NULL);
+	}
 	return lattice_web_html(lattice_web_render_security(self, !part));
+}
+
+/* GET /verify/ask: the popup of a waiting request, or its empty place. */
+static HtmxResponse *
+handle_verify_ask(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	HtmxResponse *gate;
+
+	(void)request;
+	(void)params;
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	return lattice_web_html(lattice_web_render_verify_ask(self));
+}
+
+/* POST /verify/later (n): "Not now" to the request the popup was drawn for;
+ * the request still waits, and the sidebar still says so. */
+static HtmxResponse *
+handle_verify_later(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	const gchar *which;
+	HtmxResponse *gate;
+	guint64 n = 0;
+
+	(void)params;
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	which = param(request, "n");
+	if (which != NULL && g_ascii_string_to_unsigned(which, 10, 0, G_MAXUINT, &n, NULL) && (guint)n == self->verify_n)
+		self->verify_seen = self->verify_n;
+	return lattice_web_html(lattice_web_render_verify_ask(self));
 }
 
 /* The security part with @error (if any) as its notice. */
@@ -2491,6 +2537,8 @@ lattice_web_routes_register(
 	htmx_router_get(router, "/threads", handle_threads, self);
 	htmx_router_get(router, "/security", handle_security, self);
 	htmx_router_post(router, "/verify", handle_verify, self);
+	htmx_router_get(router, "/verify/ask", handle_verify_ask, self);
+	htmx_router_post(router, "/verify/later", handle_verify_later, self);
 	htmx_router_post(router, "/verification", handle_verification, self);
 	htmx_router_post(router, "/send", handle_send, self);
 	htmx_router_post(router, "/reply", handle_reply, self);

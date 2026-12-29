@@ -793,6 +793,31 @@ input.switch:checked::before { transform: translateX(1.2rem); }
 .name-form input { width: 100%; }
 .signout-form label { display: flex; gap: 0.7rem; align-items: center; }
 
+/* the popup of a verification request, over whatever is open */
+.verify-ask {
+	position: fixed;
+	top: 0.8rem;
+	left: 50%;
+	z-index: 20;
+	width: min(26rem, calc(100vw - 1.6rem));
+	box-sizing: border-box;
+	padding: 1rem 1.1rem;
+	transform: translateX(-50%);
+	border: 1px solid var(--accent-color);
+	border-radius: 18px;
+	background: var(--window-bg-color);
+	color: var(--window-fg-color);
+	box-shadow: 0 12px 40px rgb(0 0 0 / 0.45);
+}
+.verify-ask p { margin: 0 0 0.4rem; }
+.verify-ask-title { font-size: 1.05rem; font-weight: 700; }
+.verify-ask-text { color: var(--lattice-dim-fg); font-size: 0.92rem; }
+.verify-ask .verify-actions { margin-top: 0.8rem; }
+.verify-ask .verify-actions > * { flex: 1; box-sizing: border-box; min-height: 2.75rem; padding: 0.6rem 0.8rem; border: none; border-radius: 12px; font: inherit; font-weight: 650; line-height: 1.5; text-align: center; text-decoration: none; }
+.verify-ask-open { background: var(--accent-bg-color); color: var(--accent-fg-color); }
+.verify-ask .quiet { background: color-mix(in srgb, var(--window-fg-color) 12%, transparent); color: var(--window-fg-color); }
+.app:has(.security-page) .verify-ask { display: none; }
+
 /* the bar of a narrow page */
 .tabs { display: none; }
 
@@ -804,6 +829,8 @@ input.switch:checked::before { transform: translateX(1.2rem); }
 	.chat-holder { display: none; flex: 1; min-height: 0; }
 	.chat { height: 100%; }
 	.app.chat-open .sidebar { display: none; }
+	/* the pane is there, but behind the room list */
+	.app:not(.chat-open):has(.security-page) .verify-ask { display: block; }
 	.app.chat-open .chat-holder { display: block; }
 	.app.chat-open .to-rooms {
 		display: flex;

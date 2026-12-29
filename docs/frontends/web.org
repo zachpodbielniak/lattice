@@ -118,6 +118,7 @@ One document (=GET /=) with two panes: the sidebar (room list, status line with 
 | =GET /media?room=ID&event=ID[&thumb=1 or &inline=MXC]= | the media of one event (see Media below) | (an =<img>= or a download) |
 | =GET /security[?part=1]= | Security & Privacy in the chat pane's place (=part=1=: the refreshable part) | =#chat= (=#security=) |
 | =POST /verify= (=device=) | starts verifying one of our own sessions; the security part | =#security= |
+| =GET /verify/ask=, =POST /verify/later= (=n=) | the popup of a waiting request; "Not now" to it | =#verify-ask= |
 | =POST /verification= (=action= =accept=, =sas=, =match=, =mismatch=, =cancel=, =close=; =n=: which verification the button was drawn for) | one step of the verification the pane shows, and nothing when it is another one by now; the security part | =#security= |
 | =POST /signin=, =/passphrase=, =/unlock= | 303 to =/= (post, redirect, get) | (a navigation) |
 | =POST /logout= | the token page, and a cookie that expires at once | (a navigation) |
@@ -208,7 +209,7 @@ Every action of a thread pane names its root: the composer holds a hidden =threa
 
 ** Security & Privacy
 
-The sidebar's status area links to Security & Privacy; while someone's request waits it reads "Verify Alice Chen — open" instead (a browser has no modal that could interrupt typing, so the notice is the prompt). The pane shows:
+The sidebar's status area links to Security & Privacy; while someone's request waits it reads "Verify Alice Chen — open" instead. A popup over whatever is open says the same (=#verify-ask=): "Show request" opens the pane, "Not now" puts the popup away and leaves the request waiting. It takes no focus, so it does not interrupt typing. The iOS app also makes a notification when it is not in front, which says no name. The pane shows, a verification in progress first:
 
 - the library's summary (=lattice_security_center_dup_summary()=, highlighted while =needs_setup()= or =needs_verification()=) and this session's fingerprint;
 - the verification in progress, if any: an incoming request (=LatticeSecurityCenter::verification-requested=) or one of our sessions being verified. The title and status line come from =LatticeVerificationSession=; while the emoji are to be compared the seven emoji show with their names. The buttons are the steps the state allows, as in the terminal's overlay: Accept / Decline, Compare emoji, They match / They don't match, Cancel, then Close;

@@ -36,10 +36,12 @@
 		return chat ? chat.getAttribute("data-room") : null;
 	}
 
-	/* asks htmx to re-fetch an element that listens for lattice-refresh */
+	/* asks htmx to re-fetch an element that listens for lattice-refresh.  The
+	 * security pane only where it is seen: a narrow page keeps it behind the
+	 * room list, and fetching it counts as having seen the request in it */
 	function refresh(id) {
 		var el = document.getElementById(id);
-		if (el && window.htmx) {
+		if (el && window.htmx && (id !== "security" || el.offsetParent !== null)) {
 			window.htmx.trigger(el, "lattice-refresh");
 		}
 	}
@@ -96,9 +98,19 @@
 		window.htmx.ajax("POST", "/read", {source: document.body, target: document.body, swap: "none", values: values});
 	}
 
-	function connect() {
-		var source;
+	/* asks for every part again: what was told meanwhile did not get here */
+	function refreshAll() {
+		if (gated()) {
+			return;
+		}
+		["rooms", "timeline", "pins", "security", "verify-ask", "dashboard", "room-info", "query-result", "ai"].forEach(refresh);
+	}
 
+	/* the stream of events, and whether it was open before */
+	var source = null;
+	var wasOpen = false;
+
+	function connect() {
 		if (!window.EventSource) {
 			/* no server-sent events: poll instead */
 			window.setInterval(function () {
@@ -111,15 +123,19 @@
 				}).catch(function () {
 					/* lattice is away: the next one asks again */
 				});
-				if (gated()) {
-					return;
-				}
-				refresh("rooms");
-				["timeline", "pins", "security", "dashboard", "room-info", "query-result", "ai"].forEach(refresh);
+				refreshAll();
 			}, 5000);
 			return;
 		}
 		source = new window.EventSource("/events");
+		/* open again after a break (lattice was restarted, or a phone stopped
+		 * the page): the server does not repeat what it sent meanwhile */
+		source.addEventListener("open", function () {
+			if (wasOpen) {
+				refreshAll();
+			}
+			wasOpen = true;
+		});
 		source.addEventListener("gate", function (event) {
 			onGate(event.data);
 		});
@@ -172,6 +188,7 @@
 		/* the security pane, when it is open (a verification moved on) */
 		source.addEventListener("security", function () {
 			refresh("security");
+			refresh("verify-ask");
 		});
 		source.addEventListener("theme", function () {
 			var link = document.getElementById("theme-css");
@@ -280,6 +297,9 @@
 		var app = document.getElementById("app");
 		if (app) {
 			app.classList.toggle("chat-open", open);
+			if (open) {
+				refresh("security");
+			}
 		}
 	}
 
@@ -387,7 +407,29 @@
 		}
 	});
 
+	/* what is round the page (a phone's status bar, the iOS app) takes its colour */
+	function tellColour() {
+		var meta = document.querySelector("meta[name=theme-color]");
+		if (!meta) {
+			meta = document.createElement("meta");
+			meta.setAttribute("name", "theme-color");
+			document.head.appendChild(meta);
+		}
+		meta.setAttribute("content", window.getComputedStyle(document.body).backgroundColor);
+	}
+
+	/* another theme has been loaded */
+	document.addEventListener("load", function (event) {
+		if (event.target && event.target.id === "theme-css") {
+			tellColour();
+		}
+	}, true);
+	if (window.matchMedia) {
+		window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", tellColour);
+	}
+
 	document.addEventListener("DOMContentLoaded", function () {
+		tellColour();
 		shortHint();
 		trackScroll();
 		fixLinks(document);
@@ -397,8 +439,13 @@
 		reportRead();
 	});
 
-	/* back at a tab that was hidden: what came meanwhile is seen now */
+	/* back at a tab that was hidden: what came meanwhile is seen now; a
+	 * stream that the browser gave up is opened again */
 	document.addEventListener("visibilitychange", function () {
+		if (document.visibilityState === "visible" && source !== null &&
+		    source.readyState === window.EventSource.CLOSED) {
+			connect();
+		}
 		reportRead();
 	});
 }());
