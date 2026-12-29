@@ -123,6 +123,10 @@ lattice_gtk_markup_label(
 		gtk_label_set_text(GTK_LABEL(label), plain != NULL ? plain : "");
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	/* a label that does not fill its place is made as narrow as its number
+	 * of lines allows: a text a little too long for one line became two
+	 * short ones.  Its natural width is the unwrapped text's instead. */
+	gtk_label_set_natural_wrap_mode(GTK_LABEL(label), GTK_NATURAL_WRAP_NONE);
 	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_widget_set_halign(label, GTK_ALIGN_START);
@@ -188,7 +192,8 @@ rich_blocks(
 	return box;
 }
 
-/* Every message label under @widget at most @chars wide (an own bubble). */
+/* Every message label under @widget at most @chars wide, and as wide as
+ * its bubble, which would otherwise keep an empty side (an own bubble). */
 static void
 body_max_width(
 	GtkWidget *widget,
@@ -199,8 +204,13 @@ body_max_width(
 	if (GTK_IS_LABEL(widget))
 	{
 		gtk_label_set_max_width_chars(GTK_LABEL(widget), chars);
+		gtk_label_set_natural_wrap_mode(GTK_LABEL(widget), GTK_NATURAL_WRAP_INHERIT);
+		gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
 		return;
 	}
+	if (gtk_widget_has_css_class(widget, "lattice-blocks") || gtk_widget_has_css_class(widget, "lattice-quote") ||
+	    gtk_widget_has_css_class(widget, "lattice-code-text"))
+		gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 		body_max_width(child, chars);
 }
