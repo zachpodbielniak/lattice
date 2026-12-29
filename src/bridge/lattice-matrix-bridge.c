@@ -1005,6 +1005,64 @@ event_mentions_me(
 	return mentions_me(matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)), own, own_name);
 }
 
+static gchar **spaces_of(LatticeMatrixBridge *self, RoomBridge *rb);
+
+/*
+ * in_muted_space:
+ *
+ * Whether the room is in a space of notifications.muted_spaces, or in a
+ * space that is in one.  Spaces are strangers' state and may contain each
+ * other: each is looked at once.
+ */
+static gboolean
+in_muted_space(
+	RoomBridge *rb
+){
+	LatticeMatrixBridge *self = rb->bridge;
+	LatticeConfig *config = bridge_config(self);
+	g_auto(GStrv) muted = NULL;
+	g_autoptr(GHashTable) seen = NULL;
+	g_autoptr(GQueue) queue = NULL;
+	RoomBridge *at;
+
+	muted = config != NULL ? lattice_config_get_string_list(config, "notifications.muted_spaces") : NULL;
+	if (muted == NULL || muted[0] == NULL)
+		return FALSE;
+	seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	queue = g_queue_new();
+	g_queue_push_tail(queue, rb);
+	while ((at = g_queue_pop_head(queue)) != NULL)
+	{
+		g_auto(GStrv) parents = spaces_of(self, at);
+		guint i;
+
+		for (i = 0; parents[i] != NULL; i++)
+		{
+			RoomBridge *space;
+
+			if (g_strv_contains((const gchar * const *)muted, parents[i]))
+				return TRUE;
+			if (!g_hash_table_add(seen, g_strdup(parents[i])))
+				continue;
+			space = g_hash_table_lookup(self->room_bridges, parents[i]);
+			if (space != NULL)
+				g_queue_push_tail(queue, space);
+		}
+	}
+	return FALSE;
+}
+
+/* Whether the room itself is in notifications.muted_rooms. */
+static gboolean
+is_muted_room(
+	RoomBridge *rb
+){
+	LatticeConfig *config = bridge_config(rb->bridge);
+	g_auto(GStrv) muted = config != NULL ? lattice_config_get_string_list(config, "notifications.muted_rooms") : NULL;
+
+	return muted != NULL && g_strv_contains((const gchar * const *)muted, rb->room_id);
+}
+
 /*
  * decide:
  *
@@ -1013,7 +1071,8 @@ event_mentions_me(
  * decrypted): -1 for none, else the reason.  A direct chat is DIRECT; a
  * highlighting rule is MENTION when the message names the user, else
  * HIGHLIGHT (keywords, @room); any other notifying rule is MESSAGE, which
- * notifications.mentions_only drops.
+ * notifications.mentions_only drops.  Nothing in a room or a space muted
+ * on this device notifies (notifications.muted_rooms, .muted_spaces).
  *
  * Room-specific rules (the mute override, room rules) are matrix-glib's:
  * since v0.6.2 its evaluator falls back to the room's id for events
@@ -1042,7 +1101,7 @@ decide(
 	notify = matrix_push_result_get_notify(result);
 	highlight = matrix_push_result_get_highlight(result);
 	*sound = (matrix_push_result_get_sound(result) != NULL);
-	if (!notify)
+	if (!notify || is_muted_room(rb) || in_muted_space(rb))
 	{
 		*sound = FALSE;
 		return -1;
@@ -2395,6 +2454,114 @@ update_dm_presence(
 	                                     shown != LATTICE_PRESENCE_UNKNOWN ? status : NULL);
 }
 
+/*
+ * counts_are_local:
+ *
+ * Whether the server's unread counts of this room say nothing.  It cannot
+ * read an encrypted room, and over sliding sync Synapse sends 0 for every
+ * room.  matrix-glib then counts with the push rules, from the user's read
+ * position.
+ */
+static gboolean
+counts_are_local(
+	RoomBridge *rb
+){
+	MatrixClient *client = rb->bridge->client;
+
+	return matrix_room_is_encrypted(rb->room) ||
+	       (client != NULL && MATRIX_IS_SLIDING_SYNC(matrix_client_get_sync_provider(client)));
+}
+
+/* When the user's receipt for @event_id was sent, or 0. */
+static gint64
+receipt_time(
+	RoomBridge  *rb,
+	const gchar *event_id
+){
+	MatrixReceipt **receipts = matrix_room_get_receipts(rb->room, event_id);
+	const gchar *own = own_user_id(rb->bridge);
+	gint64 ts = 0;
+	guint i;
+
+	for (i = 0; receipts != NULL && receipts[i] != NULL; i++)
+	{
+		if (g_strcmp0(matrix_receipt_get_user_id(receipts[i]), own) == 0)
+			ts = MAX(ts, matrix_receipt_get_ts(receipts[i]));
+		matrix_receipt_unref(receipts[i]);
+	}
+	g_free(receipts);
+	return ts;
+}
+
+/*
+ * room_has_unread:
+ *
+ * Whether a message of somebody else came after the user's read position:
+ * the newest of the read receipts, the fully-read marker, what this device
+ * just marked and the user's own newest message.  Unlike the counts it
+ * asks no push rule, so a muted room is unread too.  State, reactions,
+ * deleted messages and thread replies (their threads say so) do not make a
+ * room unread.  A room without any read position is not called unread:
+ * it was never read, nor was anything missed in it.
+ */
+static gboolean
+room_has_unread(
+	RoomBridge *rb
+){
+	const gchar *own = own_user_id(rb->bridge);
+	const gchar *markers[6];
+	gint64 newest = 0;
+	gint64 read_ts = 0;
+	gboolean found = FALSE;
+	guint n = 0;
+	guint i;
+	guint k;
+
+	markers[n++] = matrix_room_get_user_receipt(rb->room, own, MATRIX_RECEIPT_TYPE_READ);
+	markers[n++] = matrix_room_get_user_receipt(rb->room, own, MATRIX_RECEIPT_TYPE_READ_PRIVATE);
+	markers[n++] = matrix_room_get_user_thread_receipt(rb->room, own, MATRIX_RECEIPT_TYPE_READ, "main");
+	markers[n++] = matrix_room_get_user_thread_receipt(rb->room, own, MATRIX_RECEIPT_TYPE_READ_PRIVATE, "main");
+	markers[n++] = matrix_room_get_fully_read(rb->room);
+	markers[n++] = rb->last_read;
+
+	/* from the newest event back to the first read position */
+	for (i = rb->mirror->len; i > 0; i--)
+	{
+		MatrixEvent *event = rb->mirror->pdata[i - 1];
+		gboolean threaded;
+
+		if (matrix_event_is_local_echo(event))
+			continue;
+		for (k = 0; k < n; k++)
+			if (markers[k] != NULL && g_strcmp0(markers[k], matrix_event_get_event_id(event)) == 0)
+				return found;
+		threaded = lattice_bridge_thread_root_of(event) != NULL;
+		if (threaded || matrix_event_is_state(event))
+			continue;
+		if (g_strcmp0(matrix_event_get_sender(event), own) == 0)
+			return found;
+		if (!found && !matrix_event_is_redacted(event))
+		{
+			g_autofree gchar *line = lattice_convert_preview(rb->room, event, own);
+
+			found = line != NULL;
+			newest = matrix_event_get_origin_server_ts(event);
+		}
+	}
+	/* the position is older than what is loaded, or of an event that is
+	 * not here: then the time of the receipt tells */
+	if (!found)
+		return FALSE;
+	found = FALSE;
+	for (k = 0; k < n; k++)
+		if (markers[k] != NULL)
+		{
+			found = TRUE;
+			read_ts = MAX(read_ts, receipt_time(rb, markers[k]));
+		}
+	return found && newest > read_ts;
+}
+
 static void
 room_bridge_update_list(
 	RoomBridge *rb
@@ -2429,13 +2596,11 @@ room_bridge_update_list(
 	if (preview == NULL && matrix_room_get_membership(rb->room) == MATRIX_MEMBERSHIP_INVITE)
 		preview = g_strdup("Invitation");
 	lattice_room_data_set_activity(data, last_ts, preview);
-	if (matrix_room_is_encrypted(rb->room))
+	if (counts_are_local(rb))
 	{
 		guint notifications;
 		guint highlights;
 
-		/* the server cannot read encrypted rooms: count with the push
-		 * rules here, after decryption, from the user's read receipt */
 		notifications = 0;
 		highlights = 0;
 		matrix_room_compute_unread_counts(rb->room, NULL, &notifications, &highlights);
@@ -2446,6 +2611,9 @@ room_bridge_update_list(
 		                             matrix_room_get_highlight_count(rb->room));
 
 	flags = LATTICE_ROOM_FLAGS_NONE;
+	if (matrix_room_get_membership(rb->room) == MATRIX_MEMBERSHIP_JOIN && !matrix_room_is_space(rb->room) &&
+	    room_has_unread(rb))
+		flags |= LATTICE_ROOM_FLAGS_UNREAD;
 	if (matrix_room_is_direct(rb->room))
 		flags |= LATTICE_ROOM_FLAGS_DM;
 	if (matrix_room_is_favourite(rb->room))
@@ -2752,10 +2920,9 @@ on_room_notify(
 	{
 		if (rb->timeline != NULL)
 			lattice_timeline_model_set_fully_read(rb->timeline, matrix_room_get_fully_read(rb->room));
-		/* the local counts of an encrypted room also start at the
-		 * fully-read marker (another client may move only it) */
-		if (matrix_room_is_encrypted(rb->room))
-			room_bridge_update_list(rb);
+		/* what is unread, and the local counts, also
+		 * start at the fully-read marker (another client may move only it) */
+		room_bridge_update_list(rb);
 		return;
 	}
 	if (g_strcmp0(name, "encrypted") == 0)
@@ -2780,12 +2947,13 @@ on_receipts_changed(
 ){
 	RoomBridge *rb;
 
+	(void)room;
 	rb = user_data;
 	sync_receipts(rb);
 	lattice_bridge_threads_update_counts(rb->threads);
-	/* the local unread counts of an encrypted room start at the receipt */
-	if (matrix_room_is_encrypted(room))
-		room_bridge_update_list(rb);
+	/* what is unread, and the local counts, start at
+	 * the receipt */
+	room_bridge_update_list(rb);
 }
 
 static void

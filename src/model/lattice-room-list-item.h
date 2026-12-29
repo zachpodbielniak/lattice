@@ -36,6 +36,9 @@ G_BEGIN_DECLS
  *   MatrixRTC membership)
  * @LATTICE_ROOM_FLAGS_SMART_FOLDER: not a room: a smart folder's row
  *   (lattice_room_list_item_get_smart_folder_id())
+ * @LATTICE_ROOM_FLAGS_UNREAD: holds messages the user has not read, whether
+ *   or not they notify (a muted room's do not); frontends ask
+ *   lattice_room_list_item_get_unread()
  *
  * Room properties, combined bitwise.  Values are append-only.
  */
@@ -52,7 +55,8 @@ typedef enum /*< flags >*/
 	LATTICE_ROOM_FLAGS_VERIFIED     = 1 << 7,
 	LATTICE_ROOM_FLAGS_IDENTITY_CHANGED = 1 << 8,
 	LATTICE_ROOM_FLAGS_CALL         = 1 << 9,
-	LATTICE_ROOM_FLAGS_SMART_FOLDER = 1 << 10
+	LATTICE_ROOM_FLAGS_SMART_FOLDER = 1 << 10,
+	LATTICE_ROOM_FLAGS_UNREAD       = 1 << 11
 } LatticeRoomFlags;
 
 GType
@@ -213,6 +217,11 @@ lattice_room_list_item_get_unread_count(
 
 guint
 lattice_room_list_item_get_highlight_count(
+	LatticeRoomListItem *self
+);
+
+gboolean
+lattice_room_list_item_get_unread(
 	LatticeRoomListItem *self
 );
 

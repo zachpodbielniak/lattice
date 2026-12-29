@@ -135,7 +135,7 @@ on_preview(
 	g_autoptr(GBytes) bytes = lattice_media_picker_load_preview_finish(LATTICE_MEDIA_PICKER(source), result, NULL, NULL);
 
 	if (bytes != NULL && !lattice_media_picker_get_closed(LATTICE_MEDIA_PICKER(source)))
-		lattice_lrg_media_adopt(p->self, p->key, bytes, (guint)(CELL_W * 2.0f));
+		lattice_lrg_media_adopt(p->self, lattice_media_picker_get_room_id(LATTICE_MEDIA_PICKER(source)), p->key, bytes, (guint)(CELL_W * 2.0f));
 	g_object_unref(p->self);
 	g_free(p->key);
 	g_free(p);

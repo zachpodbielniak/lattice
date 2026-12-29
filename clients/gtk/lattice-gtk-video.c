@@ -46,18 +46,24 @@
 
 /* the card at most (16:9); a narrower pane shrinks it, keeping the shape */
 #define VIDEO_CARD_WIDTH   (640)
-/* a link's video is played and downloaded with yt-dlp, which Android does
- * not have and no app may start: there the card opens the page */
-#ifdef __ANDROID__
-#define LINKS_PLAY_HERE    (FALSE)
-#else
-#define LINKS_PLAY_HERE    (TRUE)
-#endif
 #define VIDEO_CARD_HEIGHT  (360)
 /* an uploaded file's card at most this tall (its width follows its shape) */
 #define VIDEO_CARD_MAX_HEIGHT (480)
 #define SEEK_STEP_NS       (G_GINT64_CONSTANT(10) * GST_SECOND_NS)
 #define GST_SECOND_NS      (G_GINT64_CONSTANT(1000000000))
+
+/* A link's video is played and downloaded with yt-dlp, which Android does
+ * not have and no app may start: there the card opens the page.  The phone
+ * checks of make gui-smoke draw that card too. */
+static gboolean
+links_play_here(void)
+{
+#ifdef __ANDROID__
+	return FALSE;
+#else
+	return g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_LINKS_OUT"), "1") != 0;
+#endif
+}
 
 /* ── the picture: a paintable of the newest frame ────────────────────── */
 
@@ -1607,7 +1613,7 @@ on_card_play(
 	VideoSession *s = user_data;
 	const gchar *how = g_object_get_data(G_OBJECT(button), "lattice-where");
 
-	if (!LINKS_PLAY_HERE && !s->upload)
+	if (!links_play_here() && !s->upload)
 	{
 		g_autoptr(GtkUriLauncher) launcher = gtk_uri_launcher_new(s->url);
 
@@ -1644,6 +1650,8 @@ card_button(
 
 	adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(content), icon);
 	adw_button_content_set_label(ADW_BUTTON_CONTENT(content), label);
+	/* larger text in a phone's bubble: shorter, never a wider message */
+	adw_button_content_set_can_shrink(ADW_BUTTON_CONTENT(content), TRUE);
 	gtk_button_set_child(GTK_BUTTON(b), content);
 	gtk_widget_add_css_class(b, "flat");
 	g_object_set_data(G_OBJECT(b), "lattice-where", (gpointer)where);
@@ -1674,6 +1682,7 @@ card_heading(
 
 		gtk_label_set_xalign(GTK_LABEL(label), 0);
 		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 		gtk_label_set_lines(GTK_LABEL(label), 2);
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 		gtk_widget_add_css_class(label, "heading");
@@ -1866,10 +1875,10 @@ card_fill(
 		/* the buttons wrap onto a second line in a narrow pane */
 		GtkWidget *row = adw_wrap_box_new();
 
-		if (!LINKS_PLAY_HERE && !s->upload)
+		if (!links_play_here() && !s->upload)
 		{
 			adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "adw-external-link-symbolic",
-			                                                   "Open in the browser", "browser"));
+			                                                   "Open in browser", "browser"));
 			gtk_box_append(GTK_BOX(card), row);
 			return;
 		}
@@ -1946,7 +1955,7 @@ lattice_gtk_video_card(
 	g_object_weak_ref(G_OBJECT(card), on_card_gone, session_ref(s));
 	load = lattice_config_get_string(config, "media.video.load");
 	thumbnails = lattice_config_get_string(config, "media.video.thumbnails");
-	if (LINKS_PLAY_HERE && g_strcmp0(load, "automatic") == 0 && !encrypted && s->state == SESSION_IDLE)
+	if (links_play_here() && g_strcmp0(load, "automatic") == 0 && !encrypted && s->state == SESSION_IDLE)
 		resolve(s);
 	else if (s->state == SESSION_IDLE && !s->thumbnail_asked &&
 	         (g_strcmp0(thumbnails, "always") == 0 || (g_strcmp0(thumbnails, "unencrypted") == 0 && !encrypted)))
@@ -1960,7 +1969,7 @@ lattice_gtk_video_card(
 			s->thumbnail_asked = TRUE;
 			lattice_video_fetch_thumbnail_url_async(chat->backend->app, thumb, NULL, on_thumbnail, session_ref(s));
 		}
-		else if (LINKS_PLAY_HERE)
+		else if (links_play_here())
 			resolve(s);
 	}
 	card_fill(s);

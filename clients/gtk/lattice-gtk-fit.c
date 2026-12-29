@@ -18,7 +18,14 @@
  *
  * LATTICE_GUI_SMOKE_FIT_ROOMS=1 opens every room instead, and looks at the
  * whole window at each step through its loaded history: one message that is
- * too wide pushes the header's buttons and the room list off the screen.
+ * too wide is drawn smaller than the others.  The user's own messages with
+ * every kind of preview are added first: they have the least room.
+ * LATTICE_GUI_SMOKE_FIT_TEXT=1.3 makes the text larger, as a phone's
+ * settings do, and LATTICE_GUI_SMOKE_LINKS_OUT=1 draws video links as
+ * Android does.
+ *
+ * A message that wraps must fill its place first: one narrower than what
+ * it stands in was broken into short lines.
  *
  * Each failure is a line "gui-smoke: fit: NAME: ..." that names the
  * widget; the last line is "gui-smoke: fit: N checked, M do not fit".
@@ -48,6 +55,7 @@ typedef struct
 	guint                       waited;   /* ticks since it opened */
 	guint                       room;     /* the next row of the room list */
 	guint                       seen;     /* rooms opened */
+	guint                       wrapped;  /* messages seen that wrap */
 	guint                       page;     /* steps up the open room's history */
 	guint                       pane;     /* the next of PANES */
 	gboolean                    opened;
@@ -202,6 +210,13 @@ open_stickers(
 	LatticeGtkBackend *self
 ){
 	lattice_gtk_emote_sticker_command(self->chat, NULL);
+}
+
+static void
+open_custom_emoji(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_emoji_dialog(self->chat);
 }
 
 static void
@@ -447,6 +462,7 @@ static const FitStep STEPS[] =
 	{ "location", open_location },
 	{ "game", open_game },
 	{ "stickers", open_stickers },
+	{ "custom-emoji", open_custom_emoji },
 	{ "media-picker", open_media_picker },
 	{ "widget-add", open_widget_add },
 	{ "query", open_query },
@@ -529,6 +545,69 @@ count_outside(
 	}
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 		n += count_outside(name, child, root, width, height);
+	return n;
+}
+
+static void print_chain(const gchar *name, GtkWidget *wide);
+
+/* Messages under @widget drawn smaller because something in them does not
+ * get as narrow as the list (lattice_gtk_squeeze_bin_new()), printed. */
+static guint
+count_squeezed(
+	const gchar *name,
+	GtkWidget   *widget
+){
+	GtkWidget *child;
+	guint n = 0;
+
+	if (!gtk_widget_get_mapped(widget))
+		return 0;
+	if (LATTICE_IS_GTK_SIZE_BIN(widget) && lattice_gtk_size_bin_get_squeezed(LATTICE_GTK_SIZE_BIN(widget)))
+	{
+		g_print("gui-smoke: fit: %s: a message is drawn smaller: it has %d px\n", name, gtk_widget_get_width(widget));
+		print_chain(name, widget);
+		return 1;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_squeezed(name, child);
+	return n;
+}
+
+/* Messages under @widget that wrap though there is room beside them,
+ * printed.  A label is drawn in its own width; what it could have is its
+ * parent's, or that of the widget that draws around it (inline code,
+ * custom emoji). */
+static guint
+count_short_lines(
+	const gchar *name,
+	GtkWidget   *widget
+){
+	GtkWidget *child;
+	guint n = 0;
+
+	if (!gtk_widget_get_mapped(widget))
+		return 0;
+	if (GTK_IS_LABEL(widget) && gtk_widget_has_css_class(widget, "lattice-body"))
+	{
+		GtkWidget *drawn = widget;
+		GtkWidget *place = gtk_widget_get_parent(widget);
+
+		while (place != NULL && !GTK_IS_BOX(place))
+		{
+			drawn = place;
+			place = gtk_widget_get_parent(place);
+		}
+		if (place == NULL || !pango_layout_is_wrapped(gtk_label_get_layout(GTK_LABEL(widget))))
+			return 0;
+		fit.wrapped++;
+		if (gtk_widget_get_width(drawn) >= gtk_widget_get_width(place) - 2)
+			return 0;
+		g_print("gui-smoke: fit: %s: a message wraps at %d px of %d: \"%.40s\"\n", name, gtk_widget_get_width(drawn),
+		        gtk_widget_get_width(place), gtk_label_get_text(GTK_LABEL(widget)));
+		return 1;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_short_lines(name, child);
 	return n;
 }
 
@@ -625,6 +704,8 @@ check(
 	}
 	if (inside)
 		bad += count_outside(name, content, window, width, height);
+	bad += count_squeezed(name, content);
+	bad += count_short_lines(name, content);
 	fit.checked++;
 	if (bad > 0)
 		fit.failed++;
@@ -824,7 +905,7 @@ rooms_tick(
 		fit.waited = 0;
 		return G_SOURCE_CONTINUE;
 	}
-	g_print("gui-smoke: fit: %u rooms\n", fit.seen);
+	g_print("gui-smoke: fit: %u rooms, %u times a message that wraps\n", fit.seen, fit.wrapped);
 	g_print("gui-smoke: fit: %u checked, %u do not fit\n", fit.checked, fit.failed);
 	g_application_quit(G_APPLICATION(self->adw_app));
 	return G_SOURCE_REMOVE;
@@ -920,8 +1001,21 @@ void
 lattice_gtk_fit_smoke(
 	LatticeGtkBackend *self
 ){
+	const gchar *text = g_getenv("LATTICE_GUI_SMOKE_FIT_TEXT");
+
 	fit.backend = self;
 	/* a sheet that still slides in is below the screen */
 	g_object_set(gtk_settings_get_default(), "gtk-enable-animations", FALSE, NULL);
+	if (text != NULL)
+	{
+		gint dpi = 0;
+
+		g_object_get(gtk_settings_get_default(), "gtk-xft-dpi", &dpi, NULL);
+		if (dpi > 0)
+			g_object_set(gtk_settings_get_default(), "gtk-xft-dpi",
+			             (gint)(dpi * CLAMP(g_ascii_strtod(text, NULL), 0.5, 3.0)), NULL);
+	}
+	if (g_getenv("LATTICE_GUI_SMOKE_FIT_ROOMS") != NULL)
+		lattice_app_add_demo_previews(self->app);
 	g_timeout_add(FIT_SETTLE_MS, g_getenv("LATTICE_GUI_SMOKE_FIT_ROOMS") != NULL ? rooms_tick : fit_tick, NULL);
 }

@@ -76,6 +76,8 @@ static const GFlagsValue style_values[] = {
 	{ LATTICE_TEXT_STYLE_DIM, "LATTICE_TEXT_STYLE_DIM", "dim" },
 	{ LATTICE_TEXT_STYLE_MENTION, "LATTICE_TEXT_STYLE_MENTION", "mention" },
 	{ LATTICE_TEXT_STYLE_EMOTE, "LATTICE_TEXT_STYLE_EMOTE", "emote" },
+	{ LATTICE_TEXT_STYLE_CODE_BLOCK, "LATTICE_TEXT_STYLE_CODE_BLOCK", "code-block" },
+	{ LATTICE_TEXT_STYLE_TABLE, "LATTICE_TEXT_STYLE_TABLE", "table" },
 	{ 0, NULL, NULL }
 };
 
@@ -414,11 +416,43 @@ struct _LatticeRichText
 	GListStore *spans;
 	guint64     steps;  /* lattice_rich_text_get_steps_internal() */
 	gboolean    truncated;
-	GPtrArray  *block_markup;   /* quote blocks' markup, or NULL without a quote */
-	GArray     *block_depth;    /* guint: each block's quote depth */
+	GPtrArray  *blocks;  /* Block: quotes and code set apart, or NULL without any */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeRichText, lattice_rich_text, G_TYPE_OBJECT)
+
+/* A run of lines drawn on its own (lattice_rich_text_get_n_blocks()). */
+typedef struct
+{
+	gchar      *markup;
+	guint       depth;     /* quotes it is in */
+	gboolean    code;      /* a code block */
+	gchar      *language;  /* the one it names, or NULL */
+	GListStore *inline_code;  /* LatticeTextSpan over the markup's text, or NULL */
+} Block;
+
+static void
+block_free(
+	gpointer data
+){
+	Block *block = data;
+
+	g_free(block->markup);
+	g_free(block->language);
+	g_clear_object(&block->inline_code);
+	g_free(block);
+}
+
+/* The block @index of @self, or NULL past the end. */
+static const Block *
+get_block(
+	LatticeRichText *self,
+	guint            index
+){
+	if (self->blocks == NULL || index >= self->blocks->len)
+		return NULL;
+	return g_ptr_array_index(self->blocks, index);
+}
 
 enum
 {
@@ -445,8 +479,7 @@ lattice_rich_text_finalize(
 	g_free(self->markup);
 	g_free(self->object_markup);
 	g_clear_object(&self->spans);
-	g_clear_pointer(&self->block_markup, g_ptr_array_unref);
-	g_clear_pointer(&self->block_depth, g_array_unref);
+	g_clear_pointer(&self->blocks, g_ptr_array_unref);
 	G_OBJECT_CLASS(lattice_rich_text_parent_class)->finalize(object);
 }
 
@@ -652,15 +685,21 @@ lattice_rich_text_get_spans(
  * cannot do.  Blank lines between blocks of different depths are left
  * out (a frontend spaces the blocks).
  *
- * Returns: the number of blocks, 0 for a text with no quote (draw
- *   lattice_rich_text_get_markup() as it is)
+ * With a #LatticeCodeStyle that draws around code (`ui.code_style`,
+ * anything but %LATTICE_CODE_STYLE_PLAIN) a text with code comes in
+ * blocks too: each code block is one
+ * (lattice_rich_text_get_block_is_code()), and the inline code in the
+ * others is listed (lattice_rich_text_get_block_inline_code()).
+ *
+ * Returns: the number of blocks, 0 for a text with nothing to set apart
+ *   (draw lattice_rich_text_get_markup() as it is)
  */
 guint
 lattice_rich_text_get_n_blocks(
 	LatticeRichText *self
 ){
 	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), 0);
-	return (self->block_markup != NULL) ? self->block_markup->len : 0;
+	return (self->blocks != NULL) ? self->blocks->len : 0;
 }
 
 /**
@@ -669,7 +708,8 @@ lattice_rich_text_get_n_blocks(
  * @index: a block, below lattice_rich_text_get_n_blocks()
  *
  * The block's Pango markup, without its quote bars ("▎ "): list
- * indentation and every style stay.
+ * indentation (but for a code block's, whose lines are the code alone)
+ * and every style stay.
  *
  * Returns: (transfer none) (nullable): the markup, or %NULL past the end
  */
@@ -678,10 +718,11 @@ lattice_rich_text_get_block_markup(
 	LatticeRichText *self,
 	guint            index
 ){
+	const Block *block;
+
 	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
-	if (self->block_markup == NULL || index >= self->block_markup->len)
-		return NULL;
-	return g_ptr_array_index(self->block_markup, index);
+	block = get_block(self, index);
+	return (block != NULL) ? block->markup : NULL;
 }
 
 /**
@@ -697,10 +738,82 @@ lattice_rich_text_get_block_quote_depth(
 	LatticeRichText *self,
 	guint            index
 ){
+	const Block *block;
+
 	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), 0);
-	if (self->block_depth == NULL || index >= self->block_depth->len)
-		return 0;
-	return g_array_index(self->block_depth, guint, index);
+	block = get_block(self, index);
+	return (block != NULL) ? block->depth : 0;
+}
+
+/**
+ * lattice_rich_text_get_block_is_code:
+ * @self: a #LatticeRichText
+ * @index: a block, below lattice_rich_text_get_n_blocks()
+ *
+ * Returns: %TRUE for a code block (never with %LATTICE_CODE_STYLE_PLAIN)
+ */
+gboolean
+lattice_rich_text_get_block_is_code(
+	LatticeRichText *self,
+	guint            index
+){
+	const Block *block;
+
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), FALSE);
+	block = get_block(self, index);
+	return block != NULL && block->code;
+}
+
+/**
+ * lattice_rich_text_get_block_language:
+ * @self: a #LatticeRichText
+ * @index: a block, below lattice_rich_text_get_n_blocks()
+ *
+ * The language a code block names ("bash"), whether it is one lattice
+ * highlights or not: the sender's word, at most 32 of the ASCII letters,
+ * digits and `_+#.-`.
+ *
+ * Returns: (transfer none) (nullable): the language, or %NULL
+ */
+const gchar *
+lattice_rich_text_get_block_language(
+	LatticeRichText *self,
+	guint            index
+){
+	const Block *block;
+
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	block = get_block(self, index);
+	return (block != NULL) ? block->language : NULL;
+}
+
+/**
+ * lattice_rich_text_get_block_inline_code:
+ * @self: a #LatticeRichText
+ * @index: a block, below lattice_rich_text_get_n_blocks()
+ *
+ * The inline code in a block, for a frontend that draws a pill around it
+ * or colours it.  The offsets are bytes of the text
+ * lattice_rich_text_get_block_markup() shows once it is parsed, in order,
+ * never overlapping; a span that is part of a link has
+ * %LATTICE_TEXT_STYLE_LINK, one the sender coloured its foreground: both
+ * keep their colour.  Code hidden in a spoiler is not listed (colouring
+ * it would show it), nor anything past
+ * %LATTICE_RICH_TEXT_MAX_INLINE_CODE.
+ *
+ * Returns: (transfer none) (nullable): a #GListModel of #LatticeTextSpan,
+ *   or %NULL without any (always with %LATTICE_CODE_STYLE_PLAIN)
+ */
+GListModel *
+lattice_rich_text_get_block_inline_code(
+	LatticeRichText *self,
+	guint            index
+){
+	const Block *block;
+
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	block = get_block(self, index);
+	return (block != NULL && block->inline_code != NULL) ? G_LIST_MODEL(block->inline_code) : NULL;
 }
 
 /**
@@ -743,7 +856,8 @@ struct _LatticeRichBuilder
 {
 	GString  *text;
 	GArray   *runs;
-	GArray   *code;      /* CodeRegion */
+	GArray   *code;      /* CodeRegion: to highlight */
+	GArray   *pre;       /* CodeRegion: the code blocks, language or none */
 	gchar    *prefix;
 	guint     pending;   /* requested line breaks not yet written */
 	gsize     max_text;
@@ -802,6 +916,27 @@ lattice_rich_builder_mark_code(
 	region.end = end;
 	region.language = g_strdup(language);
 	g_array_append_val(builder->code, region);
+}
+
+/* At most so many code blocks are set apart in one message (each is
+ * widgets of its own); the code after them stays in the text's flow. */
+#define MAX_CODE_BLOCKS (64)
+
+void
+lattice_rich_builder_mark_pre(
+	LatticeRichBuilder *builder,
+	gsize               start,
+	gsize               end,
+	const gchar        *language
+){
+	CodeRegion region;
+
+	if (end <= start || builder->pre->len >= MAX_CODE_BLOCKS)
+		return;
+	region.start = start;
+	region.end = end;
+	region.language = g_strdup(language);
+	g_array_append_val(builder->pre, region);
 }
 
 /* Adds the piece [@from, @to) of @run, inside a token or not, to @out. */
@@ -948,6 +1083,8 @@ lattice_rich_builder_new(
 	g_array_set_clear_func(b->runs, run_clear);
 	b->code = g_array_new(FALSE, TRUE, sizeof(CodeRegion));
 	g_array_set_clear_func(b->code, code_region_clear);
+	b->pre = g_array_new(FALSE, TRUE, sizeof(CodeRegion));
+	g_array_set_clear_func(b->pre, code_region_clear);
 	b->prefixes = g_array_new(FALSE, TRUE, sizeof(PrefixMark));
 	b->max_text = (max_text > 0) ? max_text : LATTICE_RICH_TEXT_MAX_TEXT;
 	return b;
@@ -962,6 +1099,7 @@ lattice_rich_builder_free(
 	g_string_free(builder->text, TRUE);
 	g_array_unref(builder->runs);
 	g_array_unref(builder->code);
+	g_array_unref(builder->pre);
 	g_array_unref(builder->prefixes);
 	g_free(builder->prefix);
 	g_free(builder);
@@ -1259,6 +1397,25 @@ lattice_rich_builder_get_length(
 	return builder->text->len;
 }
 
+/* The regions of @regions past @length go, one across it ends there. */
+static void
+truncate_regions(
+	GArray *regions,
+	gsize   length
+){
+	guint i;
+
+	for (i = regions->len; i > 0; i--)
+	{
+		CodeRegion *region = &g_array_index(regions, CodeRegion, i - 1);
+
+		if (region->start >= length)
+			g_array_remove_index(regions, i - 1);
+		else if (region->end > length)
+			region->end = length;
+	}
+}
+
 /*
  * lattice_rich_builder_truncate:
  *
@@ -1286,15 +1443,8 @@ lattice_rich_builder_truncate(
 		else if (run->end > length)
 			run->end = length;
 	}
-	for (i = builder->code->len; i > 0; i--)
-	{
-		CodeRegion *region = &g_array_index(builder->code, CodeRegion, i - 1);
-
-		if (region->start >= length)
-			g_array_remove_index(builder->code, i - 1);
-		else if (region->end > length)
-			region->end = length;
-	}
+	truncate_regions(builder->code, length);
+	truncate_regions(builder->pre, length);
 	while (builder->prefixes->len > 0 &&
 	       g_array_index(builder->prefixes, PrefixMark, builder->prefixes->len - 1).start >= length)
 		g_array_set_size(builder->prefixes, builder->prefixes->len - 1);
@@ -1380,15 +1530,16 @@ append_markup_attrs(
 	{
 		/* Colours were validated as #rrggbb by whoever made the run; a
 		 * code token takes the render style's colour (the theme's) */
-		const gchar *token_fg = (run->fg == NULL && run->token != LATTICE_CODE_TOKEN_NONE)
-		                        ? lattice_render_style_get_code_color(lattice_render_style_get_default(), run->token)
-		                        : NULL;
+		LatticeRenderStyle *look = lattice_render_style_get_default();
+		guint token = run->token;
+		const gchar *token_fg = (run->fg == NULL && token != LATTICE_CODE_TOKEN_NONE)
+		                        ? lattice_render_style_get_code_color(look, token) : NULL;
 
 		if (run->fg != NULL)
 			g_string_append_printf(out, " foreground=\"%s\"", run->fg);
 		else if (token_fg != NULL)
 			g_string_append_printf(out, " foreground=\"%s\"", token_fg);
-		if (run->token == LATTICE_CODE_TOKEN_COMMENT && (run->style & LATTICE_TEXT_STYLE_ITALIC) == 0)
+		if (token == LATTICE_CODE_TOKEN_COMMENT && (run->style & LATTICE_TEXT_STYLE_ITALIC) == 0)
 			g_string_append(out, " style=\"italic\"");
 		if (run->bg != NULL)
 			g_string_append_printf(out, " background=\"%s\"", run->bg);
@@ -1413,12 +1564,61 @@ append_escaped(
 	g_string_append(out, esc);
 }
 
+/* Whether a run is inline code: not of a code block or a table's grid. */
+static gboolean
+is_inline_code(
+	const Run *run
+){
+	return (run->style & LATTICE_TEXT_STYLE_CODE) != 0 &&
+	       (run->style & (LATTICE_TEXT_STYLE_CODE_BLOCK | LATTICE_TEXT_STYLE_TABLE)) == 0;
+}
+
+/*
+ * note_inline_code:
+ *
+ * Lists the inline code @run, shown at [@start, @end) of the markup's
+ * text, in @found.  Runs that touch are one piece of code (`<code>a<b>b
+ * </b></code>`), which is part of a link when any of it is.  A spoiler is
+ * left out: a colour put on it would show what it hides.
+ */
+static void
+note_inline_code(
+	GListStore *found,
+	const Run  *run,
+	guint       start,
+	guint       end
+){
+	guint n = g_list_model_get_n_items(G_LIST_MODEL(found));
+	g_autoptr(LatticeTextSpan) span = NULL;
+
+	if (!is_inline_code(run) || (run->style & LATTICE_TEXT_STYLE_SPOILER) != 0)
+		return;
+	if (n > 0)
+	{
+		g_autoptr(LatticeTextSpan) last = g_list_model_get_item(G_LIST_MODEL(found), n - 1);
+
+		if (last->end == start)
+		{
+			last->end = end;
+			last->style |= run->style;
+			if (last->foreground == NULL)
+				last->foreground = g_strdup(run->fg);
+			return;
+		}
+	}
+	if (n >= LATTICE_RICH_TEXT_MAX_INLINE_CODE)
+		return;
+	span = lattice_text_span_new(start, end, (LatticeTextStyle)run->style, run->fg, run->bg, NULL);
+	g_list_store_append(found, span);
+}
+
 /*
  * build_markup:
  *
  * Pango markup from the text and its runs.  Each run is wrapped in at most
  * one <a> and one <span>, opened and closed around that run alone, so the
- * result is balanced whatever the runs are.
+ * result is balanced whatever the runs are.  The inline code is listed in
+ * @inline_code (note_inline_code()) unless that is NULL.
  */
 static gchar *
 build_markup(
@@ -1426,10 +1626,12 @@ build_markup(
 	gsize        len,
 	GArray      *runs,
 	const gchar *mono,
-	gboolean     objects
+	gboolean     objects,
+	GListStore  *inline_code
 ){
 	GString *out;
 	gsize pos;
+	gsize padding = 0;   /* bytes the pills so far added to the text */
 	guint i;
 
 	out = g_string_sized_new(len + len / 4 + 16);
@@ -1439,6 +1641,7 @@ build_markup(
 		const Run *run;
 		GString *attrs;
 		gboolean has_attrs;
+		gsize before = padding;
 
 		run = &g_array_index(runs, Run, i);
 		if (run->start > pos)
@@ -1466,7 +1669,13 @@ build_markup(
 			g_string_append(out, "\xe2\x80\x89");
 		append_escaped(out, text + run->start, run->end - run->start);
 		if (run->style & LATTICE_TEXT_STYLE_MENTION)
+		{
 			g_string_append(out, "\xe2\x80\x89");
+			padding += 2 * strlen("\xe2\x80\x89");
+		}
+		/* a mention in code: its padding is part of it */
+		if (inline_code != NULL)
+			note_inline_code(inline_code, run, (guint)(run->start + before), (guint)(run->end + padding));
 		if (has_attrs)
 			g_string_append(out, "</span>");
 		if (run->link != NULL && (run->style & LATTICE_TEXT_STYLE_EMOTE) == 0)
@@ -1479,14 +1688,15 @@ build_markup(
 	return g_string_free(out, FALSE);
 }
 
-/* ── quote blocks ────────────────────────────────────────────────────── */
+/* ── blocks: quotes and code ─────────────────────────────────────────── */
 
 typedef struct
 {
 	gsize start;     /* the line, [start, end), without its "\n" */
 	gsize end;
 	gint  depth;     /* quote bars in its prefix; -1: a blank line left out */
-	gsize cut_from;  /* its prefix, whose bars are cut */
+	guint code;      /* 1 + the code block it is a line of (builder->pre), 0: none */
+	gsize cut_from;  /* its prefix, whose bars are cut (all of it before code) */
 	gsize cut_to;
 } QuoteLine;
 
@@ -1494,10 +1704,11 @@ typedef struct
  * block_markup:
  *
  * The markup of the text's lines [@first, @last] with the quote bars in
- * their prefixes cut out: the text and the runs are copied through a map
- * of old offsets to new ones.  The blocks are made in order: @run_from is
- * the first run the next one can touch, so all of them together look at
- * each run about once.
+ * their prefixes cut out (before a line of code the list's indentation
+ * too: it is no part of the code): the text and the runs are copied
+ * through a map of old offsets to new ones.  The blocks are made in
+ * order: @run_from is the first run the next one can touch, so all of
+ * them together look at each run about once.
  */
 static gchar *
 block_markup(
@@ -1506,7 +1717,8 @@ block_markup(
 	guint               first,
 	guint               last,
 	guint              *run_from,
-	const gchar        *mono
+	const gchar        *mono,
+	GListStore         *inline_code
 ){
 	gsize from = g_array_index(lines, QuoteLine, first).start;
 	gsize to = g_array_index(lines, QuoteLine, last).end;
@@ -1528,6 +1740,8 @@ block_markup(
 			l++;
 		line = &g_array_index(lines, QuoteLine, l);
 		map[i - from] = text->len;
+		if (line->code > 0 && i >= line->cut_from && i < line->cut_to)
+			continue;
 		if (i >= line->cut_from && i < line->cut_to &&
 		    i + strlen(LATTICE_RICH_QUOTE_BAR) <= line->cut_to &&
 		    strncmp(b->text->str + i, LATTICE_RICH_QUOTE_BAR, strlen(LATTICE_RICH_QUOTE_BAR)) == 0)
@@ -1566,7 +1780,7 @@ block_markup(
 		/* borrowed strings: the array has no clear function */
 		g_array_append_val(runs, moved);
 	}
-	markup = build_markup(text->str, text->len, runs, mono, FALSE);
+	markup = build_markup(text->str, text->len, runs, mono, FALSE, inline_code);
 	g_string_free(text, TRUE);
 	return markup;
 }
@@ -1575,9 +1789,11 @@ block_markup(
  * compute_blocks:
  *
  * The text's lines with their quote depths (the bars in the prefix the
- * builder wrote at their start), grouped into blocks of one depth.  A
- * blank line goes with its neighbours when they are at one depth, and is
- * left out between two depths.  Nothing when no line is quoted.
+ * builder wrote at their start) and the code block they are in, grouped
+ * into blocks of one depth and one code block.  A blank line goes with
+ * its neighbours when they are in one block, and is left out between two.
+ * Nothing when no line is quoted and no code is drawn apart from the text
+ * (lattice_render_style_get_code_style()).
  */
 static void
 compute_blocks(
@@ -1591,8 +1807,19 @@ compute_blocks(
 	gsize pos = 0;
 	guint mark = 0;
 	gboolean any = FALSE;
+	gboolean code = lattice_render_style_get_code_style(lattice_render_style_get_default()) !=
+	                LATTICE_CODE_STYLE_PLAIN;
 	guint run = 0;
+	guint pre = 0;
 	guint i;
+
+	for (i = 0; code && !any && i < b->runs->len; i++)
+	{
+		const Run *r = &g_array_index(b->runs, Run, i);
+
+		b->steps++;
+		any = is_inline_code(r) || (r->style & LATTICE_TEXT_STYLE_CODE_BLOCK) != 0;
+	}
 
 	while (pos <= len)
 	{
@@ -1620,6 +1847,12 @@ compute_blocks(
 		}
 		if (line.depth > 0)
 			any = TRUE;
+		/* the code block whose text this line is; a line that began before
+		 * the block did (the "• " of a list item) is not one of it */
+		while (code && pre < b->pre->len && g_array_index(b->pre, CodeRegion, pre).end <= pos)
+			pre++;
+		if (code && pre < b->pre->len && g_array_index(b->pre, CodeRegion, pre).start <= pos)
+			line.code = pre + 1;
 		/* blank: decided below */
 		if (line.end == line.start)
 			line.depth = -2;
@@ -1631,52 +1864,70 @@ compute_blocks(
 	if (!any)
 		return;
 
-	/* blank lines: their neighbours' depth when they agree, else left
+	/* blank lines: their neighbours' block when they agree, else left
 	 * out; the ones that follow each other are decided together */
 	{
 		gint before = -1;
+		guint before_code = 0;
 
 		i = 0;
 		while (i < lines->len)
 		{
 			gint depth = g_array_index(lines, QuoteLine, i).depth;
 			gint after;
+			guint after_code;
 			guint k;
 
 			b->steps++;
 			if (depth != -2)
 			{
 				before = depth;
+				before_code = g_array_index(lines, QuoteLine, i).code;
 				i++;
 				continue;
 			}
 			for (k = i; k < lines->len && g_array_index(lines, QuoteLine, k).depth == -2; k++)
 				b->steps++;
 			after = (k < lines->len) ? g_array_index(lines, QuoteLine, k).depth : -1;
+			after_code = (k < lines->len) ? g_array_index(lines, QuoteLine, k).code : 0;
 			for (; i < k; i++)
-				g_array_index(lines, QuoteLine, i).depth = (before >= 0 && before == after) ? before : -1;
+			{
+				QuoteLine *blank = &g_array_index(lines, QuoteLine, i);
+
+				blank->depth = (before >= 0 && before == after && before_code == after_code) ? before : -1;
+				blank->code = before_code;
+			}
 		}
 	}
 
-	self->block_markup = g_ptr_array_new_with_free_func(g_free);
-	self->block_depth = g_array_new(FALSE, FALSE, sizeof(guint));
+	self->blocks = g_ptr_array_new_with_free_func(block_free);
 	i = 0;
 	while (i < lines->len)
 	{
 		guint first = i;
-		guint depth;
+		Block *block;
 		gint d = g_array_index(lines, QuoteLine, i).depth;
+		guint in = g_array_index(lines, QuoteLine, i).code;
 
 		if (d < 0)
 		{
 			i++;
 			continue;
 		}
-		while (i + 1 < lines->len && g_array_index(lines, QuoteLine, i + 1).depth == d)
+		while (i + 1 < lines->len && g_array_index(lines, QuoteLine, i + 1).depth == d &&
+		       g_array_index(lines, QuoteLine, i + 1).code == in)
 			i++;
-		depth = (guint)d;
-		g_ptr_array_add(self->block_markup, block_markup(b, lines, first, i, &run, mono));
-		g_array_append_val(self->block_depth, depth);
+		block = g_new0(Block, 1);
+		block->depth = (guint)d;
+		block->code = in > 0;
+		if (in > 0)
+			block->language = g_strdup(g_array_index(b->pre, CodeRegion, in - 1).language);
+		else if (code)
+			block->inline_code = g_list_store_new(LATTICE_TYPE_TEXT_SPAN);
+		block->markup = block_markup(b, lines, first, i, &run, mono, block->inline_code);
+		if (block->inline_code != NULL && g_list_model_get_n_items(G_LIST_MODEL(block->inline_code)) == 0)
+			g_clear_object(&block->inline_code);
+		g_ptr_array_add(self->blocks, block);
 		i++;
 	}
 }
@@ -1728,16 +1979,17 @@ lattice_rich_builder_finish(
 		g_string_append(builder->text, "\xe2\x80\xa6");
 	/* code blocks that name their language: tokens */
 	apply_code(builder);
-	/* a quote: the text in blocks too, for frontends that wrap lines */
+	/* a quote, or code drawn apart: the text in blocks too */
 	compute_blocks(builder, self, monospace_family);
 
-	self->markup = build_markup(builder->text->str, builder->text->len, builder->runs, monospace_family, FALSE);
+	self->markup = build_markup(builder->text->str, builder->text->len, builder->runs, monospace_family, FALSE,
+	                            NULL);
 	for (i = 0; i < builder->runs->len; i++)
 	{
 		if ((g_array_index(builder->runs, Run, i).style & LATTICE_TEXT_STYLE_EMOTE) != 0)
 		{
 			self->object_markup = build_markup(builder->text->str, builder->text->len, builder->runs,
-			                                   monospace_family, TRUE);
+			                                   monospace_family, TRUE, NULL);
 			break;
 		}
 	}
@@ -1761,6 +2013,7 @@ lattice_rich_builder_finish(
 	self->steps = builder->steps;
 	g_array_unref(builder->runs);
 	g_array_unref(builder->code);
+	g_array_unref(builder->pre);
 	g_array_unref(builder->prefixes);
 	g_free(builder->prefix);
 	g_free(builder);

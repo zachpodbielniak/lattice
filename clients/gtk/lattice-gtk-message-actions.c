@@ -1127,8 +1127,15 @@ toolbar_hide(
 	LatticeGtkChat *chat
 ){
 	g_clear_handle_id(&chat->toolbar_hide_id, g_source_remove);
-	if (chat->msg_toolbar != NULL)
+	/* GTK looks for what is under the pointer while it unmaps the buttons
+	 * one by one, and the message there would fill the toolbar anew
+	 * (lattice_gtk_chat_hover_row()): the buttons gone under GTK's loop */
+	if (chat->msg_toolbar != NULL && !chat->toolbar_hiding)
+	{
+		chat->toolbar_hiding = TRUE;
 		gtk_widget_set_visible(chat->msg_toolbar, FALSE);
+		chat->toolbar_hiding = FALSE;
+	}
 	toolbar_set_row(chat, NULL);
 	g_clear_object(&chat->toolbar_item);
 }
@@ -1331,7 +1338,7 @@ lattice_gtk_chat_hover_row(
 	gint x;
 	gint y;
 
-	if (chat->msg_toolbar == NULL || chat->controller == NULL || chat->toolbar_menus > 0)
+	if (chat->msg_toolbar == NULL || chat->controller == NULL || chat->toolbar_menus > 0 || chat->toolbar_hiding)
 		return;
 	g_clear_handle_id(&chat->toolbar_hide_id, g_source_remove);
 	if (item == NULL || !gtk_widget_get_mapped(row) || lattice_timeline_item_is_virtual(item) ||

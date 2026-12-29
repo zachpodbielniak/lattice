@@ -752,16 +752,25 @@ test_prefs_rows(void)
 	g_autoptr(LatticeApp) app = lattice_app_new(config);
 	g_autoptr(GListModel) themes = lattice_app_list_themes(app);
 	g_autoptr(GPtrArray) rows = lattice_lrg_form_rows_new();
+	guint wanted = 0;
 	guint i;
 
 	lattice_lrg_prefs_rows(rows, config, themes);
-	g_assert_cmpuint(rows->len, ==, lattice_config_schema_get_n_options());
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+		if (lattice_config_option_is_for_this_system(lattice_config_schema_get_option(i)))
+			wanted++;
+	g_assert_cmpuint(rows->len, ==, wanted);
 	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
 	{
 		const LatticeConfigOption *option = lattice_config_schema_get_option(i);
 		LatticeLrgFormRow *row;
 		g_autoptr(GError) error = NULL;
 
+		if (!lattice_config_option_is_for_this_system(option))
+		{
+			g_assert_null(lattice_lrg_form_find(rows, option->key));
+			continue;
+		}
 		if (option->type == LATTICE_CONFIG_TYPE_SECTION)
 			continue;
 		row = lattice_lrg_form_find(rows, option->key);

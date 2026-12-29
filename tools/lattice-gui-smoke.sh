@@ -18,6 +18,9 @@
 # events, as after a night offline); the run fails unless the frontend
 # loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
+# Then the account button's face (account_face below): initials, a picture,
+# initials again, another account.
+#
 # Then a second mock with a chat of months (--long), signed in to again:
 # searching it says how far back it reached, and fetching the older
 # messages from the prompt finds the one from six weeks ago (<build dir>/
@@ -95,7 +98,8 @@ fit_run () {
 # one run cannot open another does; only the camera may be missing.  Then
 # the dialogs again as a phone draws them (LATTICE_GTK_TOUCH=1), and every
 # room with its panes through its whole history: upright, on its side, on
-# the unfolded screen (690 px) and in a desktop's window.
+# the unfolded screen (690 px), in a desktop's window, and upright with
+# larger text (130 %).
 fit_phone () {
 	local build
 	local name
@@ -127,11 +131,14 @@ fit_phone () {
 	pids=()
 	fit_run "${build}" touch 344x780 LATTICE_GTK_TOUCH=1 'LATTICE_SCREENSHOT_ROOM=!lattice-dev:lattice.demo' -- --demo &
 	pids+=("$!")
-	fit_run "${build}" rooms-upright 344x780 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	fit_run "${build}" rooms-upright 344x780 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
-	fit_run "${build}" rooms-side 835x321 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	fit_run "${build}" rooms-text 344x780 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_TEXT=1.3 \
+		LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
-	fit_run "${build}" rooms-unfolded 690x830 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	fit_run "${build}" rooms-side 835x321 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
+	pids+=("$!")
+	fit_run "${build}" rooms-unfolded 690x830 LATTICE_GTK_TOUCH=1 LATTICE_GUI_SMOKE_LINKS_OUT=1 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
 	fit_run "${build}" rooms-desktop 1000x640 LATTICE_GTK_TOUCH=0 LATTICE_GUI_SMOKE_FIT_ROOMS=1 -- --demo &
 	pids+=("$!")
@@ -139,13 +146,22 @@ fit_phone () {
 	do
 		wait "${name}" || failed=1
 	done
-	for name in upright side games mock touch rooms-upright rooms-side rooms-unfolded rooms-desktop
+	for name in upright side games mock touch rooms-upright rooms-text rooms-side rooms-unfolded rooms-desktop
 	do
 		if ! grep -qE '^gui-smoke: fit: [0-9]+ checked, 0 do not fit$' "${build}/gui-smoke-fit-${name}.log" ||
 			grep -qE 'exceeds|Gtk-CRITICAL' "${build}/gui-smoke-fit-${name}.log"
 		then
 			grep -E '^gui-smoke: fit|exceeds|CRITICAL' "${build}/gui-smoke-fit-${name}.log" | grep -v 'did not open' >&2 || true
 			echo "gui-smoke: fit (${name}): something lies off a phone's screen (${build}/gui-smoke-fit-${name}.log)" >&2
+			failed=1
+		fi
+	done
+	# messages that wrap were among them, or that check saw nothing
+	for name in rooms-upright rooms-text rooms-side rooms-unfolded rooms-desktop
+	do
+		if ! grep -qE '^gui-smoke: fit: [0-9]+ rooms, [1-9][0-9]* times a message that wraps$' "${build}/gui-smoke-fit-${name}.log"
+		then
+			echo "gui-smoke: fit (${name}): no message that wraps was looked at" >&2
 			failed=1
 		fi
 	done
@@ -294,6 +310,51 @@ start_mock () {
 	esac
 }
 
+# account_face <build dir>:
+# The account button's face (LATTICE_GUI_SMOKE_FACE), signed in to a mock
+# homeserver of its own: the initials of an account without a picture, the
+# picture once one is set, the initials again when it is removed, and the
+# other account's after a switch.  The picture is downloaded once, however
+# often the account's state changes meanwhile (the mock counts).
+account_face () {
+	local build="${1}"
+	local fhome="${home}/face"
+	local log="${build}/gui-smoke-face.log"
+	local line
+	local downloads
+
+	mkdir -p "${fhome}/.config/lattice"
+	stop_mock
+	start_mock "${build}" "${fhome}"
+	"${build}/lattice" --generate-yaml-config \
+		| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		> "${fhome}/.config/lattice/config.yaml"
+	tools/lattice-headless.sh env HOME="${fhome}" XDG_CONFIG_HOME="${fhome}/.config" \
+		XDG_DATA_HOME="${fhome}/.local/share" XDG_STATE_HOME="${fhome}/.local/state" \
+		XDG_CACHE_HOME="${fhome}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+		LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+		LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_GUI_SMOKE_FACE="${PWD}/data/logo-256x256.png" \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-face.png")" \
+		"${build}/lattice" --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+	for line in 'initials: initials, "Alice Liddell"' 'picture: a picture, "Alice Liddell"' \
+		'removed: initials, "Alice Liddell"' 'switched: initials, "Bob Moreno"'
+	do
+		if ! grep -qxF "gui-smoke: face: ${line}" "${log}"
+		then
+			grep '^gui-smoke:' "${log}" >&2
+			echo "gui-smoke: the account button never showed: ${line}" >&2
+			exit 1
+		fi
+	done
+	downloads="$(grep -c '^download ' "${fhome}/mock.out" || true)"
+	if [[ "${downloads}" -ne 1 ]]
+	then
+		echo "gui-smoke: the account's picture was downloaded ${downloads} times, not once" >&2
+		exit 1
+	fi
+	grep '^gui-smoke: face' "${log}"
+}
+
 # search_back <build dir>:
 # A chat of months, of which the first sync brought the newest messages
 # (lattice-mock-hs --long): C-c s says the day it searched back to and
@@ -408,6 +469,19 @@ main () {
 		exit 1
 	fi
 	grep -E '^gui-smoke: status row' "${log}"
+	# a start: the page says the accounts are being opened, and is the
+	# dashboard after; the question for the passphrase turns animations off
+	# for itself alone; the emoji chooser is made when it is asked for
+	if ! grep -q '^gui-smoke: accounts loading: page welcome, says so$' "${log}" ||
+		! grep -q '^gui-smoke: accounts opened: page home, says nothing of it$' "${log}" ||
+		! grep -q '^gui-smoke: passphrase question shown, animations off on$' "${log}" ||
+		! grep -q '^gui-smoke: emoji chooser not made at the start, made once asked for$' "${log}"
+	then
+		grep -E '^gui-smoke: (accounts|passphrase|emoji|no emoji)' "${log}" >&2
+		echo 'gui-smoke: a start does not show what it should, or makes too much of it at once' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (accounts|passphrase|emoji)' "${log}"
 	if ! grep -q '^gui-smoke: welcome offers sign-in: no' "${log}"
 	then
 		grep '^gui-smoke: welcome' "${log}" >&2
@@ -430,6 +504,7 @@ main () {
 	fi
 	grep '^gui-smoke:' "${log}"
 
+	account_face "${build}"
 	search_back "${build}"
 
 	# the demo's call view, headless (test patterns only, no capture device)
@@ -467,6 +542,33 @@ main () {
 	fi
 	grep '^gui-smoke: call \(view\|ready\|not ready\)' "${call_log}"
 	grep '^gui-smoke: screen share stage' "${call_log}"
+
+	# the preferences build a page when it is first shown, a few rows at a
+	# time: closed in the middle of that nothing breaks, and once every page
+	# was on show each option has one row, in the schema's order, with the
+	# groups that are no options beside them, a third to the page's own and
+	# the narrow window's section picker (push rules, ignored users,
+	# plugins)
+	local prefs_log="${build}/gui-smoke-prefs.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_GUI_SMOKE_PREFS=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=60000 LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-prefs.png")" \
+		"${build}/lattice" --demo --backend gtk > "${prefs_log}" 2>&1 || { tail -20 "${prefs_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: preferences closed with rows still to come$' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences: [1-9][0-9]+ pages, ([1-9][0-9]+) rows for \1 options, \1 in their place, built when shown$' "${prefs_log}" ||
+		! grep -q '^gui-smoke: preferences: 1 page(s) waited for the dialog to open$' "${prefs_log}" ||
+		! grep -q '^gui-smoke: preferences: 0 page(s) picked in the open dialog had to wait$' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences page notifications: [3-9] group' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences page security: [3-9] group' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences page plugins: [3-9] group' "${prefs_log}" ||
+		grep -qE 'Gtk-CRITICAL|Adwaita-CRITICAL|GLib-GObject-CRITICAL|GLib-CRITICAL' "${prefs_log}"
+	then
+		grep -E '^gui-smoke: preferences|CRITICAL' "${prefs_log}" >&2
+		echo 'gui-smoke: the preferences do not show every option once, in its place' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: preferences: ' "${prefs_log}"
 
 	# AI: the preferences are wide enough for every page's name, and
 	# turning a feature on in encrypted rooms with a remote model asks
@@ -742,6 +844,7 @@ EDITOR
 		"${build}/lattice" --demo --backend gtk > "${presence_log}" 2>&1 || { tail -20 "${presence_log}" >&2; exit 1; }
 	if ! grep -qE '^gui-smoke: presence dots: online yes, away yes$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: presence header: Away$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: unread dot: round, ([1-9][0-9]*) x \1$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: undecryptable menu: .*retry-decrypt' "${presence_log}" ||
 		! grep -qE '^gui-smoke: send later button: yes$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: locked: presence dots shown no, header shown no, lock page shown yes$' "${presence_log}" ||
@@ -753,7 +856,7 @@ EDITOR
 		echo 'gui-smoke: presence, Retry decryption or Send later is missing, or the app lock shows something it hides' >&2
 		exit 1
 	fi
-	grep -E '^gui-smoke: (presence|undecryptable|send later|locked|unlocked)' "${presence_log}"
+	grep -E '^gui-smoke: (presence|unread dot|undecryptable|send later|locked|unlocked)' "${presence_log}"
 
 	# the app lock closed at start-up (a stored PIN): the window's first
 	# frame is the lock page, never a room, and the PIN entry has the keys
@@ -1248,7 +1351,8 @@ EDITOR
 	# a message's actions: your own message highlighted shows the toolbar
 	# (react, reply, thread, edit, pin, options); its right-click menu has
 	# every action and the "Copy text as" page; Markdown and org reach the
-	# clipboard; Pin pins it (Unpin then, in the menu and the toolbar)
+	# clipboard; Pin pins it (Unpin then, in the menu and the toolbar); the
+	# toolbar hides with another message under the pointer (it crashed)
 	local actions_log="${build}/gui-smoke-message-actions.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
@@ -1262,7 +1366,8 @@ EDITOR
 		! grep -qF '[Alice Chen](https://matrix.to/#/@alice:lattice.demo)' "${actions_log}" ||
 		! grep -qF '[[https://matrix.to/#/@alice:lattice.demo][Alice Chen]]' "${actions_log}" ||
 		! grep -q '^gui-smoke: pin offered: yes$' "${actions_log}" ||
-		! grep -q '^gui-smoke: toolbar after pinning shown: react, reply, thread, edit, unpin, options$' "${actions_log}"
+		! grep -q '^gui-smoke: toolbar after pinning shown: react, reply, thread, edit, unpin, options$' "${actions_log}" ||
+		! grep -q '^gui-smoke: toolbar hidden with another message under the pointer: told, hidden, buttons kept$' "${actions_log}"
 	then
 		grep '^gui-smoke:' "${actions_log}" >&2
 		echo 'gui-smoke: a message'"'"'s toolbar or menu is not as it should be' >&2

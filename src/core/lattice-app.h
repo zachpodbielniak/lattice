@@ -82,6 +82,34 @@ lattice_app_list_themes(
 );
 
 gboolean
+lattice_app_get_room_muted(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+gboolean
+lattice_app_set_room_muted(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	gboolean      muted,
+	GError      **error
+);
+
+gboolean
+lattice_app_get_space_muted(
+	LatticeApp  *self,
+	const gchar *space_id
+);
+
+gboolean
+lattice_app_set_space_muted(
+	LatticeApp   *self,
+	const gchar  *space_id,
+	gboolean      muted,
+	GError      **error
+);
+
+gboolean
 lattice_app_set_theme(
 	LatticeApp   *self,
 	const gchar  *nick,
@@ -270,6 +298,12 @@ lattice_app_set_notifier(
 
 LatticeRoom *
 lattice_app_get_room(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+gboolean
+lattice_app_can_animate_in_room(
 	LatticeApp  *self,
 	const gchar *room_id
 );
@@ -542,6 +576,11 @@ lattice_app_remove_room_group(
 
 void
 lattice_app_preload(
+	LatticeApp *self
+);
+
+void
+lattice_app_add_demo_previews(
 	LatticeApp *self
 );
 

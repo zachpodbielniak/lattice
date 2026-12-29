@@ -190,6 +190,32 @@ on_prompt_response(
 	g_object_unref(task);
 }
 
+/*
+ * present_prompt:
+ *
+ * While the window has only just come up, the question is there at once:
+ * it is drawn for the first time, which takes too long to fade in (macOS
+ * compiles shaders for it), and nothing can be done before it is answered.
+ * The setting is given back, not set to what it was: GTK stops following
+ * the desktop for one that the program has set.
+ */
+static void
+present_prompt(
+	LatticeGtkBackend *backend,
+	AdwDialog         *dialog
+){
+	GtkSettings *settings = gtk_settings_get_default();
+	gboolean animations = FALSE;
+
+	if (backend != NULL && backend->accounts_loading && settings != NULL)
+		g_object_get(settings, "gtk-enable-animations", &animations, NULL);
+	if (animations)
+		g_object_set(settings, "gtk-enable-animations", FALSE, NULL);
+	adw_dialog_present(dialog, backend != NULL ? backend->window : NULL);
+	if (animations)
+		gtk_settings_reset_property(settings, "gtk-enable-animations");
+}
+
 static void
 prompt_ask_async(
 	LatticeSecretPrompt *prompt,
@@ -238,7 +264,7 @@ prompt_ask_async(
 	/* the start-up passphrase prompt shows nothing of a room: the app
 	 * lock leaves it up (lattice-gtk-lock.c closes every other dialog) */
 	g_object_set_data(G_OBJECT(dialog), "lattice-lock-exempt", GINT_TO_POINTER(TRUE));
-	adw_dialog_present(dialog, self->backend != NULL ? self->backend->window : NULL);
+	present_prompt(self->backend, dialog);
 }
 
 static gchar *
@@ -392,7 +418,8 @@ on_account_state(
 ){
 	(void)object;
 	(void)pspec;
-	lattice_gtk_sidebar_update_status(user_data);
+	/* the switcher's face and the status line */
+	lattice_gtk_accounts_refresh(user_data);
 }
 
 /* Moves the account signals over to the (new) active account. */
@@ -416,6 +443,7 @@ watch_active(
 	g_signal_connect(active, "notify::sync-state", G_CALLBACK(on_account_state), self);
 	g_signal_connect(active, "notify::error", G_CALLBACK(on_account_state), self);
 	g_signal_connect(active, "notify::display-name", G_CALLBACK(on_account_state), self);
+	g_signal_connect(active, "notify::avatar-mxc", G_CALLBACK(on_account_state), self);
 }
 
 /* The room list is another object now (sign-in, switch, demo). */
@@ -1043,7 +1071,75 @@ fill_popover(
 	gtk_menu_button_set_popover(menu_button, popover);
 }
 
-/* The switcher's face: the active account's avatar, or a generic icon. */
+/*
+ * update_face:
+ *
+ * The switcher's face: the active account's avatar (initials until the
+ * picture arrives, or without one), or a generic icon with no account.
+ * Runs on every change of the account's state: a picture is asked for when
+ * it is another one, never while it is on its way, and one that failed
+ * again only once the account came back online.
+ */
+static void
+update_face(
+	LatticeGtkBackend *self,
+	LatticeAccount    *active
+){
+	GtkMenuButton *button = GTK_MENU_BUTTON(self->account_button);
+	GtkWidget *avatar = gtk_menu_button_get_child(button);
+	const gchar *mxc;
+	gboolean online;
+	gboolean away;
+
+	if (active == NULL)
+	{
+		if (avatar != NULL || gtk_menu_button_get_icon_name(button) == NULL)
+			gtk_menu_button_set_icon_name(button, "system-users-symbolic");
+		return;
+	}
+	if (avatar == NULL || !ADW_IS_AVATAR(avatar))
+	{
+		avatar = adw_avatar_new(24, NULL, TRUE);
+		gtk_menu_button_set_child(button, avatar);
+	}
+	adw_avatar_set_text(ADW_AVATAR(avatar), lattice_account_get_display_name(active));
+	mxc = lattice_account_get_avatar_mxc(active);
+	/* "away": the account was not online at some time since the last try
+	 * (the homeserver answers while the first sync is taken in, too) */
+	online = lattice_account_get_sync_state(active) == LATTICE_SYNC_STATE_ONLINE ||
+	         lattice_account_get_sync_state(active) == LATTICE_SYNC_STATE_SYNCING;
+	away = !online || g_object_get_data(G_OBJECT(avatar), "lattice-face-away") != NULL;
+	g_object_set_data(G_OBJECT(avatar), "lattice-face-away", GINT_TO_POINTER(away));
+	if (g_strcmp0(mxc, g_object_get_data(G_OBJECT(avatar), "lattice-face-mxc")) == 0 &&
+	    (mxc == NULL || lattice_gtk_media_get_load_state(avatar) != LATTICE_GTK_LOAD_FAILED || !online || !away))
+		return;
+	g_object_set_data(G_OBJECT(avatar), "lattice-face-away", GINT_TO_POINTER(!online));
+	g_object_set_data_full(G_OBJECT(avatar), "lattice-face-mxc", g_strdup(mxc), g_free);
+	/* without the key a picture still on its way is not drawn over this one */
+	g_object_set_data(G_OBJECT(avatar), "lattice-media-key", NULL);
+	adw_avatar_set_custom_image(ADW_AVATAR(avatar), NULL);
+	lattice_gtk_media_load_avatar(self, avatar, mxc);
+}
+
+/**
+ * lattice_gtk_accounts_avatar_failed:
+ * @self: the backend
+ * @avatar: an avatar whose picture did not arrive
+ *
+ * The account may have come online while the switcher's picture was still
+ * failing: nothing else would ask for it again then.
+ */
+void
+lattice_gtk_accounts_avatar_failed(
+	LatticeGtkBackend *self,
+	GtkWidget         *avatar
+){
+	if (self->account_button != NULL &&
+	    gtk_menu_button_get_child(GTK_MENU_BUTTON(self->account_button)) == avatar)
+		update_face(self, lattice_app_get_active_account(self->app));
+}
+
+/* The active account changed, or something about it did. */
 void
 lattice_gtk_accounts_refresh(
 	LatticeGtkBackend *self
@@ -1056,6 +1152,7 @@ lattice_gtk_accounts_refresh(
 	active = lattice_app_get_active_account(self->app);
 	tooltip = (active != NULL) ? lattice_account_get_label(active) : g_strdup("Accounts");
 	gtk_widget_set_tooltip_text(self->account_button, tooltip);
+	update_face(self, active);
 	lattice_gtk_sidebar_update_status(self);
 }
 
@@ -1068,4 +1165,243 @@ lattice_gtk_account_button_new(
 	gtk_menu_button_set_create_popup_func(GTK_MENU_BUTTON(self->account_button), fill_popover, self, NULL);
 	gtk_widget_set_tooltip_text(self->account_button, "Accounts");
 	return self->account_button;
+}
+
+/* ── make gui-smoke: the switcher's face ─────────────────────────────── */
+
+/* How long one step may take. */
+#define FACE_STEP_US (15 * G_USEC_PER_SEC)
+
+typedef enum
+{
+	FACE_INITIALS,   /* an account without a picture */
+	FACE_PICTURE,    /* a picture was set, and arrived */
+	FACE_REMOVED,    /* it was removed */
+	FACE_SWITCHED,   /* another account is the active one */
+	FACE_DONE
+} FaceStep;
+
+typedef struct
+{
+	LatticeGtkBackend *backend;
+	FaceStep           step;
+	gint64             since;
+} FaceSmoke;
+
+/* Whether the button shows what @step expects; says so when it does. */
+static gboolean
+face_reached(
+	FaceSmoke *smoke
+){
+	GtkWidget *face = gtk_menu_button_get_child(GTK_MENU_BUTTON(smoke->backend->account_button));
+	LatticeAccount *active = lattice_app_get_active_account(smoke->backend->app);
+	static const gchar *const names[] = { "initials", "picture", "removed", "switched" };
+	gboolean picture;
+
+	if (active == NULL || face == NULL || !ADW_IS_AVATAR(face))
+		return FALSE;
+	picture = adw_avatar_get_custom_image(ADW_AVATAR(face)) != NULL;
+	if (picture != (smoke->step == FACE_PICTURE) || lattice_account_get_display_name(active) == NULL ||
+	    g_strcmp0(adw_avatar_get_text(ADW_AVATAR(face)), lattice_account_get_display_name(active)) != 0 ||
+	    /* the user id stands in until the profile is there */
+	    g_str_has_prefix(lattice_account_get_display_name(active), "@") ||
+	    g_str_has_prefix(lattice_account_get_user_id(active), "@bob:") != (smoke->step == FACE_SWITCHED))
+		return FALSE;
+	/* until the server said so, the account still has the old picture */
+	if (smoke->step == FACE_REMOVED && lattice_account_get_avatar_mxc(active) != NULL)
+		return FALSE;
+	g_print("gui-smoke: face: %s: %s, \"%s\"\n", names[smoke->step], picture ? "a picture" : "initials",
+	        adw_avatar_get_text(ADW_AVATAR(face)));
+	return TRUE;
+}
+
+static void
+on_face_profile(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!lattice_account_profile_finish(LATTICE_ACCOUNT(source), result, &error))
+		g_print("gui-smoke: face: the profile was not changed: %s\n", error->message);
+}
+
+static void
+on_face_second(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeGtkBackend) self = user_data;
+	LatticeAccount *account = LATTICE_ACCOUNT(source);
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_account_login_finish(account, result, &error) ||
+	    !lattice_account_manager_set_active(lattice_app_get_accounts(self->app),
+	                                        lattice_account_get_user_id(account), &error))
+		g_print("gui-smoke: face: no second account: %s\n", error->message);
+}
+
+/* What leads to the next step. */
+static void
+face_next(
+	FaceSmoke *smoke
+){
+	LatticeGtkBackend *self = smoke->backend;
+	LatticeAccount *active = lattice_app_get_active_account(self->app);
+
+	smoke->step++;
+	smoke->since = g_get_monotonic_time();
+	if (smoke->step == FACE_PICTURE)
+		lattice_account_set_avatar_async(active, g_getenv("LATTICE_GUI_SMOKE_FACE"), NULL, on_face_profile, NULL);
+	else if (smoke->step == FACE_REMOVED)
+		lattice_account_set_avatar_async(active, NULL, NULL, on_face_profile, NULL);
+	else if (smoke->step == FACE_SWITCHED)
+	{
+		g_autoptr(GError) error = NULL;
+		LatticeAccount *second = lattice_account_manager_new_account(lattice_app_get_accounts(self->app),
+		                                                             g_getenv("LATTICE_GUI_SMOKE_SERVER"), &error);
+
+		if (second == NULL)
+			g_print("gui-smoke: face: no second account: %s\n", error->message);
+		else
+			lattice_account_login_password_async(second, "bob", "battery staple", NULL, on_face_second,
+			                                     g_object_ref(self));
+	}
+}
+
+static gboolean
+face_tick(
+	gpointer user_data
+){
+	FaceSmoke *smoke = user_data;
+
+	/* what the account's signals do, more often: a picture on its way must
+	 * not be asked for again (the mock homeserver counts) */
+	lattice_gtk_accounts_refresh(smoke->backend);
+	if (face_reached(smoke))
+		face_next(smoke);
+	else if (g_get_monotonic_time() - smoke->since > FACE_STEP_US)
+	{
+		g_print("gui-smoke: face: step %d was not reached\n", (gint)smoke->step);
+		smoke->step = FACE_DONE;
+	}
+	if (smoke->step != FACE_DONE)
+		return G_SOURCE_CONTINUE;
+	g_application_quit(G_APPLICATION(smoke->backend->adw_app));
+	g_free(smoke);
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * lattice_gtk_accounts_smoke_face:
+ * @self: the backend, signed in to the mock homeserver
+ *
+ * `make gui-smoke` (LATTICE_GUI_SMOKE_FACE=picture.png): the account
+ * button through an account without a picture, one set, one removed and
+ * another account; prints what it shows, and quits.
+ */
+void
+lattice_gtk_accounts_smoke_face(
+	LatticeGtkBackend *self
+){
+	FaceSmoke *smoke = g_new0(FaceSmoke, 1);
+
+	smoke->backend = self;
+	smoke->since = g_get_monotonic_time();
+	g_timeout_add(5, face_tick, smoke);
+}
+
+/* ── make gui-smoke: what waits for the first use ────────────────────── */
+
+static void
+on_smoke_animations(
+	GtkSettings *settings,
+	GParamSpec  *pspec,
+	gpointer     user_data
+){
+	gboolean on = TRUE;
+
+	(void)pspec;
+	g_object_get(settings, "gtk-enable-animations", &on, NULL);
+	g_string_append(user_data, on ? " on" : " off");
+}
+
+/* the composer's emoji button under @widget, or NULL */
+static GtkWidget *
+smoke_find_emoji_button(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (GTK_IS_MENU_BUTTON(widget) &&
+	    g_strcmp0(gtk_menu_button_get_icon_name(GTK_MENU_BUTTON(widget)), "face-smile-symbolic") == 0)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL;
+	     child = gtk_widget_get_next_sibling(child))
+		found = smoke_find_emoji_button(child);
+	return found;
+}
+
+/* The page for "no room open", as it is with the accounts opened or not. */
+static void
+smoke_print_page(
+	LatticeGtkBackend *self,
+	gboolean           loading
+){
+	const gchar *text;
+
+	self->accounts_loading = loading;
+	lattice_gtk_chat_update_welcome(self->chat);
+	text = adw_status_page_get_description(ADW_STATUS_PAGE(self->chat->welcome));
+	g_print("gui-smoke: accounts %s: page %s, %s\n", loading ? "loading" : "opened",
+	        self->chat->home_stack != NULL ? gtk_stack_get_visible_child_name(GTK_STACK(self->chat->home_stack)) : "-",
+	        text != NULL && g_str_has_prefix(text, "Opening your accounts") ? "says so" : "says nothing of it");
+}
+
+/**
+ * lattice_gtk_accounts_smoke_start:
+ * @self: the backend, signed in, with a room open
+ *
+ * make gui-smoke: what a start shows and what it puts off.  The page
+ * while the accounts are being opened and after; the question for the
+ * passphrase, which turns animations off for itself alone; the emoji
+ * chooser, which is made when its button is first pressed.
+ */
+void
+lattice_gtk_accounts_smoke_start(
+	LatticeGtkBackend *self
+){
+	GtkSettings *settings = gtk_settings_get_default();
+	g_autoptr(GString) seen = g_string_new(NULL);
+	g_autoptr(LatticeSecretPrompt) prompt = g_object_new(LATTICE_TYPE_GTK_PROMPT, NULL);
+	GtkWidget *emoji = smoke_find_emoji_button(self->window);
+	AdwDialog *dialog;
+	gboolean before = FALSE;
+	gulong id;
+
+	smoke_print_page(self, TRUE);
+	LATTICE_GTK_PROMPT(prompt)->backend = self;
+	id = g_signal_connect(settings, "notify::gtk-enable-animations", G_CALLBACK(on_smoke_animations), seen);
+	lattice_secret_prompt_ask_passphrase_async(prompt, "gui-smoke", NULL, FALSE, NULL, NULL, NULL);
+	g_signal_handler_disconnect(settings, id);
+	dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+	g_print("gui-smoke: passphrase question %s, animations%s\n", dialog != NULL ? "shown" : "NOT SHOWN", seen->str);
+	if (dialog != NULL)
+		adw_dialog_close(dialog);
+	smoke_print_page(self, FALSE);
+
+	if (emoji == NULL)
+	{
+		g_print("gui-smoke: no emoji button\n");
+		return;
+	}
+	before = gtk_menu_button_get_popover(GTK_MENU_BUTTON(emoji)) != NULL;
+	gtk_menu_button_popup(GTK_MENU_BUTTON(emoji));
+	g_print("gui-smoke: emoji chooser %s at the start, %s once asked for\n", before ? "MADE" : "not made",
+	        gtk_menu_button_get_popover(GTK_MENU_BUTTON(emoji)) != NULL ? "made" : "NOT MADE");
+	gtk_menu_button_popdown(GTK_MENU_BUTTON(emoji));
 }

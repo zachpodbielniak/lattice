@@ -24,6 +24,9 @@ User interface settings shared by every backend.
   - Type: string; default =""=
   - Optional; example =JetBrains Mono 10=
 
+- =ui.code_style= :: How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone; slack writes inline code red (orange on dark) in a bordered pill and puts blocks in a box; claude-code puts inline code on a grey pill and blocks in a rounded box.
+  - One of =plain|slack|claude-code=; default =slack=
+
 - =ui.chat_width= :: Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); a number is a fixed maximum in pixels (at least 360), wider windows centre it.
   - Type: integer 0..4000; default =0=
 
@@ -164,6 +167,14 @@ Desktop and terminal notifications.
 - =notifications.mentions_only= :: Only notify for mentions and direct messages.
   - Type: boolean; default =false=
 
+- =notifications.muted_rooms= :: Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected.
+  - Type: list of strings; default empty
+  - Optional; example =!abcdefg:example.org=
+
+- =notifications.muted_spaces= :: Spaces, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected.
+  - Type: list of strings; default empty
+  - Optional; example =!abcdefg:example.org=
+
 * =matrix=
 
 Protocol and network settings.
@@ -204,12 +215,17 @@ Encryption and privacy. Defaults are the strictest reasonable choice; loosening 
   - One of =own_verified|none=; default =own_verified=
   - Security-relevant: loosening it asks for confirmation
 
-- =security.verify_unencrypted= :: Verify with apps that send the steps of a verification unencrypted, as Element does between two sessions. Off, lattice takes only steps that arrive encrypted from the session being verified, so verifying with Element fails. On, anybody on the server can send a step, and only comparing the emoji on both screens proves the other session.
+- =security.warn_unverified_devices= :: Warn before sending into a room where a member has an unverified device.
+  - Type: boolean; default =true=
+
+- =security.verify_unencrypted= :: Verify with everybody whose app sends the steps of a verification unencrypted, as Element does between two sessions. Off, lattice takes such steps only from the people in security.verify_unencrypted_users. On, anybody on the server can send a step, and only comparing the emoji on both screens proves the other session.
   - Type: boolean; default =false=
   - Security-relevant: loosening it asks for confirmation
 
-- =security.warn_unverified_devices= :: Warn before sending into a room where a member has an unverified device.
-  - Type: boolean; default =true=
+- =security.verify_unencrypted_users= :: People to verify with that way while security.verify_unencrypted is off, one Matrix ID per line; your own is for your own other sessions. In force while a verification is open and everybody who has one open is listed. Compare the emoji on both screens: nothing else proves the other session.
+  - Type: list of strings; default empty
+  - Optional; example =@alice:example.org=
+  - Security-relevant: loosening it asks for confirmation
 
 - =security.key_backup= :: Back up room keys to the server (encrypted with your recovery key) so history survives losing devices.
   - Type: boolean; default =true=
@@ -264,6 +280,19 @@ Images, files and the media cache.
 
 - =media.compress_images= :: Downscale large images before upload (the original can still be sent as a file).
   - Type: boolean; default =true=
+
+** =media.macos=
+
+Only macOS reads these. It has no glycin, so animated images (GIF, WebP, APNG) are decoded by the system's ImageIO, in a process of their own that is sandboxed before it reads one. Off: the first frame is shown.
+
+- =media.macos.animate_unencrypted= :: Play animated images in unencrypted rooms, as ui.gif_autoplay says.
+  - Type: boolean; default =true=
+  - macOS only: not shown on other systems
+
+- =media.macos.animate_encrypted= :: Play animated images in end-to-end encrypted rooms, and wherever the room is not known (a profile picture).
+  - Type: boolean; default =false=
+  - Security-relevant: loosening it asks for confirmation
+  - macOS only: not shown on other systems
 
 ** =media.video=
 

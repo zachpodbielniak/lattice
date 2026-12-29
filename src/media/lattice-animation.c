@@ -13,7 +13,8 @@
  *   - decoding is glycin's (GLYCIN=1): its loaders run in a sandboxed
  *     process, not in lattice.  On Android, where there is no glycin, it is
  *     the system's AImageDecoder (GIF and WebP), in lattice's own process,
- *     which Android keeps apart from everything else;
+ *     which Android keeps apart from everything else.  On macOS it is the
+ *     system's ImageIO, in a sandboxed process (lattice-animation-darwin.c);
  *   - the source size is checked from the header before any frame is
  *     decoded (LATTICE_MEDIA_MAX_DIMENSION, LATTICE_MEDIA_MAX_DECODE_PIXELS);
  *   - every frame is scaled down here to the size it is drawn at (glycin's
@@ -41,7 +42,7 @@
 #endif
 
 /* something here decodes frames */
-#if defined(LATTICE_HAVE_GLYCIN) || defined(__ANDROID__)
+#if defined(LATTICE_HAVE_GLYCIN) || defined(__ANDROID__) || defined(LATTICE_HAVE_IMAGEIO)
 #define HAVE_FRAMES (1)
 #endif
 
@@ -241,10 +242,43 @@ lattice_animation_is_animated(
 /* ── capability and type checks ──────────────────────────────────────── */
 
 /**
+ * lattice_media_run_loader:
+ * @argc: the number of arguments
+ * @argv: (array length=argc): the program's arguments, its name first
+ * @status: (out): what the program exits with, when this returns %TRUE
+ *
+ * For a program's main(), before anything else.  On macOS animated images
+ * are decoded in a sandboxed process of their own, and that process is the
+ * same program, started with an argument for this function: it then
+ * decodes one image, and the program has nothing more to do.  In an
+ * ordinary start this remembers which program to run.  One that never
+ * calls it shows the first frame of an animation on macOS.  Elsewhere it
+ * does nothing.
+ *
+ * Returns: %TRUE when this process was a loader: return @status
+ */
+gboolean
+lattice_media_run_loader(
+	gint    argc,
+	gchar **argv,
+	gint   *status
+){
+	g_return_val_if_fail(argc == 0 || argv != NULL, FALSE);
+	g_return_val_if_fail(status != NULL, FALSE);
+	*status = 0;
+#ifdef LATTICE_HAVE_IMAGEIO
+	return lattice_image_loader_main(argc, argv, status);
+#else
+	return FALSE;
+#endif
+}
+
+/**
  * lattice_media_can_decode_animation:
  *
- * Whether this build decodes animated images (glycin, `GLYCIN=1`, or
- * Android's own decoder).
+ * Whether this build decodes animated images (glycin, `GLYCIN=1`,
+ * Android's own decoder, or macOS's in a program that called
+ * lattice_media_run_loader()).
  * Without it lattice_media_decode_animation() fails with
  * %LATTICE_ERROR_NOT_SUPPORTED and frontends show the first frame
  * (lattice_media_decode_image()).
@@ -254,10 +288,44 @@ lattice_animation_is_animated(
 gboolean
 lattice_media_can_decode_animation(void)
 {
-#ifdef HAVE_FRAMES
+#if defined(LATTICE_HAVE_IMAGEIO)
+	return lattice_image_loader_available();
+#elif defined(HAVE_FRAMES)
 	return TRUE;
 #else
 	return FALSE;
+#endif
+}
+
+/**
+ * lattice_media_can_animate_in_room:
+ * @config: (nullable): the configuration (%NULL: the defaults)
+ * @encrypted: whether the room is end-to-end encrypted; %TRUE when that
+ *   is not known
+ *
+ * Whether a frontend may decode the frames of an animated image shown in
+ * such a room: it asks this before lattice_media_decode_animation_async(),
+ * and shows the first frame when the answer is no.  On macOS
+ * `media.macos.animate_unencrypted` and `media.macos.animate_encrypted`
+ * (off by default) decide; elsewhere every build that can, may.
+ *
+ * Returns: %TRUE when animations play there
+ */
+gboolean
+lattice_media_can_animate_in_room(
+	LatticeConfig *config,
+	gboolean       encrypted
+){
+	g_return_val_if_fail(config == NULL || LATTICE_IS_CONFIG(config), FALSE);
+	if (!lattice_media_can_decode_animation())
+		return FALSE;
+#ifdef LATTICE_HAVE_IMAGEIO
+	if (config == NULL)
+		return !encrypted;
+	return lattice_config_get_boolean(config, encrypted ? "media.macos.animate_encrypted"
+	                                                    : "media.macos.animate_unencrypted");
+#else
+	return TRUE;
 #endif
 }
 
@@ -518,13 +586,16 @@ straight_frame(
  * One decode through Android's AImageDecoder (see
  * lattice_media_decode_animation()), with the bounds of decode_glycin().
  * It draws each frame over the one before in the same canvas, so the
- * canvas is kept between frames, and scales while it decodes.
+ * canvas is kept between frames, and scales while it decodes.  A source
+ * of more than @max_pixels is refused; @first_only stops after a frame.
  */
 static LatticeAnimation *
 decode_android(
 	GBytes        *data,
 	guint          max_width,
 	guint          max_height,
+	gint64         max_pixels,
+	gboolean       first_only,
 	GCancellable  *cancellable,
 	GError       **error
 ){
@@ -554,7 +625,7 @@ decode_android(
 	src_w = AImageDecoderHeaderInfo_getWidth(header);
 	src_h = AImageDecoderHeaderInfo_getHeight(header);
 	if (src_w <= 0 || src_h <= 0 || src_w > LATTICE_MEDIA_MAX_DIMENSION || src_h > LATTICE_MEDIA_MAX_DIMENSION ||
-	    (gint64)src_w * (gint64)src_h > LATTICE_MEDIA_MAX_DECODE_PIXELS)
+	    (gint64)src_w * (gint64)src_h > max_pixels)
 	{
 		AImageDecoder_delete(decoder);
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the image is too large to show");
@@ -602,7 +673,7 @@ decode_android(
 		delay = (guint)CLAMP(delay_ms, 0, (gint64)(G_MAXUINT / 2));
 		g_array_append_val(anim->delays, delay);
 
-		if (!AImageDecoder_isAnimated(decoder))
+		if (first_only || !AImageDecoder_isAnimated(decoder))
 			break;
 		result = AImageDecoder_advanceFrame(decoder);
 		if (result == ANDROID_IMAGE_DECODER_FINISHED)
@@ -624,6 +695,101 @@ fail:
 	AImageDecoderFrameInfo_delete(info);
 	AImageDecoder_delete(decoder);
 	return NULL;
+}
+
+/*
+ * lattice_media_decode_still_android:
+ *
+ * The first frame of @data as tight RGBA rows (not premultiplied), scaled
+ * to fit, with the orientation its EXIF asks for.  Every still image goes
+ * through here on Android and never through a GdkPixbufLoader: gdk-pixbuf's
+ * Android loader (io-android-utils.c, up to at least 2.44) frees its
+ * buffer and then reads the image's address and length out of it, so each
+ * load reads freed memory and one in some dozens crashed.
+ */
+GBytes *
+lattice_media_decode_still_android(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	gint64   max_pixels,
+	guint   *width,
+	guint   *height,
+	GError **error
+){
+	g_autoptr(LatticeAnimation) anim = NULL;
+
+	anim = decode_android(data, max_width, max_height, max_pixels, TRUE, NULL, error);
+	if (anim == NULL)
+		return NULL;
+	*width = anim->width;
+	*height = anim->height;
+	return g_bytes_ref(g_ptr_array_index(anim->frames, 0));
+}
+#endif
+
+#ifdef LATTICE_HAVE_IMAGEIO
+/*
+ * One decode through macOS's ImageIO in a process of its own, with the
+ * bounds of decode_glycin(): all of them before a frame is decoded, since
+ * the header says how many there are.
+ */
+static LatticeAnimation *
+decode_imageio(
+	GBytes        *data,
+	guint          max_width,
+	guint          max_height,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	g_autoptr(LatticeAnimation) anim = NULL;
+	g_autoptr(LatticeImageLoader) loader = NULL;
+	guint src_w = 0;
+	guint src_h = 0;
+	guint n_frames = 0;
+	guint i;
+
+	loader = lattice_image_loader_new(data, cancellable, &src_w, &src_h, &n_frames, error);
+	if (loader == NULL)
+		return NULL;
+	if (src_w == 0 || src_h == 0 || n_frames == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+		return NULL;
+	}
+	if (src_w > LATTICE_MEDIA_MAX_DIMENSION || src_h > LATTICE_MEDIA_MAX_DIMENSION ||
+	    (gint64)src_w * (gint64)src_h > LATTICE_MEDIA_MAX_DECODE_PIXELS)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the image is too large to show");
+		return NULL;
+	}
+	anim = g_object_new(LATTICE_TYPE_ANIMATION, NULL);
+	fit_size(src_w, src_h, CLAMP(max_width, 1, 4096), CLAMP(max_height, 1, 4096), &anim->width, &anim->height);
+	if (n_frames > LATTICE_ANIMATION_MAX_FRAMES ||
+	    (gint64)anim->width * anim->height * 4 * n_frames > LATTICE_ANIMATION_MAX_BYTES)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE,
+		                    "the animation has too many frames to show");
+		return NULL;
+	}
+	if (!lattice_image_loader_set_size(loader, anim->width, anim->height, error))
+		return NULL;
+	for (i = 0; i < n_frames; i++)
+	{
+		guint delay = 0;
+		GBytes *frame;
+
+		if (cancellable_is_cancelled(cancellable, error))
+			return NULL;
+		frame = lattice_image_loader_next_frame(loader, &delay, error);
+		if (frame == NULL)
+			return NULL;
+		g_ptr_array_add(anim->frames, frame);
+		delay = MIN(delay, G_MAXUINT / 2);
+		g_array_append_val(anim->delays, delay);
+	}
+	floor_delays(anim);
+	return g_steal_pointer(&anim);
 }
 #endif
 
@@ -824,8 +990,12 @@ decode_animation_internal(
 		}
 	}
 #elif defined(__ANDROID__)
-	return decode_android(data, max_width, max_height, cancellable, error);
+	return decode_android(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, FALSE, cancellable, error);
 #else
+#ifdef LATTICE_HAVE_IMAGEIO
+	if (lattice_image_loader_available())
+		return decode_imageio(data, max_width, max_height, cancellable, error);
+#endif
 	(void)max_width;
 	(void)max_height;
 	(void)cancellable;

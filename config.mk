@@ -11,8 +11,8 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 66
-VERSION_MICRO = 1
+VERSION_MINOR = 67
+VERSION_MICRO = 3
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -314,14 +314,6 @@ endif
 LUA_PKG_DEPS     = $(if $(filter 1,$(ANDROID)),,luajit)
 LUA ?= $(shell pkg-config --exists $(LUA_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 TALLOW_SUET_PKGS = libffi gmodule-2.0 $(if $(filter 1,$(ANDROID)),,girepository-2.0)
-# (the Tallow runtime's sandbox is Linux's seccomp and Landlock: never on macOS)
-ifeq ($(DARWIN),1)
-    ifeq ($(origin SUET),undefined)
-        SUET := 0
-    else ifneq ($(SUET),0)
-        $(error SUET=1 is not available on macOS: the Tallow runtime needs seccomp and Landlock)
-    endif
-endif
 SUET ?= $(shell pkg-config --exists $(TALLOW_SUET_PKGS) 2>/dev/null && echo 1 || echo 0)
 ARCHIVE_PKG_DEPS = libarchive
 ARCHIVE ?= $(shell pkg-config --exists $(ARCHIVE_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
@@ -340,6 +332,12 @@ PIXBUF ?= $(shell pkg-config --exists $(PIXBUF_PKG_DEPS) 2>/dev/null && echo 1 |
 #             fails with LATTICE_ERROR_NOT_SUPPORTED).  Auto-detected.
 GLYCIN_PKG_DEPS = glycin-2
 GLYCIN ?= $(shell pkg-config --exists $(GLYCIN_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+# macOS has no glycin: the system's ImageIO, in a sandboxed process
+IMAGEIO     := $(if $(filter 1,$(DARWIN)),$(if $(filter 1,$(GLYCIN)),0,1),0)
+IMAGEIO_LIBS :=
+ifeq ($(IMAGEIO),1)
+    IMAGEIO_LIBS := -Wl,-framework,ImageIO -Wl,-framework,CoreGraphics -Wl,-framework,CoreFoundation
+endif
 
 # QRENCODE=0|1  QR codes for verification (libqrencode); without it the
 #               verification dialogs offer emoji comparison only.
@@ -365,11 +363,13 @@ OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG
                $(if $(filter 1,$(LUA)),-DLATTICE_HAVE_LUA=1) \
                $(if $(filter 1,$(PIXBUF)),-DLATTICE_HAVE_PIXBUF=1) \
                $(if $(filter 1,$(GLYCIN)),-DLATTICE_HAVE_GLYCIN=1) \
+               $(if $(filter 1,$(IMAGEIO)),-DLATTICE_HAVE_IMAGEIO=1) \
                $(if $(filter 1,$(QRENCODE)),-DLATTICE_HAVE_QRENCODE=1) \
                $(if $(filter 1,$(ZBAR)),-DLATTICE_HAVE_ZBAR=1) \
                $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1) \
                $(if $(filter 1,$(SPELL)),-DLATTICE_HAVE_SPELL=1)
 OPT_LIBS    := $(shell pkg-config --libs $(OPT_PKG_DEPS) 2>/dev/null)
+OPT_LIBS    += $(IMAGEIO_LIBS)
 ifeq ($(ANDROID),1)
     OPT_CFLAGS += -isystem $(LUAJIT_DIR)/src
 endif
@@ -383,7 +383,7 @@ ifeq ($(SUET),1)
     OPT_CFLAGS += -DLATTICE_HAVE_SUET=1 \
                   -isystem $(TALLOW_DIR)/src/libtallow-suet -isystem $(TALLOW_DIR)/src/runtime \
                   -DLATTICE_TALLOW_DEV_STD_DIR=\"$(abspath $(TALLOW_DIR))/std\"
-    TALLOW_LINK = $(TALLOW_SUET_LIB) -Wl,--whole-archive $(TALLOW_RT_LIB) -Wl,--no-whole-archive
+    TALLOW_LINK = $(TALLOW_SUET_LIB) $(if $(filter 1,$(DARWIN)),-Wl$(comma)-force_load$(comma)$(TALLOW_RT_LIB),-Wl$(comma)--whole-archive $(TALLOW_RT_LIB) -Wl$(comma)--no-whole-archive)
 endif
 
 # CALLS=0|1  MatrixRTC voice and video calls (LatticeCall) through
@@ -632,7 +632,7 @@ MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-lj
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 # libregnum's archive carries yaml-glib (LRG_BACKEND=1, above)
 BIN_YAML_LIB       = $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LINK),$(YAML_GLIB_LIB))
-BIN_EXPORT_DYNAMIC = -Wl,--export-dynamic
+BIN_EXPORT_DYNAMIC = $(if $(filter 1,$(DARWIN)),-Wl$(comma)-export_dynamic,-Wl$(comma)--export-dynamic)
 BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
                      $(ARCHIVES_BEGIN) $(LIB_STATIC) $(BIN_YAML_LIB) $(LQL_LIB) $(AI_LINK) \
                      $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \

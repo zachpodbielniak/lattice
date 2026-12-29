@@ -153,6 +153,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
 	src/media/lattice-animation.c \
+	src/media/lattice-animation-darwin.c \
 	src/media/lattice-voice.c \
 	src/media/lattice-video.c \
 	src/media/lattice-external-player.c \
@@ -175,6 +176,7 @@ LIB_SOURCES = \
 	src/account/lattice-account-saver.c \
 	src/account/lattice-pushers.c \
 	src/account/lattice-qr-login.c \
+	src/account/lattice-account-emoji.c \
 	src/account/lattice-account-emotes.c \
 	src/account/lattice-space.c \
 	src/account/lattice-room-preview.c \
@@ -342,7 +344,7 @@ PUBLIC_HEADERS = \
 	src/call/lattice-screen-cast.h \
 	src/call/lattice-call.h
 
-GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
+GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h \
                     $(OUTDIR)/lattice-tallow-host.h $(OUTDIR)/lattice-scenes.h
 
 # ── the binary: presentation only ──────────────────────────────────────
@@ -391,14 +393,6 @@ $(OUTDIR)/lattice-version-generated.h: config.mk $(BUILD_FLAGS_STAMP) | $(OBJ_DI
 		'#define LATTICE_VERSION_STRING "$(VERSION)"' \
 		'#define LATTICE_GIT_SHA "$(GIT_SHA)"' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
-
-# data/default-config.yaml embedded as a C string: the binary carries its
-# own defaults and `--generate-yaml-config` prints exactly this file (on iOS
-# with the theme of DEFAULT_THEME, src/config/lattice-config-schema.c).
-$(OUTDIR)/lattice-default-config.h: data/default-config.yaml Makefile | $(OBJ_DIRS_STAMP)
-	@echo 'static const gchar lattice_default_config_yaml[] =' > $@
-	@sed '$(if $(filter 1,$(IOS)),s/^  theme: "system"/  theme: "catppuccin-mocha"/; )s/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@
-	@echo ';' >> $@
 
 # src/plugin/lattice-tallow-host.tlw, the `lattice` module a Tallow plugin
 # imports, embedded as a C string: an installed library needs no file for it.
@@ -608,6 +602,10 @@ $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MAT
 $(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \
               $(OBJDIR)/lib/core/lattice-error.o | $(OBJ_DIRS_STAMP)
 	$(CC) $(LIB_CFLAGS) -o $@ $^ $(LIB_PKG_LIBS)
+
+# the installed default config: without the options of other systems
+$(OUTDIR)/default-config.yaml: $(GENCONFIG)
+	$(GENCONFIG) --system-yaml $@
 
 .PHONY: emoji-table  ## Regenerate src/render/lattice-emoji-table.c from data/emoji/ (needs yq, gawk, iconv)
 emoji-table:
@@ -1040,7 +1038,7 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
-	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \
+	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null || stat -f %Lp $(SMOKE_TMP)/smoke-export.org)" = 600 \
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
 	# the app lock and the mouse: a PIN (in memory: no keyring in tmux),
 	# /lock, a click on Matrix HQ's row, then the PIN.  The click must be
@@ -1357,6 +1355,32 @@ define lattice_unit_file
 	echo "systemd user unit: $(2) -> $$bin (not enabled)"
 endef
 
+# macOS takes the Dock's and Cmd-Tab's icon and the name from a bundle; a
+# bare program shows a generic one.  Homebrew's libraries stay where they
+# are, so the bundle is for this computer.  Signed last (ad hoc).
+APP_BUNDLE = $(OUTDIR)/Lattice.app
+APP_ICONSET = $(OUTDIR)/lattice.iconset
+
+.PHONY: app  ## macOS: build/release/Lattice.app, with the icon for the Dock and Cmd-Tab
+app: $(BIN_TARGET)
+ifeq ($(DARWIN),1)
+	rm -rf "$(APP_BUNDLE)" "$(APP_ICONSET)"
+	mkdir -p "$(APP_BUNDLE)/Contents/MacOS" "$(APP_BUNDLE)/Contents/Resources" "$(APP_ICONSET)"
+	set -e; for s in 16 32 128 256 512; do \
+		sips -z $$s $$s data/logo.png --out "$(APP_ICONSET)/icon_$${s}x$${s}.png" >/dev/null; \
+		sips -z $$((s * 2)) $$((s * 2)) data/logo.png --out "$(APP_ICONSET)/icon_$${s}x$${s}@2x.png" >/dev/null; \
+	done
+	iconutil -c icns -o "$(APP_BUNDLE)/Contents/Resources/lattice.icns" "$(APP_ICONSET)"
+	rm -rf "$(APP_ICONSET)"
+	sed 's|@VERSION@|$(VERSION)|g' data/macos/Info.plist.in > "$(APP_BUNDLE)/Contents/Info.plist"
+	plutil -lint -s "$(APP_BUNDLE)/Contents/Info.plist"
+	install -m 0755 $(BIN_TARGET) "$(APP_BUNDLE)/Contents/MacOS/lattice"
+	codesign --force --sign - "$(APP_BUNDLE)"
+	@echo "app: $(APP_BUNDLE)"
+else
+	@echo "make app is for macOS; use make install-local here" >&2; exit 1
+endif
+
 .PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry, icon and the built-in plugins, no libraries
 install-local: all install-plugins
 	install -d "$(LOCAL_BINDIR)"
@@ -1379,7 +1403,7 @@ uninstall-local:
 	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
 
 .PHONY: install  ## Install lattice, liblattice, headers, .pc, GIR and data under PREFIX
-install: all
+install: all $(OUTDIR)/default-config.yaml
 	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR) \
 		$(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
 	install -m 0755 $(BIN_TARGET) $(DESTDIR)$(BINDIR)/
@@ -1395,7 +1419,7 @@ endif
 	cd src && for h in $(patsubst src/%,%,$(PUBLIC_HEADERS)); do \
 		$(INSTALL_FILE) 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
 	install -m 0644 $(OUTDIR)/lattice-version-generated.h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/
-	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
+	install -m 0644 $(OUTDIR)/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
 	install -d $(DESTDIR)$(DATADIR)/lattice/themes
 	install -m 0644 data/themes/*.css $(DESTDIR)$(DATADIR)/lattice/themes/
 	# the built-in plugins: installed, never on until the user turns one on

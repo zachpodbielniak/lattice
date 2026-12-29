@@ -25,6 +25,15 @@ G_BEGIN_DECLS
 #define LATTICE_RICH_TEXT_MAX_TEXT (256 * 1024)
 
 /**
+ * LATTICE_RICH_TEXT_MAX_INLINE_CODE:
+ *
+ * The most pieces of inline code
+ * lattice_rich_text_get_block_inline_code() lists for one block.  The
+ * ones after them are drawn as the markup has them: monospace.
+ */
+#define LATTICE_RICH_TEXT_MAX_INLINE_CODE (512)
+
+/**
  * LatticeTextStyle:
  * @LATTICE_TEXT_STYLE_NONE: plain text
  * @LATTICE_TEXT_STYLE_BOLD: bold (`b`, `strong`)
@@ -45,6 +54,10 @@ G_BEGIN_DECLS
  * @LATTICE_TEXT_STYLE_EMOTE: a custom emoji (`<img data-mx-emoticon>`):
  *   the text is its shortcode and #LatticeTextSpan:link its `mxc://`
  *   image; one run per emoji, never merged with its neighbours
+ * @LATTICE_TEXT_STYLE_CODE_BLOCK: in a block of code (`pre`), always with
+ *   %LATTICE_TEXT_STYLE_CODE
+ * @LATTICE_TEXT_STYLE_TABLE: in the aligned grid of a table, always with
+ *   %LATTICE_TEXT_STYLE_CODE.  Code with neither is inline code
  *
  * Style flags of a #LatticeTextSpan, combined bitwise.  Values are
  * append-only.
@@ -66,7 +79,9 @@ typedef enum /*< flags >*/
 	LATTICE_TEXT_STYLE_MATHS         = 1 << 11,
 	LATTICE_TEXT_STYLE_DIM           = 1 << 12,
 	LATTICE_TEXT_STYLE_MENTION       = 1 << 13,
-	LATTICE_TEXT_STYLE_EMOTE         = 1 << 14
+	LATTICE_TEXT_STYLE_EMOTE         = 1 << 14,
+	LATTICE_TEXT_STYLE_CODE_BLOCK    = 1 << 15,
+	LATTICE_TEXT_STYLE_TABLE         = 1 << 16
 } LatticeTextStyle;
 
 GType
@@ -236,6 +251,24 @@ lattice_rich_text_get_block_markup(
 
 guint
 lattice_rich_text_get_block_quote_depth(
+	LatticeRichText *self,
+	guint            index
+);
+
+gboolean
+lattice_rich_text_get_block_is_code(
+	LatticeRichText *self,
+	guint            index
+);
+
+const gchar *
+lattice_rich_text_get_block_language(
+	LatticeRichText *self,
+	guint            index
+);
+
+GListModel *
+lattice_rich_text_get_block_inline_code(
 	LatticeRichText *self,
 	guint            index
 );

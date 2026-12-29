@@ -263,6 +263,27 @@ apply_code_font(
 	lattice_render_style_set_monospace(lattice_render_style_get_default(), mono);
 }
 
+/* ui.code_style: the look of inline code and code blocks. */
+static void
+apply_code_style(
+	LatticeApp *self
+){
+	g_autofree gchar *style = lattice_config_get_string(self->config, "ui.code_style");
+
+	lattice_render_style_set_code_style(lattice_render_style_get_default(), lattice_code_style_from_string(style));
+}
+
+static void
+on_code_style_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	(void)config;
+	(void)key;
+	apply_code_style(user_data);
+}
+
 static void
 on_code_font_changed(
 	LatticeConfig *config,
@@ -434,6 +455,8 @@ lattice_app_constructed(
 	watch_theme_dir(self);
 	g_signal_connect(self->config, "changed::ui.monospace_font", G_CALLBACK(on_code_font_changed), self);
 	apply_code_font(self);
+	g_signal_connect(self->config, "changed::ui.code_style", G_CALLBACK(on_code_style_changed), self);
+	apply_code_style(self);
 	self->accounts = lattice_account_manager_new(self->config);
 	g_signal_connect(self->accounts, "notify::active", G_CALLBACK(on_active_account_changed), self);
 	self->app_lock = lattice_app_lock_new_internal(self->config, self->accounts);
@@ -763,6 +786,159 @@ lattice_app_set_theme(
 	/* written on the I/O thread; a failure there is logged */
 	lattice_config_save_in_background(self->config);
 	return TRUE;
+}
+
+/* Whether the list option @key names @id. */
+static gboolean
+muted_list_has(
+	LatticeApp  *self,
+	const gchar *key,
+	const gchar *id
+){
+	g_auto(GStrv) muted = lattice_config_get_string_list(self->config, key);
+
+	return muted != NULL && g_strv_contains((const gchar * const *)muted, id);
+}
+
+/* Adds @id to the list option @key or takes it out, and saves. */
+static gboolean
+muted_list_set(
+	LatticeApp   *self,
+	const gchar  *key,
+	const gchar  *id,
+	gboolean      muted,
+	GError      **error
+){
+	g_auto(GStrv) now = NULL;
+	g_autoptr(GPtrArray) next = g_ptr_array_new();
+	guint i;
+
+	if (muted_list_has(self, key, id) == (muted != FALSE))
+		return TRUE;
+	now = lattice_config_get_string_list(self->config, key);
+	for (i = 0; now != NULL && now[i] != NULL; i++)
+		if (g_strcmp0(now[i], id) != 0)
+			g_ptr_array_add(next, now[i]);
+	if (muted)
+		g_ptr_array_add(next, (gpointer)id);
+	g_ptr_array_add(next, NULL);
+	if (!lattice_config_set_string_list(self->config, key, (const gchar * const *)next->pdata, error))
+		return FALSE;
+	/* written on the I/O thread; a failure there is logged */
+	lattice_config_save_in_background(self->config);
+	return TRUE;
+}
+
+/**
+ * lattice_app_get_room_muted:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ *
+ * Whether @room_id itself is in `notifications.muted_rooms`: its messages
+ * never notify on this device.  Incoming calls still ring.  A room may
+ * also be quiet because of a space (lattice_app_get_space_muted()) or the
+ * account's own notification level for it, which every client shares.
+ *
+ * Returns: %TRUE if the room is muted here
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_get_room_muted(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	return muted_list_has(self, "notifications.muted_rooms", room_id);
+}
+
+/**
+ * lattice_app_set_room_muted:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ * @muted: %TRUE to mute, %FALSE to notify again
+ * @error: return location for a #GError
+ *
+ * Adds @room_id to `notifications.muted_rooms` or takes it out, and saves
+ * the configuration in the background.  It is this device's setting: the
+ * account's push rules stay as they are.
+ *
+ * Returns: %TRUE if the setting is in force
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_set_room_muted(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	gboolean      muted,
+	GError      **error
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	if (*room_id != '!')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a room's id");
+		return FALSE;
+	}
+	return muted_list_set(self, "notifications.muted_rooms", room_id, muted, error);
+}
+
+/**
+ * lattice_app_get_space_muted:
+ * @self: a #LatticeApp
+ * @space_id: a space's room id
+ *
+ * Whether @space_id itself is in `notifications.muted_spaces`: messages in
+ * its rooms, those of the spaces in it included, never notify on this
+ * device.  Incoming calls still ring.
+ *
+ * Returns: %TRUE if the space is muted here
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_get_space_muted(
+	LatticeApp  *self,
+	const gchar *space_id
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(space_id != NULL, FALSE);
+	return muted_list_has(self, "notifications.muted_spaces", space_id);
+}
+
+/**
+ * lattice_app_set_space_muted:
+ * @self: a #LatticeApp
+ * @space_id: a space's room id
+ * @muted: %TRUE to mute, %FALSE to notify again
+ * @error: return location for a #GError
+ *
+ * Adds @space_id to `notifications.muted_spaces` or takes it out, and
+ * saves the configuration in the background.  It is this device's
+ * setting: the account's push rules, which every client shares, stay as
+ * they are.
+ *
+ * Returns: %TRUE if the setting is in force
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_set_space_muted(
+	LatticeApp   *self,
+	const gchar  *space_id,
+	gboolean      muted,
+	GError      **error
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(space_id != NULL, FALSE);
+	if (*space_id != '!')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a space's id");
+		return FALSE;
+	}
+	return muted_list_set(self, "notifications.muted_spaces", space_id, muted, error);
 }
 
 /*
@@ -1341,6 +1517,22 @@ lattice_app_open_demo_media_picker(
 	picker = lattice_media_picker_new_demo_internal(room_id);
 	lattice_media_picker_set_sender_internal(picker, pick_send, self, NULL);
 	g_signal_emit(self, signals[SIGNAL_PLUGIN_MEDIA_PICKER], 0, picker);
+}
+
+/**
+ * lattice_app_add_demo_previews:
+ * @self: a #LatticeApp
+ *
+ * Under `--demo`, lattice_demo_source_add_own_previews(); else nothing.
+ * For the frontends' checks.
+ */
+void
+lattice_app_add_demo_previews(
+	LatticeApp *self
+){
+	g_return_if_fail(LATTICE_IS_APP(self));
+	if (self->demo != NULL)
+		lattice_demo_source_add_own_previews(self->demo);
 }
 
 /**
@@ -2498,6 +2690,32 @@ lattice_app_get_room(
 }
 
 /**
+ * lattice_app_can_animate_in_room:
+ * @self: a #LatticeApp
+ * @room_id: (nullable): the room an image is shown in; %NULL when it is
+ *   not a room's (a profile picture)
+ *
+ * What a frontend asks before it decodes the frames of an animated image:
+ * lattice_media_can_animate_in_room() for that room.  One that is not
+ * known counts as encrypted.
+ *
+ * Returns: %TRUE when animations play there; else show the first frame
+ *
+ * Since: 0.67.1
+ */
+gboolean
+lattice_app_can_animate_in_room(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeRoom *room;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	room = room_id != NULL ? lattice_app_get_room(self, room_id) : NULL;
+	return lattice_media_can_animate_in_room(self->config, room == NULL || lattice_room_get_encrypted(room));
+}
+
+/**
  * lattice_app_open_room:
  * @self: a #LatticeApp
  * @room_id: (nullable): the room a frontend now shows, or %NULL when it
@@ -2626,8 +2844,7 @@ lattice_app_mark_all_read(
 
 		if ((flags & (LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE)) != 0)
 			continue;
-		unread = lattice_room_list_item_get_unread_count(item) > 0 ||
-		         lattice_room_list_item_get_highlight_count(item) > 0;
+		unread = lattice_room_list_item_get_unread(item);
 		/* the threads with unread replies: each gets its threaded receipt */
 		if (mark_unread_threads(self, room_id))
 			unread = TRUE;

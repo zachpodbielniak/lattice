@@ -223,6 +223,14 @@ on_stream_closed(
 	g_io_stream_close_finish(G_IO_STREAM(source), result, NULL);
 }
 
+static gboolean
+close_stream(
+	gpointer user_data
+){
+	g_io_stream_close_async(G_IO_STREAM(user_data), G_PRIORITY_DEFAULT, NULL, on_stream_closed, NULL);
+	return G_SOURCE_REMOVE;
+}
+
 /*
  * lattice_ipc_link_close:
  *
@@ -244,7 +252,11 @@ lattice_ipc_link_close(
 	self->open = FALSE;
 	g_object_ref(self);
 	g_cancellable_cancel(self->cancellable);
-	g_io_stream_close_async(G_IO_STREAM(self->connection), G_PRIORITY_DEFAULT, NULL, on_stream_closed, NULL);
+	/* the other end hears of it now, but the descriptor is closed only once
+	 * the main loop has let go of the cancelled read: a closed one among
+	 * those it watches fails the whole turn on macOS (select(), EBADF) */
+	g_socket_shutdown(g_socket_connection_get_socket(self->connection), TRUE, TRUE, NULL);
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, close_stream, g_object_ref(self->connection), g_object_unref);
 
 	tasks = g_ptr_array_new_with_free_func(g_object_unref);
 	g_hash_table_iter_init(&it, self->waiting);

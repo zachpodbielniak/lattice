@@ -590,7 +590,7 @@ room_row(
 		htmx_element_add_class(HTMX_ELEMENT(li), "selected");
 		htmx_element_set_attribute(HTMX_ELEMENT(li), "aria-current", "true");
 	}
-	if (unread > 0)
+	if (lattice_room_list_item_get_unread(room))
 		htmx_element_add_class(HTMX_ELEMENT(li), "unread");
 
 	/* a real link (works without script), upgraded to a pane swap */
@@ -639,6 +639,15 @@ room_row(
 		htmx_element_set_attribute(HTMX_ELEMENT(badge), "aria-label",
 		                           highlight > 0 ? "mentions" : "unread messages");
 		adopt(link, badge);
+	}
+	else if (lattice_room_list_item_get_unread(room))
+	{
+		/* unread, but nothing that notifies */
+		HtmxSpan *dot = span("unread-dot", "\xe2\x97\x8f");
+
+		htmx_element_set_attribute(HTMX_ELEMENT(dot), "role", "img");
+		htmx_element_set_attribute(HTMX_ELEMENT(dot), "aria-label", "unread messages");
+		adopt(link, dot);
 	}
 	adopt(li, link);
 	return li;

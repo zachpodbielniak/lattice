@@ -30,7 +30,8 @@
 struct _LatticeGtkRoomInfo
 {
 	LatticeGtkBackend  *backend;
-	LatticeRoomSidebar *sidebar;    /* ref, the open room's */
+	LatticeRoomSidebar *sidebar;    /* ref, the open room's; NULL until the pane needs it */
+	gchar              *next_room;  /* the open room, while @sidebar is not its */
 	gulong              changed_id;
 	gulong              widgets_id;
 	AdwNavigationView  *nav;
@@ -47,6 +48,7 @@ struct _LatticeGtkRoomInfo
 };
 
 static void fill_entries(LatticeGtkRoomInfo *info);
+static void follow_room(LatticeGtkRoomInfo *info);
 
 /* a plain-text label: never markup */
 static GtkWidget *
@@ -423,7 +425,10 @@ lattice_gtk_room_info_activate(
 	LatticeRoomSidebarEntry *entry;
 	const gchar *room_id;
 
-	if (info == NULL || info->sidebar == NULL)
+	if (info == NULL)
+		return;
+	follow_room(info);
+	if (info->sidebar == NULL)
 		return;
 	entry = lattice_room_sidebar_lookup_entry(info->sidebar, kind);
 	if (entry == NULL || !lattice_room_sidebar_entry_get_sensitive(entry))
@@ -646,6 +651,35 @@ on_close(
 	lattice_gtk_threads_close(((LatticeGtkRoomInfo *)user_data)->backend);
 }
 
+/* The room the pane is for, once somebody looks (or runs one of its
+ * entries): closed, it costs a room switch nothing. */
+static void
+follow_room(
+	LatticeGtkRoomInfo *info
+){
+	g_autofree gchar *room_id = g_steal_pointer(&info->next_room);
+
+	if (room_id == NULL)
+		return;
+	info->sidebar = lattice_room_sidebar_new(info->backend->app, room_id);
+	info->changed_id = g_signal_connect(info->sidebar, "changed", G_CALLBACK(on_sidebar_changed), info);
+	info->widgets_id = g_signal_connect(lattice_room_sidebar_get_widgets(info->sidebar), "items-changed",
+	                                    G_CALLBACK(on_widgets_changed), info);
+	fill_header(info);
+	fill_entries(info);
+	fill_widgets(info);
+	gtk_stack_set_visible_child_name(GTK_STACK(info->stack), "room");
+}
+
+static void
+on_nav_map(
+	GtkWidget *nav,
+	gpointer   user_data
+){
+	(void)nav;
+	follow_room(user_data);
+}
+
 /*
  * lattice_gtk_room_info_new:
  *
@@ -684,6 +718,7 @@ lattice_gtk_room_info_new(
 	gtk_widget_add_css_class(info->topic, "flat");
 	gtk_widget_set_tooltip_text(info->topic, "Change the topic (room settings)");
 	gtk_label_set_wrap(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(info->topic))), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(info->topic))), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_use_markup(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(info->topic))), FALSE);
 	g_signal_connect(info->topic, "clicked", G_CALLBACK(on_topic_clicked), info);
 	gtk_box_append(GTK_BOX(box), info->avatar);
@@ -739,6 +774,7 @@ lattice_gtk_room_info_new(
 	info->nav = ADW_NAVIGATION_VIEW(adw_navigation_view_new());
 	adw_navigation_view_add(info->nav, root);
 	gtk_widget_add_css_class(GTK_WIDGET(info->nav), "lattice-room-info");
+	g_signal_connect(info->nav, "map", G_CALLBACK(on_nav_map), info);
 	return GTK_WIDGET(info->nav);
 }
 
@@ -746,7 +782,7 @@ lattice_gtk_room_info_new(
  * lattice_gtk_room_info_room_changed:
  *
  * The conversation opened @room_id (or none): the pane shows it, back on
- * its first page.
+ * its first page; at once when the pane is on show, else when it is.
  */
 void
 lattice_gtk_room_info_room_changed(
@@ -754,11 +790,14 @@ lattice_gtk_room_info_room_changed(
 	const gchar       *room_id
 ){
 	LatticeGtkRoomInfo *info = self->room_info;
+	GtkWidget *child;
 
 	if (info == NULL)
 		return;
-	if (info->sidebar != NULL && g_strcmp0(lattice_room_sidebar_get_room_id(info->sidebar), room_id) == 0)
+	if (info->next_room == NULL && info->sidebar != NULL &&
+	    g_strcmp0(lattice_room_sidebar_get_room_id(info->sidebar), room_id) == 0)
 		return;
+	g_clear_pointer(&info->next_room, g_free);
 	if (info->sidebar != NULL)
 	{
 		g_clear_signal_handler(&info->changed_id, info->sidebar);
@@ -766,23 +805,15 @@ lattice_gtk_room_info_room_changed(
 		g_clear_object(&info->sidebar);
 	}
 	adw_navigation_view_pop_to_tag(info->nav, "info");
-	if (room_id == NULL)
+	info->next_room = g_strdup(room_id);
+	if (room_id != NULL && gtk_widget_get_mapped(GTK_WIDGET(info->nav)))
 	{
-		GtkWidget *child;
-
-		while ((child = gtk_widget_get_first_child(info->widgets)) != NULL)
-			gtk_box_remove(GTK_BOX(info->widgets), child);
-		gtk_stack_set_visible_child_name(GTK_STACK(info->stack), "none");
+		follow_room(info);
 		return;
 	}
-	info->sidebar = lattice_room_sidebar_new(self->app, room_id);
-	info->changed_id = g_signal_connect(info->sidebar, "changed", G_CALLBACK(on_sidebar_changed), info);
-	info->widgets_id = g_signal_connect(lattice_room_sidebar_get_widgets(info->sidebar), "items-changed",
-	                                    G_CALLBACK(on_widgets_changed), info);
-	fill_header(info);
-	fill_entries(info);
-	fill_widgets(info);
-	gtk_stack_set_visible_child_name(GTK_STACK(info->stack), "room");
+	while ((child = gtk_widget_get_first_child(info->widgets)) != NULL)
+		gtk_box_remove(GTK_BOX(info->widgets), child);
+	gtk_stack_set_visible_child_name(GTK_STACK(info->stack), "none");
 }
 
 /* Lets go of the open room's sidebar (the window closes). */
@@ -801,6 +832,7 @@ lattice_gtk_room_info_free(
 		g_clear_signal_handler(&info->widgets_id, lattice_room_sidebar_get_widgets(info->sidebar));
 		g_clear_object(&info->sidebar);
 	}
+	g_free(info->next_room);
 	g_free(info);
 }
 
@@ -820,7 +852,10 @@ lattice_gtk_room_info_entry_for_key(
 	guint n;
 	guint i;
 
-	if (info == NULL || info->sidebar == NULL || key == NULL)
+	if (info == NULL || key == NULL)
+		return -1;
+	follow_room(info);
+	if (info->sidebar == NULL)
 		return -1;
 	entries = lattice_room_sidebar_get_entries(info->sidebar);
 	n = g_list_model_get_n_items(entries);

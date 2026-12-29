@@ -119,6 +119,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 	color: var(--window-bg-color);
 }
 
+/* unread, but nothing that notifies */
+.unread-dot { grid-area: badge; align-self: center; font-size: 0.8em; color: var(--accent-bg-color); }
+.room.selected .unread-dot { color: inherit; }
+.room.unread .room-last { color: inherit; }
 .badge.highlight { background: var(--destructive-bg-color); color: var(--accent-fg-color); }
 
 .rooms .empty { padding: 1rem; color: var(--lattice-dim-fg); }

@@ -1168,6 +1168,24 @@ apply_window_buttons(
 		g_object_set(settings, "gtk-decoration-layout", ":", NULL);
 }
 
+#if defined(GDK_WINDOWING_MACOS) && GTK_CHECK_VERSION(4, 22, 0)
+/*
+ * A dialog grows while it fades in and shrinks while it closes, and every
+ * letter on it is drawn anew for each size: 35 ms or so a frame for the
+ * preferences on a Retina screen, twice what a frame has.  With "reduced
+ * motion" libadwaita only fades, which costs next to nothing.  Set for
+ * this process only.
+ */
+static void
+apply_reduced_motion(void)
+{
+	GtkSettings *settings = gtk_settings_get_default();
+
+	if (settings != NULL)
+		g_object_set(settings, "gtk-interface-reduced-motion", GTK_REDUCED_MOTION_REDUCE, NULL);
+}
+#endif
+
 static void
 on_window_buttons_changed(
 	LatticeConfig *config,
@@ -1462,7 +1480,12 @@ smoke_locked_check(
 ){
 	LatticeGtkBackend *self = user_data;
 	AdwDialog *late;
+	static guint fading;
 
+	/* the lock page fades in over the window: on a busy computer that takes
+	 * longer than it should.  What shows once it has is what counts */
+	if (self->lock_stack != NULL && gtk_stack_get_transition_running(GTK_STACK(self->lock_stack)) && fading++ < 30)
+		return G_SOURCE_CONTINUE;
 	g_print("gui-smoke: locked: presence dots shown %s, header shown %s, lock page shown %s\n",
 	        smoke_has_mapped_class(GTK_WIDGET(self->window), "lattice-presence-dot") ? "yes" : "no",
 	        gtk_widget_get_mapped(GTK_WIDGET(self->chat->title)) ? "yes" : "no",
@@ -1580,13 +1603,37 @@ smoke_start_locked_check(
 	return G_SOURCE_REMOVE;
 }
 
+/* gui-smoke (presence run): a room with something unread that does not
+ * notify gets a dot, which is round, and a bold name */
+static void
+smoke_unread_dot(
+	LatticeGtkBackend *self
+){
+	g_autoptr(LatticeRoomData) data = lattice_room_data_new("!weekend:lattice.demo", "Weekend plans");
+	GtkWidget *dot;
+	gint w = 0;
+	gint h = 0;
+
+	lattice_room_data_set_activity(data, g_get_real_time() / 1000, "Dana Kim: In!");
+	lattice_room_data_set_flags(data, LATTICE_ROOM_FLAGS_UNREAD);
+	lattice_room_list_model_update_room(lattice_app_get_rooms(self->app), data);
+	dot = smoke_find_class(GTK_WIDGET(self->window), "lattice-unread-dot");
+	if (dot != NULL)
+	{
+		gtk_widget_measure(dot, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &w, NULL, NULL);
+		gtk_widget_measure(dot, GTK_ORIENTATION_VERTICAL, -1, NULL, &h, NULL, NULL);
+	}
+	g_print("gui-smoke: unread dot: %s, %d x %d\n", dot == NULL ? "none" : w == h ? "round" : "NOT ROUND", w, h);
+}
+
 /*
  * smoke_presence:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_PRESENCE=1, --demo, Bob's direct
  * chat): the room list's presence dots (Alice online, Bob away), the
  * header's line for Bob, the menu of Bob's undecryptable message (it must
- * offer Retry decryption), and the composer's Send later button.
+ * offer Retry decryption), and the composer's Send later button; also the
+ * dot of a room that is unread without notifying.
  */
 static gboolean
 smoke_presence(
@@ -1611,6 +1658,7 @@ smoke_presence(
 	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-presence-dot", "online") ? "yes" : "no",
 	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-presence-dot", "away") ? "yes" : "no");
 	g_print("gui-smoke: presence header: %s\n", adw_window_title_get_subtitle(self->chat->title));
+	smoke_unread_dot(self);
 	item = g_object_get_data(G_OBJECT(row), "lattice-item");
 	menu = lattice_gtk_chat_show_menu(self->chat, item, row, 60, 10);
 	items = lattice_gtk_message_menu_describe(menu);
@@ -1700,7 +1748,7 @@ smoke_viewer(
 			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(items, i);
 
 			if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE)
-				dialog = lattice_gtk_media_view(self, item);
+				dialog = lattice_gtk_media_view(self, self->chat->room_id, item);
 		}
 		if (dialog == NULL)
 		{
@@ -2693,6 +2741,75 @@ on_smoke_clipboard(
 	g_print("gui-smoke: copied as %s: %s\n", (const gchar *)user_data, shown);
 }
 
+/* the pointer is over another message while GTK unmaps the toolbar's buttons */
+static void
+on_smoke_toolbar_unmap(
+	GtkWidget *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	guint *hovered = g_object_get_data(G_OBJECT(button), "lattice-smoke-hovered");
+
+	(*hovered)++;
+	lattice_gtk_chat_hover_row(chat, g_object_get_data(G_OBJECT(button), "lattice-smoke-row"));
+}
+
+/*
+ * smoke_toolbar_hide:
+ *
+ * The toolbar is on @row's message and hides, as a scroll makes it, with
+ * another message under the pointer.  GTK tells that one while it goes
+ * through the buttons to unmap them; when the message filled the toolbar
+ * then, the buttons went from under GTK and the window crashed.
+ */
+static void
+smoke_toolbar_hide(
+	LatticeGtkBackend *self,
+	GtkWidget         *row
+){
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	g_autoptr(GPtrArray) buttons = g_ptr_array_new_with_free_func(g_object_unref);
+	GtkWidget *other = NULL;
+	GtkWidget *child;
+	guint hovered = 0;
+	guint kept = 0;
+	guint i;
+
+	smoke_find_rows(GTK_WIDGET(self->chat->view), rows);
+	for (i = 0; i < rows->len && other == NULL; i++)
+	{
+		GtkWidget *w = g_ptr_array_index(rows, i);
+		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(w), "lattice-item");
+
+		if (w != row && gtk_widget_get_mapped(w) && !lattice_timeline_item_is_virtual(item) &&
+		    lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_TEXT)
+			other = w;
+	}
+	if (other == NULL)
+	{
+		g_print("gui-smoke: toolbar hidden: no other message in view\n");
+		return;
+	}
+	for (child = gtk_widget_get_first_child(self->chat->msg_toolbar); child != NULL;
+	     child = gtk_widget_get_next_sibling(child))
+	{
+		g_object_set_data(G_OBJECT(child), "lattice-smoke-row", other);
+		g_object_set_data(G_OBJECT(child), "lattice-smoke-hovered", &hovered);
+		g_signal_connect(child, "unmap", G_CALLBACK(on_smoke_toolbar_unmap), self->chat);
+		g_ptr_array_add(buttons, g_object_ref(child));
+	}
+	lattice_gtk_message_toolbar_clear(self->chat);
+	for (i = 0; i < buttons->len; i++)
+	{
+		child = g_ptr_array_index(buttons, i);
+		g_signal_handlers_disconnect_by_func(child, on_smoke_toolbar_unmap, self->chat);
+		kept += gtk_widget_get_parent(child) == self->chat->msg_toolbar ? 1 : 0;
+	}
+	g_print("gui-smoke: toolbar hidden with another message under the pointer: %s, %s, %s\n",
+	        hovered > 0 ? "told" : "NOT TOLD", gtk_widget_get_visible(self->chat->msg_toolbar) ? "SHOWN" : "hidden",
+	        buttons->len > 0 && kept == buttons->len ? "buttons kept" : "BUTTONS GONE");
+}
+
 /*
  * smoke_message_actions:
  *
@@ -2781,6 +2898,7 @@ smoke_message_actions(
 		lattice_gtk_chat_hover_row(self->chat, row);
 		state = lattice_gtk_message_toolbar_describe(self->chat);
 		g_print("gui-smoke: toolbar after pinning %s\n", state);
+		smoke_toolbar_hide(self, row);
 		return G_SOURCE_CONTINUE;
 	case 7:
 		/* for the screenshot: a message in view, highlighted; with
@@ -3029,6 +3147,11 @@ smoke_tick(
 				        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
 				return smoke_keys_typed(self);
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_FACE") != NULL)
+			{
+				lattice_gtk_accounts_smoke_face(self);
+				return G_SOURCE_REMOVE;
+			}
 			/* the Send later menu and the "Scheduled (N)" button first */
 			if (self->chat != NULL && !smoke_send_later(self))
 				return G_SOURCE_CONTINUE;
@@ -3054,6 +3177,7 @@ smoke_tick(
 				lattice_gtk_fit_smoke(self);
 				return G_SOURCE_REMOVE;
 			}
+			lattice_gtk_accounts_smoke_start(self);
 			g_print("gui-smoke: welcome offers sign-in: %s\n",
 			        self->chat->welcome_actions != NULL && gtk_widget_get_visible(self->chat->welcome_actions)
 			        ? "yes" : "no");
@@ -3405,6 +3529,9 @@ on_activate(
 	/* Ctrl+= / Ctrl+- / Ctrl+0 (lattice-gtk-zoom.c) */
 	lattice_gtk_zoom_init(self);
 	apply_window_buttons(self);
+#if defined(GDK_WINDOWING_MACOS) && GTK_CHECK_VERSION(4, 22, 0)
+	apply_reduced_motion();
+#endif
 	g_signal_connect_object(lattice_app_get_config(self->app), "changed::ui.window_buttons",
 	                        G_CALLBACK(on_window_buttons_changed), self, 0);
 
@@ -3469,6 +3596,10 @@ on_activate(
 		gtk_widget_set_valign(mb, GTK_ALIGN_END);
 		gtk_widget_set_halign(mb, GTK_ALIGN_FILL);
 		gtk_overlay_add_overlay(GTK_OVERLAY(over), mb);
+#ifdef GDK_WINDOWING_MACOS
+		/* the first dialog of a start waits for no shader */
+		lattice_gtk_warmup_attach(GTK_OVERLAY(over));
+#endif
 		adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), lattice_gtk_lock_wrap(self, over));
 	}
 
@@ -3517,6 +3648,12 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.tab_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_typing", G_CALLBACK(on_appearance_changed), self, 0);
+	/* what plays in the open conversation, and how */
+	g_signal_connect_object(config, "changed::ui.gif_autoplay", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::media.macos.animate_unencrypted", G_CALLBACK(on_appearance_changed),
+	                        self, 0);
+	g_signal_connect_object(config, "changed::media.macos.animate_encrypted", G_CALLBACK(on_appearance_changed),
+	                        self, 0);
 
 	/* the home screen, held by the main pane (lattice-gtk-dashboard.c) */
 	lattice_gtk_dashboard_new(self);
@@ -3660,6 +3797,8 @@ on_activate(
 			g_timeout_add(600, smoke_pinned, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOOLBAR_PLACE"), "1") == 0)
 			g_timeout_add(800, smoke_toolbar_place, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PREFS"), "1") == 0)
+			lattice_gtk_prefs_smoke(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOUCH"), "1") == 0)
 			lattice_gtk_touch_smoke(self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_REPORT_MS") != NULL)
@@ -3764,6 +3903,16 @@ gtk_backend_run(
 
 	self = LATTICE_GTK_BACKEND(backend);
 	self->app = app;
+#ifdef GDK_WINDOWING_MACOS
+	/*
+	 * GTK drops what its renderer has not used for 15 seconds, compiled
+	 * shaders included.  Mesa keeps those on disk; macOS compiles them
+	 * again, for a second or two, so each menu, dialog and page opened
+	 * after a pause froze the window.  Kept for a working day instead.
+	 * Not -1, which would also stop GTK from freeing dead textures.
+	 */
+	g_setenv("GSK_CACHE_TIMEOUT", "28800", FALSE);
+#endif
 	/* gui-smoke only with the screenshot path, i.e. under lattice-headless.sh */
 	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;
 	/* a window on these accounts already: it is shown, and this one ends */

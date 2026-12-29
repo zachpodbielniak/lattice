@@ -19,6 +19,10 @@
  *   describe-bindings  C-h b: every key in force; runs the one chosen
  *   next-theme         the next theme (saved, comments kept)
  *   mark-all-read      every room read
+ *   add-emoji          a custom emoji from a picture: the file, its name, for whom
+ *   remove-emoji       take a custom emoji out of your pack or the room's
+ *   mute-room          a room never notifies on this device, or does again
+ *   mute-space         a space's rooms never notify on this device, or do again
  *   reply-last         reply to the newest message from someone else
  *   edit-last          edit your newest editable message
  *   sticker-picker     C-c i s: the room's stickers, with their images; RET
@@ -515,6 +519,8 @@ lattice_commands_room_candidates(
 
 		if (unread > 0)
 			detail = g_strdup_printf("%u unread \xc2\xb7 %s", unread, last != NULL ? last : "");
+		else if (lattice_room_list_item_get_unread(item))
+			detail = g_strdup_printf("unread \xc2\xb7 %s", last != NULL ? last : "");
 		else
 			detail = g_strdup(last);
 		c = lattice_candidate_new(LATTICE_CANDIDATE_ROOM, lattice_room_list_item_get_name(item), detail,
@@ -2143,6 +2149,271 @@ cmd_sticker_picker(
 	                        on_sticker_chosen, a, sticker_ask_free);
 	if (a->loaded_id != 0)
 		lattice_minibuffer_set_note(self->minibuffer, "Loading sticker packs\xe2\x80\xa6");
+}
+
+/* ── custom emoji: add-emoji, remove-emoji ───────────────────────────── */
+
+typedef struct
+{
+	LatticeCommands *self;       /* ref */
+	LatticeAccount  *account;    /* ref: whose emoji, whichever is shown when it ends */
+	gchar           *room_id;    /* the room open when it was asked, or NULL */
+	gchar           *path;
+	gchar           *shortcode;
+	GListModel      *packs;      /* remove-emoji: a value is "pack:shortcode" */
+} EmojiAsk;
+
+static void
+emoji_ask_free(
+	gpointer data
+){
+	EmojiAsk *a = data;
+
+	g_object_unref(a->self);
+	g_object_unref(a->account);
+	g_free(a->room_id);
+	g_free(a->path);
+	g_free(a->shortcode);
+	g_clear_object(&a->packs);
+	g_free(a);
+}
+
+/* A signed-in account's question, or NULL with a message. */
+static EmojiAsk *
+emoji_ask_new(
+	LatticeCommands *self
+){
+	LatticeAccount *account = self->app != NULL ? lattice_app_get_active_account(self->app) : NULL;
+	EmojiAsk *a;
+
+	if (account == NULL || !lattice_account_get_signed_in(account))
+	{
+		say(self, "Custom emoji need a signed-in account");
+		return NULL;
+	}
+	a = g_new0(EmojiAsk, 1);
+	a->self = g_object_ref(self);
+	a->account = g_object_ref(account);
+	a->room_id = g_strdup(self->room_id);
+	return a;
+}
+
+/* The next question of the same matter: a prompt frees its own. */
+static EmojiAsk *
+emoji_ask_copy(
+	EmojiAsk    *from,
+	const gchar *path,
+	const gchar *shortcode
+){
+	EmojiAsk *a = g_new0(EmojiAsk, 1);
+
+	a->self = g_object_ref(from->self);
+	a->account = g_object_ref(from->account);
+	a->room_id = g_strdup(from->room_id);
+	a->path = g_strdup(path);
+	a->shortcode = g_strdup(shortcode);
+	return a;
+}
+
+static void
+on_emoji_added(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	EmojiAsk *a = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_account_change_emoji_finish(LATTICE_ACCOUNT(source), result, &error))
+	{
+		g_autofree gchar *text = g_strdup_printf("Added :%s:", a->shortcode);
+
+		say(a->self, text);
+	}
+	else
+		say(a->self, error->message);
+	emoji_ask_free(a);
+}
+
+static void
+on_emoji_for_whom(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	EmojiAsk *a = user_data;
+
+	(void)candidate;
+	if (value == NULL)
+		return;
+	say(a->self, "Adding the emoji\xe2\x80\xa6");
+	lattice_account_add_emoji_async(a->account, strcmp(value, "room") == 0 ? a->room_id : NULL, a->shortcode, a->path,
+	                                NULL, on_emoji_added, emoji_ask_copy(a, a->path, a->shortcode));
+}
+
+static void
+on_emoji_named(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	EmojiAsk *a = user_data;
+	g_autoptr(GPtrArray) choices = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *name = NULL;
+	gsize len;
+
+	(void)candidate;
+	if (value == NULL)
+		return;
+	/* ":name:" is how it will be written */
+	name = g_strstrip(g_strdup(value));
+	len = strlen(name);
+	if (len > 2 && name[0] == ':' && name[len - 1] == ':')
+	{
+		name[len - 1] = '\0';
+		memmove(name, name + 1, len - 1);
+	}
+	if (!lattice_sticker_validate_shortcode(name, &error))
+	{
+		say(a->self, error->message);
+		return;
+	}
+	if (a->room_id == NULL || !lattice_account_can_publish_room_pack(a->account, a->room_id))
+	{
+		EmojiAsk *mine = emoji_ask_copy(a, a->path, name);
+
+		on_emoji_for_whom("me", NULL, mine);
+		emoji_ask_free(mine);
+		return;
+	}
+	choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Only me", "in every room, on all my devices",
+	                                               "me"));
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "This room", "everyone in it can use it",
+	                                               "room"));
+	lattice_minibuffer_read(a->self->minibuffer, "Emoji for:", NULL, choices, NULL, NULL, NULL, TRUE,
+	                        on_emoji_for_whom, emoji_ask_copy(a, a->path, name), emoji_ask_free);
+}
+
+static void
+on_emoji_picture(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	EmojiAsk *a = user_data;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *name = NULL;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0')
+		return;
+	path = expand_home(value);
+	name = lattice_sticker_suggest_shortcode(path);
+	lattice_minibuffer_read(a->self->minibuffer, "Emoji name:", name, NULL, NULL, NULL, NULL, FALSE, on_emoji_named,
+	                        emoji_ask_copy(a, path, NULL), emoji_ask_free);
+}
+
+/* add-emoji: the picture, the name (from the file's), and for whom where
+ * the user may change the room's emoji */
+static void
+cmd_add_emoji(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	EmojiAsk *a = emoji_ask_new(self);
+
+	(void)user_data;
+	if (a == NULL)
+		return;
+	lattice_minibuffer_read(self->minibuffer, "Picture for the emoji:", argument != NULL ? argument : "~/", NULL,
+	                        lattice_minibuffer_complete_files_async,
+	                        lattice_minibuffer_file_completion_new(self->minibuffer),
+	                        lattice_minibuffer_file_completion_free, FALSE, on_emoji_picture, a, emoji_ask_free);
+}
+
+static void
+on_emoji_removed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeCommands) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_account_change_emoji_finish(LATTICE_ACCOUNT(source), result, &error))
+		say(self, "Emoji removed");
+	else
+		say(self, error->message);
+}
+
+static void
+on_emoji_to_remove(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	EmojiAsk *a = user_data;
+	g_autoptr(LatticeStickerPack) pack = NULL;
+	const gchar *colon = value != NULL ? strchr(value, ':') : NULL;
+
+	(void)candidate;
+	if (colon == NULL)
+		return;
+	pack = g_list_model_get_item(a->packs, (guint)g_ascii_strtoull(value, NULL, 10));
+	if (pack != NULL)
+		lattice_account_remove_emoji_async(a->account, lattice_sticker_pack_get_room_id(pack),
+		                                   lattice_sticker_pack_get_state_key(pack), colon + 1, NULL, on_emoji_removed,
+		                                   g_object_ref(a->self));
+}
+
+static void
+cmd_remove_emoji(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	EmojiAsk *a = emoji_ask_new(self);
+	g_autoptr(GPtrArray) choices = NULL;
+	guint i;
+	guint k;
+
+	(void)user_data;
+	if (a == NULL)
+		return;
+	/* the packs as they are now: the account's list changes under a prompt */
+	a->packs = lattice_account_list_own_emoji(a->account, a->room_id);
+	choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	for (i = 0; i < g_list_model_get_n_items(a->packs); i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(a->packs, i);
+		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
+
+		for (k = 0; k < g_list_model_get_n_items(stickers); k++)
+		{
+			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, k);
+			g_autofree gchar *label = NULL;
+			g_autofree gchar *value = NULL;
+
+			if ((lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_EMOTICON) == 0)
+				continue;
+			label = g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker));
+			value = g_strdup_printf("%u:%s", i, lattice_sticker_get_shortcode(sticker));
+			g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, label,
+			                                               lattice_sticker_pack_get_room_id(pack) != NULL
+			                                               ? "for everyone in this room" : "yours", value));
+		}
+	}
+	if (choices->len == 0)
+	{
+		say(self, "No custom emoji of yours here");
+		emoji_ask_free(a);
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Remove emoji:", argument, choices, NULL, NULL, NULL, TRUE,
+	                        on_emoji_to_remove, a, emoji_ask_free);
 }
 
 /* ── message actions ─────────────────────────────────────────────────── */
@@ -4206,6 +4477,125 @@ cmd_smart_folder_watch(
 	pick_folder(self, "Watch smart folder:", argument, watch_folder_next);
 }
 
+/* mute-room [NAME]: this device's notifications of a room, off or on again */
+static void
+on_mute_room_picked(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean muted;
+
+	(void)candidate;
+	if (value == NULL || self->app == NULL)
+		return;
+	muted = !lattice_app_get_room_muted(self->app, value);
+	if (!lattice_app_set_room_muted(self->app, value, muted, &error))
+		say(self, error->message);
+	else
+		say(self, muted ? "Muted on this device: this room no longer notifies" : "This room notifies again");
+}
+
+static void
+cmd_mute_room(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autoptr(GPtrArray) rooms = lattice_commands_room_candidates(self);
+	guint i;
+
+	(void)user_data;
+	for (i = 0; i < rooms->len; i++)
+	{
+		const LatticeCandidate *room = g_ptr_array_index(rooms, i);
+		const gchar *id = lattice_candidate_get_value(room);
+		const gchar *name = lattice_candidate_get_label(room);
+
+		if (argument != NULL && *argument != '\0' &&
+		    (g_strcmp0(argument, id) == 0 || (name != NULL && g_ascii_strcasecmp(argument, name) == 0)))
+		{
+			on_mute_room_picked(id, NULL, self);
+			return;
+		}
+		/* the room on show first: it is the one meant, more often than not */
+		g_ptr_array_insert(choices, g_strcmp0(id, self->room_id) == 0 ? 0 : -1,
+		                   lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, name,
+		                                         lattice_app_get_room_muted(self->app, id)
+		                                         ? "muted on this device" : "notifies", id));
+	}
+	if (choices->len == 0)
+	{
+		say(self, "No rooms");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Mute or unmute room:", NULL, choices, NULL, NULL, NULL, TRUE,
+	                        on_mute_room_picked, self, NULL);
+}
+
+/* mute-space [NAME]: this device's notifications of a space, off or on again */
+static void
+on_mute_space_picked(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean muted;
+
+	(void)candidate;
+	if (value == NULL || self->app == NULL)
+		return;
+	muted = !lattice_app_get_space_muted(self->app, value);
+	if (!lattice_app_set_space_muted(self->app, value, muted, &error))
+		say(self, error->message);
+	else
+		say(self, muted ? "Muted on this device: rooms in this space no longer notify"
+		                : "Rooms in this space notify again");
+}
+
+static void
+cmd_mute_space(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autoptr(GListModel) spaces = NULL;
+	LatticeRoomListModel *rooms = self->app != NULL ? lattice_app_get_rooms(self->app) : NULL;
+	guint i;
+
+	(void)user_data;
+	spaces = rooms != NULL ? lattice_room_list_model_list_spaces(rooms) : NULL;
+	for (i = 0; spaces != NULL && i < g_list_model_get_n_items(spaces); i++)
+	{
+		g_autoptr(LatticeRoomListItem) space = g_list_model_get_item(spaces, i);
+		const gchar *id = lattice_room_list_item_get_room_id(space);
+		const gchar *name = lattice_room_list_item_get_name(space);
+
+		if (argument != NULL && *argument != '\0' &&
+		    (g_strcmp0(argument, id) == 0 || g_ascii_strcasecmp(argument, name) == 0))
+		{
+			on_mute_space_picked(id, NULL, self);
+			return;
+		}
+		g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, name,
+		                                               lattice_app_get_space_muted(self->app, id)
+		                                               ? "muted on this device" : "notifies", id));
+	}
+	if (choices->len == 0)
+	{
+		say(self, "No spaces");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Mute or unmute space:", NULL, choices, NULL, NULL, NULL, TRUE,
+	                        on_mute_space_picked, self, NULL);
+}
+
 /* smart-folder [NAME], and /folder [new QUERY | edit | delete | watch | NAME] */
 static void
 cmd_smart_folder(
@@ -4346,6 +4736,14 @@ lattice_commands_new(
 	                          NULL, NULL);
 	lattice_commands_register(self, "next-theme", "Switch to the next theme", cmd_next_theme, NULL, NULL);
 	lattice_commands_register(self, "mark-all-read", "Mark every room read", cmd_mark_all_read, NULL, NULL);
+	lattice_commands_register(self, "add-emoji", "Make a custom emoji of a picture, for you or for the room",
+	                          cmd_add_emoji, NULL, NULL);
+	lattice_commands_register(self, "remove-emoji", "Remove a custom emoji of yours or of the room",
+	                          cmd_remove_emoji, NULL, NULL);
+	lattice_commands_register(self, "mute-room", "Mute a room's notifications on this device, or let them through",
+	                          cmd_mute_room, NULL, NULL);
+	lattice_commands_register(self, "mute-space", "Mute a space's notifications on this device, or let them through",
+	                          cmd_mute_space, NULL, NULL);
 	lattice_commands_register(self, "reply-last", "Reply to the newest message from someone else", cmd_reply_last,
 	                          NULL, NULL);
 	lattice_commands_register(self, "open-video", "Play one of the room's video links in your video player",

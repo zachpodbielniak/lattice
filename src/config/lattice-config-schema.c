@@ -39,6 +39,7 @@
 #define RS LATTICE_CONFIG_FLAG_RESTART
 #define SC LATTICE_CONFIG_FLAG_SECURITY
 #define DY LATTICE_CONFIG_FLAG_DYNAMIC
+#define MC LATTICE_CONFIG_FLAG_MACOS
 
 static const LatticeConfigOption schema[] = {
 	/* ── ui ─────────────────────────────────────────────────────────── */
@@ -56,6 +57,10 @@ static const LatticeConfigOption schema[] = {
 	  "Interface font as a Pango description. Empty uses the desktop font." },
 	{ "ui.monospace_font", T, CM, "", NULL, 0, 0, "JetBrains Mono 10",
 	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
+	{ "ui.code_style", E, NF, "slack", "plain|slack|claude-code", 0, 0, NULL,
+	  "How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone; slack "
+	  "writes inline code red (orange on dark) in a bordered pill and puts blocks in a box; claude-code puts inline code "
+	  "on a grey pill and blocks in a rounded box." },
 	{ "ui.chat_width", I, NF, "0", NULL, 0, 4000, NULL,
 	  "Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); "
 	  "a number is a fixed maximum in pixels (at least 360), wider windows centre it." },
@@ -182,6 +187,10 @@ static const LatticeConfigOption schema[] = {
 	  "Play a sound with notifications." },
 	{ "notifications.mentions_only", B, NF, "false", NULL, 0, 0, NULL,
 	  "Only notify for mentions and direct messages." },
+	{ "notifications.muted_rooms", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
+	  "Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected." },
+	{ "notifications.muted_spaces", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
+	  "Spaces, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected." },
 
 	/* ── matrix ─────────────────────────────────────────────────────── */
 	{ "matrix", S, NF, NULL, NULL, 0, 0, NULL,
@@ -209,13 +218,16 @@ static const LatticeConfigOption schema[] = {
 	  "`verified`: devices you or your cross-signing verified. `cross_signed`: devices their owner cross-signed. `all`: every device (Matrix default, weakest)." },
 	{ "security.accept_forwarded_keys", E, SC, "own_verified", "own_verified|none", 0, 0, NULL,
 	  "Which forwarded room keys to accept. `own_verified`: only from your own verified devices. `none`: never." },
-	{ "security.verify_unencrypted", B, SC, "false", NULL, 0, 0, NULL,
-	  "Verify with apps that send the steps of a verification unencrypted, as Element does between two sessions. "
-	  "Off, lattice takes only steps that arrive encrypted from the session being verified, so verifying with Element "
-	  "fails. On, anybody on the server can send a step, and only comparing the emoji on both screens proves the "
-	  "other session." },
 	{ "security.warn_unverified_devices", B, NF, "true", NULL, 0, 0, NULL,
 	  "Warn before sending into a room where a member has an unverified device." },
+	{ "security.verify_unencrypted", B, SC, "false", NULL, 0, 0, NULL,
+	  "Verify with everybody whose app sends the steps of a verification unencrypted, as Element does between two "
+	  "sessions. Off, lattice takes such steps only from the people in security.verify_unencrypted_users. On, anybody on "
+	  "the server can send a step, and only comparing the emoji on both screens proves the other session." },
+	{ "security.verify_unencrypted_users", L, CM | SC, "", NULL, 0, 0, "@alice:example.org",
+	  "People to verify with that way while security.verify_unencrypted is off, one Matrix ID per line; your own is "
+	  "for your own other sessions. In force while a verification is open and everybody who has one open is listed. "
+	  "Compare the emoji on both screens: nothing else proves the other session." },
 	{ "security.key_backup", B, NF, "true", NULL, 0, 0, NULL,
 	  "Back up room keys to the server (encrypted with your recovery key) so history survives losing devices." },
 	{ "security.send_presence", B, SC, "false", NULL, 0, 0, NULL,
@@ -255,6 +267,13 @@ static const LatticeConfigOption schema[] = {
 	  "Remove EXIF/GPS metadata from images before upload." },
 	{ "media.compress_images", B, NF, "true", NULL, 0, 0, NULL,
 	  "Downscale large images before upload (the original can still be sent as a file)." },
+	{ "media.macos", S, MC, NULL, NULL, 0, 0, NULL,
+	  "Only macOS reads these. It has no glycin, so animated images (GIF, WebP, APNG) are decoded by the system's "
+	  "ImageIO, in a process of their own that is sandboxed before it reads one. Off: the first frame is shown." },
+	{ "media.macos.animate_unencrypted", B, MC, "true", NULL, 0, 0, NULL,
+	  "Play animated images in unencrypted rooms, as ui.gif_autoplay says." },
+	{ "media.macos.animate_encrypted", B, SC | MC, "false", NULL, 0, 0, NULL,
+	  "Play animated images in end-to-end encrypted rooms, and wherever the room is not known (a profile picture)." },
 	{ "media.video", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Video links (YouTube, X, Odysee, Vimeo, ...) and video messages: played in the chat, in a window of their "
 	  "own, or in your video player. Links are described by yt-dlp; nothing is fetched until you ask (see load)." },
@@ -907,18 +926,34 @@ append_doc_comment(
 }
 
 /**
- * lattice_config_schema_render_yaml:
+ * lattice_config_option_is_for_this_system:
+ * @option: an option or a section
  *
- * Renders the complete, commented default configuration: every option is
- * present, optional ones commented out with an example, and each carries
- * its documentation, type and allowed values.  This is exactly the text
- * of data/default-config.yaml and of `lattice --generate-yaml-config`.
+ * Whether @option is read on the system lattice runs on.  What lists the
+ * options for a person (preferences, settings, a new config file) leaves
+ * out the others; one that is in the user's file is kept there.
  *
- * Returns: (transfer full): the YAML text
+ * Returns: %FALSE for an option of another system
+ *
+ * Since: 0.67.1
  */
-gchar *
-lattice_config_schema_render_yaml(void)
-{
+gboolean
+lattice_config_option_is_for_this_system(
+	const LatticeConfigOption *option
+){
+	g_return_val_if_fail(option != NULL, FALSE);
+#ifdef __APPLE__
+	return TRUE;
+#else
+	return (option->flags & LATTICE_CONFIG_FLAG_MACOS) == 0;
+#endif
+}
+
+/* The commented configuration: of every system, or of this one. */
+static gchar *
+render_yaml(
+	gboolean every_system
+){
 	GString *out;
 	guint i;
 
@@ -927,7 +962,8 @@ lattice_config_schema_render_yaml(void)
 		"# lattice configuration\n"
 		"#\n"
 		"# Generated from the option schema (src/config/lattice-config-schema.c) by\n"
-		"# `make config-files`; `lattice --generate-yaml-config` prints the same text.\n"
+		"# `make config-files`; `lattice --generate-yaml-config` prints the options that\n"
+		"# are read on your system.\n"
 		"#\n"
 		"# lattice reads the first of: --config PATH, $LATTICE_CONFIG,\n"
 		"# $XDG_CONFIG_HOME/lattice/config.yaml (~/.config/lattice/config.yaml),\n"
@@ -948,6 +984,8 @@ lattice_config_schema_render_yaml(void)
 		gboolean commented;
 
 		o = &schema[i];
+		if (!every_system && !lattice_config_option_is_for_this_system(o))
+			continue;
 		indent = g_strnfill(key_depth(o->key) * 2, ' ');
 		commented = (o->flags & LATTICE_CONFIG_FLAG_COMMENTED) != 0;
 
@@ -1023,6 +1061,40 @@ lattice_config_schema_render_yaml(void)
 }
 
 /**
+ * lattice_config_schema_render_yaml:
+ *
+ * Renders the complete, commented default configuration: every option is
+ * present, optional ones commented out with an example, and each carries
+ * its documentation, type and allowed values.  This is exactly the text
+ * of data/default-config.yaml, the same on every system.
+ *
+ * Returns: (transfer full): the YAML text
+ */
+gchar *
+lattice_config_schema_render_yaml(void)
+{
+	return render_yaml(TRUE);
+}
+
+/**
+ * lattice_config_schema_render_system_yaml:
+ *
+ * lattice_config_schema_render_yaml() without the options that are only
+ * read on other systems (lattice_config_option_is_for_this_system()): the
+ * text of `lattice --generate-yaml-config`, of a new config file and of
+ * the installed default-config.yaml.
+ *
+ * Returns: (transfer full): the YAML text
+ *
+ * Since: 0.67.1
+ */
+gchar *
+lattice_config_schema_render_system_yaml(void)
+{
+	return render_yaml(FALSE);
+}
+
+/**
  * lattice_config_schema_render_org:
  *
  * Renders the option reference for docs/configuration/options.org.
@@ -1086,6 +1158,8 @@ lattice_config_schema_render_org(void)
 			g_string_append(out, "  - Takes effect after a restart\n");
 		if (o->flags & LATTICE_CONFIG_FLAG_SECURITY)
 			g_string_append(out, "  - Security-relevant: loosening it asks for confirmation\n");
+		if (o->flags & LATTICE_CONFIG_FLAG_MACOS)
+			g_string_append(out, "  - macOS only: not shown on other systems\n");
 	}
 	return g_string_free(out, FALSE);
 }
@@ -1108,6 +1182,7 @@ static const GFlagsValue config_flags_values[] = {
 	{ LATTICE_CONFIG_FLAG_RESTART, "LATTICE_CONFIG_FLAG_RESTART", "restart" },
 	{ LATTICE_CONFIG_FLAG_SECURITY, "LATTICE_CONFIG_FLAG_SECURITY", "security" },
 	{ LATTICE_CONFIG_FLAG_DYNAMIC, "LATTICE_CONFIG_FLAG_DYNAMIC", "dynamic" },
+	{ LATTICE_CONFIG_FLAG_MACOS, "LATTICE_CONFIG_FLAG_MACOS", "macos" },
 	{ 0, NULL, NULL }
 };
 

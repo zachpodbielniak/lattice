@@ -15,22 +15,38 @@
  *
  * Queries run on the engine's own thread (lattice_query_engine_run_in_
  * room_async()), never on the main loop; a refresh that is overtaken is
- * cancelled.  A query that does not parse, or fails, becomes the widget's
+ * cancelled.  They run again when the search index took in new messages, so
+ * a widget drawn before the account was open does not stay empty until its
+ * refresh interval is over.  A query that does not parse, or fails, becomes the widget's
  * error, with the engine's message (which points at the problem).
  */
 
 #include "lattice.h"
+#include "account/lattice-account-data-private.h"
+#include "account/lattice-account-private.h"
 #include "widget/lattice-widget-private.h"
 
 #include <string.h>
+
+/* New messages run the queries again soon, but in a busy account not more
+ * often than the types' shortest refresh interval. */
+#define INDEXED_DELAY_MS 1000
+#define INDEXED_GAP_MS   30000
 
 #define LATTICE_TYPE_WIDGET_LQL_PROVIDER (lattice_widget_lql_provider_get_type())
 G_DECLARE_FINAL_TYPE(LatticeWidgetLqlProvider, lattice_widget_lql_provider, LATTICE, WIDGET_LQL_PROVIDER, GObject)
 
 struct _LatticeWidgetLqlProvider
 {
-	GObject     parent_instance;
-	LatticeApp *app;  /* weak */
+	GObject             parent_instance;
+	LatticeApp         *app;            /* weak */
+	gulong              active_id;      /* its ::notify::active-account */
+	gulong              rooms_id;       /* its ::rooms-changed */
+	LatticeAccountData *data;           /* the active account's */
+	gulong              indexed_id;     /* its ::indexed */
+	guint               invalidate_id;
+	gboolean            news;           /* messages came since the last run */
+	gint64              invalidated_at; /* monotonic, the last run for news; 0: never */
 };
 
 static void provider_iface_init(LatticeWidgetProviderInterface *iface);
@@ -218,14 +234,100 @@ provider_iface_init(
 	iface->render_finish = render_finish;
 }
 
+static gboolean
+on_invalidate_timeout(
+	gpointer data
+){
+	LatticeWidgetLqlProvider *self = data;
+
+	self->invalidate_id = 0;
+	/* the run for the account being open does not make its messages wait */
+	if (self->news)
+		self->invalidated_at = g_get_monotonic_time();
+	self->news = FALSE;
+	/* only the visible widgets draw again */
+	lattice_widget_provider_invalidate(LATTICE_WIDGET_PROVIDER(self), NULL);
+	return G_SOURCE_REMOVE;
+}
+
+/* The index has new messages: the queries run again, once for a burst. */
+static void
+on_indexed(
+	LatticeAccountData *data,
+	gpointer            user_data
+){
+	LatticeWidgetLqlProvider *self = user_data;
+	gint64 wait = INDEXED_DELAY_MS;
+
+	(void)data;
+	self->news = TRUE;
+	if (self->invalidate_id != 0)
+		return;
+	if (self->invalidated_at != 0)
+		wait = MAX(wait, INDEXED_GAP_MS - (g_get_monotonic_time() - self->invalidated_at) / 1000);
+	self->invalidate_id = g_timeout_add((guint)wait, on_invalidate_timeout, self);
+}
+
+/* Follows the active account's index (in a client the daemon tells of it). */
+static void
+watch_account(
+	LatticeWidgetLqlProvider *self
+){
+	LatticeAccount *account = self->app != NULL ? lattice_app_get_active_account(self->app) : NULL;
+	LatticeAccountData *data = account != NULL ? lattice_account_get_data_internal(account) : NULL;
+
+	if (data == self->data)
+		return;
+	if (self->data != NULL)
+		g_clear_signal_handler(&self->indexed_id, self->data);
+	g_set_object(&self->data, data);
+	/* another account's messages: no waiting for the last one's gap */
+	g_clear_handle_id(&self->invalidate_id, g_source_remove);
+	self->invalidated_at = 0;
+	self->news = FALSE;
+	if (data == NULL)
+		return;
+	self->indexed_id = g_signal_connect(data, "indexed", G_CALLBACK(on_indexed), self);
+	/* what the store already holds can be read now */
+	self->invalidate_id = g_timeout_add(INDEXED_DELAY_MS, on_invalidate_timeout, self);
+}
+
+static void
+on_active_account(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	watch_account(user_data);
+}
+
+static void
+on_rooms_changed(
+	LatticeApp *app,
+	gpointer    user_data
+){
+	(void)app;
+	watch_account(user_data);
+}
+
 static void
 lattice_widget_lql_provider_dispose(
 	GObject *object
 ){
 	LatticeWidgetLqlProvider *self = LATTICE_WIDGET_LQL_PROVIDER(object);
 
+	g_clear_handle_id(&self->invalidate_id, g_source_remove);
+	if (self->data != NULL)
+		g_clear_signal_handler(&self->indexed_id, self->data);
+	g_clear_object(&self->data);
 	if (self->app != NULL)
+	{
+		g_clear_signal_handler(&self->active_id, self->app);
+		g_clear_signal_handler(&self->rooms_id, self->app);
 		g_object_remove_weak_pointer(G_OBJECT(self->app), (gpointer *)&self->app);
+	}
 	self->app = NULL;
 	G_OBJECT_CLASS(lattice_widget_lql_provider_parent_class)->dispose(object);
 }
@@ -252,5 +354,8 @@ lattice_widget_lql_provider_new_internal(
 
 	self->app = app;
 	g_object_add_weak_pointer(G_OBJECT(app), (gpointer *)&self->app);
+	self->active_id = g_signal_connect(app, "notify::active-account", G_CALLBACK(on_active_account), self);
+	self->rooms_id = g_signal_connect(app, "rooms-changed", G_CALLBACK(on_rooms_changed), self);
+	watch_account(self);
 	return LATTICE_WIDGET_PROVIDER(self);
 }

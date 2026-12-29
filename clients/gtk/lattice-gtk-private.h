@@ -86,8 +86,9 @@ G_BEGIN_DECLS
 /* The largest a media placeholder is drawn. */
 #define LATTICE_GTK_MEDIA_MAX_W (340)
 /* the narrowest an image, a video or an audio card goes in a narrow pane
- * (lattice-gtk-size-bin.c) */
-#define LATTICE_GTK_MEDIA_MIN_W (160)
+ * (lattice-gtk-size-bin.c): a video card in an own bubble has 140 px left
+ * on the narrowest phone (344 px), with the receipts beside it */
+#define LATTICE_GTK_MEDIA_MIN_W (120)
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
 typedef struct _LatticeGtkHeld LatticeGtkHeld;
@@ -129,6 +130,27 @@ lattice_gtk_size_bin_set_shape(
 	gint               min_width,
 	gint               natural_width,
 	gdouble            ratio
+);
+
+void
+lattice_gtk_split_set_min_sidebar_width(
+	AdwOverlaySplitView *split,
+	gdouble              width
+);
+
+void
+lattice_gtk_split_follow_text(
+	AdwOverlaySplitView *split
+);
+
+GtkWidget *
+lattice_gtk_squeeze_bin_new(
+	GtkWidget *child
+);
+
+gboolean
+lattice_gtk_size_bin_get_squeezed(
+	LatticeGtkSizeBin *self
 );
 
 #define LATTICE_TYPE_GTK_BACKEND (lattice_gtk_backend_get_type ())
@@ -309,6 +331,7 @@ struct _LatticeGtkChat
 	GtkWidget                 *toolbar_row;     /* weak: the highlighted row */
 	guint                      toolbar_hide_id;
 	guint                      toolbar_menus;   /* its menus open: it stays */
+	gboolean                   toolbar_hiding;   /* its buttons are being unmapped: they stay */
 
 	gchar                     *room_id;
 	LatticeTimelineModel      *timeline;        /* ref */
@@ -546,6 +569,22 @@ lattice_gtk_account_button_new(
 
 void
 lattice_gtk_accounts_refresh(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_accounts_avatar_failed(
+	LatticeGtkBackend *self,
+	GtkWidget         *avatar
+);
+
+void
+lattice_gtk_accounts_smoke_face(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_accounts_smoke_start(
 	LatticeGtkBackend *self
 );
 
@@ -1028,6 +1067,13 @@ lattice_gtk_moderation_page_new(
 GtkWidget *
 lattice_gtk_spaces_rail_new(
 	LatticeGtkBackend *self
+);
+
+GtkWidget *
+lattice_gtk_spaces_mute_item(
+	LatticeGtkBackend *self,
+	const gchar       *id,
+	gboolean           space
 );
 
 void
@@ -1751,6 +1797,20 @@ lattice_gtk_media_load_avatar(
 	const gchar       *mxc
 );
 
+/* A picture on its way into a widget; NONE once it is shown, or when none
+ * was asked for. */
+typedef enum
+{
+	LATTICE_GTK_LOAD_NONE,
+	LATTICE_GTK_LOAD_RUNNING,
+	LATTICE_GTK_LOAD_FAILED
+} LatticeGtkLoadState;
+
+LatticeGtkLoadState
+lattice_gtk_media_get_load_state(
+	GtkWidget *widget
+);
+
 gboolean
 lattice_gtk_media_auto_ok(
 	LatticeGtkBackend *self,
@@ -1779,9 +1839,16 @@ lattice_gtk_media_load_original(
 	gpointer           data
 );
 
+gboolean
+lattice_gtk_media_can_animate(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
 AdwDialog *
 lattice_gtk_media_view(
 	LatticeGtkBackend   *self,
+	const gchar         *room_id,
 	LatticeTimelineItem *item
 );
 
@@ -2170,6 +2237,19 @@ lattice_gtk_composer_cancel(
 	LatticeGtkChat *chat
 );
 
+/* lattice-gtk-code.c: inline code and code blocks (ui.code_style) */
+GtkWidget *
+lattice_gtk_code_text(
+	const gchar *markup,
+	GListModel  *inline_code
+);
+
+GtkWidget *
+lattice_gtk_code_block(
+	const gchar *markup,
+	const gchar *language
+);
+
 /* lattice-gtk-emote.c: custom emoji inline, image pack actions */
 gboolean
 lattice_gtk_emote_present(
@@ -2192,6 +2272,18 @@ void
 lattice_gtk_emote_sticker_command(
 	LatticeGtkChat *chat,
 	const gchar    *argument
+);
+
+/* lattice-gtk-emoji.c: custom emoji beside the chooser; adding, removing */
+void
+lattice_gtk_emoji_dialog(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_emoji_extend_chooser(
+	LatticeGtkChat *chat,
+	GtkWidget      *chooser
 );
 
 /* lattice-gtk-stickers.c: the sticker picker, inside the window */
@@ -2567,6 +2659,18 @@ lattice_gtk_tray_follow_row(
 	GtkWidget         *row,
 	const gchar       *key,
 	const gchar       *subtitle
+);
+
+/* lattice-gtk-prefs.c: every option has its row (make gui-smoke) */
+void
+lattice_gtk_prefs_smoke(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-warmup.c */
+void
+lattice_gtk_warmup_attach(
+	GtkOverlay *overlay
 );
 
 /* lattice-gtk-touch.c */

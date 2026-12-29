@@ -123,6 +123,10 @@ lattice_gtk_markup_label(
 		gtk_label_set_text(GTK_LABEL(label), plain != NULL ? plain : "");
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	/* a label that does not fill its place is made as narrow as its number
+	 * of lines allows: a text a little too long for one line became two
+	 * short ones.  Its natural width is the unwrapped text's instead. */
+	gtk_label_set_natural_wrap_mode(GTK_LABEL(label), GTK_NATURAL_WRAP_NONE);
 	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_widget_set_halign(label, GTK_ALIGN_START);
@@ -132,15 +136,17 @@ lattice_gtk_markup_label(
 }
 
 /*
- * quote_blocks:
+ * rich_blocks:
  *
- * A message with a quote, as lattice_rich_text_get_n_blocks() splits
- * it: one label per block, a quote's label inside one .lattice-quote box
- * per level (the left border is its bar), so the bar runs down every
- * line the label wraps onto.  "▎ " in one label marked only the first.
+ * A message with a quote, or with code drawn apart from its text
+ * (ui.code_style), as lattice_rich_text_get_n_blocks() splits it: one
+ * label per block, a quote's label inside one .lattice-quote box per
+ * level (the left border is its bar), so the bar runs down every line
+ * the label wraps onto ("▎ " in one label marked only the first), a code
+ * block in its own box, as wide as the message column.
  */
 static GtkWidget *
-quote_blocks(
+rich_blocks(
 	LatticeRichText *rich,
 	gboolean         notice
 ){
@@ -154,11 +160,21 @@ quote_blocks(
 	n = lattice_rich_text_get_n_blocks(rich);
 	for (i = 0; i < n; i++)
 	{
+		const gchar *markup = lattice_rich_text_get_block_markup(rich, i);
+		gboolean code = lattice_rich_text_get_block_is_code(rich, i);
 		GtkWidget *block;
 		guint depth;
 		guint d;
 
-		block = lattice_gtk_markup_label(lattice_rich_text_get_block_markup(rich, i), "");
+		if (code)
+		{
+			block = lattice_gtk_code_block(markup, lattice_rich_text_get_block_language(rich, i));
+			gtk_widget_set_halign(box, GTK_ALIGN_FILL);
+		}
+		else if (lattice_rich_text_get_block_inline_code(rich, i) != NULL)
+			block = lattice_gtk_code_text(markup, lattice_rich_text_get_block_inline_code(rich, i));
+		else
+			block = lattice_gtk_markup_label(markup, "");
 		if (notice)
 			gtk_widget_add_css_class(block, "lattice-notice");
 		depth = lattice_rich_text_get_block_quote_depth(rich, i);
@@ -167,7 +183,7 @@ quote_blocks(
 			GtkWidget *quote = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
 			gtk_widget_add_css_class(quote, "lattice-quote");
-			gtk_widget_set_halign(quote, GTK_ALIGN_START);
+			gtk_widget_set_halign(quote, code ? GTK_ALIGN_FILL : GTK_ALIGN_START);
 			gtk_box_append(GTK_BOX(quote), block);
 			block = quote;
 		}
@@ -176,7 +192,8 @@ quote_blocks(
 	return box;
 }
 
-/* Every message label under @widget at most @chars wide (an own bubble). */
+/* Every message label under @widget at most @chars wide, and as wide as
+ * its bubble, which would otherwise keep an empty side (an own bubble). */
 static void
 body_max_width(
 	GtkWidget *widget,
@@ -187,8 +204,13 @@ body_max_width(
 	if (GTK_IS_LABEL(widget))
 	{
 		gtk_label_set_max_width_chars(GTK_LABEL(widget), chars);
+		gtk_label_set_natural_wrap_mode(GTK_LABEL(widget), GTK_NATURAL_WRAP_INHERIT);
+		gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
 		return;
 	}
+	if (gtk_widget_has_css_class(widget, "lattice-blocks") || gtk_widget_has_css_class(widget, "lattice-quote") ||
+	    gtk_widget_has_css_class(widget, "lattice-code-text"))
+		gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 		body_max_width(child, chars);
 }
@@ -412,7 +434,7 @@ media_open(
 	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
 		lattice_gtk_media_play(chat->backend, item);
 	else
-		lattice_gtk_media_view(chat->backend, item);
+		lattice_gtk_media_view(chat->backend, chat->room_id, item);
 }
 
 static void
@@ -457,11 +479,17 @@ static GtkWidget *
 caption_label(
 	LatticeTimelineItem *item
 ){
+	LatticeRichText *rich;
 	GtkWidget *label;
 
 	if (lattice_timeline_item_get_caption(item) == NULL)
 		return NULL;
-	label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_caption(item));
+	rich = lattice_timeline_item_get_rich_text(item);
+	if (rich != NULL && lattice_rich_text_get_n_blocks(rich) > 0)
+		label = rich_blocks(rich, FALSE);
+	else
+		label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item),
+		                                 lattice_timeline_item_get_caption(item));
 	gtk_widget_add_css_class(label, "lattice-media-caption");
 	gtk_widget_set_halign(label, GTK_ALIGN_START);
 	return label;
@@ -544,7 +572,7 @@ media_block(
 
 		if ((sticker || lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE) &&
 		    lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(item)) &&
-		    lattice_media_can_decode_animation() && mode != LATTICE_GIF_AUTOPLAY_NEVER)
+		    lattice_gtk_media_can_animate(chat->backend, chat->room_id) && mode != LATTICE_GIF_AUTOPLAY_NEVER)
 			lattice_gtk_media_load_animated(chat->backend, picture, lattice_timeline_item_get_media_mxc(item),
 			                                (guint)w, (guint)h, mode, frame,
 			                                lattice_timeline_item_get_media_filename(item));
@@ -746,13 +774,16 @@ text_block(
 		GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 
 		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-password-symbolic"));
-		gtk_box_append(GTK_BOX(line), caption("Unable to decrypt this message", NULL));
+		label = caption("Unable to decrypt this message", NULL);
+		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_box_append(GTK_BOX(line), label);
 		gtk_widget_add_css_class(line, "lattice-undecryptable");
 		gtk_box_append(GTK_BOX(box), line);
 		if (detail != NULL)
 		{
 			label = caption(detail, "lattice-meta");
 			gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+			gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 			gtk_box_append(GTK_BOX(box), label);
 		}
 		return box;
@@ -760,10 +791,10 @@ text_block(
 	default:
 		break;
 	}
-	/* a quote in it: blocks, each quote with a bar beside all of its lines */
+	/* a quote or code in it: blocks, each drawn on its own */
 	rich = lattice_timeline_item_get_rich_text(item);
 	if (rich != NULL && lattice_rich_text_get_n_blocks(rich) > 0)
-		return quote_blocks(rich, kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE);
+		return rich_blocks(rich, kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE);
 	label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_body(item));
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
 		gtk_widget_add_css_class(label, "lattice-notice");
@@ -797,12 +828,15 @@ url_preview_card(
 	if (lattice_url_preview_get_image_mxc(preview) != NULL)
 	{
 		GtkWidget *picture = gtk_picture_new();
+		GtkWidget *square;
 
 		gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-		gtk_widget_set_size_request(picture, 72, 72);
-		gtk_widget_set_valign(picture, GTK_ALIGN_START);
 		gtk_widget_add_css_class(picture, "lattice-url-preview-image");
-		gtk_box_append(GTK_BOX(card), picture);
+		/* a picture asks for its own width when its height is fixed, and
+		 * took the room from the text; small beside it on a phone */
+		square = lattice_gtk_size_bin_new(picture, 40, chat->narrow ? 40 : 72, 1.0);
+		gtk_widget_set_valign(square, GTK_ALIGN_START);
+		gtk_box_append(GTK_BOX(card), square);
 		lattice_gtk_media_load_picture(chat->backend, picture, lattice_url_preview_get_image_mxc(preview), 72, 72);
 	}
 	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
@@ -820,6 +854,7 @@ url_preview_card(
 		gtk_widget_add_css_class(label, "heading");
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0);
 		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 		gtk_label_set_lines(GTK_LABEL(label), 2);
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 		gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
@@ -830,6 +865,7 @@ url_preview_card(
 		label = gtk_label_new(lattice_url_preview_get_description(preview));
 		gtk_label_set_xalign(GTK_LABEL(label), 0.0);
 		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 		gtk_label_set_lines(GTK_LABEL(label), 3);
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
 		gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
@@ -1834,6 +1870,7 @@ build_state(
 
 	label = gtk_label_new(lattice_timeline_item_get_body(item));
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
 	gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
 	gtk_widget_add_css_class(label, "lattice-state-event");
 	gtk_widget_set_margin_top(label, 6);
@@ -1909,6 +1946,7 @@ build_warning(
 	gtk_box_append(GTK_BOX(card), head);
 	body = caption(lattice_timeline_item_get_body(item), NULL);
 	gtk_label_set_wrap(GTK_LABEL(body), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(body), PANGO_WRAP_WORD_CHAR);
 	gtk_box_append(GTK_BOX(card), body);
 	actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	button = gtk_button_new_with_label("Verify\xe2\x80\xa6");
@@ -2104,6 +2142,7 @@ on_bind(
 	GtkListItem *list_item;
 	LatticeTimelineItem *item;
 	GtkWidget *row;
+	GtkWidget *inner;
 	gboolean run_start;
 
 	(void)factory;
@@ -2122,27 +2161,31 @@ on_bind(
 	gtk_widget_set_margin_top(row, 0);
 	gtk_widget_set_margin_bottom(row, 0);
 
+	/* what the message holds, never wider than the list */
+	inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(row), lattice_gtk_squeeze_bin_new(inner));
+
 	switch (lattice_timeline_item_get_kind(item))
 	{
 	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
 		gtk_widget_set_margin_start(row, 0);
 		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
-		gtk_box_append(GTK_BOX(row), divider(lattice_timeline_item_get_body(item), "lattice-day-divider"));
+		gtk_box_append(GTK_BOX(inner), divider(lattice_timeline_item_get_body(item), "lattice-day-divider"));
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
 		gtk_widget_set_margin_start(row, 0);
 		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
 		gtk_widget_set_margin_bottom(row, 2);
-		gtk_box_append(GTK_BOX(row), divider("New messages", "lattice-unread-marker"));
+		gtk_box_append(GTK_BOX(inner), divider("New messages", "lattice-unread-marker"));
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_STATE:
 	case LATTICE_TIMELINE_ITEM_KIND_CALL:
-		with_receipts(chat, item, row, build_state_row);
+		with_receipts(chat, item, inner, build_state_row);
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING:
-		build_warning(chat, item, row);
+		build_warning(chat, item, inner);
 		return;
 	default:
 		break;
@@ -2154,12 +2197,12 @@ on_bind(
 	if (chat->compact)
 	{
 		gtk_widget_set_margin_top(row, run_start ? 6 : 1);
-		with_receipts(chat, item, row, build_compact);
+		with_receipts(chat, item, inner, build_compact);
 	}
 	else if (lattice_timeline_item_get_is_own(item))
-		with_receipts(chat, item, row, build_own);
+		with_receipts(chat, item, inner, build_own);
 	else
-		with_receipts(chat, item, row, build_other);
+		with_receipts(chat, item, inner, build_other);
 }
 
 static void

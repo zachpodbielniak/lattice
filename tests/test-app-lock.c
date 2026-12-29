@@ -539,6 +539,10 @@ test_start_locked(void)
 	LatticeAppLock *lock;
 	guint i;
 
+#ifdef __APPLE__
+	g_test_skip("macOS always has the passphrase store: its passphrase is the gate at start");
+	return;
+#endif
 	/* nothing stored: closed at start, open once the lookup answers */
 	fixture_init_locked(&f);
 	lock = lattice_app_get_app_lock(f.app);
@@ -703,6 +707,10 @@ test_start_locked_no_keyring(void)
 	g_autoptr(TestBrokenStore) broken = g_object_new(TEST_TYPE_BROKEN_STORE, NULL);
 	LatticeAppLock *lock;
 
+#ifdef __APPLE__
+	g_test_skip("macOS always has the passphrase store: its passphrase is the gate at start");
+	return;
+#endif
 	f.config = lattice_config_new();
 	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", TRUE, &error));
 	f.app = lattice_app_new(f.config);

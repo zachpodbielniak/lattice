@@ -790,22 +790,26 @@ viewer_open(
 /**
  * lattice_gtk_media_view:
  * @self: the backend
+ * @room_id: (nullable): the room it is shown in
  * @item: an image or sticker row
  *
  * The image viewer for a message's image (its file name as the title and
- * the download name).
+ * the download name).  An animation plays where @room_id lets it
+ * (lattice_gtk_media_can_animate()).
  *
  * Returns: (transfer none): the dialog
  */
 AdwDialog *
 lattice_gtk_media_view(
 	LatticeGtkBackend   *self,
+	const gchar         *room_id,
 	LatticeTimelineItem *item
 ){
 	const gchar *name = lattice_timeline_item_get_media_filename(item);
 
 	return viewer_open(self, lattice_timeline_item_get_media_mxc(item), name != NULL ? name : "Image", name,
-	                   lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+	                   lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE &&
+	                   lattice_gtk_media_can_animate(self, room_id));
 }
 
 /**
@@ -828,7 +832,8 @@ lattice_gtk_media_view_avatar(
 ){
 	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://"))
 		return NULL;
-	return viewer_open(self, mxc, name != NULL && *name != '\0' ? name : "Profile picture", "avatar", TRUE);
+	return viewer_open(self, mxc, name != NULL && *name != '\0' ? name : "Profile picture", "avatar",
+	                   lattice_gtk_media_can_animate(self, NULL));
 }
 
 /* a click on a viewable avatar: claimed, so the row under it does nothing */

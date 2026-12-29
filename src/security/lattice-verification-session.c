@@ -42,6 +42,7 @@ struct _LatticeVerificationSession
 	gchar                     *cancel_reason;
 	gboolean                   incoming;
 	gboolean                   local_only;  /* verifying someone else stays on this session */
+	gboolean                   refused;     /* its unencrypted answers are dropped */
 	gulong                     state_id;
 	gulong                     refused_id;
 
@@ -291,6 +292,21 @@ on_request_state(
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_OTHER_DEVICE_ID]);
 }
 
+/* The other side answers without encryption and is not heard, or is after
+ * all: another status line, in the same state. */
+static void
+on_request_refused(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeVerificationSession *self;
+
+	self = LATTICE_VERIFICATION_SESSION(user_data);
+	self->refused = matrix_verification_request_get_plaintext_refused(self->request);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATE]);
+}
+
 static gchar *
 clean_name(
 	const gchar *name,
@@ -338,8 +354,8 @@ lattice_verification_session_new_internal(
 	self->incoming = !matrix_verification_request_is_we_started(request);
 	set_title(self);
 	self->state_id = g_signal_connect(request, "notify::state", G_CALLBACK(on_request_state), self);
-	/* no other state, but another status text */
-	self->refused_id = g_signal_connect(request, "notify::plaintext-refused", G_CALLBACK(on_request_state), self);
+	self->refused = matrix_verification_request_get_plaintext_refused(request);
+	self->refused_id = g_signal_connect(request, "notify::plaintext-refused", G_CALLBACK(on_request_refused), self);
 	return self;
 }
 
@@ -479,6 +495,7 @@ lattice_verification_session_to_json_internal(
 	lattice_ipc_set_string(object, "cancel_reason", self->cancel_reason);
 	json_object_set_boolean_member(object, "incoming", self->incoming);
 	json_object_set_boolean_member(object, "local_only", self->local_only);
+	json_object_set_boolean_member(object, "refused", self->refused);
 	json_object_set_boolean_member(object, "can_scan", lattice_verification_session_can_scan_qr(self));
 	if (emoji_indices(self, indices) &&
 	    lattice_verification_session_get_decimals(self, &decimals[0], &decimals[1], &decimals[2]))
@@ -550,6 +567,7 @@ lattice_verification_session_apply_json_internal(
 	                                                                    LATTICE_VERIFICATION_STATE_CANCELLED);
 	self->incoming = lattice_ipc_get_bool(object, "incoming");
 	self->local_only = lattice_ipc_get_bool(object, "local_only");
+	self->refused = lattice_ipc_get_bool(object, "refused");
 	self->can_scan = lattice_ipc_get_bool(object, "can_scan");
 	g_free(self->other_device);
 	self->other_device = g_strdup(lattice_ipc_get_string(object, "device_id"));
@@ -750,13 +768,16 @@ lattice_verification_session_dup_status_text(
 
 	g_return_val_if_fail(LATTICE_IS_VERIFICATION_SESSION(self), NULL);
 	own = lattice_verification_session_get_is_self(self);
-	/* the other side answers, but in the clear, so matrix-glib drops it:
-	 * without a word the flow would seem to wait until it times out */
-	if (self->request != NULL && !lattice_verification_session_is_finished(self) &&
-	    matrix_verification_request_get_plaintext_refused(self->request))
-		return g_strdup("The other session answers without encryption, as Element does, and "
-		                "\"Verify with Element\" (security.verify_unencrypted) is off, so this verification "
-		                "cannot finish. Cancel it, turn that setting on and verify again.");
+	/* waiting on would be waiting for nothing */
+	if (self->refused && !lattice_verification_session_is_finished(self))
+		return own ? g_strdup("Your other session answers without encryption, as Element does, and lattice does not "
+		                      "take that. Cancel, and enter your recovery key on the session that is not verified "
+		                      "yet. To compare emoji with Element instead, turn on security.verify_unencrypted, or "
+		                      "list your own Matrix ID in security.verify_unencrypted_users, and start again.")
+		           : g_strdup_printf("%s answers without encryption, as Element does, and lattice does not take "
+		                             "that. Cancel, and verify them from an encrypted chat. To go on this way "
+		                             "instead, turn on security.verify_unencrypted, or list their Matrix ID in "
+		                             "security.verify_unencrypted_users, and start again.", self->other_name);
 	switch (lattice_verification_session_get_state(self))
 	{
 	case LATTICE_VERIFICATION_STATE_REQUESTED:

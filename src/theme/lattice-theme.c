@@ -208,12 +208,41 @@ static const gchar structure_css[] =
 	".lattice-quote { border-left: 3px solid alpha(currentColor, 0.35); padding-left: 8px; }\n"
 	".lattice-bubble.own .lattice-quote { border-left-color: alpha(currentColor, 0.6); }\n"
 	".lattice-bubble.own .lattice-reply-quote .lattice-reply-sender { color: inherit; }\n"
+	/* code in a message (ui.code_style).  Ink, ground and edge are the
+	 * colours of inline code's text, pill and border: invisible nodes of
+	 * their own, since a label's text has none (lattice-gtk-code.c).
+	 * Slack's pill and all blocks stand on the view's colour, whatever
+	 * bubble they are in.  Slack
+	 * writes inline code red on light and orange on dark; a theme may
+	 * define the two names itself */
+	"@define-color lattice_code_slack_light rgb(224,30,90);\n"
+	"@define-color lattice_code_slack_dark rgb(232,145,45);\n"
+	".lattice-code-text label { line-height: 1.4; }\n"
+	".lattice-code-ink.slack { color: @lattice_code_slack_light; }\n"
+	".lattice-code-ink.slack.dark { color: @lattice_code_slack_dark; }\n"
+	".lattice-code-ground.slack { color: mix(@view_bg_color, @view_fg_color, 0.05); }\n"
+	".lattice-code-edge.slack { color: mix(@view_bg_color, @view_fg_color, 0.2); }\n"
+	/* Claude Code's pill is a shade off whatever it stands on, its text
+	 * the message's own: a grey of the view would vanish on a grey bubble */
+	".lattice-code-ground.claude-code { color: alpha(currentColor, 0.15); }\n"
+	".lattice-code-edge.claude-code { color: transparent; }\n"
+	".lattice-code-block { color: @view_fg_color; }\n"
+	".lattice-code-block.slack { background-color: mix(@view_bg_color, @view_fg_color, 0.04);"
+	" border: 1px solid mix(@view_bg_color, @view_fg_color, 0.2); border-radius: 5px; padding: 8px 12px;"
+	" margin: 2px 0; }\n"
+	".lattice-code-block.claude-code { background-color: mix(@view_bg_color, @view_fg_color, 0.04);"
+	" border: 1px solid mix(@view_bg_color, @view_fg_color, 0.14); border-radius: 12px; padding: 12px 16px;"
+	" margin: 4px 0; }\n"
+	".lattice-code-block.claude-code.dark { background-color: mix(@view_bg_color, black, 0.25); }\n"
+	".lattice-code-block.claude-code label { line-height: 1.3; }\n"
+	".lattice-code-language { color: alpha(@view_fg_color, 0.6); font-size: smaller; }\n"
+	".lattice-code-copy { min-width: 26px; min-height: 26px; padding: 2px; color: alpha(@view_fg_color, 0.7); }\n"
 	/* a theme's swatch in the preferences */
 	".lattice-theme-swatch { border-radius: 5px; box-shadow: 0 0 0 1px alpha(currentColor, 0.25); }\n"
 	".lattice-media { border-radius: 12px; background-color: @card_bg_color; }\n"
 	".lattice-media-badge { background-color: alpha(black, 0.45); color: white; border-radius: 999px;"
 	" padding: 2px 8px; font-size: smaller; }\n"
-	".lattice-file-card { background-color: @card_bg_color; border-radius: 12px; padding: 8px 12px;"
+	".lattice-file-card { background-color: @card_bg_color; color: @card_fg_color; border-radius: 12px; padding: 8px 12px;"
 	" border: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-file-card .lattice-file-name { font-weight: bold; }\n"
 	".lattice-media-caption { margin-top: 2px; }\n"
@@ -333,6 +362,9 @@ static const gchar structure_css[] =
 	".lattice-unread-badge { background-color: @accent_bg_color; color: @accent_fg_color;"
 	" border-radius: 999px; padding: 0 7px; min-height: 18px; font-size: smaller; font-weight: bold; }\n"
 	".lattice-unread-badge.highlight { background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"
+	/* its label is empty, but as tall as a line of its font */
+	".lattice-unread-dot { background-color: @accent_bg_color; border-radius: 999px; min-width: 10px; min-height: 10px;"
+	" font-size: 1px; }\n"
 	".lattice-invite-badge { color: @accent_color; border: 1px solid @accent_color; border-radius: 999px;"
 	" padding: 0 7px; font-size: smaller; font-weight: bold; }\n"
 	".lattice-ai-mark { color: @accent_color; font-size: smaller; font-style: italic; }\n"

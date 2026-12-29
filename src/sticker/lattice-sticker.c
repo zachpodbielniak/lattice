@@ -248,6 +248,47 @@ lattice_sticker_validate_shortcode(
 }
 
 /**
+ * lattice_sticker_suggest_shortcode:
+ * @filename: (type filename): a picture's file name or path
+ *
+ * A name for an emoji or sticker made of that file: "Party Parrot (1).gif"
+ * is `party_parrot_1`.  Always valid (lattice_sticker_validate_shortcode()):
+ * a name with nothing usable in it gives `emoji`.
+ *
+ * Returns: (transfer full): a shortcode, without colons
+ *
+ * Since: 0.67.0
+ */
+gchar *
+lattice_sticker_suggest_shortcode(
+	const gchar *filename
+){
+	g_autofree gchar *base = NULL;
+	GString *out;
+	const gchar *end;
+	const gchar *p;
+
+	g_return_val_if_fail(filename != NULL, NULL);
+	base = g_path_get_basename(filename);
+	end = strrchr(base, '.');
+	if (end == NULL || end == base)
+		end = base + strlen(base);
+	out = g_string_new(NULL);
+	for (p = base; p < end && out->len < 32; p++)
+	{
+		if (g_ascii_isalnum(*p) || *p == '-' || *p == '+')
+			g_string_append_c(out, g_ascii_tolower(*p));
+		else if (out->len > 0 && out->str[out->len - 1] != '_')
+			g_string_append_c(out, '_');
+	}
+	while (out->len > 0 && out->str[out->len - 1] == '_')
+		g_string_truncate(out, out->len - 1);
+	if (out->len == 0)
+		g_string_append(out, "emoji");
+	return g_string_free(out, FALSE);
+}
+
+/**
  * lattice_sticker_validate_mxc_uri:
  * @uri: a URI
  * @error: return location for a #GError

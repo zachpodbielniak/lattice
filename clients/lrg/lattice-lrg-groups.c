@@ -75,7 +75,7 @@ room_menu_fill(
 	(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "open", "Open", NULL, NULL);
 	if (form->self->pane->room_id != NULL && lattice_lrg_pane_showing(self, m->id, NULL) == NULL)
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "beside", "Open beside this one", "In a pane of its own.", NULL);
-	if (lattice_room_list_item_get_unread_count(item) > 0)
+	if (lattice_room_list_item_get_unread(item))
 		(void)lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_ITEM, NULL, "read", "Mark as read", NULL, NULL);
 	if (current != NULL)
 	{

@@ -3,14 +3,15 @@
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * data/default-config.yaml, the copy embedded in the library and the
- * schema must never drift: if this fails, run `make config-files`.
+ * data/default-config.yaml and the schema must never drift: if this fails,
+ * run `make config-files`.
  */
 
 #include <lattice.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
-/* The checked-in file, the embedded copy and the renderer all match. */
+/* The checked-in files and the renderers match. */
 static void
 test_no_drift(void)
 {
@@ -25,9 +26,60 @@ test_no_drift(void)
 	if (g_strcmp0(rendered, file) != 0)
 		g_test_message("data/default-config.yaml is stale: run `make config-files`");
 	g_assert_cmpstr(rendered, ==, file);
-	g_assert_cmpstr(lattice_config_get_default_yaml(), ==, file);
 	g_assert_true(g_file_get_contents(org_path, &org_file, NULL, NULL));
 	g_assert_cmpstr(org, ==, org_file);
+}
+
+/* An option only another system reads is in the reference, and nowhere a
+ * person of this one is shown options. */
+static void
+test_other_systems(void)
+{
+	g_autofree gchar *all = lattice_config_schema_render_yaml();
+	g_autofree gchar *here = lattice_config_schema_render_system_yaml();
+	const gchar * const macos[] = { "media.macos", "media.macos.animate_unencrypted", "media.macos.animate_encrypted" };
+#ifdef __APPLE__
+	gboolean shown = TRUE;
+#else
+	gboolean shown = FALSE;
+#endif
+	guint others = 0;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(macos); i++)
+	{
+		const LatticeConfigOption *o = lattice_config_schema_lookup(macos[i]);
+
+		g_assert_nonnull(o);
+		g_assert_cmpint(lattice_config_option_is_for_this_system(o), ==, shown);
+	}
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+		if (!lattice_config_option_is_for_this_system(lattice_config_schema_get_option(i)))
+			others++;
+	g_assert_cmpuint(others, ==, shown ? 0 : G_N_ELEMENTS(macos));
+	g_assert_true(lattice_config_option_is_for_this_system(lattice_config_schema_lookup("media.strip_metadata")));
+
+	g_assert_nonnull(strstr(all, "  macos:\n"));
+	g_assert_nonnull(strstr(all, "animate_encrypted: false\n"));
+	g_assert_cmpint(strstr(here, "macos") != NULL, ==, shown);
+	g_assert_cmpint(strstr(here, "animate_") != NULL, ==, shown);
+	/* what follows it is still there */
+	g_assert_nonnull(strstr(here, "  compress_images: true\n"));
+	g_assert_nonnull(strstr(here, "  video:\n"));
+	/* `lattice --generate-yaml-config`, and what a new file is made of */
+	g_assert_cmpstr(lattice_config_get_default_yaml(), ==, here);
+	{
+		g_autoptr(LatticeConfig) config = lattice_config_new();
+		g_autofree gchar *saved = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(lattice_config_set_string(config, "ui.theme", "nord", &error));
+		g_assert_true(lattice_config_save(config, &error));
+		g_assert_true(g_file_get_contents(lattice_config_get_save_path(config), &saved, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(strstr(saved, "macos") != NULL, ==, shown);
+		g_unlink(lattice_config_get_save_path(config));
+	}
 }
 
 /* Every option's default (and example) validates; keys are unique. */
@@ -87,7 +139,8 @@ test_sections_order(void)
 	}
 }
 
-/* The rendered default parses with zero warnings and sets no commented key. */
+/* The rendered default parses with zero warnings and sets no commented key,
+ * nor another system's. */
 static void
 test_rendered_parses_clean(void)
 {
@@ -99,7 +152,7 @@ test_rendered_parses_clean(void)
 	{
 		const LatticeConfigOption *o = lattice_config_schema_get_option(i);
 
-		if (o->flags & LATTICE_CONFIG_FLAG_COMMENTED)
+		if ((o->flags & LATTICE_CONFIG_FLAG_COMMENTED) || !lattice_config_option_is_for_this_system(o))
 			g_assert_false(lattice_config_is_set(c, o->key));
 		else
 			g_assert_true(lattice_config_is_set(c, o->key));
@@ -221,6 +274,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/schema/no-drift", test_no_drift);
+	g_test_add_func("/schema/other-systems", test_other_systems);
 	g_test_add_func("/schema/defaults-valid", test_defaults_valid);
 	g_test_add_func("/schema/sections-order", test_sections_order);
 	g_test_add_func("/schema/rendered-parses-clean", test_rendered_parses_clean);

@@ -656,7 +656,7 @@ matches(
 			return FALSE;
 		break;
 	case LATTICE_ROOM_FILTER_UNREAD:
-		if (lattice_room_list_item_get_unread_count(item) == 0 || (flags & LATTICE_ROOM_FLAGS_SPACE))
+		if (!lattice_room_list_item_get_unread(item) || (flags & LATTICE_ROOM_FLAGS_SPACE))
 			return FALSE;
 		break;
 	case LATTICE_ROOM_FILTER_FAVOURITES:
@@ -724,7 +724,7 @@ rebuild(
 			g_hash_table_insert(self->summaries, g_strdup(group), sums);
 		}
 		sums[0]++;
-		if (lattice_room_list_item_get_unread_count(value) > 0 || lattice_room_list_item_get_highlight_count(value) > 0)
+		if (lattice_room_list_item_get_unread(value))
 			sums[1]++;
 		sums[2] += lattice_room_list_item_get_highlight_count(value);
 		if (folding && g_strv_contains((const gchar * const *)self->collapsed, group))
@@ -1605,7 +1605,8 @@ lattice_room_list_model_get_group_folded(
  * @self: a #LatticeRoomListModel
  * @group_id: a group
  * @out_rooms: (out) (optional): its rooms (that the filters show)
- * @out_unread: (out) (optional): how many of them have something unread
+ * @out_unread: (out) (optional): how many of them have something unread,
+ *   whether or not it notifies (lattice_room_list_item_get_unread())
  * @out_highlights: (out) (optional): mentions over all of them
  *
  * What a collapsed group's row says.  Collapse does not count: these are

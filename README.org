@@ -70,7 +70,7 @@ brew tap zachpodbielniak/lattice https://git.podbielniak.com/zachpodbielniak/lat
 brew install --HEAD zachpodbielniak/lattice/lattice
 #+end_src
 
-Every frontend builds there, with the same =make install-deps= and =make= as on Linux; Tallow plugins and animated images do not yet, and sign-ins are kept with a start-up passphrase (there is no desktop keyring). See [[file:docs/development/macos.org][docs/development/macos.org]]; for Linux, [[file:docs/getting-started/install.org][install.org]].
+Every frontend builds there, with the same =make install-deps= and =make= as on Linux; animated images play too (in encrypted rooms only when =media.macos.animate_encrypted= is on), and sign-ins are kept with a start-up passphrase (there is no desktop keyring). See [[file:docs/development/macos.org][docs/development/macos.org]]; for Linux, [[file:docs/getting-started/install.org][install.org]].
 
 * Building for Android
 

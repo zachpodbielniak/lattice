@@ -903,7 +903,7 @@ paint_image(
 		(void)lattice_lrg_view_hit(view, x, y, w, h, HIT_VIEW, NULL);
 		if (mode != LATTICE_GIF_AUTOPLAY_NEVER &&
 		    lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(row->item)))
-			texture = lattice_lrg_media_animate(self, mxc, ANIMATION_SIDE, play, &moves);
+			texture = lattice_lrg_media_animate(self, view->pane->room_id, mxc, ANIMATION_SIDE, play, &moves);
 		if (texture == NULL)
 			texture = lattice_lrg_media_get(self, mxc, IMAGE_SIDE);
 		if (texture != NULL)
@@ -1513,7 +1513,7 @@ act(
 		row->playing = TRUE;
 		break;
 	case HIT_AVATAR:
-		lattice_lrg_view_picture(self, lattice_timeline_item_get_avatar_mxc(row->item), NULL,
+		lattice_lrg_view_picture(self, NULL, lattice_timeline_item_get_avatar_mxc(row->item), NULL,
 		                         lattice_timeline_item_get_sender_name(row->item));
 		break;
 	case HIT_VERIFY:

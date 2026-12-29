@@ -14,6 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include "clients.h"
 
@@ -58,14 +61,40 @@ typedef struct
 	gboolean       restart;
 } Run;
 
-/* This program's file, also after an update replaced it while it ran. */
+/* This program's file as the system names it, or NULL. */
+static gchar *
+system_program_path(void)
+{
+#ifdef __APPLE__
+	/* there is no /proc; dyld knows the path the program was started by */
+	g_autofree gchar *path = NULL;
+	guint32 size = 0;
+
+	/* the first call only says how long the path is */
+	(void)_NSGetExecutablePath(NULL, &size);
+	path = g_malloc0((gsize)size + 1);
+	if (_NSGetExecutablePath(path, &size) != 0)
+		return NULL;
+	/* absolute, because the daemon has another working directory; links
+	 * stay, so Homebrew's still leads to the program after an update */
+	return g_canonicalize_filename(path, NULL);
+#else
+	gchar *path = g_file_read_link("/proc/self/exe", NULL);
+
+	/* an update replaced the file while it ran */
+	if (path != NULL && g_str_has_suffix(path, " (deleted)"))
+		path[strlen(path) - strlen(" (deleted)")] = '\0';
+	return path;
+#endif
+}
+
+/* This program's file, also after an update replaced it while it ran;
+ * else its name, for PATH. */
 static gchar *
 program_path(void)
 {
-	gchar *path = g_file_read_link("/proc/self/exe", NULL);
+	gchar *path = system_program_path();
 
-	if (path != NULL && g_str_has_suffix(path, " (deleted)"))
-		path[strlen(path) - strlen(" (deleted)")] = '\0';
 	if (path != NULL && g_file_test(path, G_FILE_TEST_IS_EXECUTABLE))
 		return path;
 	g_free(path);

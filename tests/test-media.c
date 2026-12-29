@@ -524,6 +524,45 @@ test_suggest_filename(void)
 	}
 }
 
+/* a red row over a blue one, three pixels wide: written by cwebp -lossless */
+static const guint8 STILL_WEBP[] = {
+	0x52, 0x49, 0x46, 0x46, 0x1e, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x12, 0x00, 0x00,
+	0x00, 0x2f, 0x02, 0x40, 0x00, 0x00, 0x0f, 0x10, 0xf3, 0xbf, 0xff, 0xf3, 0x1f, 0x0e, 0xe6, 0x20, 0xa2, 0xff, 0x11
+};
+
+/*
+ * A WebP picture is drawn, not only recognised.  gdk-pixbuf reads WebP
+ * through a loader of its own package: on macOS it is one that `make
+ * install-deps` installs, so it has to be there; elsewhere a system
+ * without it skips.
+ */
+static void
+test_webp_decode(void)
+{
+	static const guint8 pixels[] = {
+		255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
+		0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255
+	};
+	g_autoptr(GBytes) webp = g_bytes_new_static(STILL_WEBP, sizeof(STILL_WEBP));
+	g_autoptr(GBytes) rgba = NULL;
+	g_autoptr(GError) error = NULL;
+	guint w = 0;
+	guint h = 0;
+
+	rgba = lattice_media_decode_image(webp, 64, 64, &w, &h, &error);
+#if !defined(__APPLE__) || !defined(LATTICE_TEST_PIXBUF)
+	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED))
+	{
+		g_test_skip("no WebP decoder here");
+		return;
+	}
+#endif
+	g_assert_no_error(error);
+	g_assert_cmpuint(w, ==, 3);
+	g_assert_cmpuint(h, ==, 2);
+	g_assert_cmpmem(g_bytes_get_data(rgba, NULL), g_bytes_get_size(rgba), pixels, sizeof(pixels));
+}
+
 int
 main(
 	int   argc,
@@ -535,6 +574,7 @@ main(
 	g_test_add_func("/media/png-strip", test_png_strip);
 	g_test_add_func("/media/png-malformed", test_png_malformed);
 	g_test_add_func("/media/webp-strip", test_webp_strip);
+	g_test_add_func("/media/webp-decode", test_webp_decode);
 	g_test_add_func("/media/sniff", test_sniff);
 	g_test_add_func("/media/playable", test_playable);
 	g_test_add_func("/media/suggest-filename", test_suggest_filename);

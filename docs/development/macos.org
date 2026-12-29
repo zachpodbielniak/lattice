@@ -37,6 +37,10 @@ The same commands as on Linux; the Makefile finds the platform by itself (=uname
 - Homebrew keeps =ncurses=, =libarchive= and =openssl@4= out of its prefix (keg-only). =config.mk= adds their =lib/pkgconfig= folders to =PKG_CONFIG_PATH= (after any you set, only those that exist), and adds brew's folder to =PATH= when it is not there yet. A missing =ncursesw= or =libarchive= only turns that feature off, so look at =lattice --list-backends= and =lattice --version= after the build.
 - The submodules are named by SSH addresses. Without a key, =git config --global url."https://git.podbielniak.com/".insteadOf "git@git-ssh.podbielniak.com:"= (and the same for =https://gitlab.com/= and =git@gitlab.com:=) fetches them over HTTPS. =deps/ai-glib='s own submodule may still ask for access; only =AI=1= needs it.
 
+* Lattice.app
+
+=make app= puts =build/release/Lattice.app= together: the program, =data/macos/Info.plist.in= with the version, and the logo as an =.icns= (=sips=, =iconutil=), signed ad hoc. macOS takes the icon in the Dock and in Cmd-Tab from such a bundle; the bare program shows a generic one. Start it with =open build/release/Lattice.app=, or move it to =/Applications=. The bundle uses Homebrew's libraries where they are, so it runs on the computer that built it and is not for passing on. The plist says why lattice asks for the camera and the microphone; macOS ends a bundled program that opens either without that text.
+
 * What differs from Linux
 
 | | Linux | macOS |
@@ -45,10 +49,13 @@ The same commands as on Linux; the Makefile finds the platform by itself (=uname
 | Hardening | the flags in [[file:building.org][building.org]] | =-fstack-protector-strong=, =-D_FORTIFY_SOURCE=3=. Position independence, a non-executable stack and read-only bound pointers are the linker's defaults there; =-fstack-clash-protection=, CET and BTI do not exist for macOS programs |
 | Shared libraries | =liblattice-1.0.so.0=, =$ORIGIN= | =liblattice-1.0.0.dylib=, =@rpath= and =@loader_path= |
 | matrix-glib's shared library | built by matrix-glib, copied | linked by lattice's make from matrix-glib's static archive: the submodules' own shared library rules are ELF only |
+| The program's own path (to start the daemon) | =/proc/self/exe= | =_NSGetExecutablePath()=, links kept |
 | Is there a desktop | =WAYLAND_DISPLAY= or =DISPLAY= | the login session (=SessionGetInfo()=): over ssh the GTK frontend is unavailable and =ui.backend= falls back as it does on Linux |
 | =lib= directory | =lib64= | =lib= |
-| Tallow plugins (=SUET=) | yes | no: the runtime's sandbox is seccomp and Landlock. Lua plugins work; the built-in Tallow ones (=gif-search=, the VENTURE suite) do not load |
-| Animated images (=GLYCIN=) | played | first frame: Homebrew has no glycin. Still images are decoded by gdk-pixbuf inside lattice's process, without glycin's sandbox |
+| Tallow plugins (=SUET=) | yes | yes, =gif-search= and the VENTURE suite included. What confines a plugin is suet's own sandbox, the same code on both. The runtime's seccomp and Landlock layer, which lattice never uses, is for rendered Tallow programs and does nothing on macOS |
+| Animated images (=GLYCIN=) | played | played: Homebrew has no glycin, so ImageIO decodes them in a sandboxed process ([[file:../media/animated-images.org][animated images]]); in encrypted rooms only with =media.macos.animate_encrypted=. Still images are decoded by gdk-pixbuf inside lattice's process, without glycin's sandbox; WebP needs Homebrew's =webp-pixbuf-loader= (in =make install-deps=), without which such a picture stays its blurred preview (=/media/webp-decode= in =tests/test-media.c=) |
+| Compiled shaders | kept on disk by Mesa | compiled again by every start, and by GTK's renderer after 15 seconds without use, a second or two each time. The GTK frontend sets =GSK_CACHE_TIMEOUT= to 8 hours (a value from the environment wins), and =clients/gtk/lattice-gtk-warmup.c= draws some invisible shapes in the window's corner, one at a time, soon after it is shown, so that the first dialog and the first rooms find their shaders compiled. The driver compiles once more per window, so a window or menu with a surface of its own still waits a little the first time |
+| Dialogs opening and closing | fade and grow | only fade (=apply_reduced_motion()= sets =gtk-interface-reduced-motion=, GTK 4.22 and later): while a dialog grows, every letter is drawn anew at each size, about 35 ms a frame for the preferences on a Retina screen |
 | Tray icon, screen sharing | yes | no: they need a session bus and the desktop portals |
 | Test memory cap | =ulimit -v= | none: macOS refuses it |
 
@@ -56,7 +63,7 @@ No submodule is patched. =src/compat/lattice-darwin.h= is force-included into ou
 
 * The formula
 
-- The submodules are pinned by the commit that is built, so the formula holds no second list of pins. A small download strategy in it fetches the five submodules a macOS build needs, and vodozemac, over HTTPS.
+- The submodules are pinned by the commit that is built, so the formula holds no second list of pins. A small download strategy in it fetches the six submodules a macOS build needs, and vodozemac, over HTTPS.
 - Every feature is named (=GTK=1=, =CALLS=1=, ...) rather than auto-detected, so a missing library fails the build instead of dropping a feature.
 - =openssl@4= is the OpenSSL that Homebrew's sqlcipher and gstreamer link. Keep them the same: two versions in one process is asking for trouble.
 - A new library goes into both =tools/lattice-install-deps.sh= (=macos=) and the formula's =depends_on=.

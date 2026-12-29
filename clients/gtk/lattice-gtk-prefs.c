@@ -43,6 +43,9 @@ typedef struct
 	AdwComboRow       *theme_row; /* the theme picker */
 	GListStore        *themes;    /* LatticeTheme: what the picker shows (the row's model) */
 	GtkWidget         *theme_remove; /* "Remove", for a theme of the user's own */
+	GPtrArray         *fills;     /* PageFill: the pages that get more rows */
+	gint64             made_at;   /* monotonic: it is presented right after */
+	guint              waits;     /* pages whose rows waited for it to open */
 } Prefs;
 
 /* A page per top-level section: its title and icon. */
@@ -58,6 +61,7 @@ static const struct
 	{ "matrix", "Network", "network-server-symbolic" },
 	{ "security", "Privacy", "security-high-symbolic" },
 	{ "media", "Media", "image-x-generic-symbolic" },
+	{ "media.macos", "macOS", "image-x-generic-symbolic" },   /* a group: its name only */
 	{ "plugins", "Plugins", "application-x-addon-symbolic" },
 	{ "stickers", "Stickers", "face-smile-symbolic" },
 	{ "ai", "AI", "starred-symbolic" },
@@ -1629,7 +1633,49 @@ prefs_free(
 		g_cancellable_cancel(prefs->cancellable);
 	g_clear_object(&prefs->cancellable);
 	g_clear_pointer(&prefs->dynamic, g_ptr_array_unref);
+	g_clear_pointer(&prefs->fills, g_ptr_array_unref);
 	g_free(prefs);
+}
+
+static void
+on_choice_setup(
+	GtkSignalListItemFactory *factory,
+	GtkListItem              *item,
+	gpointer                  user_data
+){
+	(void)factory;
+	(void)user_data;
+	gtk_list_item_set_child(item, gtk_label_new(NULL));
+}
+
+static void
+on_choice_bind(
+	GtkSignalListItemFactory *factory,
+	GtkListItem              *item,
+	gpointer                  user_data
+){
+	(void)factory;
+	(void)user_data;
+	gtk_label_set_text(GTK_LABEL(gtk_list_item_get_child(item)),
+	                   gtk_string_object_get_string(GTK_STRING_OBJECT(gtk_list_item_get_item(item))));
+}
+
+/*
+ * The chosen value of an enum row, never cut short: libadwaita's own label
+ * gives way to a long subtitle until only "..." is left.  The values are the
+ * schema's, a word or two.  The open list keeps libadwaita's rows, with
+ * their mark.
+ */
+static void
+show_choice_whole(
+	AdwComboRow *row
+){
+	g_autoptr(GtkListItemFactory) shown = gtk_signal_list_item_factory_new();
+
+	adw_combo_row_set_list_factory(row, adw_combo_row_get_factory(row));
+	g_signal_connect(shown, "setup", G_CALLBACK(on_choice_setup), NULL);
+	g_signal_connect(shown, "bind", G_CALLBACK(on_choice_bind), NULL);
+	adw_combo_row_set_factory(row, shown);
 }
 
 static GtkWidget *
@@ -1674,6 +1720,7 @@ option_row(
 		guint i;
 
 		row = adw_combo_row_new();
+		show_choice_whole(ADW_COMBO_ROW(row));
 		adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(gtk_string_list_new((const gchar * const *)choices)));
 		for (i = 0; choices[i] != NULL; i++)
 			if (g_strcmp0(choices[i], value) == 0)
@@ -1781,13 +1828,39 @@ on_section_picked(
 	adw_combo_row_set_selected(row, own);
 }
 
+/* A page's section picker comes into sight for the first time: its row. */
+static void
+on_section_group_visible(
+	GtkWidget  *group,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	GListModel *names = g_object_get_data(G_OBJECT(group), "lattice-names");
+	gpointer own = g_object_get_data(G_OBJECT(group), "lattice-section");
+	GtkWidget *row;
+
+	(void)pspec;
+	if (names == NULL || !gtk_widget_get_visible(group))
+		return;
+	row = adw_combo_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Section");
+	adw_combo_row_set_model(ADW_COMBO_ROW(row), names);
+	adw_combo_row_set_selected(ADW_COMBO_ROW(row), GPOINTER_TO_UINT(own));
+	g_object_set_data(G_OBJECT(row), "lattice-section", own);
+	g_signal_connect(row, "notify::selected", G_CALLBACK(on_section_picked), user_data);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+	/* once */
+	g_object_set_data(G_OBJECT(group), "lattice-names", NULL);
+}
+
 /*
  * add_section_pickers:
  *
  * The bar at the bottom has a button per section.  There are more than
  * fifteen: across a phone each is 20 px wide, too narrow to read or to
  * hit.  Below 48 px each the bar goes, and every page starts with a row
- * that lists the sections instead.
+ * that lists the sections instead.  The rows are made then: sixteen lists
+ * of sixteen names were a quarter of the time the dialog took to open.
  */
 static void
 add_section_pickers(
@@ -1809,15 +1882,11 @@ add_section_pickers(
 	for (i = 0; i < sections->len; i++)
 	{
 		GtkWidget *group = adw_preferences_group_new();
-		GtkWidget *row = adw_combo_row_new();
 
-		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Section");
-		adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(names));
-		adw_combo_row_set_selected(ADW_COMBO_ROW(row), i);
-		g_object_set_data(G_OBJECT(row), "lattice-section", GUINT_TO_POINTER(i));
-		g_signal_connect(row, "notify::selected", G_CALLBACK(on_section_picked), dialog);
-		adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 		gtk_widget_set_visible(group, FALSE);
+		g_object_set_data_full(G_OBJECT(group), "lattice-names", g_object_ref(names), g_object_unref);
+		g_object_set_data(G_OBJECT(group), "lattice-section", GUINT_TO_POINTER(i));
+		g_signal_connect(group, "notify::visible", G_CALLBACK(on_section_group_visible), dialog);
 		adw_preferences_page_insert(g_ptr_array_index(sections, i), ADW_PREFERENCES_GROUP(group), 0);
 		adw_breakpoint_add_setters(narrow, G_OBJECT(group), "visible", TRUE, NULL);
 	}
@@ -1826,12 +1895,242 @@ add_section_pickers(
 	adw_dialog_add_breakpoint(ADW_DIALOG(dialog), narrow);
 }
 
+/* Where a page's options start in the schema (index + 1; unset once the page is filled). */
+#define PAGE_FIRST_KEY "lattice-first-option"
+
+/* The rows a page starts with, more than a tall window shows, and how many
+ * follow at a time once the dialog stands still. */
+#define FIRST_ROWS (14)
+#define MORE_ROWS  (6)
+
+/* How long a dialog takes to open, with something to spare (ms). */
+#define OPENING_MS (400)
+
+typedef struct
+{
+	Prefs               *prefs;
+	AdwPreferencesPage  *page;      /* ref */
+	AdwPreferencesGroup *group;     /* where the next row goes */
+	AdwPreferencesGroup *ai_group;
+	const gchar         *section;
+	gboolean             no_ai;
+	guint                first;
+	guint                next;      /* the option that comes next */
+	guint                source_id; /* the wait, then the idle */
+} PageFill;
+
+static void
+page_fill_free(
+	gpointer data
+){
+	PageFill *fill = data;
+
+	g_clear_handle_id(&fill->source_id, g_source_remove);
+	g_object_unref(fill->page);
+	g_free(fill);
+}
+
+/* Up to @rows more rows; the last call adds what stands below the options.
+ * Returns %TRUE when the page is complete. */
+static gboolean
+page_fill_rows(
+	PageFill *fill,
+	guint     rows
+){
+	Prefs *prefs = fill->prefs;
+	LatticeGtkBackend *self = prefs->self;
+	AdwPreferencesPage *page = fill->page;
+	guint n = lattice_config_schema_get_n_options();
+
+	for (; fill->next < n; fill->next++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(fill->next);
+		GtkWidget *row;
+
+		/* the next top-level section is another page's */
+		if (fill->next > fill->first && (strchr(opt->key, '.') == NULL || fill->no_ai))
+			break;
+		if (!lattice_config_option_is_for_this_system(opt))
+			continue;
+		if (rows == 0)
+			return FALSE;
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
+		{
+			g_autofree gchar *title = lattice_config_option_get_title(opt);
+			g_autofree gchar *summary = lattice_config_option_get_summary(opt);
+			const gchar *icon;
+			const gchar *name;
+
+			/* every section is a group */
+			name = page_title(opt->key, &icon);
+			fill->group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+			adw_preferences_group_set_title(fill->group, name != NULL ? name : title);
+			adw_preferences_group_set_description(fill->group, summary);
+			adw_preferences_page_add(page, fill->group);
+			if (g_strcmp0(opt->key, "ui") == 0)
+			{
+				g_autofree gchar *where = saved_to(self);
+
+				adw_preferences_group_set_description(fill->group, where);
+			}
+			if (g_strcmp0(opt->key, "ai") == 0)
+				fill->ai_group = fill->group;
+			continue;
+		}
+		if (fill->group == NULL)
+			continue;
+		row = option_row(prefs, opt);
+		if (row != NULL)
+		{
+			adw_preferences_group_add(fill->group, row);
+			rows--;
+		}
+		if (g_strcmp0(opt->key, "ui.theme") == 0)
+			adw_preferences_group_add(fill->group, theme_files_row(prefs));
+	}
+	/* the account's push rules, below the notifications.* options */
+	if (g_strcmp0(fill->section, "notifications") == 0)
+		lattice_gtk_notifications_add_groups(self, page);
+	/* the account's ignore list, below the security.* options */
+	else if (g_strcmp0(fill->section, "security") == 0)
+		adw_preferences_page_add(page, ADW_PREFERENCES_GROUP(lattice_gtk_ignored_group_new(self)));
+	else if (fill->no_ai && fill->ai_group != NULL)
+		adw_preferences_group_set_description(fill->ai_group,
+		                                      "This lattice was built without AI. Rebuild it with "
+		                                      "make AI=1 to choose a provider and a model here.");
+	/* the hosted providers' keys, below the ai.* options */
+	else if (fill->ai_group != NULL)
+		adw_preferences_page_add(page, ai_keys_group(prefs));
+	return TRUE;
+}
+
+static gboolean
+on_page_fill_more(
+	gpointer user_data
+){
+	PageFill *fill = user_data;
+
+	if (!page_fill_rows(fill, MORE_ROWS))
+		return G_SOURCE_CONTINUE;
+	fill->source_id = 0;
+	g_ptr_array_remove(fill->prefs->fills, fill);
+	return G_SOURCE_REMOVE;
+}
+
+/* the dialog has opened: the rest, whenever there is nothing to draw */
+static gboolean
+on_page_fill_opened(
+	gpointer user_data
+){
+	PageFill *fill = user_data;
+
+	fill->source_id = g_idle_add(on_page_fill_more, fill);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * page_fill:
+ *
+ * Builds @page's groups and rows, once: the options from the section it
+ * stands for up to the next top-level one.  A page is filled when it is
+ * first shown.  Filling all of them with the dialog took a second or more
+ * for the hundred-odd rows nobody was looking at, each time it opened.
+ *
+ * A page measures all its rows before it draws any, so a long one starts
+ * with those the window shows; the others follow a few at a time, each
+ * time after what is there was drawn.  Not while the dialog opens: a few
+ * rows take several frames, and its animation stood still for them.
+ */
+static void
+page_fill(
+	Prefs              *prefs,
+	AdwPreferencesPage *page
+){
+	PageFill *fill;
+	gint64 left;
+	guint first = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(page), PAGE_FIRST_KEY));
+
+	if (first == 0)
+		return;
+	g_object_set_data(G_OBJECT(page), PAGE_FIRST_KEY, NULL);
+	fill = g_new0(PageFill, 1);
+	fill->prefs = prefs;
+	fill->page = g_object_ref(page);
+	fill->first = first - 1;
+	fill->next = fill->first;
+	fill->section = lattice_config_schema_get_option(fill->first)->key;
+	/* a build without AI has no providers or models to list: its AI
+	 * page is one explanation, not rows that can never be filled */
+	fill->no_ai = g_strcmp0(fill->section, "ai") == 0 && !lattice_ai_is_supported();
+	/* each plugin's requested capabilities, as consent switches, first */
+	if (g_strcmp0(fill->section, "plugins") == 0)
+		adw_preferences_page_add(page, ADW_PREFERENCES_GROUP(lattice_gtk_plugins_group_new(prefs->self)));
+	if (page_fill_rows(fill, FIRST_ROWS))
+	{
+		page_fill_free(fill);
+		return;
+	}
+	if (prefs->fills == NULL)
+		prefs->fills = g_ptr_array_new_with_free_func(page_fill_free);
+	g_ptr_array_add(prefs->fills, fill);
+	/* a page picked in the open dialog has nothing to wait for */
+	left = OPENING_MS - (g_get_monotonic_time() - prefs->made_at) / 1000;
+	if (left > 0)
+	{
+		prefs->waits++;
+		fill->source_id = g_timeout_add((guint)left, on_page_fill_opened, fill);
+	}
+	else
+		fill->source_id = g_idle_add(on_page_fill_more, fill);
+}
+
+/* Another page is on show: its rows, if this is the first time. */
+static void
+on_visible_page(
+	GObject    *dialog,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	AdwPreferencesPage *page = adw_preferences_dialog_get_visible_page(ADW_PREFERENCES_DIALOG(dialog));
+
+	(void)pspec;
+	if (page != NULL)
+		page_fill(user_data, page);
+}
+
+/*
+ * follow_pages:
+ *
+ * The rows of page buttons (in the title and at the bottom) follow
+ * @stack, or nothing.  They make all their buttons again for every page
+ * that is added, so they are let go while the pages go in: that was two
+ * thirds of the time it took to build the dialog.
+ */
+static void
+follow_pages(
+	AdwPreferencesDialog *dialog,
+	AdwViewStack         *stack
+){
+	GtkWidget *child = adw_dialog_get_child(ADW_DIALOG(dialog));
+	/* the bar has a switcher of its own, which is the bar's to set, and
+	 * comes first: the title's is looked for in the header */
+	GtkWidget *header = find_type(child, ADW_TYPE_HEADER_BAR);
+	GtkWidget *title = header != NULL ? find_type(header, ADW_TYPE_VIEW_SWITCHER) : NULL;
+	GtkWidget *bar = find_type(child, ADW_TYPE_VIEW_SWITCHER_BAR);
+
+	if (title != NULL)
+		adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(title), stack);
+	if (bar != NULL)
+		adw_view_switcher_bar_set_stack(ADW_VIEW_SWITCHER_BAR(bar), stack);
+}
+
 /*
  * lattice_gtk_prefs_new:
  *
  * Walks the schema in order (sections precede their children, which are
- * contiguous) and builds pages and groups as it goes.  @page names the
- * page to show first (a top-level section key), or NULL.
+ * contiguous) and makes a page per top-level section; page_fill() builds a
+ * page's groups and rows when it is first shown.  @page names the page to
+ * show first (a top-level section key), or NULL.
  */
 AdwDialog *
 lattice_gtk_prefs_new(
@@ -1839,16 +2138,9 @@ lattice_gtk_prefs_new(
 	const gchar       *page
 ){
 	AdwPreferencesDialog *dialog;
-	AdwPreferencesPage *current_page;
-	AdwPreferencesPage *notifications_page;
-	AdwPreferencesPage *security_page;
-	AdwPreferencesPage *ai_page;
-	AdwPreferencesGroup *group;
-	AdwPreferencesGroup *ai_group;
 	g_autoptr(GPtrArray) sections = g_ptr_array_new();
+	GtkWidget *stack;
 	Prefs *prefs;
-	gboolean in_ai;
-	gboolean have_ai;
 	guint i;
 	guint n;
 
@@ -1856,6 +2148,7 @@ lattice_gtk_prefs_new(
 	prefs = g_new0(Prefs, 1);
 	prefs->self = self;
 	prefs->cancellable = g_cancellable_new();
+	prefs->made_at = g_get_monotonic_time();
 	prefs->dialog = ADW_DIALOG(dialog);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-prefs", prefs, prefs_free);
 	/* wide enough for every page's button at the bottom to show its
@@ -1864,98 +2157,43 @@ lattice_gtk_prefs_new(
 	lattice_gtk_dialog_allow_narrow(ADW_DIALOG(dialog));
 	adw_dialog_set_content_width(ADW_DIALOG(dialog), 1040);
 	adw_dialog_set_content_height(ADW_DIALOG(dialog), 900);
-	current_page = NULL;
-	notifications_page = NULL;
-	security_page = NULL;
-	ai_page = NULL;
-	group = NULL;
-	ai_group = NULL;
-	in_ai = FALSE;
-	have_ai = lattice_ai_is_supported();
+	stack = find_type(adw_dialog_get_child(ADW_DIALOG(dialog)), ADW_TYPE_VIEW_STACK);
+	if (stack != NULL)
+		follow_pages(dialog, NULL);
 	n = lattice_config_schema_get_n_options();
 	for (i = 0; i < n; i++)
 	{
 		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+		g_autofree gchar *title = NULL;
+		AdwPreferencesPage *section;
+		const gchar *icon;
+		const gchar *name;
 
-		/* a build without AI has no providers or models to list: its AI
-		 * page is one explanation, not rows that can never be filled */
-		if (strchr(opt->key, '.') == NULL)
-			in_ai = g_strcmp0(opt->key, "ai") == 0;
-		if (in_ai && !have_ai && opt->type != LATTICE_CONFIG_TYPE_SECTION)
+		if (opt->type != LATTICE_CONFIG_TYPE_SECTION || strchr(opt->key, '.') != NULL)
 			continue;
-		if (in_ai && !have_ai && strchr(opt->key, '.') != NULL)
-			continue;
-		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
-		{
-			g_autofree gchar *title = lattice_config_option_get_title(opt);
-			g_autofree gchar *summary = lattice_config_option_get_summary(opt);
-			const gchar *icon;
-			const gchar *name;
-
-			/* a top-level section opens a page; every section is a group */
-			name = page_title(opt->key, &icon);
-			if (strchr(opt->key, '.') == NULL)
-			{
-				current_page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
-				adw_preferences_page_set_title(current_page, name != NULL ? name : title);
-				adw_preferences_page_set_icon_name(current_page, icon);
-				adw_preferences_page_set_name(current_page, opt->key);
-				adw_preferences_dialog_add(dialog, current_page);
-				g_ptr_array_add(sections, current_page);
-				if (g_strcmp0(opt->key, "notifications") == 0)
-					notifications_page = current_page;
-				else if (g_strcmp0(opt->key, "security") == 0)
-					security_page = current_page;
-				else if (g_strcmp0(opt->key, "ai") == 0)
-					ai_page = current_page;
-				else if (g_strcmp0(opt->key, "plugins") == 0)
-				{
-					/* each plugin's requested capabilities, as consent switches, first */
-					adw_preferences_page_add(current_page,
-					                         ADW_PREFERENCES_GROUP(lattice_gtk_plugins_group_new(self)));
-				}
-			}
-			group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-			adw_preferences_group_set_title(group, name != NULL ? name : title);
-			adw_preferences_group_set_description(group, summary);
-			if (current_page != NULL)
-				adw_preferences_page_add(current_page, group);
-			if (g_strcmp0(opt->key, "ui") == 0)
-			{
-				g_autofree gchar *where = saved_to(self);
-
-				adw_preferences_group_set_description(group, where);
-			}
-			if (g_strcmp0(opt->key, "ai") == 0)
-				ai_group = group;
-			continue;
-		}
-		if (group != NULL)
-		{
-			GtkWidget *row = option_row(prefs, opt);
-
-			if (row != NULL)
-				adw_preferences_group_add(group, row);
-			if (g_strcmp0(opt->key, "ui.theme") == 0)
-				adw_preferences_group_add(group, theme_files_row(prefs));
-		}
+		title = lattice_config_option_get_title(opt);
+		name = page_title(opt->key, &icon);
+		section = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
+		adw_preferences_page_set_title(section, name != NULL ? name : title);
+		adw_preferences_page_set_icon_name(section, icon);
+		adw_preferences_page_set_name(section, opt->key);
+		g_object_set_data(G_OBJECT(section), PAGE_FIRST_KEY, GUINT_TO_POINTER(i + 1));
+		adw_preferences_dialog_add(dialog, section);
+		g_ptr_array_add(sections, section);
 	}
-	/* the account's push rules, below the notifications.* options */
-	if (notifications_page != NULL)
-		lattice_gtk_notifications_add_groups(self, notifications_page);
-	/* the account's ignore list, below the security.* options */
-	if (security_page != NULL)
-		adw_preferences_page_add(security_page, ADW_PREFERENCES_GROUP(lattice_gtk_ignored_group_new(self)));
-	/* the hosted providers' keys, below the ai.* options */
-	if (ai_page != NULL && have_ai)
-		adw_preferences_page_add(ai_page, ai_keys_group(prefs));
-	else if (ai_group != NULL)
-		adw_preferences_group_set_description(ai_group,
-		                                      "This lattice was built without AI. Rebuild it with "
-		                                      "make AI=1 to choose a provider and a model here.");
+	if (stack != NULL)
+		follow_pages(dialog, ADW_VIEW_STACK(stack));
 	add_section_pickers(dialog, sections);
+	/* only the page on show is measured, not every one filled so far */
+	if (stack != NULL)
+	{
+		adw_view_stack_set_hhomogeneous(ADW_VIEW_STACK(stack), FALSE);
+		adw_view_stack_set_vhomogeneous(ADW_VIEW_STACK(stack), FALSE);
+	}
 	if (page != NULL)
 		adw_preferences_dialog_set_visible_page_name(dialog, page);
+	g_signal_connect(dialog, "notify::visible-page", G_CALLBACK(on_visible_page), prefs);
+	on_visible_page(G_OBJECT(dialog), NULL, prefs);
 	return ADW_DIALOG(dialog);
 }
 
@@ -1972,4 +2210,158 @@ lattice_gtk_show_preferences(
 		return;
 	page = g_getenv("LATTICE_SCREENSHOT") != NULL ? g_getenv("LATTICE_SCREENSHOT_PREFS_PAGE") : NULL;
 	adw_dialog_present(lattice_gtk_prefs_new(self, page), self->window);
+}
+
+/* ── make gui-smoke: every option has its row ────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkBackend *self;
+	AdwDialog         *dialog;   /* ref */
+	guint              option;   /* where the next page is looked for in the schema */
+	guint              waited;
+	guint              pages;
+	guint              at_first; /* rows there were with one page seen */
+} PrefsSmoke;
+
+/* the options that have a row under @widget, in the order they are shown */
+static void
+smoke_find_options(
+	Prefs     *prefs,
+	GtkWidget *widget,
+	GPtrArray *keys
+){
+	const LatticeConfigOption *opt = row_option(widget);
+	GtkWidget *child;
+
+	if (opt != NULL)
+		g_ptr_array_add(keys, (gpointer)opt->key);
+	else if (widget == GTK_WIDGET(prefs->theme_row))
+		g_ptr_array_add(keys, (gpointer)"ui.theme");
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		smoke_find_options(prefs, child, keys);
+}
+
+/* the groups under @widget: what is not an option is in one of its own */
+static guint
+smoke_count_groups(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	guint n = ADW_IS_PREFERENCES_GROUP(widget) ? 1 : 0;
+
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += smoke_count_groups(child);
+	return n;
+}
+
+/* Every page was on show: each option of the schema has one row, in the
+ * schema's order. */
+static void
+smoke_prefs_report(
+	PrefsSmoke *smoke,
+	Prefs      *prefs
+){
+	g_autoptr(GPtrArray) found = g_ptr_array_new();
+	guint n = lattice_config_schema_get_n_options();
+	guint wanted = 0;
+	guint good = 0;
+	guint i;
+
+	smoke_find_options(prefs, GTK_WIDGET(smoke->dialog), found);
+	for (i = 0; i < n; i++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+
+		/* without AI its page is one explanation; another system's
+		 * options have no row */
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION || !lattice_config_option_is_for_this_system(opt) ||
+		    (g_str_has_prefix(opt->key, "ai.") && !lattice_ai_is_supported()))
+			continue;
+		if (wanted < found->len && strcmp(g_ptr_array_index(found, wanted), opt->key) == 0)
+			good++;
+		else if (good == wanted)
+			g_print("gui-smoke: preferences: %s expected, %s found\n", opt->key,
+			        wanted < found->len ? (const gchar *)g_ptr_array_index(found, wanted) : "nothing");
+		wanted++;
+	}
+	g_print("gui-smoke: preferences: %u pages, %u rows for %u options, %u in their place, %s\n", smoke->pages,
+	        found->len, wanted, good, smoke->at_first < found->len ? "built when shown" : "BUILT AT ONCE");
+	g_print("gui-smoke: preferences: %u page(s) picked in the open dialog had to wait\n", prefs->waits);
+}
+
+static gboolean
+smoke_prefs_tick(
+	gpointer data
+){
+	PrefsSmoke *smoke = data;
+	Prefs *prefs = g_object_get_data(G_OBJECT(smoke->dialog), "lattice-prefs");
+	AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG(smoke->dialog);
+	guint n = lattice_config_schema_get_n_options();
+
+	/* the first long page is picked once the dialog stands still */
+	if (g_get_monotonic_time() - prefs->made_at < (OPENING_MS + 50) * (gint64)1000)
+		return G_SOURCE_CONTINUE;
+	/* the page on show gets its rows a few at a time */
+	if (prefs->fills != NULL && prefs->fills->len > 0 && smoke->waited++ < 200)
+		return G_SOURCE_CONTINUE;
+	smoke->waited = 0;
+	if (smoke->pages > 0)
+		g_print("gui-smoke: preferences page %s: %u group(s)\n",
+		        adw_preferences_dialog_get_visible_page_name(dialog),
+		        smoke_count_groups(GTK_WIDGET(adw_preferences_dialog_get_visible_page(dialog))));
+	if (smoke->pages == 1)
+	{
+		g_autoptr(GPtrArray) found = g_ptr_array_new();
+
+		smoke_find_options(prefs, GTK_WIDGET(smoke->dialog), found);
+		smoke->at_first = found->len;
+	}
+	for (; smoke->option < n; smoke->option++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(smoke->option);
+
+		if (opt->type != LATTICE_CONFIG_TYPE_SECTION || strchr(opt->key, '.') != NULL)
+			continue;
+		adw_preferences_dialog_set_visible_page_name(dialog, opt->key);
+		smoke->option++;
+		smoke->pages++;
+		return G_SOURCE_CONTINUE;
+	}
+	smoke_prefs_report(smoke, prefs);
+	adw_dialog_force_close(smoke->dialog);
+	g_object_unref(smoke->dialog);
+	g_application_quit(G_APPLICATION(smoke->self->adw_app));
+	g_free(smoke);
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * lattice_gtk_prefs_smoke:
+ * @self: the backend, with the demo's window on show
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_PREFS=1): closes the preferences while
+ * a page still gets its rows, then opens them again, shows every page and
+ * says whether each option of the schema has its row, and which pages
+ * waited for the dialog to open: the first one's further rows, no others.
+ */
+void
+lattice_gtk_prefs_smoke(
+	LatticeGtkBackend *self
+){
+	AdwDialog *gone = lattice_gtk_prefs_new(self, "ui");
+	Prefs *prefs = g_object_get_data(G_OBJECT(gone), "lattice-prefs");
+	PrefsSmoke *smoke = g_new0(PrefsSmoke, 1);
+
+	adw_dialog_present(gone, self->window);
+	g_print("gui-smoke: preferences closed %s\n", prefs->fills != NULL && prefs->fills->len > 0
+	        ? "with rows still to come" : "COMPLETE");
+	g_print("gui-smoke: preferences: %u page(s) waited for the dialog to open\n", prefs->waits);
+	adw_dialog_force_close(gone);
+
+	smoke->self = self;
+	/* on a short page: the long one is picked later */
+	smoke->dialog = g_object_ref_sink(lattice_gtk_prefs_new(self, "logging"));
+	adw_dialog_present(smoke->dialog, self->window);
+	g_timeout_add(30, smoke_prefs_tick, smoke);
 }

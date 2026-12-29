@@ -10,14 +10,15 @@
 
 # The submodules are pinned by the commit that is built, so nothing is
 # pinned twice here.  .gitmodules names them by their SSH addresses, which
-# need a key; this fetches the ones a macOS build uses over HTTPS.  Tallow
-# (Linux only) and ai-glib (AI=1 only) are left out.
+# need a key; this fetches the ones a macOS build uses over HTTPS.
+# ai-glib (AI=1 only) is left out.
 class LatticeGitDownloadStrategy < GitDownloadStrategy
   SUBMODULES = %w[
     deps/htmx-glib
     deps/libre-query-language
     deps/matrix-glib
     deps/orm-glib
+    deps/tallow
     deps/yaml-glib
   ].freeze
 
@@ -64,6 +65,7 @@ class Lattice < Formula
   depends_on "json-glib"
   depends_on "libadwaita"
   depends_on "libarchive"
+  depends_on "libnice-gstreamer" # nicesrc: without it no call can be joined
   depends_on "libsecret"
   depends_on "libsoup"
   depends_on "libspelling"
@@ -74,12 +76,13 @@ class Lattice < Formula
   depends_on "openssl@4" # the one sqlcipher and gstreamer use
   depends_on "qrencode"
   depends_on "sqlcipher"
+  depends_on "webp-pixbuf-loader"
   depends_on "zbar"
 
   def install
     # Named, not auto-detected: a library that is not found fails the build
     # instead of quietly dropping a feature
-    features = %w[GTK TUI WEB GIR LUA ARCHIVE PIXBUF QRENCODE ZBAR SPELL CALLS GST].map { |name| "#{name}=1" }
+    features = %w[GTK TUI WEB GIR LUA SUET ARCHIVE PIXBUF QRENCODE ZBAR SPELL CALLS GST].map { |name| "#{name}=1" }
     args = ["PREFIX=#{prefix}", "SYSCONFDIR=#{etc}", *features]
 
     system "gmake", "all", *args

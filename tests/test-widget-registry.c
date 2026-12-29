@@ -16,7 +16,9 @@
  *   - availability: a type that goes away leaves the widget UNAVAILABLE
  *     with its settings intact, and it comes back with them;
  *   - actions: plugin actions reach the provider, the rest are refused;
- *   - settings, refresh interval and title checks.
+ *   - settings, refresh interval and title checks;
+ *   - ::invalidated redraws a visible widget, but never one the user set
+ *     to refresh by hand only.
  */
 
 #include <lattice.h>
@@ -436,6 +438,43 @@ test_overtaken(void)
 
 /* ── availability ────────────────────────────────────────────────────── */
 
+/* "by hand only" is kept when the provider says its data changed */
+static void
+test_invalidated(void)
+{
+	g_autoptr(LatticeWidgetRegistry) registry = lattice_widget_registry_new();
+	g_autoptr(TestProvider) p = provider_new("t");
+	g_autoptr(LatticeWidgetInstance) w = NULL;
+	guint renders;
+
+	lattice_widget_registry_add_provider(registry, LATTICE_WIDGET_PROVIDER(p));
+	w = lattice_widget_registry_create_instance(registry, "t.counter", NULL, NULL, NULL);
+	lattice_widget_instance_set_visible(w, TRUE);
+	settle(w);
+	renders = p->renders;
+
+	/* on its interval: new data is drawn at once */
+	lattice_widget_provider_invalidate(LATTICE_WIDGET_PROVIDER(p), "t.counter");
+	settle(w);
+	g_assert_cmpuint(p->renders, ==, renders + 1);
+
+	/* by hand only: not for new data, only when asked */
+	g_assert_true(lattice_widget_instance_set_refresh(w, 0, NULL));
+	lattice_widget_provider_invalidate(LATTICE_WIDGET_PROVIDER(p), "t.counter");
+	lattice_widget_provider_invalidate(LATTICE_WIDGET_PROVIDER(p), NULL);
+	settle(w);
+	g_assert_cmpuint(p->renders, ==, renders + 1);
+	lattice_widget_instance_refresh(w);
+	settle(w);
+	g_assert_cmpuint(p->renders, ==, renders + 2);
+
+	/* and an interval again */
+	g_assert_true(lattice_widget_instance_set_refresh(w, 45, NULL));
+	lattice_widget_provider_invalidate(LATTICE_WIDGET_PROVIDER(p), NULL);
+	settle(w);
+	g_assert_cmpuint(p->renders, ==, renders + 3);
+}
+
 static void
 test_unavailable(void)
 {
@@ -629,6 +668,7 @@ main(
 	g_test_add_func("/widget/registry/types", test_registry);
 	g_test_add_func("/widget/registry/create", test_create);
 	g_test_add_func("/widget/instance/refresh", test_refresh);
+	g_test_add_func("/widget/instance/invalidated", test_invalidated);
 	g_test_add_func("/widget/instance/overtaken", test_overtaken);
 	g_test_add_func("/widget/instance/unavailable", test_unavailable);
 	g_test_add_func("/widget/instance/actions-settings", test_actions_and_settings);

@@ -69,6 +69,7 @@ typedef struct
 	gchar          *versions_body; /* /versions answer, or NULL for the default */
 	guint           uploads;
 	guint           fail_uploads;  /* answer this many uploads with 403 */
+	gboolean        number_uploads; /* up1, up2, ... instead of up1 for all */
 	gchar          *expired_token; /* sync with this token answers a soft logout */
 	gboolean        hold_sends;    /* keep the next send's answer back (th_release_send()) */
 	SoupServerMessage *held_send;  /* that send, paused */
@@ -672,6 +673,7 @@ th_upload_handler(
 	gpointer           user_data
 ){
 	ThServer *th;
+	g_autofree gchar *answer = NULL;
 
 	(void)mock;
 	(void)request;
@@ -685,7 +687,8 @@ th_upload_handler(
 	g_clear_pointer(&th->last_upload, g_bytes_unref);
 	th->last_upload = soup_message_body_flatten(soup_server_message_get_request_body(msg));
 	th->uploads++;
-	th_respond(msg, 200, "{\"content_uri\":\"mxc://mock.test/up1\"}");
+	answer = g_strdup_printf("{\"content_uri\":\"mxc://mock.test/up%u\"}", th->number_uploads ? th->uploads : 1);
+	th_respond(msg, 200, answer);
 }
 
 static void

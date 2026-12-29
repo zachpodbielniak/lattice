@@ -175,6 +175,11 @@ lattice_demo_source_set_url_previews(
 	gboolean           enabled
 );
 
+void
+lattice_demo_source_add_own_previews(
+	LatticeDemoSource *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_DEMO_SOURCE_H */

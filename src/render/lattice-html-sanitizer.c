@@ -876,7 +876,10 @@ typedef struct
 	GArray             *stack;
 	Tokenizer           t;
 	gboolean            pending_space;
+	gboolean            space_in_code; /* and it was met inside code */
 	guint               pre_depth;
+	gsize               pre_start;   /* builder offset where the outermost <pre> began */
+	gchar              *pre_lang;    /* the language its first <code> names, or NULL */
 	gboolean            pre_fresh;   /* just inside <pre>: drop one newline */
 	gboolean            truncated;
 	const gchar        *skip_name;   /* dropping a subtree of this element */
@@ -1160,6 +1163,8 @@ emit_decoration(
  *
  * Text into the builder: verbatim inside <pre>, otherwise with runs of
  * HTML whitespace collapsed to one space and no space at a line start.
+ * A space between two words of code is code too: it has their font, and
+ * `git status` is one piece of code, not two.
  */
 static void
 emit_text(
@@ -1188,6 +1193,9 @@ emit_text(
 
 		if (is_space(*p))
 		{
+			/* the first of a run is the one that is kept */
+			if (!s->pending_space)
+				s->space_in_code = (style & LATTICE_TEXT_STYLE_CODE) != 0;
 			s->pending_space = TRUE;
 			p++;
 			continue;
@@ -1196,8 +1204,16 @@ emit_text(
 		while (*p != '\0' && !is_space(*p))
 			p++;
 		if (s->pending_space && !lattice_rich_builder_at_line_start(s->b))
-			lattice_rich_builder_append(s->b, " ", 1, style & LATTICE_TEXT_STYLE_QUOTE, NULL, NULL, NULL);
+		{
+			if (s->space_in_code && (style & LATTICE_TEXT_STYLE_CODE) != 0)
+				lattice_rich_builder_append(s->b, " ", 1,
+				                            style & ~(guint)(LATTICE_TEXT_STYLE_LINK | LATTICE_TEXT_STYLE_MENTION),
+				                            fg, bg, NULL);
+			else
+				lattice_rich_builder_append(s->b, " ", 1, style & LATTICE_TEXT_STYLE_QUOTE, NULL, NULL, NULL);
+		}
 		s->pending_space = FALSE;
+		s->space_in_code = FALSE;
 		lattice_rich_builder_append(s->b, word, p - word, style, fg, bg, link);
 	}
 }
@@ -1544,15 +1560,15 @@ table_close(
 					g_string_append(rule, "\xe2\x94\x80");
 			}
 			lattice_rich_builder_request_break(s->b, 1);
-			lattice_rich_builder_append(s->b, rule->str, -1, LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_DIM, NULL,
-			                            NULL, NULL);
+			lattice_rich_builder_append(s->b, rule->str, -1, LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_TABLE |
+			                            LATTICE_TEXT_STYLE_DIM, NULL, NULL, NULL);
 			g_string_free(rule, TRUE);
 			ruled = TRUE;
 		}
 		lattice_rich_builder_request_break(s->b, 1);
 		lattice_rich_builder_append(s->b, line, -1,
-		                            LATTICE_TEXT_STYLE_CODE | (row->header ? LATTICE_TEXT_STYLE_BOLD : 0), NULL,
-		                            NULL, NULL);
+		                            LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_TABLE |
+		                            (row->header ? LATTICE_TEXT_STYLE_BOLD : 0), NULL, NULL, NULL);
 	}
 	if (rows->len > TABLE_MAX_ROWS)
 	{
@@ -1591,8 +1607,12 @@ pop_frame(
 	g_string_append_printf(s->html, "</%s>", name);
 	if (strcmp(name, "a") == 0)
 		close_link(s, f);
-	if (strcmp(name, "pre") == 0 && s->pre_depth > 0)
-		s->pre_depth--;
+	/* the outermost <pre> ended: a code block */
+	if (strcmp(name, "pre") == 0 && s->pre_depth > 0 && --s->pre_depth == 0)
+	{
+		lattice_rich_builder_mark_pre(s->b, s->pre_start, lattice_rich_builder_get_length(s->b), s->pre_lang);
+		g_clear_pointer(&s->pre_lang, g_free);
+	}
 	g_array_set_size(s->stack, s->stack->len - 1);
 	update_prefix(s);
 
@@ -1954,7 +1974,11 @@ handle_start(
 		f.style |= LATTICE_TEXT_STYLE_CODE;
 		/* a fenced block that names its language is highlighted */
 		if (cls != NULL && s->pre_depth > 0)
+		{
 			f.code_lang = g_strdup(cls + strlen("language-"));
+			if (s->pre_lang == NULL)
+				s->pre_lang = g_strdup(f.code_lang);
+		}
 	}
 	else if (strcmp(name, "b") == 0 || strcmp(name, "strong") == 0)
 		f.style |= LATTICE_TEXT_STYLE_BOLD;
@@ -1984,7 +2008,9 @@ handle_start(
 	}
 	else if (strcmp(name, "pre") == 0)
 	{
-		f.style |= LATTICE_TEXT_STYLE_CODE;
+		f.style |= LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_CODE_BLOCK;
+		if (s->pre_depth == 0)
+			s->pre_start = lattice_rich_builder_get_length(s->b);
 		block_break(s, 1);
 	}
 	else if (strcmp(name, "table") == 0)
@@ -2244,6 +2270,7 @@ lattice_html_sanitize(
 	g_array_unref(s.stack);
 	g_clear_pointer(&s.table_rows, g_ptr_array_unref);
 	g_clear_pointer(&s.table_row, table_row_free);
+	g_clear_pointer(&s.pre_lang, g_free);
 	{
 		gchar *clean = NULL;
 		gchar *display = NULL;
