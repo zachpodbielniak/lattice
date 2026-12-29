@@ -788,6 +788,159 @@ lattice_app_set_theme(
 	return TRUE;
 }
 
+/* Whether the list option @key names @id. */
+static gboolean
+muted_list_has(
+	LatticeApp  *self,
+	const gchar *key,
+	const gchar *id
+){
+	g_auto(GStrv) muted = lattice_config_get_string_list(self->config, key);
+
+	return muted != NULL && g_strv_contains((const gchar * const *)muted, id);
+}
+
+/* Adds @id to the list option @key or takes it out, and saves. */
+static gboolean
+muted_list_set(
+	LatticeApp   *self,
+	const gchar  *key,
+	const gchar  *id,
+	gboolean      muted,
+	GError      **error
+){
+	g_auto(GStrv) now = NULL;
+	g_autoptr(GPtrArray) next = g_ptr_array_new();
+	guint i;
+
+	if (muted_list_has(self, key, id) == (muted != FALSE))
+		return TRUE;
+	now = lattice_config_get_string_list(self->config, key);
+	for (i = 0; now != NULL && now[i] != NULL; i++)
+		if (g_strcmp0(now[i], id) != 0)
+			g_ptr_array_add(next, now[i]);
+	if (muted)
+		g_ptr_array_add(next, (gpointer)id);
+	g_ptr_array_add(next, NULL);
+	if (!lattice_config_set_string_list(self->config, key, (const gchar * const *)next->pdata, error))
+		return FALSE;
+	/* written on the I/O thread; a failure there is logged */
+	lattice_config_save_in_background(self->config);
+	return TRUE;
+}
+
+/**
+ * lattice_app_get_room_muted:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ *
+ * Whether @room_id itself is in `notifications.muted_rooms`: its messages
+ * never notify on this device.  Incoming calls still ring.  A room may
+ * also be quiet because of a space (lattice_app_get_space_muted()) or the
+ * account's own notification level for it, which every client shares.
+ *
+ * Returns: %TRUE if the room is muted here
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_get_room_muted(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	return muted_list_has(self, "notifications.muted_rooms", room_id);
+}
+
+/**
+ * lattice_app_set_room_muted:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ * @muted: %TRUE to mute, %FALSE to notify again
+ * @error: return location for a #GError
+ *
+ * Adds @room_id to `notifications.muted_rooms` or takes it out, and saves
+ * the configuration in the background.  It is this device's setting: the
+ * account's push rules stay as they are.
+ *
+ * Returns: %TRUE if the setting is in force
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_set_room_muted(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	gboolean      muted,
+	GError      **error
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	if (*room_id != '!')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a room's id");
+		return FALSE;
+	}
+	return muted_list_set(self, "notifications.muted_rooms", room_id, muted, error);
+}
+
+/**
+ * lattice_app_get_space_muted:
+ * @self: a #LatticeApp
+ * @space_id: a space's room id
+ *
+ * Whether @space_id itself is in `notifications.muted_spaces`: messages in
+ * its rooms, those of the spaces in it included, never notify on this
+ * device.  Incoming calls still ring.
+ *
+ * Returns: %TRUE if the space is muted here
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_get_space_muted(
+	LatticeApp  *self,
+	const gchar *space_id
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(space_id != NULL, FALSE);
+	return muted_list_has(self, "notifications.muted_spaces", space_id);
+}
+
+/**
+ * lattice_app_set_space_muted:
+ * @self: a #LatticeApp
+ * @space_id: a space's room id
+ * @muted: %TRUE to mute, %FALSE to notify again
+ * @error: return location for a #GError
+ *
+ * Adds @space_id to `notifications.muted_spaces` or takes it out, and
+ * saves the configuration in the background.  It is this device's
+ * setting: the account's push rules, which every client shares, stay as
+ * they are.
+ *
+ * Returns: %TRUE if the setting is in force
+ *
+ * Since: 0.67.0
+ */
+gboolean
+lattice_app_set_space_muted(
+	LatticeApp   *self,
+	const gchar  *space_id,
+	gboolean      muted,
+	GError      **error
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(space_id != NULL, FALSE);
+	if (*space_id != '!')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a space's id");
+		return FALSE;
+	}
+	return muted_list_set(self, "notifications.muted_spaces", space_id, muted, error);
+}
+
 /*
  * Importing or removing a theme, in steps: an import reads the chosen
  * file on a worker thread; the change to the theme folder runs on the I/O

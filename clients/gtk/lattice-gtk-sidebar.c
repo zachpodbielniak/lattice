@@ -208,6 +208,13 @@ read_menu_show(
 	g_object_set_data(G_OBJECT(button), "lattice-anchor", anchor);
 	g_signal_connect(button, "clicked", G_CALLBACK(on_read_menu_activate), self);
 	gtk_box_append(GTK_BOX(box), button);
+	/* a space's or a room's menu mutes it on this device */
+	if (mode != READ_MENU_ROOM && g_object_get_data(G_OBJECT(anchor), "lattice-space-id") != NULL)
+		gtk_box_append(GTK_BOX(box), lattice_gtk_spaces_mute_item(self, g_object_get_data(G_OBJECT(anchor),
+		                                                                                 "lattice-space-id"), TRUE));
+	else if (mode == READ_MENU_ROOM)
+		gtk_box_append(GTK_BOX(box), lattice_gtk_spaces_mute_item(self, g_object_get_data(G_OBJECT(anchor),
+		                                                                                 "lattice-room-id"), FALSE));
 	/* a room's menu opens it beside the others (lattice-gtk-tiles.c) and
 	 * moves it between groups (lattice-gtk-room-groups.c) */
 	if (mode == READ_MENU_ROOM)
