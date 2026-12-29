@@ -2338,6 +2338,32 @@ test_invitation(void)
 	client_down(&c);
 }
 
+/* "Mark as read" is there for a room with unread messages, also when they
+ * do not notify (a muted room: a dot and no count), and for no other. */
+static void
+test_room_menu_unread(void)
+{
+	static const LatticeRoomFlags flags[] = { LATTICE_ROOM_FLAGS_NONE, LATTICE_ROOM_FLAGS_UNREAD };
+	Client c;
+	guint i;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	for (i = 0; i < G_N_ELEMENTS(flags); i++)
+	{
+		g_autoptr(LatticeRoomData) data = lattice_room_data_new(PLAIN, "Weekend plans");
+
+		lattice_room_data_set_activity(data, 1000, NULL);
+		lattice_room_data_set_flags(data, flags[i]);
+		lattice_room_list_model_update_room(c.self->rooms, data);
+		lattice_lrg_open_room_menu(c.self, PLAIN);
+		g_assert_cmpint(lattice_lrg_form_find(lattice_lrg_form_top(c.self)->rows, "read") != NULL, ==, i == 1);
+		lattice_lrg_close_forms(c.self);
+	}
+	client_down(&c);
+}
+
 /* A room's menu and the groups: what is moved is moved, what is shut is shut. */
 static void
 test_room_menu(void)
@@ -5831,6 +5857,7 @@ main(
 	g_test_add_func("/lrgui/recovery-key", test_recovery_key);
 	g_test_add_func("/lrgui/invitation", test_invitation);
 	g_test_add_func("/lrgui/room-menu", test_room_menu);
+	g_test_add_func("/lrgui/room-menu-unread", test_room_menu_unread);
 	g_test_add_func("/lrgui/drag/edges", test_drag_edges);
 	g_test_add_func("/lrgui/drag/room", test_drag_room);
 	g_test_add_func("/lrgui/tips", test_tips);
