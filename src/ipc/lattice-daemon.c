@@ -978,7 +978,8 @@ open_room(
 
 /* Our socket's file went (the runtime directory was cleared at the end of
  * the session, somebody removed it): nobody can connect or even ask us to
- * stop any more, so there is nothing left to run for. */
+ * stop any more, so there is nothing left to run for.  Its folder is
+ * watched: macOS cannot watch a socket. */
 static void
 on_socket_file(
 	GFileMonitor      *monitor,
@@ -988,11 +989,14 @@ on_socket_file(
 	gpointer           user_data
 ){
 	LatticeDaemon *self = user_data;
+	g_autoptr(GFile) socket = g_file_new_for_path(self->path);
 
 	(void)monitor;
-	(void)file;
 	(void)other;
 	if (event != G_FILE_MONITOR_EVENT_DELETED || !self->running)
+		return;
+	/* the socket, or the folder with it */
+	if (!g_file_equal(file, socket) && !g_file_has_prefix(socket, file))
 		return;
 	g_warning("daemon: the socket %s was removed; stopping", self->path);
 	g_signal_emit(self, signals[SIGNAL_STOP_REQUESTED], 0, FALSE);
@@ -1121,8 +1125,9 @@ lattice_daemon_start(
 
 	{
 		g_autoptr(GFile) file = g_file_new_for_path(self->path);
+		g_autoptr(GFile) folder = g_file_get_parent(file);
 
-		self->socket_watch = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
+		self->socket_watch = g_file_monitor_directory(folder, G_FILE_MONITOR_NONE, NULL, NULL);
 		if (self->socket_watch != NULL)
 			g_signal_connect(self->socket_watch, "changed", G_CALLBACK(on_socket_file), self);
 	}
