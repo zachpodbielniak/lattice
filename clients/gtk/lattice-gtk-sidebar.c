@@ -1531,3 +1531,239 @@ lattice_gtk_show_home(
 	if (adw_overlay_split_view_get_collapsed(self->split))
 		adw_overlay_split_view_set_show_sidebar(self->split, FALSE);
 }
+
+/* ── make gui-smoke: a room's menu, with spaces ──────────────────────── */
+
+#define SPACES_SMOKE_ROOM   "!lobby:mock.test"
+#define SPACES_SMOKE_SPACE  "!space0:mock.test"
+#define SPACES_SMOKE_WAIT_US (8 * G_USEC_PER_SEC)
+
+typedef struct
+{
+	LatticeGtkBackend *self;
+	GSourceFunc        next;      /* the screenshot, which ends the run */
+	GtkWidget         *popover;   /* weak: the open menu */
+	gint64             until;
+	guint              step;
+} SpacesSmoke;
+
+/* The row or button whose menu is @id's. */
+static GtkWidget *
+spaces_smoke_anchor(
+	GtkWidget   *widget,
+	const gchar *id
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (g_object_get_data(G_OBJECT(widget), "lattice-read-menu") != NULL &&
+	    g_strcmp0(g_object_get_data(G_OBJECT(widget), "lattice-room-id"), id) == 0)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL; child = gtk_widget_get_next_sibling(child))
+		found = spaces_smoke_anchor(child, id);
+	return found;
+}
+
+/* The menu's entries about spaces into @out; the one called @label, or
+ * the first of all when that is NULL. */
+static GtkWidget *
+spaces_smoke_entries(
+	GtkWidget   *widget,
+	const gchar *label,
+	GString     *out
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (GTK_IS_BUTTON(widget))
+	{
+		GtkWidget *text = gtk_button_get_child(GTK_BUTTON(widget));
+		const gchar *name = GTK_IS_LABEL(text) ? gtk_label_get_text(GTK_LABEL(text)) : "";
+
+		if (out != NULL && (g_str_has_prefix(name, "Add to ") || g_str_has_prefix(name, "Remove from ")))
+			g_string_append_printf(out, " [%s]", name);
+		return label == NULL || strcmp(name, label) == 0 ? widget : NULL;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *one = spaces_smoke_entries(child, label, out);
+
+		if (found == NULL)
+			found = one;
+	}
+	return found;
+}
+
+static gboolean
+spaces_smoke_open(
+	SpacesSmoke *s,
+	const gchar *id
+){
+	GtkWidget *anchor = spaces_smoke_anchor(s->self->window, id);
+	GtkWidget *child;
+
+	g_clear_weak_pointer(&s->popover);
+	if (anchor == NULL)
+	{
+		g_print("gui-smoke: spaces: no row for %s\n", id);
+		return FALSE;
+	}
+	read_menu_show(s->self, anchor, 10, 10);
+	for (child = gtk_widget_get_first_child(anchor); child != NULL; child = gtk_widget_get_next_sibling(child))
+		if (GTK_IS_POPOVER(child))
+			g_set_weak_pointer(&s->popover, child);
+	return s->popover != NULL;
+}
+
+static void
+spaces_smoke_close(
+	SpacesSmoke *s
+){
+	if (s->popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(s->popover));
+	g_clear_weak_pointer(&s->popover);
+}
+
+/* Presses the menu's entry @label. */
+static void
+spaces_smoke_press(
+	SpacesSmoke *s,
+	const gchar *label
+){
+	GtkWidget *entry = s->popover != NULL ? spaces_smoke_entries(s->popover, label, NULL) : NULL;
+
+	if (entry == NULL)
+		g_print("gui-smoke: spaces: no entry \"%s\"\n", label);
+	else
+		g_signal_emit_by_name(entry, "clicked");
+	g_clear_weak_pointer(&s->popover);
+}
+
+static void
+spaces_smoke_print(
+	SpacesSmoke *s,
+	const gchar *what
+){
+	g_autoptr(GString) entries = g_string_new(NULL);
+
+	if (s->popover != NULL)
+		(void)spaces_smoke_entries(s->popover, "", entries);
+	/* with many spaces only how many: the height is what counts there */
+	if (entries->len > 200)
+		g_string_assign(entries, " many");
+	g_print("gui-smoke: spaces: %s:%s\n", what, entries->len > 0 ? entries->str : " nothing");
+}
+
+/* Where the first entry lies in the menu, and whether all of the menu is
+ * on the screen. */
+static void
+spaces_smoke_place(
+	SpacesSmoke *s
+){
+	GtkWidget *contents = s->popover != NULL ? gtk_widget_get_first_child(s->popover) : NULL;
+	GtkWidget *first = contents != NULL ? spaces_smoke_entries(contents, NULL, NULL) : NULL;
+	GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(s->self->window));
+	GdkMonitor *monitor = gdk_display_get_monitor_at_surface(gtk_widget_get_display(s->self->window), surface);
+	GdkRectangle screen = { 0, 0, 0, 0 };
+	graphene_rect_t box;
+
+	if (first == NULL || monitor == NULL || !gtk_widget_compute_bounds(first, contents, &box))
+	{
+		g_print("gui-smoke: spaces: the menu is not there\n");
+		return;
+	}
+	gdk_monitor_get_geometry(monitor, &screen);
+	g_print("gui-smoke: spaces: first entry %.0f px from the menu's edge, menu %s the screen\n",
+	        (gdouble)MIN(box.origin.x, box.origin.y),
+	        gtk_widget_get_height(contents) <= screen.height ? "fits" : "is higher than");
+}
+
+/* How many rooms the space itself has now. */
+static guint
+spaces_smoke_rooms(
+	SpacesSmoke *s
+){
+	g_autoptr(GListModel) rooms = lattice_room_list_model_list_in_space(s->self->rooms, SPACES_SMOKE_SPACE, TRUE);
+
+	return g_list_model_get_n_items(rooms);
+}
+
+static gboolean
+spaces_smoke_step(
+	gpointer user_data
+){
+	SpacesSmoke *s = user_data;
+	gboolean dragged = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SPACES"), "drag") == 0;
+
+	switch (s->step)
+	{
+	case 0:
+		/* somebody invited the user to a room */
+		{
+			g_autoptr(LatticeRoomData) data = lattice_room_data_new("!invited:mock.test", "Invited");
+
+			lattice_room_data_set_flags(data, LATTICE_ROOM_FLAGS_INVITE);
+			lattice_room_list_model_update_room(s->self->rooms, data);
+		}
+		/* a room dropped by the real pointer is in the space already */
+		if (dragged)
+		{
+			g_print("gui-smoke: spaces: dragged: %u in the space\n", spaces_smoke_rooms(s));
+			break;
+		}
+		(void)spaces_smoke_open(s, SPACES_SMOKE_ROOM);
+		s->step++;
+		return G_SOURCE_CONTINUE;
+	case 1:
+		spaces_smoke_place(s);
+		spaces_smoke_print(s, "a room's menu");
+		spaces_smoke_press(s, "Add to Space 0");
+		s->until = g_get_monotonic_time() + SPACES_SMOKE_WAIT_US;
+		s->step++;
+		return G_SOURCE_CONTINUE;
+	case 2:
+		if (spaces_smoke_rooms(s) == 0 && g_get_monotonic_time() < s->until)
+			return G_SOURCE_CONTINUE;
+		g_print("gui-smoke: spaces: added: %u in the space\n", spaces_smoke_rooms(s));
+		(void)spaces_smoke_open(s, SPACES_SMOKE_ROOM);
+		spaces_smoke_print(s, "its menu then");
+		spaces_smoke_press(s, "Remove from Space 0");
+		s->until = g_get_monotonic_time() + SPACES_SMOKE_WAIT_US;
+		s->step++;
+		return G_SOURCE_CONTINUE;
+	case 3:
+		if (spaces_smoke_rooms(s) > 0 && g_get_monotonic_time() < s->until)
+			return G_SOURCE_CONTINUE;
+		g_print("gui-smoke: spaces: removed: %u in the space\n", spaces_smoke_rooms(s));
+		(void)spaces_smoke_open(s, "!invited:mock.test");
+		spaces_smoke_print(s, "an invitation's menu");
+		spaces_smoke_close(s);
+		break;
+	default:
+		break;
+	}
+	g_timeout_add(300, s->next, s->self);
+	g_free(s);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * lattice_gtk_sidebar_smoke_spaces:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_SPACES=1, signed in to a mock with
+ * spaces): a room's menu puts it into a space and takes it out, offers only
+ * the spaces the user may change, keeps its entries off its edge and fits
+ * the screen; an invitation's offers none.  With "drag" a real pointer
+ * dropped the room on the space before.
+ */
+void
+lattice_gtk_sidebar_smoke_spaces(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+){
+	SpacesSmoke *s = g_new0(SpacesSmoke, 1);
+
+	s->self = self;
+	s->next = next;
+	g_timeout_add(500, spaces_smoke_step, s);
+}

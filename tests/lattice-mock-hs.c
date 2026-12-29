@@ -10,7 +10,7 @@
  * until SIGINT or SIGTERM.  tools/lattice-gui-smoke.sh points a headless
  * lattice at it.  Nothing leaves 127.0.0.1.
  *
- * Usage: lattice-mock-hs [--long N]
+ * Usage: lattice-mock-hs [--long N | --spaces N]
  *
  * --long N adds "Old friends", a chat of N messages spread over the past
  * months (one every three hours), of which the first sync brings only the
@@ -18,6 +18,10 @@
  * "dentist" is in one recent message, in the one worth finding six weeks
  * back, and in the second; every 150th message is encrypted with a key
  * nobody has.
+ *
+ * --spaces N adds N spaces, "Space 0" and on.  Alice may change all but
+ * "Space 1".  A room put into one or taken out comes back with the next
+ * sync, as from a real server.
  *
  * Profiles can be changed (a name, a picture), and every picture asked for
  * is a line "download <media id>" on stdout: the smoke test counts them.
@@ -40,6 +44,10 @@
 #define MOCK_LONG_STEP_MS (G_GINT64_CONSTANT(3) * 3600 * 1000)
 #define MOCK_LONG_FIND    (340)
 #define MOCK_LONG_MAX     (200000)
+
+#define MOCK_SPACES_MAX (100)
+#define MOCK_ROOMS_PATH "/_matrix/client/v3/rooms/"
+#define MOCK_CHILD_PATH "/state/m.space.child/"
 
 static gboolean
 on_signal(
@@ -227,6 +235,54 @@ on_media(
 	g_timeout_add_full(G_PRIORITY_DEFAULT, MOCK_PICTURE_MS, send_picture, g_object_ref(msg), g_object_unref);
 }
 
+/* --spaces: a change of a space's rooms, kept and synced. */
+static void
+on_space_child(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	E2Server *server = user_data;
+	const gchar *at = strstr(request->path, MOCK_CHILD_PATH);
+	g_autofree gchar *space = NULL;
+
+	if (at == NULL)
+	{
+		h_rooms_put(mock, msg, request, server);
+		return;
+	}
+	space = g_strndup(request->path + strlen(MOCK_ROOMS_PATH), (gsize)(at - request->path) - strlen(MOCK_ROOMS_PATH));
+	th_rooms_put_handler(mock, msg, request, server->th);
+	add_event(server, space, "m.space.child", at + strlen(MOCK_CHILD_PATH), TH_ALICE, request->body);
+	e2_kick(server);
+}
+
+static void
+add_spaces(
+	E2Server *server,
+	guint     n
+){
+	static const gchar *const alice[] = { TH_ALICE, NULL };
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("!space%u:mock.test", i);
+		g_autofree gchar *name = g_strdup_printf("{\"name\":\"Space %u\"}", i);
+		JsonArray *events;
+
+		e2_create_room(server, id, alice);
+		events = e2_array(e2_child(server->rooms, id), "events");
+		json_object_set_string_member(e2_child(json_array_get_object_element(events, 0), "content"), "type", "m.space");
+		if (i == 1)
+			add_event(server, id, "m.room.power_levels", "", TH_ALICE,
+			          "{\"users\":{\"" TH_ALICE "\":0},\"state_default\":50}");
+		add_event(server, id, "m.room.name", "", TH_ALICE, name);
+	}
+	mock_homeserver_add_handler(server->th->mock, "PUT", MOCK_ROOMS_PATH "*", on_space_child, server);
+}
+
 int
 main(
 	int    argc,
@@ -237,12 +293,16 @@ main(
 	g_autoptr(GMainLoop) loop = NULL;
 	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
 	guint64 n_long = 0;
+	guint64 n_spaces = 0;
 	guint i;
 
-	if (argc != 1 && (argc != 3 || g_strcmp0(argv[1], "--long") != 0 ||
-	                  !g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_LONG_MAX, &n_long, NULL)))
+	if (argc != 1 &&
+	    !(argc == 3 && g_strcmp0(argv[1], "--long") == 0 &&
+	      g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_LONG_MAX, &n_long, NULL)) &&
+	    !(argc == 3 && g_strcmp0(argv[1], "--spaces") == 0 &&
+	      g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_SPACES_MAX, &n_spaces, NULL)))
 	{
-		fprintf(stderr, "usage: lattice-mock-hs [--long N]\n");
+		fprintf(stderr, "usage: lattice-mock-hs [--long N | --spaces N]\n");
 		return 2;
 	}
 	server = e2_server_new();
@@ -271,6 +331,8 @@ main(
 	}
 	if (n_long > 0)
 		add_long_room(server, (guint)n_long);
+	if (n_spaces > 0)
+		add_spaces(server, (guint)n_spaces);
 	printf("url %s\n", th_url(server->th));
 	fflush(stdout);
 

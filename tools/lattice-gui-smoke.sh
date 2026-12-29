@@ -18,7 +18,8 @@
 # events, as after a night offline); the run fails unless the frontend
 # loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
-# Then the people offered under an "Invite" field (people_field below).
+# Then the people offered under an "Invite" field (people_field below), and
+# putting rooms into spaces (space_menus below).
 # Then the account button's face (account_face below): initials, a picture,
 # initials again, another account.
 #
@@ -439,6 +440,68 @@ people_keys () {
 	echo "gui-smoke: people: real keys \"${3}\": ${4}"
 }
 
+# space_menus <build dir>:
+# Rooms and spaces (LATTICE_GUI_SMOKE_SPACES), signed in to a mock
+# homeserver with spaces: a room's menu adds it to a space and removes it,
+# offers only the spaces the user may change, and none for an invitation;
+# with 40 spaces the menu still fits the screen; a real pointer
+# (tests/gi/real-drag.py) drops the room on a space.
+space_menus () {
+	local build="${1}"
+	local run
+	local line
+	local shome
+	local log
+	local command
+	local -A spaces=([few]=2 [many]=40 [drag]=2)
+	local -A want=(
+		[few]="first entry 6 px from the menu's edge, menu fits the screen|a room's menu: [Add to Space 0]|added: 1 in the space|its menu then: [Remove from Space 0]|removed: 0 in the space|an invitation's menu: nothing"
+		[many]="first entry 6 px from the menu's edge, menu fits the screen|a room's menu: many|added: 1 in the space"
+		[drag]='dragged: 1 in the space'
+	)
+
+	for run in few many drag
+	do
+		shome="${home}/spaces-${run}"
+		log="${build}/gui-smoke-spaces-${run}.log"
+		command=("${build}/lattice" --backend gtk)
+		if [[ "${run}" == drag ]]
+		then
+			if ! python3 -I -c "import gi; gi.require_version('Gio', '2.0')" > /dev/null 2>&1
+			then
+				echo 'gui-smoke: spaces: dragging skipped (needs python3-gobject)'
+				continue
+			fi
+			command=(python3 -I tests/gi/real-drag.py '180,222:24,124' -- "${command[@]}")
+		fi
+		mkdir -p "${shome}/.config/lattice"
+		stop_mock
+		start_mock "${build}" "${shome}" --spaces "${spaces[${run}]}"
+		"${build}/lattice" --generate-yaml-config \
+			| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+			> "${shome}/.config/lattice/config.yaml"
+		tools/lattice-headless.sh --size 1100x720 env HOME="${shome}" XDG_CONFIG_HOME="${shome}/.config" \
+			XDG_DATA_HOME="${shome}/.local/share" XDG_STATE_HOME="${shome}/.local/state" \
+			XDG_CACHE_HOME="${shome}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+			LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+			LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_GUI_SMOKE_SPACES="${run}" \
+			LATTICE_GUI_SMOKE_HOLD_S="$([[ "${run}" == drag ]] && echo 12 || echo 2)" \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-spaces-${run}.png")" \
+			"${command[@]}" > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+		while IFS= read -r -d '|' line
+		do
+			if ! grep -qxF "gui-smoke: spaces: ${line}" "${log}"
+			then
+				grep '^gui-smoke: spaces' "${log}" >&2
+				echo "gui-smoke: spaces (${run}): never saw: ${line}" >&2
+				exit 1
+			fi
+		done <<< "${want[${run}]}|"
+		grep '^gui-smoke: spaces' "${log}"
+	done
+	stop_mock
+}
+
 # search_back <build dir>:
 # A chat of months, of which the first sync brought the newest messages
 # (lattice-mock-hs --long): C-c s says the day it searched back to and
@@ -590,6 +653,7 @@ main () {
 
 	account_face "${build}"
 	people_field "${build}"
+	space_menus "${build}"
 	search_back "${build}"
 
 	# the demo's call view, headless (test patterns only, no capture device)
@@ -942,6 +1006,36 @@ EDITOR
 		exit 1
 	fi
 	grep -E '^gui-smoke: (presence|unread dot|undecryptable|send later|locked|unlocked)' "${presence_log}"
+
+	# the text of an unread room: heavier than a read one's, and further
+	# from the window's colour, in a light window and in a dark one
+	# (Dracula: a dark theme whose text is not white already)
+	local unread_log="${build}/gui-smoke-unread.log"
+	local unread_theme
+	for unread_theme in light dracula
+	do
+		mkdir -p "${home}/unread-${unread_theme}/.config/lattice"
+		"${build}/lattice" --generate-yaml-config | sed -e "s/^\( *theme:\).*/\1 ${unread_theme}/" \
+			> "${home}/unread-${unread_theme}/.config/lattice/config.yaml"
+		tools/lattice-headless.sh env HOME="${home}/unread-${unread_theme}" \
+			XDG_CONFIG_HOME="${home}/unread-${unread_theme}/.config" \
+			XDG_DATA_HOME="${home}/unread-${unread_theme}/.local/share" \
+			XDG_STATE_HOME="${home}/unread-${unread_theme}/.local/state" \
+			XDG_CACHE_HOME="${home}/unread-${unread_theme}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
+			LATTICE_GUI_SMOKE_UNREAD=1 LATTICE_SCREENSHOT_WAIT_MS=3000 \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-unread-${unread_theme}.png")" \
+			"${build}/lattice" --demo --backend gtk > "${unread_log}.${unread_theme}" 2>&1 \
+			|| { tail -20 "${unread_log}.${unread_theme}" >&2; exit 1; }
+	done
+	cat "${unread_log}".{light,dracula} > "${unread_log}"
+	if [[ "$(grep -cE '^gui-smoke: unread text \((light|dark), (name|last message)\): weight 800 of 400, stands out more$' \
+		"${unread_log}")" -ne 4 ]]
+	then
+		grep '^gui-smoke: unread' "${unread_log}" >&2
+		echo 'gui-smoke: an unread room does not stand out from a read one' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: unread text' "${unread_log}"
 
 	# the app lock closed at start-up (a stored PIN): the window's first
 	# frame is the lock page, never a room, and the PIN entry has the keys

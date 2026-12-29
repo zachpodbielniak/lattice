@@ -2294,6 +2294,12 @@ lattice_gtk_emote_sticker_command(
 	const gchar    *argument
 );
 
+void
+lattice_gtk_sidebar_smoke_spaces(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
 /* lattice-gtk-people.c: people to choose from under a field that names one */
 GtkWidget *
 lattice_gtk_people_new(
