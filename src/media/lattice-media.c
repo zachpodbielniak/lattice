@@ -1327,13 +1327,14 @@ compute_blurhash(
 /*
  * compress_image:
  *
- * Downscales to fit LATTICE_MEDIA_COMPRESS_MAX_DIMENSION and re-encodes:
+ * Downscales to fit @max pixels a side and re-encodes:
  * JPEG (quality 85) without alpha, PNG with it.  gdk-pixbuf writes no
  * metadata unless asked to, so the result is clean as well.
  */
 static gboolean
 compress_image(
 	LatticeMediaUpload  *upload,
+	guint                max,
 	GError             **error
 ){
 	g_autoptr(GdkPixbuf) pixbuf = NULL;
@@ -1341,7 +1342,7 @@ compress_image(
 	gsize size;
 	gboolean alpha;
 
-	pixbuf = decode_fit(upload->data, LATTICE_MEDIA_COMPRESS_MAX_DIMENSION, error);
+	pixbuf = decode_fit(upload->data, max, error);
 	if (pixbuf == NULL)
 		return FALSE;
 	/* Android's decoder always gives an alpha channel; a JPEG has none */
@@ -1465,7 +1466,7 @@ lattice_media_prepare_sync(
 		g_autoptr(GError) local = NULL;
 
 		/* a decode failure keeps the (stripped) original */
-		if (!compress_image(upload, &local))
+		if (!compress_image(upload, LATTICE_MEDIA_COMPRESS_MAX_DIMENSION, &local))
 			g_debug("media: not compressed: %s", local->message);
 	}
 	if (upload->is_image)
@@ -1549,6 +1550,127 @@ lattice_media_prepare_finish(
 ){
 	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
 	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── a picture for a custom emoji ────────────────────────────────────── */
+
+/* The side an emoji's picture is scaled down to: it is drawn at the height
+ * of text, larger in a picker and on a dense screen. */
+#define EMOJI_MAX_SIDE (256)
+
+typedef struct
+{
+	gchar    *path;
+	gboolean  strip;
+	gsize     max_bytes;
+} EmojiPrepare;
+
+static void
+emoji_prepare_free(
+	gpointer data
+){
+	EmojiPrepare *p = data;
+
+	g_free(p->path);
+	g_free(p);
+}
+
+#ifdef LATTICE_HAVE_PIXBUF
+/* Whether the picture may be more than one frame: scaling it down would
+ * leave the first.  A still one with these four bytes in it by chance is
+ * only not scaled. */
+static gboolean
+may_be_animated(
+	GBytes *data
+){
+	gsize len;
+	const guint8 *d = g_bytes_get_data(data, &len);
+	const gchar *type = magic_image_type(d, len);
+	const gchar *mark = g_strcmp0(type, "image/png") == 0 ? "acTL" : g_strcmp0(type, "image/webp") == 0 ? "ANIM" : NULL;
+	gsize i;
+
+	if (g_strcmp0(type, "image/gif") == 0)
+		return TRUE;
+	for (i = 0; mark != NULL && i + 4 <= len; i++)
+		if (memcmp(d + i, mark, 4) == 0)
+			return TRUE;
+	return FALSE;
+}
+#endif
+
+static void
+emoji_prepare_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	EmojiPrepare *p = task_data;
+	g_autoptr(LatticeMediaUpload) upload = NULL;
+	GError *error = NULL;
+	gsize len;
+	const guint8 *d;
+
+	(void)source;
+	upload = lattice_media_prepare_sync(p->path, p->strip, FALSE, cancellable, &error);
+	if (upload == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	d = g_bytes_get_data(upload->data, &len);
+	if (!upload->is_image || magic_image_type(d, len) == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a PNG, JPEG, GIF or WebP picture");
+		return;
+	}
+#ifdef LATTICE_HAVE_PIXBUF
+	if ((upload->width > EMOJI_MAX_SIDE || upload->height > EMOJI_MAX_SIDE) && !may_be_animated(upload->data) &&
+	    !compress_image(upload, EMOJI_MAX_SIDE, &error))
+	{
+		/* others could not draw it either; the decoder's words are not shown */
+		g_debug("media: an emoji's picture could not be read: %s", error->message);
+		g_clear_error(&error);
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the picture cannot be read");
+		return;
+	}
+#endif
+	if (p->max_bytes > 0 && g_bytes_get_size(upload->data) > p->max_bytes)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE,
+		                        "the picture is larger than %" G_GSIZE_FORMAT " KiB (stickers.max_size_kb)",
+		                        p->max_bytes / 1024);
+		return;
+	}
+	g_task_return_pointer(task, g_steal_pointer(&upload), (GDestroyNotify)lattice_media_upload_free);
+}
+
+/*
+ * lattice_media_prepare_emoji_async:
+ *
+ * A picture made ready to be a custom emoji, on a worker thread: a PNG,
+ * JPEG, GIF or WebP by its bytes, scaled down to EMOJI_MAX_SIDE unless it
+ * may be animated, its metadata removed, refused over @max_bytes.
+ * Completed with lattice_media_prepare_finish().
+ */
+void
+lattice_media_prepare_emoji_async(
+	const gchar         *path,
+	gboolean             strip_metadata,
+	gsize                max_bytes,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = g_task_new(NULL, cancellable, callback, user_data);
+	EmojiPrepare *p = g_new0(EmojiPrepare, 1);
+
+	g_task_set_source_tag(task, lattice_media_prepare_emoji_async);
+	p->path = g_strdup(path);
+	p->strip = strip_metadata;
+	p->max_bytes = max_bytes;
+	g_task_set_task_data(task, p, emoji_prepare_free);
+	g_task_run_in_thread(task, emoji_prepare_thread);
 }
 
 /* ── sounds and films from a room ────────────────────────────────────── */

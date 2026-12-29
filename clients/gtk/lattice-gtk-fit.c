@@ -209,6 +209,13 @@ open_stickers(
 }
 
 static void
+open_custom_emoji(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_emoji_dialog(self->chat);
+}
+
+static void
 open_media_picker(
 	LatticeGtkBackend *self
 ){
@@ -451,6 +458,7 @@ static const FitStep STEPS[] =
 	{ "location", open_location },
 	{ "game", open_game },
 	{ "stickers", open_stickers },
+	{ "custom-emoji", open_custom_emoji },
 	{ "media-picker", open_media_picker },
 	{ "widget-add", open_widget_add },
 	{ "query", open_query },

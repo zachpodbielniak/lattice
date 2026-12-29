@@ -68,6 +68,41 @@ lattice_account_delete_room_pack_async(
 	gpointer             user_data
 );
 
+GListModel *
+lattice_account_list_own_emoji(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
+void
+lattice_account_add_emoji_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *shortcode,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_account_remove_emoji_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *state_key,
+	const gchar         *shortcode,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_account_change_emoji_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+);
+
 void
 lattice_account_set_emote_room_enabled_async(
 	LatticeAccount      *self,

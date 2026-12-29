@@ -415,6 +415,8 @@ run_emotes(
 	GCancellable *c = lattice_ipc_call_get_cancellable(call);
 	const gchar *room_id = lattice_ipc_get_string(params, "room");
 	const gchar *state_key = lattice_ipc_get_string(params, "state_key");
+	const gchar *shortcode = lattice_ipc_get_string(params, "shortcode");
+	const gchar *path = lattice_ipc_get_string(params, "path");
 
 	if (strcmp(method, "emotes.open") == 0)
 		lattice_ipc_call_return(call, lattice_watch_open_emotes(watch, room_id));
@@ -430,6 +432,12 @@ run_emotes(
 			lattice_account_publish_sticker_pack_async(account, pack, room_id, state_key, c, on_done,
 			                                           pending_ok(call, (BoolFinish)lattice_account_publish_sticker_pack_finish));
 	}
+	else if (strcmp(method, "emotes.add") == 0 && shortcode != NULL && path != NULL && g_path_is_absolute(path))
+		lattice_account_add_emoji_async(account, room_id, shortcode, path, c, on_done,
+		                                pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));
+	else if (strcmp(method, "emotes.remove") == 0 && shortcode != NULL)
+		lattice_account_remove_emoji_async(account, room_id, state_key, shortcode, c, on_done,
+		                                   pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));
 	else if (strcmp(method, "emotes.delete") == 0)
 		lattice_account_delete_room_pack_async(account, room_id, state_key, c, on_done,
 		                                       pending_ok(call, (BoolFinish)lattice_account_publish_sticker_pack_finish));

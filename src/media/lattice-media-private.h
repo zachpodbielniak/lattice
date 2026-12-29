@@ -52,6 +52,16 @@ lattice_media_prepare_async(
 	gpointer             user_data
 );
 
+G_GNUC_INTERNAL void
+lattice_media_prepare_emoji_async(
+	const gchar         *path,
+	gboolean             strip_metadata,
+	gsize                max_bytes,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
 G_GNUC_INTERNAL LatticeMediaUpload *
 lattice_media_prepare_finish(
 	GAsyncResult  *result,

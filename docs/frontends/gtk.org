@@ -32,6 +32,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-animation.c= | animated images: =LatticeGtkAnimation=, a =GdkPaintable= over the library's =LatticeAnimation= frames, and the per-picture watch that plays it only while mapped, in view and as =ui.gif_autoplay= says ([[file:../media/animated-images.org][animated images]]) |
 | =lattice-gtk-stickers.c= | the sticker picker: an =AdwDialog= (inside the window at any size), a search, a grid per pack, moved through with the keys =lattice_keymap_feed_picker()= names; the thumbnails, also the minibuffer's |
 | =lattice-gtk-emote.c= | custom emoji drawn inline (=LatticeGtkEmoteLabel=: a label with a square reserved per emoji, the image laid over it), the sticker picker's pack actions (publish, offer everywhere), =/sticker= |
+| =lattice-gtk-emoji.c= | custom emoji under the emoji chooser's own (a click writes =:name:=), and the dialog that adds and removes them ([[file:../stickers/index.org::*One emoji at a time][one emoji at a time]]) |
 | =lattice-gtk-composer.c= (send later) | the alarm button beside Send and "Scheduled (N)" ([[file:send-later.org][send later]]) |
 | =lattice-gtk-spaces.c= | the spaces rail beside the room list and the space browser (hierarchy, join, add and remove rooms), =/space= |
 | =lattice-gtk-moderation.c= | room previews before joining and knocking, report dialogs, the Moderation page of room settings (server access, joining from spaces, upgrade, report), tombstone banners, ignoring and the ignored-users group |

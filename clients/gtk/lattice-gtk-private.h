@@ -2241,6 +2241,18 @@ lattice_gtk_emote_sticker_command(
 	const gchar    *argument
 );
 
+/* lattice-gtk-emoji.c: custom emoji beside the chooser; adding, removing */
+void
+lattice_gtk_emoji_dialog(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_emoji_extend_chooser(
+	LatticeGtkChat *chat,
+	GtkWidget      *chooser
+);
+
 /* lattice-gtk-stickers.c: the sticker picker, inside the window */
 void
 lattice_gtk_stickers_open(
