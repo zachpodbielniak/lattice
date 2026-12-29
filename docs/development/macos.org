@@ -54,7 +54,7 @@ The same commands as on Linux; the Makefile finds the platform by itself (=uname
 | =lib= directory | =lib64= | =lib= |
 | Tallow plugins (=SUET=) | yes | no: the runtime's sandbox is seccomp and Landlock. Lua plugins work; the built-in Tallow ones (=gif-search=, the VENTURE suite) do not load |
 | Animated images (=GLYCIN=) | played | first frame: Homebrew has no glycin. Still images are decoded by gdk-pixbuf inside lattice's process, without glycin's sandbox |
-| Compiled shaders | kept on disk by Mesa | compiled again by every start, and by GTK's renderer after 15 seconds without use, a second or two each time. The GTK frontend sets =GSK_CACHE_TIMEOUT= to 8 hours (a value from the environment wins), so only the first use of a start waits |
+| Compiled shaders | kept on disk by Mesa | compiled again by every start, and by GTK's renderer after 15 seconds without use, a second or two each time. The GTK frontend sets =GSK_CACHE_TIMEOUT= to 8 hours (a value from the environment wins), and =clients/gtk/lattice-gtk-warmup.c= draws a dozen invisible shapes in the window's corner, one at a time, soon after it is shown, so that the first dialog finds its shaders compiled. The driver compiles once more per window, so a window or menu with a surface of its own still waits a little the first time |
 | Tray icon, screen sharing | yes | no: they need a session bus and the desktop portals |
 | Test memory cap | =ulimit -v= | none: macOS refuses it |
 

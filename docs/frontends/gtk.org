@@ -18,6 +18,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-message-actions.c= | a message's actions: the toolbar over the highlighted message, the right-click menu (Copy text as), Forward, Share, Remove, Pin, View source |
 | =lattice-gtk-timeline.c= | the transcript's row factory: one row per =LatticeTimelineItem= |
 | =lattice-gtk-markup.c= | GLib only: =lattice_gtk_markup_strip_links()=, the link-stripping half of =lattice_gtk_markup_parses()=; the link and the word at a place in a text, and a tooltip without its keys, for fingers (compiled into =tests/test-gtk-markup.c=) |
+| =lattice-gtk-warmup.c= | macOS: shaders are compiled soon after the window is shown, before a dialog needs them ([[file:../development/macos.org][compiled shaders]]) |
 | =lattice-gtk-touch.c= | fingers: scrolling, holding, the text bar, tooltips, the on-screen keyboard, Back ([[*Fingers (=lattice-gtk-touch.c=)][Fingers]]); =lattice-gtk-touch-smoke.c= is its half of =make gui-smoke= |
 | =lattice-gtk-system-key.c= | Android's fingerprint for the passphrase store (=LatticeSystemKey=), and the dialog when nothing opened it |
 | =lattice-gtk-files.c= | choosing files to open and save, through =lattice_file_fetch()= and =lattice_file_deliver()=: on Android a file is a document of another app, not a path ([[file:../development/android.org::*Files][Android]]) |

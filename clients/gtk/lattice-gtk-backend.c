@@ -3474,6 +3474,10 @@ on_activate(
 		gtk_widget_set_valign(mb, GTK_ALIGN_END);
 		gtk_widget_set_halign(mb, GTK_ALIGN_FILL);
 		gtk_overlay_add_overlay(GTK_OVERLAY(over), mb);
+#ifdef GDK_WINDOWING_MACOS
+		/* the first dialog of a start waits for no shader */
+		lattice_gtk_warmup_attach(GTK_OVERLAY(over));
+#endif
 		adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), lattice_gtk_lock_wrap(self, over));
 	}
 
