@@ -820,6 +820,7 @@ EDITOR
 		"${build}/lattice" --demo --backend gtk > "${presence_log}" 2>&1 || { tail -20 "${presence_log}" >&2; exit 1; }
 	if ! grep -qE '^gui-smoke: presence dots: online yes, away yes$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: presence header: Away$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: unread dot: round, ([1-9][0-9]*) x \1$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: undecryptable menu: .*retry-decrypt' "${presence_log}" ||
 		! grep -qE '^gui-smoke: send later button: yes$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: locked: presence dots shown no, header shown no, lock page shown yes$' "${presence_log}" ||
@@ -831,7 +832,7 @@ EDITOR
 		echo 'gui-smoke: presence, Retry decryption or Send later is missing, or the app lock shows something it hides' >&2
 		exit 1
 	fi
-	grep -E '^gui-smoke: (presence|undecryptable|send later|locked|unlocked)' "${presence_log}"
+	grep -E '^gui-smoke: (presence|unread dot|undecryptable|send later|locked|unlocked)' "${presence_log}"
 
 	# the app lock closed at start-up (a stored PIN): the window's first
 	# frame is the lock page, never a room, and the PIN entry has the keys
