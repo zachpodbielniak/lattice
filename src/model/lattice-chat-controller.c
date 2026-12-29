@@ -2947,6 +2947,41 @@ lattice_chat_controller_update_completion(
 }
 
 /**
+ * lattice_chat_controller_complete:
+ * @self: a #LatticeChatController
+ * @completion: the composer's completion
+ * @text: the composer text
+ * @cursor: the cursor, in characters; -1 for the end
+ * @max_results: most candidates to return; 0 for
+ *   %LATTICE_COMPLETION_MAX_RESULTS
+ *
+ * What a composer offers while the user types:
+ * lattice_composer_completion_complete(), for a command with the commands
+ * there are now.  Plugins load after the first room was opened, and are
+ * turned on and off later: a list read when the room opened would miss
+ * theirs.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeCompletionItem,
+ *   empty when there is no trigger
+ */
+GListModel *
+lattice_chat_controller_complete(
+	LatticeChatController     *self,
+	LatticeComposerCompletion *completion,
+	const gchar               *text,
+	gint                       cursor,
+	guint                      max_results
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	g_return_val_if_fail(LATTICE_IS_COMPOSER_COMPLETION(completion), NULL);
+	g_return_val_if_fail(text != NULL, NULL);
+
+	if (*text == '/')
+		lattice_chat_controller_update_completion(self, completion);
+	return lattice_composer_completion_complete(completion, text, cursor, max_results);
+}
+
+/**
  * lattice_chat_controller_set_custom_emoji:
  * @self: a #LatticeChatController
  * @packs: (nullable): a #GListModel of #LatticeStickerPack: the emote

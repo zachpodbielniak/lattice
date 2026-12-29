@@ -308,6 +308,15 @@ lattice_chat_controller_update_completion(
 	LatticeComposerCompletion *completion
 );
 
+GListModel *
+lattice_chat_controller_complete(
+	LatticeChatController     *self,
+	LatticeComposerCompletion *completion,
+	const gchar               *text,
+	gint                       cursor,
+	guint                      max_results
+);
+
 void
 lattice_chat_controller_set_custom_emoji(
 	LatticeChatController *self,

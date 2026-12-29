@@ -1252,7 +1252,8 @@ EDITOR
 	# a message's actions: your own message highlighted shows the toolbar
 	# (react, reply, thread, edit, pin, options); its right-click menu has
 	# every action and the "Copy text as" page; Markdown and org reach the
-	# clipboard; Pin pins it (Unpin then, in the menu and the toolbar)
+	# clipboard; Pin pins it (Unpin then, in the menu and the toolbar); the
+	# toolbar hides with another message under the pointer (it crashed)
 	local actions_log="${build}/gui-smoke-message-actions.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
@@ -1266,7 +1267,8 @@ EDITOR
 		! grep -qF '[Alice Chen](https://matrix.to/#/@alice:lattice.demo)' "${actions_log}" ||
 		! grep -qF '[[https://matrix.to/#/@alice:lattice.demo][Alice Chen]]' "${actions_log}" ||
 		! grep -q '^gui-smoke: pin offered: yes$' "${actions_log}" ||
-		! grep -q '^gui-smoke: toolbar after pinning shown: react, reply, thread, edit, unpin, options$' "${actions_log}"
+		! grep -q '^gui-smoke: toolbar after pinning shown: react, reply, thread, edit, unpin, options$' "${actions_log}" ||
+		! grep -q '^gui-smoke: toolbar hidden with another message under the pointer: told, hidden, buttons kept$' "${actions_log}"
 	then
 		grep '^gui-smoke:' "${actions_log}" >&2
 		echo 'gui-smoke: a message'"'"'s toolbar or menu is not as it should be' >&2

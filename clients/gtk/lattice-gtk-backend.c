@@ -2693,6 +2693,75 @@ on_smoke_clipboard(
 	g_print("gui-smoke: copied as %s: %s\n", (const gchar *)user_data, shown);
 }
 
+/* the pointer is over another message while GTK unmaps the toolbar's buttons */
+static void
+on_smoke_toolbar_unmap(
+	GtkWidget *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	guint *hovered = g_object_get_data(G_OBJECT(button), "lattice-smoke-hovered");
+
+	(*hovered)++;
+	lattice_gtk_chat_hover_row(chat, g_object_get_data(G_OBJECT(button), "lattice-smoke-row"));
+}
+
+/*
+ * smoke_toolbar_hide:
+ *
+ * The toolbar is on @row's message and hides, as a scroll makes it, with
+ * another message under the pointer.  GTK tells that one while it goes
+ * through the buttons to unmap them; when the message filled the toolbar
+ * then, the buttons went from under GTK and the window crashed.
+ */
+static void
+smoke_toolbar_hide(
+	LatticeGtkBackend *self,
+	GtkWidget         *row
+){
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	g_autoptr(GPtrArray) buttons = g_ptr_array_new_with_free_func(g_object_unref);
+	GtkWidget *other = NULL;
+	GtkWidget *child;
+	guint hovered = 0;
+	guint kept = 0;
+	guint i;
+
+	smoke_find_rows(GTK_WIDGET(self->chat->view), rows);
+	for (i = 0; i < rows->len && other == NULL; i++)
+	{
+		GtkWidget *w = g_ptr_array_index(rows, i);
+		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(w), "lattice-item");
+
+		if (w != row && gtk_widget_get_mapped(w) && !lattice_timeline_item_is_virtual(item) &&
+		    lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_TEXT)
+			other = w;
+	}
+	if (other == NULL)
+	{
+		g_print("gui-smoke: toolbar hidden: no other message in view\n");
+		return;
+	}
+	for (child = gtk_widget_get_first_child(self->chat->msg_toolbar); child != NULL;
+	     child = gtk_widget_get_next_sibling(child))
+	{
+		g_object_set_data(G_OBJECT(child), "lattice-smoke-row", other);
+		g_object_set_data(G_OBJECT(child), "lattice-smoke-hovered", &hovered);
+		g_signal_connect(child, "unmap", G_CALLBACK(on_smoke_toolbar_unmap), self->chat);
+		g_ptr_array_add(buttons, g_object_ref(child));
+	}
+	lattice_gtk_message_toolbar_clear(self->chat);
+	for (i = 0; i < buttons->len; i++)
+	{
+		child = g_ptr_array_index(buttons, i);
+		g_signal_handlers_disconnect_by_func(child, on_smoke_toolbar_unmap, self->chat);
+		kept += gtk_widget_get_parent(child) == self->chat->msg_toolbar ? 1 : 0;
+	}
+	g_print("gui-smoke: toolbar hidden with another message under the pointer: %s, %s, %s\n",
+	        hovered > 0 ? "told" : "NOT TOLD", gtk_widget_get_visible(self->chat->msg_toolbar) ? "SHOWN" : "hidden",
+	        buttons->len > 0 && kept == buttons->len ? "buttons kept" : "BUTTONS GONE");
+}
+
 /*
  * smoke_message_actions:
  *
@@ -2781,6 +2850,7 @@ smoke_message_actions(
 		lattice_gtk_chat_hover_row(self->chat, row);
 		state = lattice_gtk_message_toolbar_describe(self->chat);
 		g_print("gui-smoke: toolbar after pinning %s\n", state);
+		smoke_toolbar_hide(self, row);
 		return G_SOURCE_CONTINUE;
 	case 7:
 		/* for the screenshot: a message in view, highlighted; with
