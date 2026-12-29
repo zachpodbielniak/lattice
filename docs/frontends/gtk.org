@@ -296,7 +296,7 @@ The conversation sits in an =AdwOverlaySplitView= whose end sidebar is the threa
 
 ** Room info (=LatticeRoomSidebar=, =lattice-gtk-room-info.c=)
 
-The threads pane's split view also holds the room info, Element-style: avatar, name, badges, topic, a Favourite switch, then People, Threads, Pinned, Files, Extensions, Invite, Search, Copy link, Polls, Export chat, Settings, Leave, and under them the room's sidebar widgets. Pages open in an =AdwNavigationView=; Threads switches the pane to the threads list, whose header gets a back button to the room info. Details and the model: [[file:../widgets/room-sidebar.org][room sidebar]]. Screenshot: [[file:../screenshots/gtk-room-info.png][gtk-room-info.png]].
+The threads pane's split view also holds the room info (filled when it is on show, so that switching rooms with it closed costs nothing), Element-style: avatar, name, badges, topic, a Favourite switch, then People, Threads, Pinned, Files, Extensions, Invite, Search, Copy link, Polls, Export chat, Settings, Leave, and under them the room's sidebar widgets. Pages open in an =AdwNavigationView=; Threads switches the pane to the threads list, whose header gets a back button to the room info. Details and the model: [[file:../widgets/room-sidebar.org][room sidebar]]. Screenshot: [[file:../screenshots/gtk-room-info.png][gtk-room-info.png]].
 
 ** Dashboard (=LatticeDashboard=, =lattice-gtk-dashboard.c=)
 
@@ -371,7 +371,7 @@ In doom and vim, Escape leaves the composer for the normal state, in the compose
 
 The dialog asks for 1040 x 900 (=adw_dialog_set_content_width()= / =_height()=): an =AdwDialog= floats over the window and cannot be dragged larger, so it starts wide enough for every page's name in the bar at the bottom, and shrinks itself to fit a smaller window.
 
-A page's groups and rows are built when it is first shown (=page_fill()=), and only the page on show is measured. Building every page with the dialog took a second or more on each opening.
+A page's groups and rows are built when it is first shown (=page_fill()=), and only the page on show is measured. Building every page with the dialog took a second or more on each opening. A long page starts with the rows a window shows; the others follow a few at a time once those are drawn, because a page measures all its rows before it draws any.
 
 The AI page ([[file:../ai/settings.org][AI settings]]) adds:
 
