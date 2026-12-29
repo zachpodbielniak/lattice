@@ -328,6 +328,61 @@ test_sync_stop_stays(void)
 	fixture_clear(&f);
 }
 
+/* A server that is down. */
+static void
+refuse_sync(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	(void)mock;
+	(void)request;
+	(*(guint *)user_data)++;
+	th_respond(msg, 502, "{}");
+}
+
+/*
+ * The user comes back while the sync waits for its next try: it asks at
+ * once.  Back without a reason, nothing is asked again.
+ */
+static void
+test_back_reconnects(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeAccount) account = NULL;
+	gint64 back;
+	guint before;
+	guint refused = 0;
+
+	fixture_init(&f, FALSE);
+	account = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+
+	/* online: a short look elsewhere asks nothing */
+	before = th_count_prefix(f.th, "GET", TH_SYNC_PATH);
+	lattice_account_set_user_active(account, FALSE);
+	lattice_account_set_user_active(account, TRUE);
+	th_spin(20);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", TH_SYNC_PATH), ==, before);
+
+	/* three failures: after 1 and 2 s, the next try is 4 s away */
+	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, refuse_sync, &refused);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"back1\"}");
+	TH_WAIT_UNTIL(refused == 3);
+	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, th_sync_handler, f.th);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"back2\"}");
+	th_spin(20);
+	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_CONNECTING);
+	lattice_account_set_user_active(account, FALSE);
+	back = g_get_monotonic_time();
+	lattice_account_set_user_active(account, TRUE);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	g_assert_cmpint(g_get_monotonic_time() - back, <, 3 * G_USEC_PER_SEC);
+	fixture_clear(&f);
+}
+
 static void
 test_password_login(void)
 {
@@ -1595,6 +1650,7 @@ main(
 	g_test_add_func("/account/password-login", test_password_login);
 	g_test_add_func("/account/sync-progress", test_sync_progress);
 	g_test_add_func("/account/sync-stop-stays", test_sync_stop_stays);
+	g_test_add_func("/account/back-reconnects", test_back_reconnects);
 	g_test_add_func("/account/wrong-password", test_wrong_password);
 	g_test_add_func("/account/first-login-unlocks", test_first_login_unlocks);
 	g_test_add_func("/account/restore", test_restore);

@@ -25,6 +25,9 @@ lattice_app_lock_new_internal(
 	LatticeAccountManager *accounts
 );
 
+gint64
+lattice_suspended_us_internal(void);
+
 /* for the tests: the machine was suspended for @us */
 void
 lattice_app_lock_add_suspended_internal(
