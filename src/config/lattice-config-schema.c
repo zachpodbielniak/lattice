@@ -172,6 +172,8 @@ static const LatticeConfigOption schema[] = {
 	  "Play a sound with notifications." },
 	{ "notifications.mentions_only", B, NF, "false", NULL, 0, 0, NULL,
 	  "Only notify for mentions and direct messages." },
+	{ "notifications.muted_rooms", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
+	  "Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected." },
 	{ "notifications.muted_spaces", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
 	  "Spaces, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected." },
 

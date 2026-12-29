@@ -1052,6 +1052,17 @@ in_muted_space(
 	return FALSE;
 }
 
+/* Whether the room itself is in notifications.muted_rooms. */
+static gboolean
+is_muted_room(
+	RoomBridge *rb
+){
+	LatticeConfig *config = bridge_config(rb->bridge);
+	g_auto(GStrv) muted = config != NULL ? lattice_config_get_string_list(config, "notifications.muted_rooms") : NULL;
+
+	return muted != NULL && g_strv_contains((const gchar * const *)muted, rb->room_id);
+}
+
 /*
  * decide:
  *
@@ -1060,8 +1071,8 @@ in_muted_space(
  * decrypted): -1 for none, else the reason.  A direct chat is DIRECT; a
  * highlighting rule is MENTION when the message names the user, else
  * HIGHLIGHT (keywords, @room); any other notifying rule is MESSAGE, which
- * notifications.mentions_only drops.  Nothing in a space muted on this
- * device notifies (notifications.muted_spaces).
+ * notifications.mentions_only drops.  Nothing in a room or a space muted
+ * on this device notifies (notifications.muted_rooms, .muted_spaces).
  *
  * Room-specific rules (the mute override, room rules) are matrix-glib's:
  * since v0.6.2 its evaluator falls back to the room's id for events
@@ -1090,7 +1101,7 @@ decide(
 	notify = matrix_push_result_get_notify(result);
 	highlight = matrix_push_result_get_highlight(result);
 	*sound = (matrix_push_result_get_sound(result) != NULL);
-	if (!notify || in_muted_space(rb))
+	if (!notify || is_muted_room(rb) || in_muted_space(rb))
 	{
 		*sound = FALSE;
 		return -1;

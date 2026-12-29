@@ -1066,7 +1066,8 @@ lattice_gtk_spaces_rail_new(
 GtkWidget *
 lattice_gtk_spaces_mute_item(
 	LatticeGtkBackend *self,
-	const gchar       *space_id
+	const gchar       *id,
+	gboolean           space
 );
 
 void

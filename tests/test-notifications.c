@@ -316,6 +316,54 @@ test_decisions(void)
 	fixture_clear(&f);
 }
 
+#define MENTION(batch, room, id, ts) \
+	"{\"next_batch\":\"" batch "\",\"rooms\":{\"join\":{" MSG(room, id, ts, "hey alice liddell, look") "}}}"
+
+/* notifications.muted_rooms: a mention and a direct chat stay quiet in a
+ * muted room, the others notify, and so does it once unmuted. */
+static void
+test_muted_room(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) list = NULL;
+
+	fixture_init(&f);
+	g_assert_false(lattice_app_get_room_muted(f.app, MAIN_ROOM));
+	g_assert_true(lattice_app_set_room_muted(f.app, MAIN_ROOM, TRUE, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_app_get_room_muted(f.app, MAIN_ROOM));
+	/* a room is not a space */
+	g_assert_false(lattice_app_get_space_muted(f.app, MAIN_ROOM));
+	push_and_wait(&f, MENTION("s1", MAIN_ROOM, "$quiet", "9000"));
+	g_assert_null(shown_event(f.notifier, "$quiet"));
+	push_and_wait(&f, MENTION("s2", DM_ROOM, "$other", "9100"));
+	g_assert_nonnull(shown_event(f.notifier, "$other"));
+
+	/* a second one joins the list; muting twice is once */
+	g_assert_true(lattice_app_set_room_muted(f.app, DM_ROOM, TRUE, &error));
+	g_assert_true(lattice_app_set_room_muted(f.app, DM_ROOM, TRUE, &error));
+	list = lattice_config_get_string_list(f.config, "notifications.muted_rooms");
+	g_assert_cmpuint(g_strv_length(list), ==, 2);
+	push_and_wait(&f, MENTION("s3", DM_ROOM, "$direct", "9200"));
+	g_assert_null(shown_event(f.notifier, "$direct"));
+
+	/* unmuting one leaves the other */
+	g_assert_true(lattice_app_set_room_muted(f.app, MAIN_ROOM, FALSE, &error));
+	g_assert_true(lattice_app_get_room_muted(f.app, DM_ROOM));
+	push_and_wait(&f, MENTION("s4", MAIN_ROOM, "$again", "9300"));
+	g_assert_nonnull(shown_event(f.notifier, "$again"));
+	/* the other too: the list is saved, and the next test reads the file */
+	g_assert_true(lattice_app_set_room_muted(f.app, DM_ROOM, FALSE, &error));
+	push_and_wait(&f, MENTION("s5", DM_ROOM, "$both", "9400"));
+	g_assert_nonnull(shown_event(f.notifier, "$both"));
+
+	/* only a room id is a room */
+	g_assert_false(lattice_app_set_room_muted(f.app, "Our Room", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	fixture_clear(&f);
+}
+
 /*
  * test_muted_space:
  *
@@ -326,8 +374,6 @@ test_decisions(void)
  */
 #define SPACE_ROOM "!space:mock.test"
 #define OUTER_ROOM "!outer:mock.test"
-#define MENTION(batch, room, id, ts) \
-	"{\"next_batch\":\"" batch "\",\"rooms\":{\"join\":{" MSG(room, id, ts, "hey alice liddell, look") "}}}"
 
 static void
 test_muted_space(void)
@@ -899,6 +945,7 @@ main(
 	g_test_add_func("/notifications/levels-parse", test_levels_parse);
 	g_test_add_func("/notifications/local", test_local);
 	g_test_add_func("/notifications/decisions", test_decisions);
+	g_test_add_func("/notifications/muted-room", test_muted_room);
 	g_test_add_func("/notifications/muted-space", test_muted_space);
 	g_test_add_func("/notifications/settings-requests", test_settings_requests);
 	g_test_add_func("/notifications/settings-reflect", test_settings_reflect);

@@ -362,6 +362,35 @@ wait_for_written(
 	return g_file_test(path, G_FILE_TEST_EXISTS);
 }
 
+/* mute-room: the room on show comes first; by name; again unmutes it */
+static void
+test_mute_room(void)
+{
+	Fixture f = { 0 };
+
+	fixture_setup(&f);
+	lattice_commands_set_room_id(f.cmds, WEEKEND);
+	g_assert_true(lattice_commands_run(f.cmds, "mute-room"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Mute or unmute room:");
+	g_assert_cmpstr(lattice_candidate_get_value(lattice_minibuffer_get_match(f.mb, 0)), ==, WEEKEND);
+	g_assert_cmpstr(lattice_candidate_get_detail(lattice_minibuffer_get_match(f.mb, 0)), ==, "notifies");
+	keys(f.mb, "RET");
+	g_assert_true(lattice_app_get_room_muted(f.app, WEEKEND));
+	g_assert_false(lattice_app_get_room_muted(f.app, LATTICE_DEMO_ROOM_ID));
+
+	g_assert_true(lattice_commands_run(f.cmds, "mute-room"));
+	type(f.mb, "weekend");
+	g_assert_cmpstr(lattice_candidate_get_detail(lattice_minibuffer_get_match(f.mb, 0)), ==, "muted on this device");
+	keys(f.mb, "RET");
+	g_assert_false(lattice_app_get_room_muted(f.app, WEEKEND));
+
+	/* leaving the prompt changes nothing */
+	g_assert_true(lattice_commands_run(f.cmds, "mute-room"));
+	keys(f.mb, "C-g");
+	g_assert_false(lattice_app_get_room_muted(f.app, WEEKEND));
+	fixture_teardown(&f);
+}
+
 /* mute-space: a space from the prompt; the same again unmutes it */
 static void
 test_mute_space(void)
@@ -1578,6 +1607,7 @@ main(
 	g_test_add_func("/minibuffer/echo", test_echo);
 	g_test_add_func("/minibuffer/candidate-image", test_candidate_image);
 	g_test_add_func("/commands/rooms", test_rooms);
+	g_test_add_func("/commands/mute-room", test_mute_room);
 	g_test_add_func("/commands/mute-space", test_mute_space);
 	g_test_add_func("/commands/sticker-picker", test_sticker_picker);
 	g_test_add_func("/commands/find-file-attaches", test_find_file_attaches);
