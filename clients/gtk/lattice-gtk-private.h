@@ -650,6 +650,12 @@ lattice_gtk_room_wait(
 );
 
 void
+lattice_gtk_room_avatar_choose(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+void
 lattice_gtk_room_settings_show(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
