@@ -36,7 +36,7 @@ A client whose daemon went shows its accounts offline with "The lattice daemon i
 
 A daemon that starts again may not have its rooms yet: its store waits for the passphrase or the keyring, or a large account is still being read. Until the list is whole it sends no =all=, so a client goes on showing what it had; then it sends the whole list, followed by =account.reset=, and the client opens its rooms again. An account that has no rooms, or is signed out, is a whole list too, and empties the client's.
 
-A daemon whose socket was removed (the runtime directory is cleared at the end of a session) cannot be reached any more, and ends by itself.
+A daemon whose socket was removed (the runtime directory is cleared at the end of a session) cannot be reached any more, and ends by itself. It watches the socket's folder for that, since macOS cannot watch a socket.
 
 A restart (the icon, =lattice daemon restart=) lets the store go completely and then replaces the process with the installed program, so an update takes effect and systemd sees one that never ended.
 

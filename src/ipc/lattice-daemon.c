@@ -978,7 +978,8 @@ open_room(
 
 /* Our socket's file went (the runtime directory was cleared at the end of
  * the session, somebody removed it): nobody can connect or even ask us to
- * stop any more, so there is nothing left to run for. */
+ * stop any more, so there is nothing left to run for.  Its folder is
+ * watched: macOS cannot watch a socket. */
 static void
 on_socket_file(
 	GFileMonitor      *monitor,
@@ -988,11 +989,14 @@ on_socket_file(
 	gpointer           user_data
 ){
 	LatticeDaemon *self = user_data;
+	g_autoptr(GFile) socket = g_file_new_for_path(self->path);
 
 	(void)monitor;
-	(void)file;
 	(void)other;
 	if (event != G_FILE_MONITOR_EVENT_DELETED || !self->running)
+		return;
+	/* the socket, or the folder with it */
+	if (!g_file_equal(file, socket) && !g_file_has_prefix(socket, file))
 		return;
 	g_warning("daemon: the socket %s was removed; stopping", self->path);
 	g_signal_emit(self, signals[SIGNAL_STOP_REQUESTED], 0, FALSE);
@@ -1121,14 +1125,23 @@ lattice_daemon_start(
 
 	{
 		g_autoptr(GFile) file = g_file_new_for_path(self->path);
+		g_autoptr(GFile) folder = g_file_get_parent(file);
 
-		self->socket_watch = g_file_monitor_file(file, G_FILE_MONITOR_NONE, NULL, NULL);
+		self->socket_watch = g_file_monitor_directory(folder, G_FILE_MONITOR_NONE, NULL, NULL);
 		if (self->socket_watch != NULL)
 			g_signal_connect(self->socket_watch, "changed", G_CALLBACK(on_socket_file), self);
 	}
 	load_accounts(self);
 	g_socket_service_start(self->service);
 	return TRUE;
+}
+
+static gboolean
+close_listener(
+	gpointer user_data
+){
+	g_socket_listener_close(G_SOCKET_LISTENER(user_data));
+	return G_SOURCE_REMOVE;
 }
 
 /**
@@ -1157,9 +1170,10 @@ lattice_daemon_shutdown(
 	}
 	g_clear_object(&self->socket_watch);
 	g_socket_service_stop(self->service);
-	g_socket_listener_close(G_SOCKET_LISTENER(self->service));
 	g_signal_handlers_disconnect_by_data(self->service, self);
-	g_clear_object(&self->service);
+	/* closed once the main loop has let go of the stopped accept: see
+	 * lattice_ipc_link_close() */
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, close_listener, g_steal_pointer(&self->service), g_object_unref);
 	g_unlink(self->path);
 	while (self->peers->len > 0)
 		lattice_ipc_link_close(((LatticePeer *)self->peers->pdata[0])->link);
