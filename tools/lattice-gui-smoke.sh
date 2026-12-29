@@ -156,6 +156,15 @@ fit_phone () {
 			failed=1
 		fi
 	done
+	# messages that wrap were among them, or that check saw nothing
+	for name in rooms-upright rooms-text rooms-side rooms-unfolded rooms-desktop
+	do
+		if ! grep -qE '^gui-smoke: fit: [0-9]+ rooms, [1-9][0-9]* times a message that wraps$' "${build}/gui-smoke-fit-${name}.log"
+		then
+			echo "gui-smoke: fit (${name}): no message that wraps was looked at" >&2
+			failed=1
+		fi
+	done
 	while IFS= read -r step
 	do
 		[[ "${step}" == "scan" ]] && continue
