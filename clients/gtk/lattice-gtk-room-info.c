@@ -477,13 +477,18 @@ lattice_gtk_room_info_activate(
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_INVITE:
 	{
-		AdwDialog *dialog = adw_alert_dialog_new("Invite to this room", "Their Matrix id, as @name:server.");
+		AdwDialog *dialog = adw_alert_dialog_new("Invite to this room", "Somebody you know, or a Matrix id: @name:server.");
+		GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 		GtkWidget *who = gtk_entry_new();
+		LatticeRoom *room = lattice_app_get_room(self->app, room_id);
 
-		gtk_entry_set_placeholder_text(GTK_ENTRY(who), "@name:server");
+		gtk_entry_set_placeholder_text(GTK_ENTRY(who), "A name or @name:server");
 		gtk_entry_set_activates_default(GTK_ENTRY(who), TRUE);
-		gtk_accessible_update_property(GTK_ACCESSIBLE(who), GTK_ACCESSIBLE_PROPERTY_LABEL, "Matrix id", -1);
-		adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), who);
+		gtk_accessible_update_property(GTK_ACCESSIBLE(who), GTK_ACCESSIBLE_PROPERTY_LABEL, "Name or Matrix id", -1);
+		gtk_box_append(GTK_BOX(box), who);
+		gtk_box_append(GTK_BOX(box), lattice_gtk_people_new(self, who, room != NULL ? lattice_room_get_members(room) : NULL,
+		                                                    FALSE));
+		adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), box);
 		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "invite", "Invite", NULL);
 		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "invite", ADW_RESPONSE_SUGGESTED);
 		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "invite");

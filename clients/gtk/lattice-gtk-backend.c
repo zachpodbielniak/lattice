@@ -3152,6 +3152,11 @@ smoke_tick(
 				lattice_gtk_accounts_smoke_face(self);
 				return G_SOURCE_REMOVE;
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_PEOPLE") != NULL)
+			{
+				lattice_gtk_people_smoke_start(self, screenshot_tick);
+				return G_SOURCE_REMOVE;
+			}
 			/* the Send later menu and the "Scheduled (N)" button first */
 			if (self->chat != NULL && !smoke_send_later(self))
 				return G_SOURCE_CONTINUE;
@@ -3756,6 +3761,8 @@ on_activate(
 			lattice_gtk_threads_screenshot(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_ROOM_INFO"), "1") == 0 && self->chat->room_id != NULL)
 			g_timeout_add(300, screenshot_room_info, self);
+		else if (g_getenv("LATTICE_GUI_SMOKE_PEOPLE") != NULL && self->chat->room_id != NULL)
+			lattice_gtk_people_smoke_start(self, screenshot_tick);
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "1") == 0 ||

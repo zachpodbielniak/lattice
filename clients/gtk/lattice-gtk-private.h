@@ -2274,6 +2274,21 @@ lattice_gtk_emote_sticker_command(
 	const gchar    *argument
 );
 
+/* lattice-gtk-people.c: people to choose from under a field that names one */
+GtkWidget *
+lattice_gtk_people_new(
+	LatticeGtkBackend *self,
+	GtkWidget         *field,
+	GListModel        *present,
+	gboolean           many
+);
+
+void
+lattice_gtk_people_smoke_start(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
 /* lattice-gtk-emoji.c: custom emoji beside the chooser; adding, removing */
 void
 lattice_gtk_emoji_dialog(

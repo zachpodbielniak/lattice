@@ -685,11 +685,13 @@ members_page(
 	adw_preferences_page_set_icon_name(ADW_PREFERENCES_PAGE(page), "system-users-symbolic");
 	group = adw_preferences_group_new();
 	row = adw_entry_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Invite (@user:server)");
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Invite (a name or @user:server)");
 	adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(row), TRUE);
 	gtk_widget_set_sensitive(row, lattice_room_can(s->room, LATTICE_ROOM_PERMISSION_INVITE));
 	g_signal_connect(row, "apply", G_CALLBACK(on_invite_apply), s);
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group),
+	                          lattice_gtk_people_new(s->self, row, lattice_room_get_members(s->room), FALSE));
 	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
 	s->members = adw_preferences_group_new();
 	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(s->members), "Members");

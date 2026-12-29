@@ -35,6 +35,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-code.c= | inline code and code blocks with =ui.code_style= =slack= or =claude-code= (=LatticeGtkCodeLabel=: a label with the pills drawn behind its text) |
 | =lattice-gtk-emote.c= | custom emoji drawn inline (=LatticeGtkEmoteLabel=: a label with a square reserved per emoji, the image laid over it), the sticker picker's pack actions (publish, offer everywhere), =/sticker= |
 | =lattice-gtk-emoji.c= | custom emoji under the emoji chooser's own (a click writes =:name:=), and the dialog that adds (one or several files) and removes them ([[file:../stickers/index.org::*Adding and removing emoji][adding and removing emoji]]) |
+| =lattice-gtk-people.c= | the people offered under a field that names one: New room, Invite, a direct chat, a new game |
 | =lattice-gtk-composer.c= (send later) | the alarm button beside Send and "Scheduled (N)" ([[file:send-later.org][send later]]) |
 | =lattice-gtk-spaces.c= | the spaces rail beside the room list and the space browser (hierarchy, join, add and remove rooms), =/space= |
 | =lattice-gtk-moderation.c= | room previews before joining and knocking, report dialogs, the Moderation page of room settings (server access, joining from spaces, upgrade, report), tombstone banners, ignoring and the ignored-users group |
@@ -137,7 +138,7 @@ The room info pane's "Export chat" entry and =/export= open =lattice-gtk-export.
 The gear button in the conversation header opens an =AdwPreferencesDialog= for =lattice_app_get_room()= (the demo's rooms are offline =LatticeRoom= objects: everything is shown, every change fails with a toast):
 
 - *General.* Name and topic (entry rows, applied with their apply buttons), avatar (=GtkFileDialog=); *Privacy*: end-to-end encryption (turning it on asks first: it cannot be undone), who can join (anyone, invited people, anyone can ask), who can read the history, guests; the address and room id (selectable); Leave room (confirmed).
-- *Members.* Invite by user id; a row per member (=lattice_room_get_members()=, at most 200 drawn) with avatar, name, user id and role (admin, moderator, invited, banned), and a menu of what the user may do to them: make admin, moderator or regular member, remove, ban, unban, report (with a reason), ignore. Rows rebuild when the member list changes.
+- *Members.* Invite by name or user id (the list of people of "New room"); a row per member (=lattice_room_get_members()=, at most 200 drawn) with avatar, name, user id and role (admin, moderator, invited, banned), and a menu of what the user may do to them: make admin, moderator or regular member, remove, ban, unban, report (with a reason), ignore. Rows rebuild when the member list changes.
 - *Moderation.* Server access (allowed and denied servers, IP addresses; =lattice_server_acl_parse_list()= checks the text, the library refuses an ACL that shuts out the user's own server), joining from spaces (the restricted join rule, "others may ask to join"), the room version with "Upgrade…" (asks first; the new room opens), and "Report…" for the whole room.
 
 Every row the user may not change is insensitive (=lattice_room_can()=); every change is the matching =lattice_room_*_async()= and a failure is a toast. Names, topics and ids are plain text.
@@ -159,7 +160,7 @@ An =AdwBanner= above the timeline: "This room has been replaced" with "Open the 
 ** Directory, new rooms, direct chats
 
 - *Explore public rooms* (switcher, or =/directory [search]=, which the frontend handles through =LatticeChatController::room-command=): a search over =lattice_account_query_directory_async()=, a row per =LatticePublicRoom= (name, address, members, topic; plain text) with Join, and More while the server has another page.
-- *New room*: name, topic, public, end-to-end encryption (on by default), people to invite; direct chats are created encrypted; =lattice_account_create_room_async()=.
+- *New room*: name, topic, public, end-to-end encryption (on by default), people to invite; direct chats are created encrypted; =lattice_account_create_room_async()=. The Invite field offers people the user knows as a name or an id is typed (=lattice_app_get_people()=, =lattice_people_match()=): picture, name and id in a list right under it, direct chats first, whoever is in the field already left out. Up and Down move, Return, Tab or a click writes the id and a comma for the next one; Escape closes the list and not the dialog; with nothing highlighted (an empty field, a whole id) Return is the dialog's. "Start a direct chat", the room info's Invite, the Members page and "New game" have the same list; for a room it leaves out who is in it or invited. Nothing typed is sent to a server.
 - *Start a direct chat*: a user id; =lattice_account_create_dm_async()=.
 - *Join a room*: an address or id; the room's preview first (=lattice_app_preview_room_async()=: name, kind, members, encryption, who may join, topic), then Join, or "Ask to join" with a reason for a knock room (=lattice_account_knock_room_async()=); without a preview, "Try to join". =/preview #room= shows the same.
 

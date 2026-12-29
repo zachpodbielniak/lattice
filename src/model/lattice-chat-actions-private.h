@@ -108,6 +108,20 @@ lattice_chat_controller_set_command_hook_internal(
 	GDestroyNotify          destroy
 );
 
+/*
+ * LatticeChatPeopleFunc:
+ *
+ * The people the user knows, for /invite and /dm (transfer none), or NULL.
+ */
+typedef GListModel *(*LatticeChatPeopleFunc)(gpointer data);
+
+G_GNUC_INTERNAL void
+lattice_chat_controller_set_people_func_internal(
+	LatticeChatController *self,
+	LatticeChatPeopleFunc  func,
+	gpointer               data
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_CHAT_ACTIONS_PRIVATE_H */

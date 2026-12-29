@@ -72,6 +72,7 @@
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-timeline-cursor.h"
 #include "model/lattice-composer-completion.h"
+#include "model/lattice-people.h"
 #include "model/lattice-draft-store.h"
 #include "model/lattice-room-group.h"
 #include "model/lattice-room-list-item.h"

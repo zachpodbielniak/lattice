@@ -3,7 +3,7 @@
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
-Everything a chat view *decides* lives in =src/model/= in liblattice, with no toolkit header in sight, so the GTK and terminal frontends cannot drift apart and every rule is tested headless. A frontend binds a =GListModel=, reads properties and calls a function when the user acts; it never re-implements grouping, ordering, filtering, aggregation or follow logic. The headers are =lattice-chat-run.h=, =lattice-follow.h=, =lattice-event-data.h=, =lattice-timeline-item.h=, =lattice-timeline-model.h=, =lattice-composer-completion.h=, =lattice-draft-store.h=, =lattice-room-list-item.h=, =lattice-room-list-model.h=, =lattice-member.h=, =lattice-chat-controller.h= and =lattice-demo-source.h=; the function list is in [[file:../architecture/api.org][api.org]]. Rendering of message content is in [[file:../rendering/index.org][rendering]].
+Everything a chat view *decides* lives in =src/model/= in liblattice, with no toolkit header in sight, so the GTK and terminal frontends cannot drift apart and every rule is tested headless. A frontend binds a =GListModel=, reads properties and calls a function when the user acts; it never re-implements grouping, ordering, filtering, aggregation or follow logic. The headers are =lattice-chat-run.h=, =lattice-follow.h=, =lattice-event-data.h=, =lattice-timeline-item.h=, =lattice-timeline-model.h=, =lattice-composer-completion.h=, =lattice-people.h=, =lattice-draft-store.h=, =lattice-room-list-item.h=, =lattice-room-list-model.h=, =lattice-member.h=, =lattice-chat-controller.h= and =lattice-demo-source.h=; the function list is in [[file:../architecture/api.org][api.org]]. Rendering of message content is in [[file:../rendering/index.org][rendering]].
 
 * Inputs are plain data
 
@@ -158,6 +158,17 @@ Completion in the composer. Cursors are *character* offsets (as =GtkTextIter= co
   - emoji from =lattice_emoji_search()=, unless =set_emoji_enabled(FALSE)= (=composer.emoji_completion=); custom emoji of =set_custom_emoji(packs)= first (=LATTICE_COMPLETION_KIND_CUSTOM_EMOJI=, see [[file:../stickers/index.org][stickers]]).
   At most =max= (=LATTICE_COMPLETION_MAX_RESULTS=, 50, when 0).
 - *Insertion* (=lattice_composer_completion_apply(text, cursor, item, &new_cursor)=): the trigger and query are replaced by the replacement and a space (unless a space already follows); text after the cursor is kept; the new cursor is after the space.
+
+* People to name (lattice-people.h)
+
+A field that names somebody (an invitation, a new room, a direct chat) takes a Matrix id, which nobody remembers. =lattice_app_get_people()= has the people the active account shares rooms with, and =lattice_people_match()= those who match what is typed.
+
+- *Who*: joined and invited members of the rooms the account has joined, read from the member lists already here (=lattice_account_list_people_async()=, a piece per turn of the main loop). No request is made and nothing typed leaves the computer. With =matrix.lazy_load_members= a room that was never opened gives only the members the sync named. The account itself, ignored users and whoever only sent an invitation are not listed.
+- *Order*: direct chats (=m.direct=) first, the latest before the others; then who shares the most rooms; then the smaller room; then the name. A name that differs between rooms is the smallest room's. Names are cleaned to one line of 80 characters.
+- *Match*: a word of the name starts with the text, then the id does, then either contains it; the order above within each. What is being typed starts after the last comma or finished id, so a name may have a space in it. Whoever is in the field already, or in the room, is left out. An empty field offers the first eight; after a comma nothing is offered until a letter is typed.
+- After =/invite @= and =/dm @= the composer completes from these people (=lattice_composer_completion_set_people()=, set by =lattice_chat_controller_complete()=).
+
+=tests/test-people.c= pins all of it, from an account and through the daemon.
 
 * LatticeDraftStore (lattice-draft-store.h)
 

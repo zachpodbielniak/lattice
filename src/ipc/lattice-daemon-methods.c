@@ -1291,6 +1291,51 @@ on_directory(
 }
 
 static void
+on_people(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autofree Pending *pending = user_data;
+	g_autoptr(GListModel) people = NULL;
+	GError *error = NULL;
+	JsonObject *object;
+	JsonArray *list;
+	guint i;
+
+	people = lattice_account_list_people_finish(LATTICE_ACCOUNT(source), result, &error);
+	if (people == NULL)
+	{
+		answer(pending->call, FALSE, error);
+		return;
+	}
+	object = json_object_new();
+	list = json_array_new();
+	for (i = 0; i < g_list_model_get_n_items(people); i++)
+	{
+		g_autoptr(LatticeMember) member = g_list_model_get_item(people, i);
+
+		json_array_add_object_element(list, lattice_ipc_member_to_json(member));
+	}
+	json_object_set_array_member(object, "people", list);
+	lattice_ipc_call_return(pending->call, object);
+}
+
+/* whom the account shares rooms with, for a field that names somebody */
+static void
+m_people(
+	LatticePeer    *peer,
+	LatticeWatch   *watch,
+	LatticeIpcCall *call,
+	JsonObject     *params
+){
+	(void)peer;
+	(void)params;
+	lattice_account_list_people_async(lattice_watch_get_account(watch), lattice_ipc_call_get_cancellable(call), on_people,
+	                                  pending_new(call, NULL));
+}
+
+static void
 m_directory(
 	LatticePeer    *peer,
 	LatticeWatch   *watch,
@@ -1699,6 +1744,7 @@ static const struct
 	{ "account.set_display_name", m_profile_name, TRUE },
 	{ "account.set_avatar", m_profile_avatar, TRUE },
 	{ "account.directory", m_directory, TRUE },
+	{ "account.people", m_people, TRUE },
 	{ "rooms.groups", m_groups, TRUE },
 	{ "room.create", m_room_create, TRUE },
 	{ "room.create_dm", m_room_create_dm, TRUE },

@@ -267,7 +267,7 @@ clients/lattice-locate-client.c  "Use my location" from the location portal: sha
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
                              accounts,account-admin,login,room-settings,directory,prefs,security,media,animation,export,scan,
                              notifications,threads,poll,game,spaces,moderation,emote,lock,voice,plugins,pushers,
-                             call,media-picker,stickers,code}.c
+                             call,media-picker,stickers,people,code}.c
 clients/web/                 LatticeWebBackend (htmx-glib): lattice-web-{backend (server, guard, sessions, SSE),render,routes,picker}.c
 clients/lrg/                 LatticeLrgBackend (libregnum, LRG_BACKEND=1): lattice-lrg-{backend,surface (window, frame loop),scene,shaders,view,
                              shell,sidebar,timeline,composer,actions,cards,attach,choose,add,spell,voice,picker,viewer,media,keys,dialog,accounts,form,
