@@ -156,6 +156,9 @@ static const gchar structure_css[] =
 	/* the normal state's message cursor (j / k): the accent, so it reads in every theme */
 	".lattice-row-cursor { background-color: alpha(@accent_bg_color, 0.14); border-radius: 10px;"
 	" box-shadow: inset 3px 0 0 0 @accent_bg_color; }\n"
+	/* a menu made of buttons: without room the focus ring lies on its edge
+	 * (a menu with pages is a stack, whose boxes libadwaita pads) */
+	"popover.menu box.lattice-menu-box { padding: 6px; }\n"
 	".lattice-message-menu .lattice-menu-item { padding: 6px 10px; }\n"
 	".lattice-message-menu .lattice-menu-destructive { color: @error_color; }\n"
 	".lattice-message-menu .lattice-menu-back { font-weight: bold; }\n"

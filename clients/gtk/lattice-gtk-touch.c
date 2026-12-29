@@ -2134,6 +2134,7 @@ lattice_gtk_touch_follow_scroll(
  *
  * Fingers need higher entries, and a phone on its side (or with its
  * keyboard up) has little height: in the touch layout a long menu scrolls.
+ * In every layout the items keep the usual 6 px from the menu's edge.
  *
  * Returns: (transfer floating): what to give the popover: @menu, or a
  *   scrolled window with it
@@ -2146,6 +2147,9 @@ lattice_gtk_touch_menu_child(
 	GtkWidget *scroller;
 	gint height;
 
+	/* libadwaita keeps the items of its own menus off the edge, not those
+	 * of a plain box: the CSS does it for this class */
+	gtk_widget_add_css_class(menu, "lattice-menu-box");
 	if (!lattice_gtk_is_touch() || window == NULL)
 		return menu;
 	height = gtk_widget_get_height(window);
