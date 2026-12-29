@@ -45,6 +45,17 @@ lattice_rich_builder_mark_code(
 	const gchar        *language
 );
 
+/* The text from @start (before the break that precedes it) to @end is a
+ * code block (<pre>); @language may be NULL.  Blocks are marked in text
+ * order and never overlap. */
+void
+lattice_rich_builder_mark_pre(
+	LatticeRichBuilder *builder,
+	gsize               start,
+	gsize               end,
+	const gchar        *language
+);
+
 /* Appends @len bytes of valid UTF-8 with one style; control and bidi
  * override characters are dropped, pending breaks and the line prefix
  * are written first. */

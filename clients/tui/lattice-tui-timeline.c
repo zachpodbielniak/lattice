@@ -34,9 +34,39 @@
 
 /* ── styled text ─────────────────────────────────────────────────────── */
 
+/*
+ * code_pair:
+ *
+ * The pair of code in the look the user chose (ui.code_style).  A cell
+ * has no border, so Slack's pill and box are their background; Claude
+ * Code's inline code is the text's colour on it, its blocks plain text.  A
+ * table's grid is no code: it looks the same in all of them.
+ */
+static gshort
+code_pair(
+	LatticeTextStyle style,
+	LatticeCodeStyle look
+){
+	gboolean block = (style & LATTICE_TEXT_STYLE_CODE_BLOCK) != 0;
+
+	if ((style & LATTICE_TEXT_STYLE_CODE) == 0 || (style & LATTICE_TEXT_STYLE_TABLE) != 0)
+		return PAIR_CODE;
+	switch (look)
+	{
+	case LATTICE_CODE_STYLE_SLACK:
+		return block ? PAIR_CODE_BOX : PAIR_CODE_PILL;
+	case LATTICE_CODE_STYLE_CLAUDE_CODE:
+		return block ? PAIR_VIEW : PAIR_CODE_BOX;
+	case LATTICE_CODE_STYLE_PLAIN:
+	default:
+		return PAIR_CODE;
+	}
+}
+
 static void
 style_to_curses(
 	LatticeTextStyle  style,
+	LatticeCodeStyle  look,
 	attr_t           *attr,
 	gshort           *pair
 ){
@@ -49,7 +79,7 @@ style_to_curses(
 	if ((style & (LATTICE_TEXT_STYLE_STRIKETHROUGH | LATTICE_TEXT_STYLE_DIM | LATTICE_TEXT_STYLE_QUOTE)) != 0)
 		*attr |= A_DIM;
 	if ((style & (LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_MATHS)) != 0)
-		*pair = PAIR_CODE;
+		*pair = code_pair(style, look);
 	if ((style & LATTICE_TEXT_STYLE_LINK) != 0)
 	{
 		*attr |= A_UNDERLINE;
@@ -163,6 +193,7 @@ add_spoiler(
  *
  * The item's plain text cut at its span boundaries (byte offsets on
  * character boundaries, ordered, never overlapping) into styled segments.
+ * Claude Code's look indents every line of a code block.
  */
 static void
 rich_segs(
@@ -171,11 +202,13 @@ rich_segs(
 	attr_t           base_attr,
 	gshort           base_pair
 ){
+	LatticeCodeStyle look = lattice_render_style_get_code_style(lattice_render_style_get_default());
 	const gchar *text;
 	GListModel *spans;
 	gsize len;
 	guint pos;
 	guint i;
+	gboolean code_line = FALSE;   /* the line being written has code of a block */
 
 	text = lattice_rich_text_get_text(rich);
 	len = strlen(text);
@@ -192,7 +225,15 @@ rich_segs(
 		if (start < pos || end <= start)
 			continue;
 		add_seg(segs, text + pos, start - pos, base_attr, base_pair);
-		style_to_curses(lattice_text_span_get_style(span), &attr, &pair);
+		style_to_curses(lattice_text_span_get_style(span), look, &attr, &pair);
+		if (memchr(text + pos, '\n', start - pos) != NULL)
+			code_line = FALSE;
+		if (look == LATTICE_CODE_STYLE_CLAUDE_CODE && !code_line &&
+		    (lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_CODE_BLOCK) != 0)
+		{
+			add_text(segs, "  ", A_NORMAL, PAIR_VIEW);
+			code_line = TRUE;
+		}
 		token_to_curses(lattice_text_span_get_token(span), &attr, &pair);
 		/* a terminal has one text size: h1 and h2 are also underlined */
 		if (lattice_text_span_get_heading_level(span) >= 1 && lattice_text_span_get_heading_level(span) <= 2)

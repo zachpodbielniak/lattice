@@ -2218,6 +2218,19 @@ lattice_gtk_composer_cancel(
 	LatticeGtkChat *chat
 );
 
+/* lattice-gtk-code.c: inline code and code blocks (ui.code_style) */
+GtkWidget *
+lattice_gtk_code_text(
+	const gchar *markup,
+	GListModel  *inline_code
+);
+
+GtkWidget *
+lattice_gtk_code_block(
+	const gchar *markup,
+	const gchar *language
+);
+
 /* lattice-gtk-emote.c: custom emoji inline, image pack actions */
 gboolean
 lattice_gtk_emote_present(

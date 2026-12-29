@@ -46,6 +46,10 @@ static const LatticeConfigOption schema[] = {
 	  "Interface font as a Pango description. Empty uses the desktop font." },
 	{ "ui.monospace_font", T, CM, "", NULL, 0, 0, "JetBrains Mono 10",
 	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
+	{ "ui.code_style", E, NF, "slack", "plain|slack|claude-code", 0, 0, NULL,
+	  "How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone; slack "
+	  "writes inline code red (orange on dark) in a bordered pill and puts blocks in a box; claude-code puts inline code "
+	  "on a grey pill and blocks in a rounded box." },
 	{ "ui.chat_width", I, NF, "0", NULL, 0, 4000, NULL,
 	  "Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); "
 	  "a number is a fixed maximum in pixels (at least 360), wider windows centre it." },

@@ -159,6 +159,9 @@ test_structure_css(void)
 
 	g_assert_nonnull(strstr(css, ".lattice-bubble"));
 	g_assert_null(strstr(css, "#"));
+	/* ui.code_style: Slack's two colours are names a style.css may set */
+	g_assert_nonnull(strstr(css, "@define-color lattice_code_slack_light "));
+	g_assert_nonnull(strstr(css, "@define-color lattice_code_slack_dark "));
 }
 
 /* ui.font / ui.monospace_font: rules only for set, plain family names. */

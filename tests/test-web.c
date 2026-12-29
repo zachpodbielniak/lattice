@@ -730,6 +730,12 @@ test_security_headers(void)
 		g_assert_nonnull(strstr(css->body, "--window-bg-color: #"));
 		g_assert_nonnull(strstr(css->body, "--accent-color: #"));
 	}
+	/* ui.code_style: Slack's look is the default */
+	{
+		g_autoptr(Reply) css = request("GET", "/theme.css", NULL, TRUE, NULL);
+
+		g_assert_nonnull(strstr(css->body, lattice_code_style_get_web_css(LATTICE_CODE_STYLE_SLACK)));
+	}
 	/* htmx is served from here */
 	{
 		g_autoptr(Reply) js = request("GET", "/static/htmx.min.js", NULL, FALSE, NULL);
@@ -2846,6 +2852,23 @@ test_gif_autoplay_modes(void)
 	}
 }
 
+/* ui.code_style: theme.css carries the library's rules for the look;
+ * `plain` is the stylesheet's own and adds none.
+ * Restarts the server with its config; runs with the last. */
+static void
+test_code_style(void)
+{
+	g_autoptr(Reply) css = NULL;
+
+	REQUIRE_SERVER();
+	stop_server();
+	g_assert_true(start_server("ui:\n  code_style: plain\n"));
+	ensure_session();
+	css = request("GET", "/theme.css", NULL, TRUE, NULL);
+	g_assert_cmpuint(css->status, ==, 200);
+	g_assert_null(strstr(css->body, ".content code"));
+}
+
 /* How often @needle is in @text. */
 static guint
 count_of(
@@ -2975,6 +2998,7 @@ main(
 	g_test_add_func("/web/picker", test_picker);
 	g_test_add_func("/web/logout", test_logout);
 	g_test_add_func("/web/gif-autoplay-modes", test_gif_autoplay_modes);
+	g_test_add_func("/web/code-style", test_code_style);
 	g_test_add_func("/web/send-anyway-poll", test_send_anyway_poll);
 	g_test_add_func("/web/send-anyway-forward", test_send_anyway_forward);
 	status = g_test_run();

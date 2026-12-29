@@ -31,6 +31,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-media-picker.c= | a plugin's media picker (=/gif-search=, =LatticeApp::plugin-media-picker=): an =AdwDialog= with a tab per group (=AdwViewStack=), a =GtkGridView= of previews per tab (recycled cells, each a flat button named by the picture's title), the group's status line and "More"; a click sends (=lattice_media_picker_choose_async()=) and the dialog closes with the picker ([[file:../plugins/index.org][plugins]], Media pickers) |
 | =lattice-gtk-animation.c= | animated images: =LatticeGtkAnimation=, a =GdkPaintable= over the library's =LatticeAnimation= frames, and the per-picture watch that plays it only while mapped, in view and as =ui.gif_autoplay= says ([[file:../media/animated-images.org][animated images]]) |
 | =lattice-gtk-stickers.c= | the sticker picker: an =AdwDialog= (inside the window at any size), a search, a grid per pack, moved through with the keys =lattice_keymap_feed_picker()= names; the thumbnails, also the minibuffer's |
+| =lattice-gtk-code.c= | inline code and code blocks with =ui.code_style= =slack= or =claude-code= (=LatticeGtkCodeLabel=: a label with the pills drawn behind its text) |
 | =lattice-gtk-emote.c= | custom emoji drawn inline (=LatticeGtkEmoteLabel=: a label with a square reserved per emoji, the image laid over it), the sticker picker's pack actions (publish, offer everywhere), =/sticker= |
 | =lattice-gtk-composer.c= (send later) | the alarm button beside Send and "Scheduled (N)" ([[file:send-later.org][send later]]) |
 | =lattice-gtk-spaces.c= | the spaces rail beside the room list and the space browser (hierarchy, join, add and remove rooms), =/space= |
@@ -209,6 +210,15 @@ A page still loading when the room closes is cancelled. A failed page is logged 
 ** Tab stops (=ui.tab_width=)
 
 A tab in a message (in practice: indentation in a code block) advances =ui.tab_width= columns, 4 by default (Pango's own default is 8). =lattice_gtk_markup_label()= gives every message label tab stops at that many spaces of the code font, measured in the label's own Pango context so the zoom counts (=gtk_label_set_tabs()=); the text keeps its tab characters, so copying gives them back. A change redraws the transcript. =make gui-smoke= checks the first stop equals four spaces of the code font.
+
+** Code (=ui.code_style=, =lattice-gtk-code.c=)
+
+With =slack= or =claude-code= a message with code is drawn from its blocks (=rich_blocks()= in =lattice-gtk-timeline.c=, see [[file:../rendering/index.org][rendering]]), one widget each, so rows without code cost what they did. A change redraws the open transcripts (=LatticeRenderStyle::changed=).
+
+- *Code blocks*: a label in a =.lattice-code-block= box (=.slack= or =.claude-code=, styled by the structural CSS). Long lines wrap, as every message does. Text is selected within one block at a time, as with quotes.
+- *Inline code*: Pango can only put a bare rectangle behind a run, and a widget in the middle of a line would end its wrapping and its selection. So =LatticeGtkCodeLabel= holds an ordinary wrapping, selectable label and draws the pills behind it, around where Pango laid the code out: one per line it wraps onto, found when the label is allocated and only drawn after that, at most 2048.
+- *Colours* are the structural CSS's: invisible children with =.lattice-code-ink=, =.lattice-code-ground= and =.lattice-code-edge= take a colour each from it (=.dark= on them when the desktop or theme is dark), for the text, the pill and its border. Links and text the sender coloured keep their own.
+- *Copy* (Claude Code's look): the button beside a block puts its text on the clipboard and shows a tick for a moment.
 
 ** Image viewer and player (=lattice-gtk-viewer.c=, =lattice-gtk-player.c=)
 

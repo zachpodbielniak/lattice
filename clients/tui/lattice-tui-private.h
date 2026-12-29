@@ -60,6 +60,8 @@ enum
 	PAIR_ERROR,
 	PAIR_LINK,
 	PAIR_CODE,
+	PAIR_CODE_PILL,   /* ui.code_style slack: inline code */
+	PAIR_CODE_BOX,    /* and a code block */
 	PAIR_MENTION,
 	PAIR_SIDEBAR_DIM,
 	PAIR_SIDEBAR_SEL,
