@@ -1826,12 +1826,143 @@ add_section_pickers(
 	adw_dialog_add_breakpoint(ADW_DIALOG(dialog), narrow);
 }
 
+/* Where a page's options start in the schema (index + 1; unset once the page is filled). */
+#define PAGE_FIRST_KEY "lattice-first-option"
+
+/*
+ * page_fill:
+ *
+ * Builds @page's groups and rows, once: the options from the section it
+ * stands for up to the next top-level one.  A page is filled when it is
+ * first shown.  Filling all of them with the dialog took a second or more
+ * for the hundred-odd rows nobody was looking at, each time it opened.
+ */
+static void
+page_fill(
+	Prefs              *prefs,
+	AdwPreferencesPage *page
+){
+	LatticeGtkBackend *self = prefs->self;
+	AdwPreferencesGroup *group = NULL;
+	AdwPreferencesGroup *ai_group = NULL;
+	const gchar *section;
+	gboolean no_ai;
+	guint first;
+	guint i;
+	guint n;
+
+	first = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(page), PAGE_FIRST_KEY));
+	if (first == 0)
+		return;
+	g_object_set_data(G_OBJECT(page), PAGE_FIRST_KEY, NULL);
+	first--;
+	section = lattice_config_schema_get_option(first)->key;
+	/* a build without AI has no providers or models to list: its AI
+	 * page is one explanation, not rows that can never be filled */
+	no_ai = g_strcmp0(section, "ai") == 0 && !lattice_ai_is_supported();
+	/* each plugin's requested capabilities, as consent switches, first */
+	if (g_strcmp0(section, "plugins") == 0)
+		adw_preferences_page_add(page, ADW_PREFERENCES_GROUP(lattice_gtk_plugins_group_new(self)));
+	n = lattice_config_schema_get_n_options();
+	for (i = first; i < n; i++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+		GtkWidget *row;
+
+		/* the next top-level section is another page's */
+		if (i > first && (strchr(opt->key, '.') == NULL || no_ai))
+			break;
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
+		{
+			g_autofree gchar *title = lattice_config_option_get_title(opt);
+			g_autofree gchar *summary = lattice_config_option_get_summary(opt);
+			const gchar *icon;
+			const gchar *name;
+
+			/* every section is a group */
+			name = page_title(opt->key, &icon);
+			group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+			adw_preferences_group_set_title(group, name != NULL ? name : title);
+			adw_preferences_group_set_description(group, summary);
+			adw_preferences_page_add(page, group);
+			if (g_strcmp0(opt->key, "ui") == 0)
+			{
+				g_autofree gchar *where = saved_to(self);
+
+				adw_preferences_group_set_description(group, where);
+			}
+			if (g_strcmp0(opt->key, "ai") == 0)
+				ai_group = group;
+			continue;
+		}
+		if (group == NULL)
+			continue;
+		row = option_row(prefs, opt);
+		if (row != NULL)
+			adw_preferences_group_add(group, row);
+		if (g_strcmp0(opt->key, "ui.theme") == 0)
+			adw_preferences_group_add(group, theme_files_row(prefs));
+	}
+	/* the account's push rules, below the notifications.* options */
+	if (g_strcmp0(section, "notifications") == 0)
+		lattice_gtk_notifications_add_groups(self, page);
+	/* the account's ignore list, below the security.* options */
+	else if (g_strcmp0(section, "security") == 0)
+		adw_preferences_page_add(page, ADW_PREFERENCES_GROUP(lattice_gtk_ignored_group_new(self)));
+	else if (no_ai && ai_group != NULL)
+		adw_preferences_group_set_description(ai_group,
+		                                      "This lattice was built without AI. Rebuild it with "
+		                                      "make AI=1 to choose a provider and a model here.");
+	/* the hosted providers' keys, below the ai.* options */
+	else if (ai_group != NULL)
+		adw_preferences_page_add(page, ai_keys_group(prefs));
+}
+
+/* Another page is on show: its rows, if this is the first time. */
+static void
+on_visible_page(
+	GObject    *dialog,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	AdwPreferencesPage *page = adw_preferences_dialog_get_visible_page(ADW_PREFERENCES_DIALOG(dialog));
+
+	(void)pspec;
+	if (page != NULL)
+		page_fill(user_data, page);
+}
+
+/*
+ * follow_pages:
+ *
+ * The rows of page buttons (in the title and at the bottom) follow
+ * @stack, or nothing.  They make all their buttons again for every page
+ * that is added, so they are let go while the pages go in: that was two
+ * thirds of the time it took to build the dialog.
+ */
+static void
+follow_pages(
+	AdwPreferencesDialog *dialog,
+	AdwViewStack         *stack
+){
+	GtkWidget *child = adw_dialog_get_child(ADW_DIALOG(dialog));
+	GtkWidget *title = find_type(child, ADW_TYPE_VIEW_SWITCHER);
+	GtkWidget *bar = find_type(child, ADW_TYPE_VIEW_SWITCHER_BAR);
+
+	/* the bar has a switcher of its own, which is the bar's to set */
+	if (title != NULL && gtk_widget_get_ancestor(title, ADW_TYPE_VIEW_SWITCHER_BAR) == NULL)
+		adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(title), stack);
+	if (bar != NULL)
+		adw_view_switcher_bar_set_stack(ADW_VIEW_SWITCHER_BAR(bar), stack);
+}
+
 /*
  * lattice_gtk_prefs_new:
  *
  * Walks the schema in order (sections precede their children, which are
- * contiguous) and builds pages and groups as it goes.  @page names the
- * page to show first (a top-level section key), or NULL.
+ * contiguous) and makes a page per top-level section; page_fill() builds a
+ * page's groups and rows when it is first shown.  @page names the page to
+ * show first (a top-level section key), or NULL.
  */
 AdwDialog *
 lattice_gtk_prefs_new(
@@ -1839,16 +1970,9 @@ lattice_gtk_prefs_new(
 	const gchar       *page
 ){
 	AdwPreferencesDialog *dialog;
-	AdwPreferencesPage *current_page;
-	AdwPreferencesPage *notifications_page;
-	AdwPreferencesPage *security_page;
-	AdwPreferencesPage *ai_page;
-	AdwPreferencesGroup *group;
-	AdwPreferencesGroup *ai_group;
 	g_autoptr(GPtrArray) sections = g_ptr_array_new();
+	GtkWidget *stack;
 	Prefs *prefs;
-	gboolean in_ai;
-	gboolean have_ai;
 	guint i;
 	guint n;
 
@@ -1864,98 +1988,43 @@ lattice_gtk_prefs_new(
 	lattice_gtk_dialog_allow_narrow(ADW_DIALOG(dialog));
 	adw_dialog_set_content_width(ADW_DIALOG(dialog), 1040);
 	adw_dialog_set_content_height(ADW_DIALOG(dialog), 900);
-	current_page = NULL;
-	notifications_page = NULL;
-	security_page = NULL;
-	ai_page = NULL;
-	group = NULL;
-	ai_group = NULL;
-	in_ai = FALSE;
-	have_ai = lattice_ai_is_supported();
+	stack = find_type(adw_dialog_get_child(ADW_DIALOG(dialog)), ADW_TYPE_VIEW_STACK);
+	if (stack != NULL)
+		follow_pages(dialog, NULL);
 	n = lattice_config_schema_get_n_options();
 	for (i = 0; i < n; i++)
 	{
 		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+		g_autofree gchar *title = NULL;
+		AdwPreferencesPage *section;
+		const gchar *icon;
+		const gchar *name;
 
-		/* a build without AI has no providers or models to list: its AI
-		 * page is one explanation, not rows that can never be filled */
-		if (strchr(opt->key, '.') == NULL)
-			in_ai = g_strcmp0(opt->key, "ai") == 0;
-		if (in_ai && !have_ai && opt->type != LATTICE_CONFIG_TYPE_SECTION)
+		if (opt->type != LATTICE_CONFIG_TYPE_SECTION || strchr(opt->key, '.') != NULL)
 			continue;
-		if (in_ai && !have_ai && strchr(opt->key, '.') != NULL)
-			continue;
-		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
-		{
-			g_autofree gchar *title = lattice_config_option_get_title(opt);
-			g_autofree gchar *summary = lattice_config_option_get_summary(opt);
-			const gchar *icon;
-			const gchar *name;
-
-			/* a top-level section opens a page; every section is a group */
-			name = page_title(opt->key, &icon);
-			if (strchr(opt->key, '.') == NULL)
-			{
-				current_page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
-				adw_preferences_page_set_title(current_page, name != NULL ? name : title);
-				adw_preferences_page_set_icon_name(current_page, icon);
-				adw_preferences_page_set_name(current_page, opt->key);
-				adw_preferences_dialog_add(dialog, current_page);
-				g_ptr_array_add(sections, current_page);
-				if (g_strcmp0(opt->key, "notifications") == 0)
-					notifications_page = current_page;
-				else if (g_strcmp0(opt->key, "security") == 0)
-					security_page = current_page;
-				else if (g_strcmp0(opt->key, "ai") == 0)
-					ai_page = current_page;
-				else if (g_strcmp0(opt->key, "plugins") == 0)
-				{
-					/* each plugin's requested capabilities, as consent switches, first */
-					adw_preferences_page_add(current_page,
-					                         ADW_PREFERENCES_GROUP(lattice_gtk_plugins_group_new(self)));
-				}
-			}
-			group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-			adw_preferences_group_set_title(group, name != NULL ? name : title);
-			adw_preferences_group_set_description(group, summary);
-			if (current_page != NULL)
-				adw_preferences_page_add(current_page, group);
-			if (g_strcmp0(opt->key, "ui") == 0)
-			{
-				g_autofree gchar *where = saved_to(self);
-
-				adw_preferences_group_set_description(group, where);
-			}
-			if (g_strcmp0(opt->key, "ai") == 0)
-				ai_group = group;
-			continue;
-		}
-		if (group != NULL)
-		{
-			GtkWidget *row = option_row(prefs, opt);
-
-			if (row != NULL)
-				adw_preferences_group_add(group, row);
-			if (g_strcmp0(opt->key, "ui.theme") == 0)
-				adw_preferences_group_add(group, theme_files_row(prefs));
-		}
+		title = lattice_config_option_get_title(opt);
+		name = page_title(opt->key, &icon);
+		section = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
+		adw_preferences_page_set_title(section, name != NULL ? name : title);
+		adw_preferences_page_set_icon_name(section, icon);
+		adw_preferences_page_set_name(section, opt->key);
+		g_object_set_data(G_OBJECT(section), PAGE_FIRST_KEY, GUINT_TO_POINTER(i + 1));
+		adw_preferences_dialog_add(dialog, section);
+		g_ptr_array_add(sections, section);
 	}
-	/* the account's push rules, below the notifications.* options */
-	if (notifications_page != NULL)
-		lattice_gtk_notifications_add_groups(self, notifications_page);
-	/* the account's ignore list, below the security.* options */
-	if (security_page != NULL)
-		adw_preferences_page_add(security_page, ADW_PREFERENCES_GROUP(lattice_gtk_ignored_group_new(self)));
-	/* the hosted providers' keys, below the ai.* options */
-	if (ai_page != NULL && have_ai)
-		adw_preferences_page_add(ai_page, ai_keys_group(prefs));
-	else if (ai_group != NULL)
-		adw_preferences_group_set_description(ai_group,
-		                                      "This lattice was built without AI. Rebuild it with "
-		                                      "make AI=1 to choose a provider and a model here.");
+	if (stack != NULL)
+		follow_pages(dialog, ADW_VIEW_STACK(stack));
 	add_section_pickers(dialog, sections);
+	/* only the page on show is measured, not every one filled so far */
+	if (stack != NULL)
+	{
+		adw_view_stack_set_hhomogeneous(ADW_VIEW_STACK(stack), FALSE);
+		adw_view_stack_set_vhomogeneous(ADW_VIEW_STACK(stack), FALSE);
+	}
 	if (page != NULL)
 		adw_preferences_dialog_set_visible_page_name(dialog, page);
+	g_signal_connect(dialog, "notify::visible-page", G_CALLBACK(on_visible_page), prefs);
+	on_visible_page(G_OBJECT(dialog), NULL, prefs);
 	return ADW_DIALOG(dialog);
 }
 

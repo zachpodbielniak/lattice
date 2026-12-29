@@ -370,6 +370,8 @@ In doom and vim, Escape leaves the composer for the normal state, in the compose
 
 The dialog asks for 1040 x 900 (=adw_dialog_set_content_width()= / =_height()=): an =AdwDialog= floats over the window and cannot be dragged larger, so it starts wide enough for every page's name in the bar at the bottom, and shrinks itself to fit a smaller window.
 
+A page's groups and rows are built when it is first shown (=page_fill()=), and only the page on show is measured. Building every page with the dialog took a second or more on each opening.
+
 The AI page ([[file:../ai/settings.org][AI settings]]) adds:
 
 - the model and effort options (=LATTICE_CONFIG_FLAG_DYNAMIC=) as =AdwComboRow= drop-downs filled by =lattice_ai_list_choices_async()= (the provider's models, the levels the model takes), with a refresh button; until the list arrives, or when the provider cannot be reached, the row holds the current value and its subtitle says why. Never free text. Cloud models are labelled "(remote)";
