@@ -756,7 +756,9 @@ playing_card(
 	else
 	{
 		name = lattice_card_name(card);
-		label = gtk_label_new(name);
+		/* the phone check (lattice-gtk-fit.c) measures the widest hand, not
+		 * the one that happened to be dealt */
+		label = gtk_label_new(g_getenv("LATTICE_GUI_SMOKE_FIT") != NULL ? "10\xe2\x99\xa5" : name);
 	}
 	gtk_widget_add_css_class(label, "lattice-playing-card");
 	if (v->large && !v->compact)
@@ -932,7 +934,8 @@ cards_view(
 		                      (gint)seat == lattice_game_get_own_seat(v->game)
 		                      && g_ascii_strcasecmp(seat_name(v, (gint)seat), "you") != 0 ? " (you)" : "");
 		name = plain_label(who, (gint)seat == turn ? "lattice-game-turn" : NULL);
-		gtk_widget_set_size_request(name, v->compact ? 80 : v->large ? 160 : 110, -1);
+		/* on a phone with larger text two tens leave no more than this */
+		gtk_widget_set_size_request(name, v->compact ? 64 : v->large ? 160 : 110, -1);
 		gtk_box_append(GTK_BOX(row), name);
 		n = lattice_game_cards_get_n_cards(v->game, seat);
 		for (i = 0; i < n; i++)
