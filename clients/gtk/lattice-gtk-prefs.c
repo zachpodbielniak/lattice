@@ -2139,3 +2139,149 @@ lattice_gtk_show_preferences(
 	page = g_getenv("LATTICE_SCREENSHOT") != NULL ? g_getenv("LATTICE_SCREENSHOT_PREFS_PAGE") : NULL;
 	adw_dialog_present(lattice_gtk_prefs_new(self, page), self->window);
 }
+
+/* ── make gui-smoke: every option has its row ────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkBackend *self;
+	AdwDialog         *dialog;   /* ref */
+	guint              option;   /* where the next page is looked for in the schema */
+	guint              waited;
+	guint              pages;
+	guint              at_first; /* rows there were with one page seen */
+} PrefsSmoke;
+
+/* the options that have a row under @widget, in the order they are shown */
+static void
+smoke_find_options(
+	Prefs     *prefs,
+	GtkWidget *widget,
+	GPtrArray *keys
+){
+	const LatticeConfigOption *opt = row_option(widget);
+	GtkWidget *child;
+
+	if (opt != NULL)
+		g_ptr_array_add(keys, (gpointer)opt->key);
+	else if (widget == GTK_WIDGET(prefs->theme_row))
+		g_ptr_array_add(keys, (gpointer)"ui.theme");
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		smoke_find_options(prefs, child, keys);
+}
+
+/* the groups under @widget: what is not an option is in one of its own */
+static guint
+smoke_count_groups(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	guint n = ADW_IS_PREFERENCES_GROUP(widget) ? 1 : 0;
+
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += smoke_count_groups(child);
+	return n;
+}
+
+/* Every page was on show: each option of the schema has one row, in the
+ * schema's order. */
+static void
+smoke_prefs_report(
+	PrefsSmoke *smoke,
+	Prefs      *prefs
+){
+	g_autoptr(GPtrArray) found = g_ptr_array_new();
+	guint n = lattice_config_schema_get_n_options();
+	guint wanted = 0;
+	guint good = 0;
+	guint i;
+
+	smoke_find_options(prefs, GTK_WIDGET(smoke->dialog), found);
+	for (i = 0; i < n; i++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
+
+		/* without AI its page is one explanation */
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION ||
+		    (g_str_has_prefix(opt->key, "ai.") && !lattice_ai_is_supported()))
+			continue;
+		if (wanted < found->len && strcmp(g_ptr_array_index(found, wanted), opt->key) == 0)
+			good++;
+		else if (good == wanted)
+			g_print("gui-smoke: preferences: %s expected, %s found\n", opt->key,
+			        wanted < found->len ? (const gchar *)g_ptr_array_index(found, wanted) : "nothing");
+		wanted++;
+	}
+	g_print("gui-smoke: preferences: %u pages, %u rows for %u options, %u in their place, %s\n", smoke->pages,
+	        found->len, wanted, good, smoke->at_first < found->len ? "built when shown" : "BUILT AT ONCE");
+}
+
+static gboolean
+smoke_prefs_tick(
+	gpointer data
+){
+	PrefsSmoke *smoke = data;
+	Prefs *prefs = g_object_get_data(G_OBJECT(smoke->dialog), "lattice-prefs");
+	AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG(smoke->dialog);
+	guint n = lattice_config_schema_get_n_options();
+
+	/* the page on show gets its rows a few at a time */
+	if (prefs->fills != NULL && prefs->fills->len > 0 && smoke->waited++ < 200)
+		return G_SOURCE_CONTINUE;
+	smoke->waited = 0;
+	if (smoke->pages > 0)
+		g_print("gui-smoke: preferences page %s: %u group(s)\n",
+		        adw_preferences_dialog_get_visible_page_name(dialog),
+		        smoke_count_groups(GTK_WIDGET(adw_preferences_dialog_get_visible_page(dialog))));
+	if (smoke->pages == 1)
+	{
+		g_autoptr(GPtrArray) found = g_ptr_array_new();
+
+		smoke_find_options(prefs, GTK_WIDGET(smoke->dialog), found);
+		smoke->at_first = found->len;
+	}
+	for (; smoke->option < n; smoke->option++)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(smoke->option);
+
+		if (opt->type != LATTICE_CONFIG_TYPE_SECTION || strchr(opt->key, '.') != NULL)
+			continue;
+		adw_preferences_dialog_set_visible_page_name(dialog, opt->key);
+		smoke->option++;
+		smoke->pages++;
+		return G_SOURCE_CONTINUE;
+	}
+	smoke_prefs_report(smoke, prefs);
+	adw_dialog_force_close(smoke->dialog);
+	g_object_unref(smoke->dialog);
+	g_application_quit(G_APPLICATION(smoke->self->adw_app));
+	g_free(smoke);
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * lattice_gtk_prefs_smoke:
+ * @self: the backend, with the demo's window on show
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_PREFS=1): closes the preferences while
+ * a page still gets its rows, then opens them again, shows every page and
+ * says whether each option of the schema has its row.
+ */
+void
+lattice_gtk_prefs_smoke(
+	LatticeGtkBackend *self
+){
+	AdwDialog *gone = lattice_gtk_prefs_new(self, "ui");
+	Prefs *prefs = g_object_get_data(G_OBJECT(gone), "lattice-prefs");
+	PrefsSmoke *smoke = g_new0(PrefsSmoke, 1);
+
+	adw_dialog_present(gone, self->window);
+	g_print("gui-smoke: preferences closed %s\n", prefs->fills != NULL && prefs->fills->len > 0
+	        ? "with rows still to come" : "COMPLETE");
+	adw_dialog_force_close(gone);
+
+	smoke->self = self;
+	smoke->dialog = g_object_ref_sink(lattice_gtk_prefs_new(self, NULL));
+	adw_dialog_present(smoke->dialog, self->window);
+	g_timeout_add(30, smoke_prefs_tick, smoke);
+}

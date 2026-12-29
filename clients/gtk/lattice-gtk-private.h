@@ -2616,6 +2616,12 @@ lattice_gtk_tray_follow_row(
 	const gchar       *subtitle
 );
 
+/* lattice-gtk-prefs.c: every option has its row (make gui-smoke) */
+void
+lattice_gtk_prefs_smoke(
+	LatticeGtkBackend *self
+);
+
 /* lattice-gtk-warmup.c */
 void
 lattice_gtk_warmup_attach(

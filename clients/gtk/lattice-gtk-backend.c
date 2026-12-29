@@ -3669,6 +3669,8 @@ on_activate(
 			g_timeout_add(600, smoke_pinned, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOOLBAR_PLACE"), "1") == 0)
 			g_timeout_add(800, smoke_toolbar_place, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PREFS"), "1") == 0)
+			lattice_gtk_prefs_smoke(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOUCH"), "1") == 0)
 			lattice_gtk_touch_smoke(self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_REPORT_MS") != NULL)

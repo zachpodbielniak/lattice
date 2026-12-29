@@ -521,6 +521,31 @@ main () {
 	grep '^gui-smoke: call \(view\|ready\|not ready\)' "${call_log}"
 	grep '^gui-smoke: screen share stage' "${call_log}"
 
+	# the preferences build a page when it is first shown, a few rows at a
+	# time: closed in the middle of that nothing breaks, and once every page
+	# was on show each option has one row, in the schema's order, with the
+	# groups that are no options beside them, a third to the page's own and
+	# the narrow window's section picker (push rules, ignored users,
+	# plugins)
+	local prefs_log="${build}/gui-smoke-prefs.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_GUI_SMOKE_PREFS=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=60000 LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-prefs.png")" \
+		"${build}/lattice" --demo --backend gtk > "${prefs_log}" 2>&1 || { tail -20 "${prefs_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: preferences closed with rows still to come$' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences: [1-9][0-9]+ pages, ([1-9][0-9]+) rows for \1 options, \1 in their place, built when shown$' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences page notifications: [3-9] group' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences page security: [3-9] group' "${prefs_log}" ||
+		! grep -qE '^gui-smoke: preferences page plugins: [3-9] group' "${prefs_log}" ||
+		grep -qE 'Gtk-CRITICAL|Adwaita-CRITICAL|GLib-GObject-CRITICAL|GLib-CRITICAL' "${prefs_log}"
+	then
+		grep -E '^gui-smoke: preferences|CRITICAL' "${prefs_log}" >&2
+		echo 'gui-smoke: the preferences do not show every option once, in its place' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: preferences: ' "${prefs_log}"
+
 	# AI: the preferences are wide enough for every page's name, and
 	# turning a feature on in encrypted rooms with a remote model asks
 	# twice, the second "ARE YOU REALLY SURE!?"; declining leaves it off
