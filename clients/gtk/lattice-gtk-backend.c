@@ -1168,6 +1168,24 @@ apply_window_buttons(
 		g_object_set(settings, "gtk-decoration-layout", ":", NULL);
 }
 
+#if defined(GDK_WINDOWING_MACOS) && GTK_CHECK_VERSION(4, 22, 0)
+/*
+ * A dialog grows while it fades in and shrinks while it closes, and every
+ * letter on it is drawn anew for each size: 35 ms or so a frame for the
+ * preferences on a Retina screen, twice what a frame has.  With "reduced
+ * motion" libadwaita only fades, which costs next to nothing.  Set for
+ * this process only.
+ */
+static void
+apply_reduced_motion(void)
+{
+	GtkSettings *settings = gtk_settings_get_default();
+
+	if (settings != NULL)
+		g_object_set(settings, "gtk-interface-reduced-motion", GTK_REDUCED_MOTION_REDUCE, NULL);
+}
+#endif
+
 static void
 on_window_buttons_changed(
 	LatticeConfig *config,
@@ -3480,6 +3498,9 @@ on_activate(
 	/* Ctrl+= / Ctrl+- / Ctrl+0 (lattice-gtk-zoom.c) */
 	lattice_gtk_zoom_init(self);
 	apply_window_buttons(self);
+#if defined(GDK_WINDOWING_MACOS) && GTK_CHECK_VERSION(4, 22, 0)
+	apply_reduced_motion();
+#endif
 	g_signal_connect_object(lattice_app_get_config(self->app), "changed::ui.window_buttons",
 	                        G_CALLBACK(on_window_buttons_changed), self, 0);
 

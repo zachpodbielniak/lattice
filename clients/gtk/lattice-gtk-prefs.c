@@ -1897,9 +1897,12 @@ add_section_pickers(
 #define PAGE_FIRST_KEY "lattice-first-option"
 
 /* The rows a page starts with, more than a tall window shows, and how many
- * follow at a time once those are on the screen. */
+ * follow at a time once the dialog stands still. */
 #define FIRST_ROWS (14)
 #define MORE_ROWS  (6)
+
+/* How long a dialog takes to open, with something to spare (ms). */
+#define OPENING_MS (400)
 
 typedef struct
 {
@@ -1911,7 +1914,7 @@ typedef struct
 	gboolean             no_ai;
 	guint                first;
 	guint                next;      /* the option that comes next */
-	guint                idle_id;
+	guint                source_id; /* the wait, then the idle */
 } PageFill;
 
 static void
@@ -1920,7 +1923,7 @@ page_fill_free(
 ){
 	PageFill *fill = data;
 
-	g_clear_handle_id(&fill->idle_id, g_source_remove);
+	g_clear_handle_id(&fill->source_id, g_source_remove);
 	g_object_unref(fill->page);
 	g_free(fill);
 }
@@ -2007,8 +2010,19 @@ on_page_fill_more(
 
 	if (!page_fill_rows(fill, MORE_ROWS))
 		return G_SOURCE_CONTINUE;
-	fill->idle_id = 0;
+	fill->source_id = 0;
 	g_ptr_array_remove(fill->prefs->fills, fill);
+	return G_SOURCE_REMOVE;
+}
+
+/* the dialog has opened: the rest, whenever there is nothing to draw */
+static gboolean
+on_page_fill_opened(
+	gpointer user_data
+){
+	PageFill *fill = user_data;
+
+	fill->source_id = g_idle_add(on_page_fill_more, fill);
 	return G_SOURCE_REMOVE;
 }
 
@@ -2022,7 +2036,8 @@ on_page_fill_more(
  *
  * A page measures all its rows before it draws any, so a long one starts
  * with those the window shows; the others follow a few at a time, each
- * time after what is there was drawn.
+ * time after what is there was drawn.  Not while the dialog opens: a few
+ * rows take several frames, and its animation stood still for them.
  */
 static void
 page_fill(
@@ -2055,7 +2070,7 @@ page_fill(
 	if (prefs->fills == NULL)
 		prefs->fills = g_ptr_array_new_with_free_func(page_fill_free);
 	g_ptr_array_add(prefs->fills, fill);
-	fill->idle_id = g_idle_add(on_page_fill_more, fill);
+	fill->source_id = g_timeout_add(OPENING_MS, on_page_fill_opened, fill);
 }
 
 /* Another page is on show: its rows, if this is the first time. */
