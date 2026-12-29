@@ -226,6 +226,11 @@ lattice_app_get_timeline(
 );
 
 GListModel *
+lattice_app_get_people(
+	LatticeApp *self
+);
+
+GListModel *
 lattice_app_get_members(
 	LatticeApp  *self,
 	const gchar *room_id

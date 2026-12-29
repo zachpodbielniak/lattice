@@ -9,7 +9,8 @@
  * what the text and cursor become when one is chosen.
  *
  *   /command   only as the first word of the message
- *   @user      from the room's member list
+ *   @user      from the room's member list; after /invite and /dm, from
+ *              the people the user knows (lattice_app_get_people())
  *   #room      from the room list (rooms with an alias)
  *   :emoji     after LATTICE_COMPLETION_EMOJI_MIN characters
  *
@@ -19,6 +20,7 @@
  */
 
 #include "lattice.h"
+#include "model/lattice-people-private.h"
 
 #include <string.h>
 
@@ -271,6 +273,7 @@ struct _LatticeComposerCompletion
 	GStrv       commands;
 	GStrv       descriptions;
 	GListModel *members;
+	GListModel *people;        /* LatticeMember, for /invite and /dm, or NULL */
 	GListModel *rooms;
 	gboolean    emoji_enabled;
 	GListModel *custom_emoji;  /* LatticeStickerPack, or NULL */
@@ -302,6 +305,7 @@ lattice_composer_completion_dispose(
 
 	self = LATTICE_COMPOSER_COMPLETION(object);
 	g_clear_object(&self->members);
+	g_clear_object(&self->people);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->custom_emoji);
 	G_OBJECT_CLASS(lattice_composer_completion_parent_class)->dispose(object);
@@ -579,6 +583,25 @@ lattice_composer_completion_set_members(
 }
 
 /**
+ * lattice_composer_completion_set_people:
+ * @self: a #LatticeComposerCompletion
+ * @people: (nullable): a #GListModel of #LatticeMember
+ *   (lattice_app_get_people())
+ *
+ * Sets whom `/invite @` and `/dm @` complete from: somebody to invite is
+ * not in the room yet.
+ */
+void
+lattice_composer_completion_set_people(
+	LatticeComposerCompletion *self,
+	GListModel                *people
+){
+	g_return_if_fail(LATTICE_IS_COMPOSER_COMPLETION(self));
+	g_return_if_fail(people == NULL || G_IS_LIST_MODEL(people));
+	g_set_object(&self->people, people);
+}
+
+/**
  * lattice_composer_completion_set_rooms:
  * @self: a #LatticeComposerCompletion
  * @rooms: (nullable): a #GListModel of objects with string properties
@@ -624,42 +647,6 @@ get_string_prop(
 	value = NULL;
 	g_object_get(object, name, &value, NULL);
 	return value;
-}
-
-/*
- * rank:
- *
- * 0: a word of @primary starts with the query; 1: @secondary (an id,
- * past its sigil) starts with it; 2: either contains it; -1: no match.
- * Everything is case-folded.
- */
-static gint
-rank(
-	const gchar *folded_query,
-	const gchar *primary,
-	const gchar *secondary
-){
-	g_autofree gchar *a = NULL;
-	g_autofree gchar *b = NULL;
-	const gchar *p;
-
-	a = (primary != NULL) ? g_utf8_casefold(primary, -1) : g_strdup("");
-	b = (secondary != NULL) ? g_utf8_casefold(secondary, -1) : g_strdup("");
-	if (*folded_query == '\0')
-		return 0;
-	for (p = a; p != NULL && *p != '\0'; )
-	{
-		if (g_str_has_prefix(p, folded_query))
-			return 0;
-		p = strchr(p, ' ');
-		if (p != NULL)
-			p++;
-	}
-	if (g_str_has_prefix(b, folded_query) || (b[0] != '\0' && g_str_has_prefix(b + 1, folded_query)))
-		return 1;
-	if (strstr(a, folded_query) != NULL || strstr(b, folded_query) != NULL)
-		return 2;
-	return -1;
 }
 
 /* a command that matched what was typed fuzzily, and how well */
@@ -796,7 +783,9 @@ lattice_completion_item_get_image(
  *
  * Candidates for the trigger at the cursor, best first: commands by
  * prefix; members whose display name has a word starting with the query,
- * then whose user id does, then any containing it; rooms by alias and
+ * then whose user id does, then any containing it (after `/invite` and
+ * `/dm`, the people of lattice_composer_completion_set_people(), without
+ * those in the room for `/invite`); rooms by alias and
  * name likewise; emoji by shortcode prefix, then by name.
  *
  * Returns: (transfer full): a #GListModel of #LatticeCompletionItem,
@@ -873,6 +862,24 @@ lattice_composer_completion_complete(
 			                                                        rep));
 		}
 	}
+	else if (kind == LATTICE_COMPLETION_KIND_MENTION && self->people != NULL &&
+	         (g_str_has_prefix(text, "/invite ") || g_str_has_prefix(text, "/dm ")))
+	{
+		/* "/dm" may be to somebody in this room, "/invite" may not */
+		gboolean invite = g_str_has_prefix(text, "/invite ");
+		g_autoptr(GListModel) found = lattice_people_match(self->people, query, -1, invite ? self->members : NULL,
+		                                                   max_results);
+
+		for (i = 0; i < g_list_model_get_n_items(found); i++)
+		{
+			g_autoptr(LatticeMember) member = g_list_model_get_item(found, i);
+			const gchar *uid = lattice_member_get_user_id(member);
+			const gchar *name = lattice_member_get_display_name(member);
+
+			g_ptr_array_add(buckets[0], lattice_completion_item_new(kind, (name != NULL && *name != '\0') ? name : uid,
+			                                                        uid, uid));
+		}
+	}
 	else if (kind == LATTICE_COMPLETION_KIND_MENTION && self->members != NULL)
 	{
 		guint n;
@@ -888,7 +895,7 @@ lattice_composer_completion_complete(
 			if (uid == NULL)
 				continue;
 			name = get_string_prop(member, "display-name");
-			add_ranked(buckets, rank(folded, name, uid),
+			add_ranked(buckets, lattice_people_rank_internal(folded, name, uid),
 			           lattice_completion_item_new(kind, (name != NULL && *name != '\0') ? name : uid, uid, uid));
 		}
 	}
@@ -907,7 +914,7 @@ lattice_composer_completion_complete(
 			if (alias == NULL || *alias == '\0')
 				continue;
 			name = get_string_prop(room, "name");
-			add_ranked(buckets, rank(folded, name, alias),
+			add_ranked(buckets, lattice_people_rank_internal(folded, name, alias),
 			           lattice_completion_item_new(kind, (name != NULL && *name != '\0') ? name : alias, alias,
 			                                       alias));
 		}

@@ -1342,6 +1342,8 @@ lattice_web_completion_items(
 	lattice_composer_completion_set_emoji_enabled(completion,
 	                                              lattice_config_get_boolean(lattice_app_get_config(self->app),
 	                                                                         "composer.emoji_completion"));
+	if (controller != NULL)
+		return lattice_chat_controller_complete(controller, completion, text, cursor, LATTICE_WEB_MAX_COMPLETIONS);
 	return lattice_composer_completion_complete(completion, text, cursor, LATTICE_WEB_MAX_COMPLETIONS);
 }
 

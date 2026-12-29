@@ -392,7 +392,6 @@ on_create_response(
 	g_auto(GStrv) invite = NULL;
 	const gchar *name;
 	const gchar *topic;
-	guint i;
 
 	self = user_data;
 	if (g_strcmp0(response, "ok") != 0 || (account = active_or_toast(self)) == NULL)
@@ -400,20 +399,10 @@ on_create_response(
 	name = field(ADW_DIALOG(dialog), "name");
 	topic = field(ADW_DIALOG(dialog), "topic");
 	/* invitees: user ids separated by commas or spaces */
-	invite = g_strsplit_set(field(ADW_DIALOG(dialog), "invite"), ", ", -1);
-	for (i = 0; invite[i] != NULL; i++)
-		g_strstrip(invite[i]);
-	{
-		g_autoptr(GPtrArray) ids = g_ptr_array_new();
-
-		for (i = 0; invite[i] != NULL; i++)
-			if (*invite[i] != '\0')
-				g_ptr_array_add(ids, invite[i]);
-		g_ptr_array_add(ids, NULL);
-		lattice_account_create_room_async(account, *name != '\0' ? name : NULL, *topic != '\0' ? topic : NULL,
-		                                  toggle(ADW_DIALOG(dialog), "public"), toggle(ADW_DIALOG(dialog), "encrypted"),
-		                                  (const gchar * const *)ids->pdata, NULL, on_room_ready, self);
-	}
+	invite = lattice_people_split(field(ADW_DIALOG(dialog), "invite"));
+	lattice_account_create_room_async(account, *name != '\0' ? name : NULL, *topic != '\0' ? topic : NULL,
+	                                  toggle(ADW_DIALOG(dialog), "public"), toggle(ADW_DIALOG(dialog), "encrypted"),
+	                                  (const gchar * const *)invite, NULL, on_room_ready, self);
 }
 
 /* A new room: name, topic, public or private, encryption, invitees. */
@@ -422,12 +411,16 @@ lattice_gtk_create_room_show(
 	LatticeGtkBackend *self
 ){
 	AdwDialog *dialog;
+	GtkWidget *box;
 	GtkWidget *list;
+	GtkWidget *invite;
 
 	if (active_or_toast(self) == NULL)
 		return;
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	list = form_list();
-	dialog = form_dialog("New room", NULL, list, "Create");
+	gtk_box_append(GTK_BOX(box), list);
+	dialog = form_dialog("New room", NULL, box, "Create");
 	g_object_set_data(G_OBJECT(dialog), "name", form_entry(list, "Name"));
 	g_object_set_data(G_OBJECT(dialog), "topic", form_entry(list, "Topic"));
 	g_object_set_data(G_OBJECT(dialog), "public",
@@ -436,7 +429,9 @@ lattice_gtk_create_room_show(
 	                  form_switch(list, "End-to-end encryption",
 	                              "Recommended; it cannot be turned off later"));
 	adw_switch_row_set_active(ADW_SWITCH_ROW(g_object_get_data(G_OBJECT(dialog), "encrypted")), TRUE);
-	g_object_set_data(G_OBJECT(dialog), "invite", form_entry(list, "Invite (@user:server, \xe2\x80\xa6)"));
+	invite = form_entry(list, "Invite (a name or @user:server, \xe2\x80\xa6)");
+	g_object_set_data(G_OBJECT(dialog), "invite", invite);
+	gtk_box_append(GTK_BOX(box), lattice_gtk_people_new(self, invite, NULL, TRUE));
 	g_signal_connect(dialog, "response", G_CALLBACK(on_create_response), self);
 	adw_dialog_present(dialog, self->window);
 }
@@ -560,13 +555,19 @@ lattice_gtk_start_dm_show(
 	LatticeGtkBackend *self
 ){
 	AdwDialog *dialog;
+	GtkWidget *box;
 	GtkWidget *list;
+	GtkWidget *user;
 
 	if (active_or_toast(self) == NULL)
 		return;
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	list = form_list();
-	dialog = form_dialog("Start a direct chat", NULL, list, "Start");
-	g_object_set_data(G_OBJECT(dialog), "user", form_entry(list, "Matrix ID (@user:server)"));
+	gtk_box_append(GTK_BOX(box), list);
+	dialog = form_dialog("Start a direct chat", NULL, box, "Start");
+	user = form_entry(list, "A name or @user:server");
+	g_object_set_data(G_OBJECT(dialog), "user", user);
+	gtk_box_append(GTK_BOX(box), lattice_gtk_people_new(self, user, NULL, FALSE));
 	g_signal_connect(dialog, "response", G_CALLBACK(on_dm_response), self);
 	adw_dialog_present(dialog, self->window);
 }

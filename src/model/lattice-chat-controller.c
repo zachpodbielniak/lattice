@@ -67,6 +67,8 @@ struct _LatticeChatController
 	LatticeChatCommandHook command_hook;       /* /group, /ungroup, /groups: the app's (lattice-app-groups.c) */
 	gpointer              command_hook_data;
 	GDestroyNotify        command_hook_destroy;
+	LatticeChatPeopleFunc people_func;         /* whom /invite and /dm offer: the app's */
+	gpointer              people_data;         /* the LatticeApp (weak) */
 	GHashTable           *unsent;              /* transaction id -> Unsent: what went out and is not sent */
 };
 
@@ -285,6 +287,7 @@ lattice_chat_controller_dispose(
 	g_clear_object(&self->custom_emoji);
 	g_clear_object(&self->members);
 	lattice_chat_controller_set_command_hook_internal(self, NULL, NULL, NULL);
+	lattice_chat_controller_set_people_func_internal(self, NULL, NULL);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->dispose(object);
 }
 
@@ -2978,6 +2981,10 @@ lattice_chat_controller_complete(
 
 	if (*text == '/')
 		lattice_chat_controller_update_completion(self, completion);
+	/* asked for with the command's name: read by the time an '@' follows */
+	if (self->people_func != NULL && self->people_data != NULL &&
+	    (g_str_has_prefix(text, "/invite") || g_str_has_prefix(text, "/dm")))
+		lattice_composer_completion_set_people(completion, self->people_func(self->people_data));
 	return lattice_composer_completion_complete(completion, text, cursor, max_results);
 }
 
@@ -3308,4 +3315,22 @@ lattice_chat_controller_set_command_hook_internal(
 	self->command_hook = hook;
 	self->command_hook_data = data;
 	self->command_hook_destroy = destroy;
+}
+
+/*
+ * lattice_chat_controller_set_people_func_internal:
+ *
+ * Where the people /invite and /dm offer come from.  @data is a #GObject,
+ * held weakly: a frontend may keep a controller longer than the app.
+ */
+void
+lattice_chat_controller_set_people_func_internal(
+	LatticeChatController *self,
+	LatticeChatPeopleFunc  func,
+	gpointer               data
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_return_if_fail(data == NULL || G_IS_OBJECT(data));
+	self->people_func = func;
+	g_set_weak_pointer(&self->people_data, data);
 }

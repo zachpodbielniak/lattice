@@ -73,7 +73,7 @@ An error's code is =-33000 - LatticeError=, or JSON-RPC's own. =cancel {id}= giv
 | =client.state= | =locked, active, focus_account, focus_room= | what the client shows, for notifications and presence |
 | =window.present= | =account, room, token= | brings a window up, or starts one |
 | =account.login= | =how= (password, sso, oidc), =homeserver, user, password, idp= | signs in; =login.open_uri= has the page to open |
-| =account.logout=, =.sync=, =.set_status=, =.set_display_name=, =.set_avatar=, =.directory= | =account=, ... | |
+| =account.logout=, =.sync=, =.set_status=, =.set_display_name=, =.set_avatar=, =.directory=, =.people= | =account=, ... | =.people= answers =people=, the members =lattice_account_list_people_async()= lists |
 | =timeline.open= | =room, thread= | the timeline (or a thread's), now and from now on: =timeline.changes=; the answer says =encrypted=, =unverified= (the question, in words) and =unverified_key= (which sessions it is about) |
 | =timeline.load_older= | =room, thread, limit= | one page of older history, answered when it is there; its rows come before the answer |
 | =timeline.fetch_event=, =.retry_decryption= | =room=, ... | |

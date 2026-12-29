@@ -91,6 +91,7 @@
 | =lattice-timeline-model.h= | =src/model/= | =LatticeTimelineModel= |
 | =lattice-timeline-cursor.h= | =src/model/= | the message cursor of the modal key maps, the same in every frontend: what it stops on, its steps, its ends |
 | =lattice-composer-completion.h= | =src/model/= | =LatticeComposerCompletion=, =LatticeCompletionItem=, =LatticeCompletionKind= |
+| =lattice-people.h= | =src/model/= | people for a field that names one: =lattice_people_match()=, =_apply()=, =_split()=, =_is_complete()= |
 | =lattice-draft-store.h= | =src/model/= | =LatticeDraftStore= |
 | =lattice-room-list-item.h= | =src/model/= | =LatticeRoomData= (boxed), =LatticeRoomFlags=, =LatticeRoomListItem= |
 | =lattice-presence.h= | =src/model/= | =LatticePresence= (unknown, offline, unavailable, online) and =lattice_presence_describe()= ("Online · at lunch"), shared by room-list items and members; see [[file:../accounts/presence.org][presence]] |
@@ -196,6 +197,7 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_get_rooms(self)= | transfer none | the room list: the demo's, the active account's, or an empty one; a different object after =rooms-changed= |
 | =lattice_app_get_timeline(self, room_id)= | transfer none, nullable | the room's =LatticeTimelineModel=, with =ui.monospace_font= applied |
 | =lattice_app_get_members(self, room_id)= | transfer none, nullable | a =GListModel= of =LatticeMember= |
+| =lattice_app_get_people(self)= | transfer none | a =GListModel= of =LatticeMember=: whom the active account shares rooms with, the likeliest first; the same object always, filled and refreshed after the call |
 | =lattice_app_get_chat_controller(self, room_id)= | transfer none, nullable | made on first use with the config and plugin manager, kept per account and room (reply/edit modes survive switching rooms); attached to the demo or to the active account's sync bridge |
 | =lattice_app_get_drafts(self)= | transfer none | the =LatticeDraftStore= at the default path, loaded on first use |
 | =lattice_app_get_accounts(self)= | transfer none | the =LatticeAccountManager= (made with the app; frontends call its =load_async= once up) |
@@ -719,10 +721,22 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_TIMELINE_ITEM
 | =lattice_composer_completion_detect(text, cursor, start, query)= | static; character offsets; =query= transfer full, nullable |
 | =lattice_composer_completion_apply(text, cursor, item, new_cursor)= | static; transfer full |
 | =lattice_composer_completion_new()= | built-in commands, emoji on |
-| =_set_commands(names, descriptions)= / =_set_members(model)= / =_set_rooms(model)= / =_set_emoji_enabled(enabled)= | members and rooms are read by property name (=user-id=, =display-name=; =room-id=, =name=, =canonical-alias=) |
+| =_set_commands(names, descriptions)= / =_set_members(model)= / =_set_people(model)= / =_set_rooms(model)= / =_set_emoji_enabled(enabled)= | members and rooms are read by property name (=user-id=, =display-name=; =room-id=, =name=, =canonical-alias=) |
 | =_set_custom_emoji(packs)= | a =GListModel= of =LatticeStickerPack= (or =NULL=): their emoticons with an =mxc://= image come first on =:shortcode= (=LATTICE_COMPLETION_KIND_CUSTOM_EMOJI=, =lattice_completion_item_get_image()=, replacement =:shortcode:=) |
 | =_complete(text, cursor, max_results)= | transfer full =GListModel= of =LatticeCompletionItem= |
 | =LATTICE_COMPLETION_EMOJI_MIN= / =LATTICE_COMPLETION_MAX_RESULTS= | 2 / 50 |
+
+* lattice-people.h — people for a field that names one
+
+The people come from =lattice_app_get_people()=, or for one account from =lattice_account_list_people_async(cancellable)= / =_finish()= (=lattice-account.h=). Cursors are characters, -1 the end.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_people_match(people, text, cursor, present, max_results)= | transfer full =GListModel= of =LatticeMember=; =people= and =present= (the room's members) nullable; 0 is =LATTICE_PEOPLE_MAX_MATCHES= (8) |
+| =lattice_people_apply(text, cursor, user_id, many, new_cursor)= | transfer full; =many=: a comma follows, for the next id |
+| =lattice_people_split(text)= | transfer full strv: the ids in a field that takes several |
+| =lattice_people_is_complete(text, cursor)= | whether Return should send what is typed instead of taking a match |
+| =LATTICE_PEOPLE_MAX= | 5000 people listed |
 
 * lattice-draft-store.h — LatticeDraftStore
 

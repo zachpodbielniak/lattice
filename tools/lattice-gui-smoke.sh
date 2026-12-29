@@ -18,6 +18,7 @@
 # events, as after a night offline); the run fails unless the frontend
 # loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
+# Then the people offered under an "Invite" field (people_field below).
 # Then the account button's face (account_face below): initials, a picture,
 # initials again, another account.
 #
@@ -355,6 +356,89 @@ account_face () {
 	grep '^gui-smoke: face' "${log}"
 }
 
+# people_field <build dir>:
+# The people offered under an "Invite" field (LATTICE_GUI_SMOKE_PEOPLE),
+# signed in to a mock homeserver of its own: in New room a name finds its
+# id and Return writes it; in the room's own Invite whoever is in the room
+# is not offered.
+people_field () {
+	local build="${1}"
+	local phome="${home}/people"
+	local log
+	local place
+	local line
+	local -A want=(
+		[new-room]='"bo" offers @bob:mock.test|list shown, field has the keyboard|field "@bob:mock.test, ", list hidden'
+		[invite]='"bo" offers nobody|list hidden, field has the keyboard|field "bo", list hidden'
+	)
+
+	for place in new-room invite
+	do
+		log="${build}/gui-smoke-people-${place}.log"
+		mkdir -p "${phome}-${place}/.config/lattice"
+		stop_mock
+		start_mock "${build}" "${phome}-${place}"
+		"${build}/lattice" --generate-yaml-config \
+			| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+			> "${phome}-${place}/.config/lattice/config.yaml"
+		tools/lattice-headless.sh env HOME="${phome}-${place}" XDG_CONFIG_HOME="${phome}-${place}/.config" \
+			XDG_DATA_HOME="${phome}-${place}/.local/share" XDG_STATE_HOME="${phome}-${place}/.local/state" \
+			XDG_CACHE_HOME="${phome}-${place}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+			LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+			LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_GUI_SMOKE_PEOPLE=bo \
+			LATTICE_GUI_SMOKE_PEOPLE_IN="${place}" \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-people-${place}.png")" \
+			"${build}/lattice" --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+		while IFS= read -r -d '|' line
+		do
+			if ! grep -qxF "gui-smoke: people: ${line}" "${log}"
+			then
+				grep '^gui-smoke:' "${log}" >&2
+				echo "gui-smoke: ${place}: the people under the field never did: ${line}" >&2
+				exit 1
+			fi
+		done <<< "${want[${place}]}|"
+		grep '^gui-smoke: people' "${log}"
+	done
+	stop_mock
+	people_keys "${build}" take 'Shift c a r Return' 'field "@carol:lattice.demo", list hidden' &
+	place=$!
+	people_keys "${build}" escape 'Shift c a r Escape' 'field "car", list hidden'
+	wait "${place}"
+}
+
+# people_keys <build dir> <name> <keys> <what is left>:
+# Real keys in the Invite of the demo's chat with Alice
+# (tests/gi/real-keys.py): Return takes the highlighted person, and Escape
+# closes the list, not the dialog.
+people_keys () {
+	local khome="${home}/people-${2}"
+	local log="${1}/gui-smoke-people-${2}.log"
+
+	if ! python3 -I -c "import gi; gi.require_version('Gio', '2.0')" > /dev/null 2>&1
+	then
+		echo "gui-smoke: people: real keys (${2}) skipped (needs python3-gobject)"
+		return 0
+	fi
+	mkdir -p "${khome}"
+	tools/lattice-headless.sh env HOME="${khome}" XDG_CONFIG_HOME="${khome}/.config" \
+		XDG_DATA_HOME="${khome}/.local/share" XDG_STATE_HOME="${khome}/.local/state" \
+		XDG_CACHE_HOME="${khome}/.cache" LATTICE_SCREENSHOT_SIZE=1000x700 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' LATTICE_SCREENSHOT_WAIT_MS=60000 \
+		LATTICE_GUI_SMOKE_PEOPLE='' LATTICE_GUI_SMOKE_PEOPLE_KEEP=6000 \
+		REAL_KEYS_AFTER='gui-smoke: people: list shown' \
+		LATTICE_SCREENSHOT="$(realpath -m "${1}/gui-smoke-people-${2}.png")" \
+		python3 -I tests/gi/real-keys.py "${3}" -- \
+		"${1}/lattice" --demo --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+	if ! grep -qxF "gui-smoke: people: after the keys: ${4}" "${log}"
+	then
+		grep '^gui-smoke: people' "${log}" >&2
+		echo "gui-smoke: people: \"${3}\" did not leave: ${4}" >&2
+		exit 1
+	fi
+	echo "gui-smoke: people: real keys \"${3}\": ${4}"
+}
+
 # search_back <build dir>:
 # A chat of months, of which the first sync brought the newest messages
 # (lattice-mock-hs --long): C-c s says the day it searched back to and
@@ -505,6 +589,7 @@ main () {
 	grep '^gui-smoke:' "${log}"
 
 	account_face "${build}"
+	people_field "${build}"
 	search_back "${build}"
 
 	# the demo's call view, headless (test patterns only, no capture device)
