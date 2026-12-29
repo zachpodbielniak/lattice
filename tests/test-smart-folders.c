@@ -26,7 +26,9 @@
  * watched folder notifies once per new match, never for older ones, at
  * most three per run then "and N more", without the text unless
  * notifications.show_content; opening the folder clears its count; and
- * nothing runs or notifies while the app lock is closed.
+ * nothing runs or notifies while the app lock is closed.  A dashboard's
+ * query widget drawn before the messages came draws again when they are in
+ * the index, long before its refresh interval.
  */
 
 #define _GNU_SOURCE
@@ -820,6 +822,47 @@ test_account_watch(void)
 	th_server_free(th);
 }
 
+/* the default dashboard's "Messages this week", drawn before there are any:
+ * it does not stay at "No results" until its interval is over */
+static void
+test_query_widget_follows(void)
+{
+	ThServer *th = th_server_new(FALSE);
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(LatticeWidgetInstance) w = NULL;
+	g_autoptr(GHashTable) options = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autofree gchar *dir = th_fresh_dir();
+	g_autofree gchar *event = message(TH_BOB, "$today", soon(0), "hello");
+	g_autoptr(GError) error = NULL;
+	LatticeAccountManager *manager = lattice_app_get_accounts(app);
+
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	g_hash_table_insert(options, (gpointer)"query",
+	                    (gpointer)"messages | filter ts > ago(7d) | summarize n = count(), by: {day = bin(ts, 1d)}"
+	                              " | sort day");
+	w = lattice_widget_registry_create_instance(lattice_app_get_widget_registry(app), "lql.query", NULL, options, &error);
+	g_assert_no_error(error);
+	/* the shortest interval is longer than the wait below */
+	lattice_widget_instance_set_visible(w, TRUE);
+	account = th_login(th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	th_spin(1500);
+	TH_WAIT_UNTIL(lattice_widget_instance_get_state(w) == LATTICE_WIDGET_STATE_READY);
+	g_assert_cmpint(lattice_widget_data_get_kind(lattice_widget_instance_get_data(w)), ==, LATTICE_WIDGET_DATA_EMPTY);
+
+	push_events(th, "s1", event, TRUE);
+	TH_WAIT_UNTIL(lattice_widget_instance_get_state(w) == LATTICE_WIDGET_STATE_READY &&
+	              lattice_widget_data_get_kind(lattice_widget_instance_get_data(w)) != LATTICE_WIDGET_DATA_EMPTY);
+
+	lattice_account_manager_stop_all(manager);
+	g_clear_object(&w);
+	g_clear_object(&account);
+	g_clear_object(&app);
+	th_server_free(th);
+}
+
 static void
 on_failed(
 	LatticeAccount *account,
@@ -1012,6 +1055,7 @@ main(
 	char **argv
 ){
 	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/smart-folders/query-widget-follows", test_query_widget_follows);
 	g_test_add_func("/smart-folders/round-trip", test_round_trip);
 	g_test_add_func("/smart-folders/limits", test_limits);
 	g_test_add_func("/smart-folders/invalid-query", test_invalid_query);
