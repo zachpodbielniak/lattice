@@ -1299,14 +1299,14 @@ lattice_gtk_chat_update_welcome(
 	account = lattice_app_get_demo(chat->backend->app) ? NULL : lattice_app_get_active_account(chat->backend->app);
 	if (lattice_app_get_demo(chat->backend->app))
 		desc = g_strdup("Pick a room on the left.\nThis is the offline demo: nothing leaves this computer.");
+	else if (chat->backend->accounts_loading)
+		desc = g_strdup_printf("Opening your accounts\xe2\x80\xa6\nlattice %s", lattice_get_version());
 	else if (account != NULL)
 	{
 		label = lattice_account_get_label(account);
 		desc = g_strdup_printf("Pick a room on the left.\nSigned in as %s \xc2\xb7 lattice %s", label,
 		                       lattice_get_version());
 	}
-	else if (chat->backend->accounts_loading)
-		desc = g_strdup_printf("Opening your accounts\xe2\x80\xa6\nlattice %s", lattice_get_version());
 	else
 		desc = g_strdup_printf("End-to-end encrypted Matrix chat.\nTheme: %s \xc2\xb7 lattice %s",
 		                       lattice_theme_get_label(theme), lattice_get_version());
@@ -1316,10 +1316,14 @@ lattice_gtk_chat_update_welcome(
 	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), escaped);
 	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL &&
 	                       !chat->backend->accounts_loading);
-	/* with an account (or the demo), the dashboard where this pane holds it */
+	/* with an account (or the demo), the dashboard where this pane holds it.
+	 * Not while the accounts are being opened: it would say "All caught up"
+	 * of rooms nobody has read yet, and be the slowest thing to draw behind
+	 * the question for the passphrase. */
 	if (chat->home_stack != NULL)
 		gtk_stack_set_visible_child_name(GTK_STACK(chat->home_stack),
-		                                 (lattice_app_get_demo(chat->backend->app) || account != NULL) &&
+		                                 (lattice_app_get_demo(chat->backend->app) ||
+		                                  (account != NULL && !chat->backend->accounts_loading)) &&
 		                                 adw_bin_get_child(ADW_BIN(chat->home_bin)) != NULL ? "home" : "welcome");
 }
 

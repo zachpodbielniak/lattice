@@ -190,6 +190,30 @@ on_prompt_response(
 	g_object_unref(task);
 }
 
+/*
+ * present_prompt:
+ *
+ * While the window has only just come up, the question is there at once:
+ * it is drawn for the first time, which takes too long to fade in (macOS
+ * compiles shaders for it), and nothing can be done before it is answered.
+ */
+static void
+present_prompt(
+	LatticeGtkBackend *backend,
+	AdwDialog         *dialog
+){
+	GtkSettings *settings = gtk_settings_get_default();
+	gboolean animations = FALSE;
+
+	if (backend != NULL && backend->accounts_loading && settings != NULL)
+		g_object_get(settings, "gtk-enable-animations", &animations, NULL);
+	if (animations)
+		g_object_set(settings, "gtk-enable-animations", FALSE, NULL);
+	adw_dialog_present(dialog, backend != NULL ? backend->window : NULL);
+	if (animations)
+		g_object_set(settings, "gtk-enable-animations", TRUE, NULL);
+}
+
 static void
 prompt_ask_async(
 	LatticeSecretPrompt *prompt,
@@ -238,7 +262,7 @@ prompt_ask_async(
 	/* the start-up passphrase prompt shows nothing of a room: the app
 	 * lock leaves it up (lattice-gtk-lock.c closes every other dialog) */
 	g_object_set_data(G_OBJECT(dialog), "lattice-lock-exempt", GINT_TO_POINTER(TRUE));
-	adw_dialog_present(dialog, self->backend != NULL ? self->backend->window : NULL);
+	present_prompt(self->backend, dialog);
 }
 
 static gchar *
