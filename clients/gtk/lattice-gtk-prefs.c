@@ -44,6 +44,8 @@ typedef struct
 	GListStore        *themes;    /* LatticeTheme: what the picker shows (the row's model) */
 	GtkWidget         *theme_remove; /* "Remove", for a theme of the user's own */
 	GPtrArray         *fills;     /* PageFill: the pages that get more rows */
+	gint64             made_at;   /* monotonic: it is presented right after */
+	guint              waits;     /* pages whose rows waited for it to open */
 } Prefs;
 
 /* A page per top-level section: its title and icon. */
@@ -2045,6 +2047,7 @@ page_fill(
 	AdwPreferencesPage *page
 ){
 	PageFill *fill;
+	gint64 left;
 	guint first = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(page), PAGE_FIRST_KEY));
 
 	if (first == 0)
@@ -2070,7 +2073,15 @@ page_fill(
 	if (prefs->fills == NULL)
 		prefs->fills = g_ptr_array_new_with_free_func(page_fill_free);
 	g_ptr_array_add(prefs->fills, fill);
-	fill->source_id = g_timeout_add(OPENING_MS, on_page_fill_opened, fill);
+	/* a page picked in the open dialog has nothing to wait for */
+	left = OPENING_MS - (g_get_monotonic_time() - prefs->made_at) / 1000;
+	if (left > 0)
+	{
+		prefs->waits++;
+		fill->source_id = g_timeout_add((guint)left, on_page_fill_opened, fill);
+	}
+	else
+		fill->source_id = g_idle_add(on_page_fill_more, fill);
 }
 
 /* Another page is on show: its rows, if this is the first time. */
@@ -2137,6 +2148,7 @@ lattice_gtk_prefs_new(
 	prefs = g_new0(Prefs, 1);
 	prefs->self = self;
 	prefs->cancellable = g_cancellable_new();
+	prefs->made_at = g_get_monotonic_time();
 	prefs->dialog = ADW_DIALOG(dialog);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-prefs", prefs, prefs_free);
 	/* wide enough for every page's button at the bottom to show its
@@ -2275,6 +2287,7 @@ smoke_prefs_report(
 	}
 	g_print("gui-smoke: preferences: %u pages, %u rows for %u options, %u in their place, %s\n", smoke->pages,
 	        found->len, wanted, good, smoke->at_first < found->len ? "built when shown" : "BUILT AT ONCE");
+	g_print("gui-smoke: preferences: %u page(s) picked in the open dialog had to wait\n", prefs->waits);
 }
 
 static gboolean
@@ -2286,6 +2299,9 @@ smoke_prefs_tick(
 	AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG(smoke->dialog);
 	guint n = lattice_config_schema_get_n_options();
 
+	/* the first long page is picked once the dialog stands still */
+	if (g_get_monotonic_time() - prefs->made_at < (OPENING_MS + 50) * (gint64)1000)
+		return G_SOURCE_CONTINUE;
 	/* the page on show gets its rows a few at a time */
 	if (prefs->fills != NULL && prefs->fills->len > 0 && smoke->waited++ < 200)
 		return G_SOURCE_CONTINUE;
@@ -2326,7 +2342,8 @@ smoke_prefs_tick(
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_PREFS=1): closes the preferences while
  * a page still gets its rows, then opens them again, shows every page and
- * says whether each option of the schema has its row.
+ * says whether each option of the schema has its row, and which pages
+ * waited for the dialog to open: the first one's further rows, no others.
  */
 void
 lattice_gtk_prefs_smoke(
@@ -2339,10 +2356,12 @@ lattice_gtk_prefs_smoke(
 	adw_dialog_present(gone, self->window);
 	g_print("gui-smoke: preferences closed %s\n", prefs->fills != NULL && prefs->fills->len > 0
 	        ? "with rows still to come" : "COMPLETE");
+	g_print("gui-smoke: preferences: %u page(s) waited for the dialog to open\n", prefs->waits);
 	adw_dialog_force_close(gone);
 
 	smoke->self = self;
-	smoke->dialog = g_object_ref_sink(lattice_gtk_prefs_new(self, NULL));
+	/* on a short page: the long one is picked later */
+	smoke->dialog = g_object_ref_sink(lattice_gtk_prefs_new(self, "logging"));
 	adw_dialog_present(smoke->dialog, self->window);
 	g_timeout_add(30, smoke_prefs_tick, smoke);
 }
