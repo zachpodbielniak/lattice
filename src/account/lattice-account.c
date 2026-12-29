@@ -101,6 +101,9 @@ struct _LatticeAccount
 	guint                  resync_id;     /* a restart of a sync loop that ended by itself */
 	guint                  resync_failures;
 	gulong                 network_id;    /* GNetworkMonitor::network-changed */
+	guint                  reconnect_id;  /* after a change of the network */
+	gint64                 away_at;       /* monotonic: the user left; 0 while there */
+	gint64                 away_suspended;  /* lattice_suspended_us_internal() then */
 
 	MatrixHttp            *http;
 	MatrixStore           *store;
@@ -273,6 +276,7 @@ release_client(
 	/* the loop stops below on purpose: nothing may restart it later */
 	self->sync_stopped = TRUE;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
+	g_clear_handle_id(&self->reconnect_id, g_source_remove);
 	if (self->network_id != 0)
 		g_clear_signal_handler(&self->network_id, g_network_monitor_get_default());
 	lattice_account_emotes_release_internal(self);
@@ -1410,6 +1414,12 @@ on_sync_progress(
 
 /* The most a stopped sync loop waits before it is started again. */
 #define RESYNC_MAX_S (60)
+#define NETWORK_SETTLE_MS (500)
+/* Suspended for this long, a machine's connections are not trusted. */
+#define SLEPT_US (1 * G_USEC_PER_SEC)
+/* Android freezes an app that is not on the screen and takes its network
+ * away, and says neither. */
+#define FROZEN_US (5 * G_USEC_PER_SEC)
 
 static gboolean
 on_resync(
@@ -1454,11 +1464,46 @@ schedule_resync(
 }
 
 /*
+ * reconnect:
+ *
+ * The connections may lead nowhere (a phone froze lattice, the machine
+ * slept, another network) and nothing tells the sync loop: it asks the
+ * server at once, on a new connection, instead of waiting up to a minute
+ * for an answer that never comes or for its next try.  Costs one request.
+ */
+static void
+reconnect(
+	LatticeAccount *self
+){
+	MatrixSyncState state;
+
+	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
+		return;
+	g_clear_handle_id(&self->resync_id, g_source_remove);
+	self->resync_failures = 0;
+	g_debug("lattice: asking the server again on a new connection");
+	matrix_client_wake(self->client);
+	state = matrix_client_get_sync_state(self->client);
+	if (state == MATRIX_SYNC_STATE_STOPPED || state == MATRIX_SYNC_STATE_ERROR)
+		matrix_client_start_sync(self->client);
+}
+
+static gboolean
+on_reconnect(
+	gpointer user_data
+){
+	LatticeAccount *self = LATTICE_ACCOUNT(user_data);
+
+	self->reconnect_id = 0;
+	reconnect(self);
+	return G_SOURCE_REMOVE;
+}
+
+/*
  * on_network_changed:
  *
- * The network came back (resume from suspend, another Wi-Fi): a loop
- * that is offline or waiting out a backoff starts at once instead of
- * after its delay.
+ * The network came back or is another one (resume from suspend, another
+ * Wi-Fi), once it has settled: one change comes as several signals.
  */
 static void
 on_network_changed(
@@ -1468,15 +1513,9 @@ on_network_changed(
 ){
 	LatticeAccount *self = LATTICE_ACCOUNT(user_data);
 
-	if (!available || self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
-		return;
-	if (self->sync_state == LATTICE_SYNC_STATE_OFFLINE || self->sync_state == LATTICE_SYNC_STATE_CONNECTING)
-	{
-		g_clear_handle_id(&self->resync_id, g_source_remove);
-		self->resync_failures = 0;
-		matrix_client_stop_sync(self->client);
-		matrix_client_start_sync(self->client);
-	}
+	g_clear_handle_id(&self->reconnect_id, g_source_remove);
+	if (available)
+		self->reconnect_id = g_timeout_add(NETWORK_SETTLE_MS, on_reconnect, self);
 }
 
 static void
@@ -4286,6 +4325,8 @@ lattice_account_get_status_message(
  *
  * With `security.send_presence` on, the account shows online while
  * @active and away (unavailable) while not; otherwise nothing is sent.
+ * When the user comes back and the connection may be dead by now, the
+ * server is asked for news at once.
  */
 void
 lattice_account_set_user_active(
@@ -4301,6 +4342,27 @@ lattice_account_set_user_active(
 	}
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_set_user_active(self->bridge, active);
+	if (!active)
+	{
+		if (self->away_at == 0)
+		{
+			self->away_at = g_get_monotonic_time();
+			self->away_suspended = lattice_suspended_us_internal();
+		}
+	}
+	else if (self->away_at != 0)
+	{
+		gboolean waiting = self->sync_state == LATTICE_SYNC_STATE_OFFLINE ||
+		                   self->sync_state == LATTICE_SYNC_STATE_CONNECTING;
+		gboolean stale = lattice_suspended_us_internal() - self->away_suspended >= SLEPT_US;
+
+#ifdef __ANDROID__
+		stale = stale || g_get_monotonic_time() - self->away_at >= FROZEN_US;
+#endif
+		self->away_at = 0;
+		if (waiting || stale)
+			reconnect(self);
+	}
 }
 
 /* The one with @id, or NULL. */

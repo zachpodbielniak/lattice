@@ -279,17 +279,16 @@ uses_passphrase(
 }
 
 /*
- * suspended_us:
+ * lattice_suspended_us_internal:
  *
  * How long the machine has been suspended since it started: the time
  * that counts for the idle clock but that g_get_monotonic_time() leaves
  * out.  Read as the difference of two clocks, so a few microseconds off;
  * 0 where the system has no such pair.
  */
-static gint64
-suspended_us(
-	LatticeAppLock *self
-){
+gint64
+lattice_suspended_us_internal(void)
+{
 	gint64 us = 0;
 #if defined(__APPLE__)
 	/* there the monotonic clock runs on and the uptime clock stops */
@@ -302,7 +301,14 @@ suspended_us(
 		us = ((gint64)with.tv_sec - (gint64)without.tv_sec) * G_USEC_PER_SEC +
 		     ((gint64)with.tv_nsec - (gint64)without.tv_nsec) / 1000;
 #endif
-	return us + self->test_suspended;
+	return us;
+}
+
+static gint64
+suspended_us(
+	LatticeAppLock *self
+){
+	return lattice_suspended_us_internal() + self->test_suspended;
 }
 
 /* The idle clock starts again now. */
