@@ -39,9 +39,9 @@ typedef struct
 	GtkWidget         *browse;     /* the compass button */
 	GtkWidget         *all;        /* "All rooms" */
 	LatticeRoomListModel *rooms;   /* ref: the bound list */
-	gulong             rooms_id;
 	gchar             *signature;  /* spaces + counts last drawn */
 	gboolean           filling;
+	gchar             *pending;    /* a new space to choose once it is there */
 } Rail;
 
 static void
@@ -51,10 +51,11 @@ rail_free(
 	Rail *r;
 
 	r = data;
-	if (r->rooms != NULL && r->rooms_id != 0)
-		g_signal_handler_disconnect(r->rooms, r->rooms_id);
+	if (r->rooms != NULL)
+		g_signal_handlers_disconnect_by_data(r->rooms, r);
 	g_clear_object(&r->rooms);
 	g_free(r->signature);
+	g_free(r->pending);
 	g_free(r);
 }
 
@@ -333,6 +334,8 @@ on_space_toggled(
 	gtk_widget_set_sensitive(r->browse, space_id != NULL);
 }
 
+static gboolean rail_select(Rail *r, const gchar *space_id);
+
 /*
  * rail_fill:
  *
@@ -420,6 +423,9 @@ rail_fill(
 	gtk_widget_set_sensitive(r->browse, current_found);
 	/* hide the rail entirely for accounts without spaces */
 	gtk_widget_set_visible(r->column, g_list_model_get_n_items(spaces) > 0);
+	/* a new space was waited for */
+	if (r->pending != NULL && rail_select(r, r->pending))
+		g_clear_pointer(&r->pending, g_free);
 }
 
 static void
@@ -454,6 +460,37 @@ rail_select(
 		}
 	}
 	return FALSE;
+}
+
+/**
+ * lattice_gtk_spaces_show_new:
+ * @self: the backend
+ * @space_id: a space just made
+ * @filled: whether rooms were put into it
+ *
+ * Shows the new space in the rail.  One with rooms is chosen; for an empty
+ * one the list goes to all rooms, to drag some onto it.
+ */
+void
+lattice_gtk_spaces_show_new(
+	LatticeGtkBackend *self,
+	const gchar       *space_id,
+	gboolean           filled
+){
+	Rail *r = rail_of(self);
+
+	if (r == NULL || r->rooms == NULL)
+		return;
+	g_clear_pointer(&r->pending, g_free);
+	if (filled)
+	{
+		if (!rail_select(r, space_id))
+			r->pending = g_strdup(space_id);
+		return;
+	}
+	if (r->all != NULL)
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(r->all), TRUE);
+	lattice_gtk_toast(self, "Space created: drag chats onto it, or right-click a chat");
 }
 
 static void
@@ -536,16 +573,19 @@ lattice_gtk_spaces_bind(
 			rail_fill(r);
 		return;
 	}
-	if (r->rooms != NULL && r->rooms_id != 0)
-		g_signal_handler_disconnect(r->rooms, r->rooms_id);
+	if (r->rooms != NULL)
+		g_signal_handlers_disconnect_by_data(r->rooms, r);
 	g_clear_object(&r->rooms);
 	g_clear_pointer(&r->signature, g_free);
-	r->rooms_id = 0;
+	g_clear_pointer(&r->pending, g_free);
 	if (self->rooms != NULL)
 	{
 		r->rooms = g_object_ref(self->rooms);
 		lattice_room_list_model_set_space(r->rooms, NULL);
-		r->rooms_id = g_signal_connect_after(r->rooms, "items-changed", G_CALLBACK(on_rooms_items_changed), r);
+		g_signal_connect_after(r->rooms, "items-changed", G_CALLBACK(on_rooms_items_changed), r);
+		/* the list hides the spaces, and the rooms outside the chosen one */
+		g_signal_connect_swapped(r->rooms, "spaces-changed", G_CALLBACK(rail_fill), r);
+		g_signal_connect_swapped(r->rooms, "notify::total-unread", G_CALLBACK(rail_fill), r);
 	}
 	rail_fill(r);
 

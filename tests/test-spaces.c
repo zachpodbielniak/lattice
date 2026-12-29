@@ -82,6 +82,47 @@ add_room(
 }
 
 static void
+count_signal(
+	guint *count
+){
+	(*count)++;
+}
+
+/*
+ * The list hides spaces, so a new one, a renamed one and one that was left
+ * are told of by ::spaces-changed, as is a room put into a space.
+ */
+static void
+test_spaces_changed(void)
+{
+	g_autoptr(LatticeRoomListModel) model = lattice_room_list_model_new();
+	guint changed = 0;
+	guint items = 0;
+
+	add_room(model, "!a", LATTICE_ROOM_FLAGS_NONE, NULL, 0);
+	g_signal_connect_swapped(model, "spaces-changed", G_CALLBACK(count_signal), &changed);
+	g_signal_connect_swapped(model, "items-changed", G_CALLBACK(count_signal), &items);
+	add_room(model, "!top", LATTICE_ROOM_FLAGS_SPACE, NULL, 0);
+	g_assert_cmpuint(items, ==, 0);
+	g_assert_cmpuint(changed, ==, 1);
+	/* the same again, and a room without a space: nothing about spaces */
+	add_room(model, "!top", LATTICE_ROOM_FLAGS_SPACE, NULL, 0);
+	add_room(model, "!b", LATTICE_ROOM_FLAGS_NONE, NULL, 0);
+	add_room(model, "!a", LATTICE_ROOM_FLAGS_NONE, NULL, 4);
+	g_assert_cmpuint(changed, ==, 1);
+	/* into the space, and out */
+	add_room(model, "!a", LATTICE_ROOM_FLAGS_NONE, "!top", 4);
+	g_assert_cmpuint(changed, ==, 2);
+	add_room(model, "!a", LATTICE_ROOM_FLAGS_NONE, NULL, 4);
+	g_assert_cmpuint(changed, ==, 3);
+	/* left */
+	g_assert_true(lattice_room_list_model_remove_room(model, "!b"));
+	g_assert_cmpuint(changed, ==, 3);
+	g_assert_true(lattice_room_list_model_remove_room(model, "!top"));
+	g_assert_cmpuint(changed, ==, 4);
+}
+
+static void
 test_filter_nested(void)
 {
 	g_autoptr(LatticeRoomListModel) model = lattice_room_list_model_new();
@@ -694,6 +735,7 @@ main(
 	char *argv[]
 ){
 	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/spaces/changed", test_spaces_changed);
 	g_test_add_func("/spaces/filter-nested", test_filter_nested);
 	g_test_add_func("/spaces/filter-mesh", test_filter_mesh);
 	g_test_add_func("/spaces/filter-invited", test_filter_invited);

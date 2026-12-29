@@ -94,6 +94,7 @@ lattice_room_list_model_set_observer_internal(
 enum
 {
 	SIGNAL_GROUPS_CHANGED,
+	SIGNAL_SPACES_CHANGED,
 	N_SIGNALS
 };
 
@@ -237,6 +238,17 @@ lattice_room_list_model_class_init(
 	 * moved are reported by items-changed as usual.
 	 */
 	signals[SIGNAL_GROUPS_CHANGED] = g_signal_new("groups-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                              0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+	/**
+	 * LatticeRoomListModel::spaces-changed:
+	 * @self: the model
+	 *
+	 * A space came, went or changed (its name, its picture), or a room
+	 * was put into a space or taken out.  The list hides spaces under
+	 * every filter but one, so #GListModel::items-changed does not tell:
+	 * what draws lattice_room_list_model_list_spaces() follows this.
+	 */
+	signals[SIGNAL_SPACES_CHANGED] = g_signal_new("spaces-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                              0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
@@ -791,6 +803,17 @@ lattice_room_list_model_new(void)
 	return g_object_new(LATTICE_TYPE_ROOM_LIST_MODEL, NULL);
 }
 
+/* Whether two lists of ids, either NULL for none, are the same. */
+static gboolean
+same_strv(
+	const gchar * const *a,
+	const gchar * const *b
+){
+	static const gchar * const none[] = { NULL };
+
+	return g_strv_equal(a != NULL ? a : none, b != NULL ? b : none);
+}
+
 /**
  * lattice_room_list_model_update_room:
  * @self: a #LatticeRoomListModel
@@ -804,10 +827,15 @@ lattice_room_list_model_update_room(
 	const LatticeRoomData *data
 ){
 	LatticeRoomListItem *item;
+	g_auto(GStrv) before = NULL;
+	const gchar * const *after;
+	gboolean spaces;
 
 	g_return_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self));
 	g_return_if_fail(data != NULL && data->room_id != NULL);
 	item = g_hash_table_lookup(self->rooms, data->room_id);
+	spaces = item != NULL && (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_SPACE);
+	before = item != NULL ? g_strdupv((gchar **)lattice_room_list_item_get_spaces(item)) : NULL;
 	if (item == NULL)
 	{
 		item = lattice_room_list_item_new_from_data(data);
@@ -820,6 +848,11 @@ lattice_room_list_model_update_room(
 	forget_nesting(self);
 	rebuild(self);
 	observe(self, LATTICE_ROOM_LIST_OP_UPDATE, data->room_id);
+	/* the list itself says nothing about a space it hides */
+	after = lattice_room_list_item_get_spaces(item);
+	if (spaces || (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_SPACE) ||
+	    !same_strv((const gchar * const *)before, after))
+		g_signal_emit(self, signals[SIGNAL_SPACES_CHANGED], 0);
 }
 
 /**
@@ -898,12 +931,22 @@ lattice_room_list_model_remove_room(
 	LatticeRoomListModel *self,
 	const gchar          *room_id
 ){
+	LatticeRoomListItem *item;
+	const gchar * const *in;
+	gboolean spaces;
+
 	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
-	if (room_id == NULL || !g_hash_table_remove(self->rooms, room_id))
+	item = room_id != NULL ? g_hash_table_lookup(self->rooms, room_id) : NULL;
+	if (item == NULL)
 		return FALSE;
+	in = lattice_room_list_item_get_spaces(item);
+	spaces = (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_SPACE) || (in != NULL && in[0] != NULL);
+	g_hash_table_remove(self->rooms, room_id);
 	forget_nesting(self);
 	rebuild(self);
 	observe(self, LATTICE_ROOM_LIST_OP_REMOVE, room_id);
+	if (spaces)
+		g_signal_emit(self, signals[SIGNAL_SPACES_CHANGED], 0);
 	return TRUE;
 }
 

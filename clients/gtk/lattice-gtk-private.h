@@ -1070,6 +1070,13 @@ lattice_gtk_spaces_rail_new(
 );
 
 void
+lattice_gtk_spaces_show_new(
+	LatticeGtkBackend *self,
+	const gchar       *space_id,
+	gboolean           filled
+);
+
+void
 lattice_gtk_spaces_fill_room_menu(
 	LatticeGtkBackend *self,
 	GtkWidget         *box,
