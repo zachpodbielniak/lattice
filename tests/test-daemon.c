@@ -1206,6 +1206,26 @@ test_security(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
 	g_clear_error(&error);
 
+	/* bob's session answers without encryption, as Element does: the daemon
+	 * does not take it, and the client is told why nothing goes on */
+	{
+		const gchar *mine = lattice_security_center_get_device_id(real);
+		const gchar *his = lattice_security_center_get_device_id(lattice_account_get_security(bob));
+		g_autofree gchar *status = NULL;
+
+		g_clear_object(&seen);
+		e2_send_plain_verification(server, TH_BOB, his, TH_ALICE, mine, "plain-daemon", FALSE);
+		TH_WAIT_UNTIL(seen != NULL);
+		g_assert_true(lattice_verification_session_accept(seen, &error));
+		TH_WAIT_UNTIL(lattice_verification_session_get_state(seen) == LATTICE_VERIFICATION_STATE_READY);
+		e2_send_plain_verification(server, TH_BOB, his, TH_ALICE, mine, "plain-daemon", TRUE);
+		TH_WAIT_UNTIL((g_free(status), status = lattice_verification_session_dup_status_text(seen),
+		               strstr(status, "without encryption") != NULL));
+		g_assert_cmpint(lattice_verification_session_get_state(seen), ==, LATTICE_VERIFICATION_STATE_READY);
+		lattice_verification_session_cancel(seen);
+		TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_sessions(a)) == 0);
+	}
+
 	/* a session nobody has: the refusal is how the verification ends */
 	g_clear_object(&outgoing);
 	outgoing = lattice_security_center_verify_device(a, TH_BOB, "NOSUCH", &error);

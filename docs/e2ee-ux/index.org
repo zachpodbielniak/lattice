@@ -136,6 +136,8 @@ Both the explicit restore and the one that follows =lattice_security_center_unlo
 | =DONE= | verified | |
 | =CANCELLED= | why: =get_cancel_reason()= ("The emoji did not match", "It took too long and timed out", "The keys did not match: do not trust this session", …) | |
 
+*Unencrypted answers.* Element sends the steps of a session-to-session verification without encryption. matrix-glib drops them (=verification-allow-plaintext=, off): nothing ties them to a session, so the homeserver could answer instead, and only comparing the emoji on both screens would tell. The status line then says so and what to do: enter the recovery key, or verify a person from an encrypted chat, where every step is encrypted. Who wants to compare emoji anyway turns on =security.verify_unencrypted= (everybody) or lists Matrix IDs in =security.verify_unencrypted_users= (both =SECURITY=-flagged) and starts again (=/e2ee/unencrypted-verification=).
+
 Nothing is trusted before both sides confirmed (matrix-glib checks both MACs). After a successful self-verification the session asks the other one for the cross-signing secrets and the backup key (=matrix_crypto_machine_request_secrets()=).
 
 ** QR codes
@@ -215,6 +217,8 @@ When a user's master key changes (=MatrixCryptoMachine::identity-changed=), the 
 | =security.share_keys_with= | =MatrixCryptoPolicy= share mode: =verified= → =MATRIX_KEY_SHARE_VERIFIED=, =cross_signed= → =CROSS_SIGNED=, =all= → =ALL= | =verified= |
 | =security.accept_forwarded_keys= | =own_verified= → =MATRIX_FORWARDED_KEYS_OWN_VERIFIED=, =none= → =NONE= | =own_verified= |
 | =security.warn_unverified_devices= | the send gate above | =true= |
+| =security.verify_unencrypted= | =MatrixCryptoMachine:verification-allow-plaintext= | =false= |
+| =security.verify_unencrypted_users= | =MatrixCryptoMachine:verification-allow-plaintext=, on only while everybody with an open verification is listed | nobody |
 | =security.key_backup= | recovery setup also turns on key backup | =true= |
 
 The policy is applied at start and again whenever the config changes (only when it actually changed: a new policy rotates every outbound session). Under =verified=, a session nobody verified gets a withheld notice instead of the room key and shows the message as undecryptable ("The sender did not share the key with this session"): =/e2ee/send-receive-policy= checks both sides. Loosening either option is =SECURITY=-flagged and asks for confirmation in both frontends ([[file:../security/secure-defaults.org][secure-defaults.org]]).

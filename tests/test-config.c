@@ -194,6 +194,17 @@ test_secure_defaults(void)
 	g_assert_false(lattice_config_get_boolean(c, "media.macos.animate_encrypted"));
 	g_assert_true(lattice_config_needs_confirmation(c, "media.macos.animate_encrypted", "true"));
 	g_assert_false(lattice_config_needs_confirmation(c, "media.macos.animate_encrypted", "false"));
+	g_assert_false(lattice_config_get_boolean(c, "security.verify_unencrypted"));
+	g_assert_true(lattice_config_needs_confirmation(c, "security.verify_unencrypted", "true"));
+	g_assert_false(lattice_config_needs_confirmation(c, "security.verify_unencrypted", "false"));
+	/* who may verify without encryption: nobody; one more asks, one less does not */
+	{
+		g_auto(GStrv) nobody = lattice_config_get_string_list(c, "security.verify_unencrypted_users");
+
+		g_assert_true(nobody == NULL || nobody[0] == NULL);
+		g_assert_true(lattice_config_needs_confirmation(c, "security.verify_unencrypted_users", "@a:b.org"));
+		g_assert_false(lattice_config_needs_confirmation(c, "security.verify_unencrypted_users", ""));
+	}
 	/* the tray puts an unread count (encrypted rooms too) on the session bus */
 	g_assert_false(lattice_config_get_boolean(c, "ui.tray"));
 	g_assert_true(lattice_config_needs_confirmation(c, "ui.tray", "true"));

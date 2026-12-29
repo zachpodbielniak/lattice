@@ -128,6 +128,8 @@ struct _LatticeSecurityCenter
 	gboolean                  dehydrate_forget;  /* ... and forget the key (explicit request) */
 	LatticeConfig            *config;          /* ref while bound */
 	gulong                    config_id;
+	gulong                    verify_config_id;
+	gulong                    verify_users_id;
 	GHashTable               *remote_trust;    /* a client's: user id -> LatticeTrustLevel */
 };
 
@@ -1405,6 +1407,56 @@ name_of(
 	return NULL;
 }
 
+/*
+ * update_plaintext_verification:
+ *
+ * security.verify_unencrypted takes unencrypted answers from everybody.
+ * security.verify_unencrypted_users names people, but matrix-glib knows
+ * one switch for all.  So with a list the switch is on only while a
+ * verification is open and everybody who has one open is listed: nobody
+ * else's answers are taken without encryption because of an entry there.
+ */
+static void
+update_plaintext_verification(
+	LatticeSecurityCenter *self
+){
+	g_auto(GStrv) allowed = NULL;
+	gboolean allow;
+	guint n;
+	guint i;
+
+	if (self->machine == NULL)
+		return;
+	if (self->config != NULL && lattice_config_get_boolean(self->config, "security.verify_unencrypted"))
+	{
+		matrix_crypto_machine_set_verification_allow_plaintext(self->machine, TRUE);
+		return;
+	}
+	if (self->config != NULL)
+		allowed = lattice_config_get_string_list(self->config, "security.verify_unencrypted_users");
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->sessions));
+	allow = allowed != NULL && n > 0;
+	for (i = 0; allow && i < n; i++)
+	{
+		g_autoptr(LatticeVerificationSession) session = g_list_model_get_item(G_LIST_MODEL(self->sessions), i);
+
+		allow = g_strv_contains((const gchar * const *)allowed,
+		                        lattice_verification_session_get_other_user_id(session));
+	}
+	matrix_crypto_machine_set_verification_allow_plaintext(self->machine, allow);
+}
+
+static void
+on_verify_unencrypted_option(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	(void)config;
+	(void)key;
+	update_plaintext_verification(LATTICE_SECURITY_CENTER(user_data));
+}
+
 static void
 on_session_state(
 	GObject    *object,
@@ -1436,6 +1488,7 @@ on_session_state(
 	{
 		g_signal_handlers_disconnect_by_func(session, on_session_state, self);
 		g_list_store_remove(self->sessions, position);
+		update_plaintext_verification(self);
 	}
 }
 
@@ -1455,6 +1508,7 @@ track_session(
 	                                                      matrix_crypto_machine_has_cross_signing_keys(self->machine));
 	g_list_store_append(self->sessions, session);
 	g_signal_connect_object(session, "notify::state", G_CALLBACK(on_session_state), self, 0);
+	update_plaintext_verification(self);
 	return session;
 }
 
@@ -1590,6 +1644,11 @@ lattice_security_center_bind_internal(
 		self->config = g_object_ref(center_config(self));
 		self->config_id = g_signal_connect(self->config, "changed::security.dehydrated_device",
 		                                   G_CALLBACK(on_dehydration_option), self);
+		self->verify_config_id = g_signal_connect(self->config, "changed::security.verify_unencrypted",
+		                                          G_CALLBACK(on_verify_unencrypted_option), self);
+		self->verify_users_id = g_signal_connect(self->config, "changed::security.verify_unencrypted_users",
+		                                         G_CALLBACK(on_verify_unencrypted_option), self);
+		update_plaintext_verification(self);
 	}
 	self->dehydrate_failed = FALSE;
 	self->dehydrate_again = FALSE;
@@ -1668,6 +1727,7 @@ lattice_security_center_unbind_internal(
 		g_list_store_remove_all(self->sessions);
 	if (self->machine != NULL)
 	{
+		matrix_crypto_machine_set_verification_allow_plaintext(self->machine, FALSE);
 		g_clear_signal_handler(&self->ready_id, self->machine);
 		g_clear_signal_handler(&self->backup_id, self->machine);
 		g_clear_signal_handler(&self->devices_id, self->machine);
@@ -1689,6 +1749,8 @@ lattice_security_center_unbind_internal(
 	if (self->config != NULL)
 	{
 		g_clear_signal_handler(&self->config_id, self->config);
+		g_clear_signal_handler(&self->verify_config_id, self->config);
+		g_clear_signal_handler(&self->verify_users_id, self->config);
 		g_clear_object(&self->config);
 	}
 	self->new_login = FALSE;
