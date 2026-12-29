@@ -3755,6 +3755,16 @@ search_prompt(
 }
 
 static void
+cmd_search_all(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	search_prompt(self, "Search all rooms:", NULL, argument);
+}
+
+static void
 cmd_search_room(
 	LatticeCommands *self,
 	const gchar     *argument,
@@ -3763,22 +3773,15 @@ cmd_search_room(
 	LatticeRoom *room;
 	g_autofree gchar *prompt = NULL;
 
-	(void)user_data;
-	room = current_room(self, "search it");
+	room = (self->app != NULL && self->room_id != NULL) ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	/* no room to search: every room, rather than nothing */
 	if (room == NULL)
+	{
+		cmd_search_all(self, argument, user_data);
 		return;
+	}
 	prompt = g_strdup_printf("Search %s:", lattice_room_get_display_name(room));
 	search_prompt(self, prompt, self->room_id, argument);
-}
-
-static void
-cmd_search_all(
-	LatticeCommands *self,
-	const gchar     *argument,
-	gpointer         user_data
-){
-	(void)user_data;
-	search_prompt(self, "Search all rooms:", NULL, argument);
 }
 
 static void
@@ -4760,7 +4763,7 @@ lattice_commands_new(
 	lattice_commands_register(self, "sticker-picker", "Send a sticker: choose one of the room's by name",
 	                          cmd_sticker_picker, NULL, NULL);
 	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
-	lattice_commands_register(self, "search-room", "Search the open room's messages", cmd_search_room, NULL, NULL);
+	lattice_commands_register(self, "search-room", "Search the open room's messages (every room's with none open)", cmd_search_room, NULL, NULL);
 	lattice_commands_register(self, "search-all", "Search the messages of every room", cmd_search_all, NULL, NULL);
 	lattice_commands_register(self, "find-attachments", "Find images, files, audio and video", cmd_find_attachments,
 	                          NULL, NULL);
