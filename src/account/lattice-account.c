@@ -1412,6 +1412,21 @@ on_sync_progress(
 	g_object_thaw_notify(G_OBJECT(self));
 }
 
+/*
+ * crypto_is_starting:
+ *
+ * Whether the encryption is still on its way up.  Nothing may start the
+ * sync loop before it: that loads the stored messages, and those loaded
+ * with no crypto machine there are never decrypted.  on_crypto_started()
+ * starts sync, whether it came up or failed.
+ */
+static gboolean
+crypto_is_starting(
+	LatticeAccount *self
+){
+	return lattice_security_center_get_crypto_state(self->security) == LATTICE_CRYPTO_STATE_STARTING;
+}
+
 /* The most a stopped sync loop waits before it is started again. */
 #define RESYNC_MAX_S (60)
 #define NETWORK_SETTLE_MS (500)
@@ -1429,7 +1444,8 @@ on_resync(
 	MatrixSyncState state;
 
 	self->resync_id = 0;
-	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
+	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken ||
+	    crypto_is_starting(self))
 		return G_SOURCE_REMOVE;
 	state = matrix_client_get_sync_state(self->client);
 	if (state != MATRIX_SYNC_STATE_STOPPED && state != MATRIX_SYNC_STATE_ERROR)
@@ -1477,7 +1493,8 @@ reconnect(
 ){
 	MatrixSyncState state;
 
-	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
+	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken ||
+	    crypto_is_starting(self))
 		return;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
 	self->resync_failures = 0;
@@ -3585,7 +3602,8 @@ on_rooms_restored(
  * lattice_account_start_sync:
  * @self: a signed-in #LatticeAccount
  *
- * Starts (or resumes) the sync loop.
+ * Starts (or resumes) the sync loop.  While the encryption still starts,
+ * the loop starts right after it.
  */
 void
 lattice_account_start_sync(
@@ -3598,6 +3616,8 @@ lattice_account_start_sync(
 	if (self->client == NULL || !self->signed_in || self->proxy_broken)
 		return;
 	self->sync_stopped = FALSE;
+	if (crypto_is_starting(self))
+		return;
 	if (self->network_id == 0)
 		self->network_id = g_signal_connect(g_network_monitor_get_default(), "network-changed",
 		                                    G_CALLBACK(on_network_changed), self);
