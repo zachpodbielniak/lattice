@@ -146,6 +146,15 @@ test_total_unread(void)
 	g_assert_cmpuint(notifies, ==, 3);
 	g_object_get(m, "total-unread", &total, NULL);
 	g_assert_cmpuint(total, ==, 0);
+	/* a space's own count is in no list: "mark all read" could not clear it */
+	put(m, "!s", "Space", 500, LATTICE_ROOM_FLAGS_SPACE, 1);
+	g_assert_cmpuint(notifies, ==, 3);
+	g_assert_cmpuint(lattice_room_list_model_get_total_unread(m), ==, 0);
+	put(m, "!s", "Space", 500, LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE, 1);
+	g_assert_cmpuint(lattice_room_list_model_get_total_unread(m), ==, 0);
+	/* an invitation to a room is a row there */
+	put(m, "!i", "Invited", 600, LATTICE_ROOM_FLAGS_INVITE, 1);
+	g_assert_cmpuint(lattice_room_list_model_get_total_unread(m), ==, 1);
 }
 
 /*

@@ -1149,6 +1149,9 @@ lattice_room_list_model_get_space(
  * lattice_room_list_model_get_total_unread:
  * @self: a #LatticeRoomListModel
  *
+ * Spaces themselves are left out, as lattice_app_mark_all_read() leaves
+ * them out: the rooms in them count.
+ *
  * Returns: unread notifications over every room (filters ignored), for
  *   a window title badge or a tray count
  */
@@ -1167,6 +1170,10 @@ lattice_room_list_model_get_total_unread(
 	{
 		guint n;
 
+		/* a space (or an invitation to one) is not among all rooms: a
+		 * count of its own could be neither found nor marked read */
+		if (lattice_room_list_item_get_flags(value) & LATTICE_ROOM_FLAGS_SPACE)
+			continue;
 		n = lattice_room_list_item_get_unread_count(value);
 		total = (total > G_MAXUINT - n) ? G_MAXUINT : total + n;
 	}
