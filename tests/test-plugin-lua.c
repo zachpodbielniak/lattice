@@ -801,6 +801,52 @@ test_storage_shared(void)
 	}
 }
 
+/* The first plugin data ever: the directory is made after the watch on it
+ * began, and what another process wrote until GIO finds it is heard of. */
+static void
+test_storage_first_folder(void)
+{
+	g_autofree gchar *root = test_plugin_root("storage-first");
+	g_autofree gchar *data = g_build_filename(g_get_user_data_dir(), "lattice", "plugin-data", NULL);
+	g_autofree gchar *aside = g_strconcat(data, ".before", NULL);
+	g_autofree gchar *a = write_plugin(root, "first", "lua", "[\"commands\", \"storage\"]", "[\"command\"]",
+		"lattice.register_command('set', 'x')\n"
+		"lattice.register_command('get', 'x')\n"
+		"function on_command(ev)\n"
+		"  local k, v = string.match(ev.args, '^(%S+)%s*(.*)$')\n"
+		"  if ev.command == 'set' then lattice.storage_set(k, v) return 'ok' end\n"
+		"  return lattice.storage_get(k) or '<nil>'\n"
+		"end\n");
+	const gchar *grants[] = { "first:commands", "first:storage", NULL };
+	g_autoptr(LatticePluginManager) one = NULL;
+	g_autoptr(LatticePluginManager) two = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	gboolean heard = FALSE;
+
+	(void)a;
+	/* of the tests before this one */
+	if (g_file_test(data, G_FILE_TEST_IS_DIR))
+		g_assert_cmpint(g_rename(data, aside), ==, 0);
+	one = test_manager(root, grants, 0, 0);
+	two = test_manager(root, grants, 0, 0);
+	g_free(run_command(one, "/set mine 1", &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_flush_storage(one);
+	g_free(run_command(two, "/set yours 2", &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_flush_storage(two);
+	while (!heard)
+	{
+		g_autofree gchar *here = run_command(one, "/get yours", &error);
+
+		heard = g_strcmp0(here, "2") == 0;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(1000);
+		g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+	}
+}
+
 /* storage: per-plugin JSON, 0600, size-capped, denied without a grant */
 static void
 test_storage(void)
@@ -1831,6 +1877,7 @@ main(
 	g_test_add_func("/plugin/lua/commands", test_commands);
 	g_test_add_func("/plugin/lua/storage", test_storage);
 	g_test_add_func("/plugin/lua/storage-shared", test_storage_shared);
+	g_test_add_func("/plugin/lua/storage-first-folder", test_storage_first_folder);
 	g_test_add_func("/plugin/lua/storage-async", test_storage_async);
 	g_test_add_func("/plugin/lua/config-get", test_config_get);
 	g_test_add_func("/plugin/lua/hook-gating", test_hook_gating);
