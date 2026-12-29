@@ -1131,6 +1131,14 @@ lattice_daemon_start(
 	return TRUE;
 }
 
+static gboolean
+close_listener(
+	gpointer user_data
+){
+	g_socket_listener_close(G_SOCKET_LISTENER(user_data));
+	return G_SOURCE_REMOVE;
+}
+
 /**
  * lattice_daemon_shutdown:
  * @self: a #LatticeDaemon
@@ -1157,9 +1165,10 @@ lattice_daemon_shutdown(
 	}
 	g_clear_object(&self->socket_watch);
 	g_socket_service_stop(self->service);
-	g_socket_listener_close(G_SOCKET_LISTENER(self->service));
 	g_signal_handlers_disconnect_by_data(self->service, self);
-	g_clear_object(&self->service);
+	/* closed once the main loop has let go of the stopped accept: see
+	 * lattice_ipc_link_close() */
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, close_listener, g_steal_pointer(&self->service), g_object_unref);
 	g_unlink(self->path);
 	while (self->peers->len > 0)
 		lattice_ipc_link_close(((LatticePeer *)self->peers->pdata[0])->link);

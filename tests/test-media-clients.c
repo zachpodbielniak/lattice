@@ -1123,6 +1123,9 @@ test_film_socks(void)
 	film_end(pb);
 	release_warnings(handler, fatal);
 	g_socket_service_stop(service);
+	/* the stopped accept goes first: macOS warns of a closed descriptor
+	 * the main loop still watches */
+	spin(20);
 	g_socket_listener_close(G_SOCKET_LISTENER(service));
 	soup_server_disconnect(web.server);
 	g_object_unref(web.server);
