@@ -2216,6 +2216,9 @@ rooms_of(
 	return rooms != NULL ? lattice_room_list_model_get_n_rooms(rooms) : 0;
 }
 
+/* the rooms and invitations in bridge-sync-initial.json */
+#define FIXTURE_ROOMS (5)
+
 /* The passphrase store with alice in it, signed in through @c, whose user
  * answers @prompt. */
 static void
@@ -2242,7 +2245,9 @@ passphrase_side_alice(
 	g_assert_no_error(error);
 	g_clear_object(&result);
 	th_push_sync(side->th, TH_ALICE_TOKEN, sync);
-	TH_WAIT_UNTIL(rooms_of(c) > 1 && lattice_room_list_model_lookup(lattice_app_get_rooms(c->app), ROOM) != NULL);
+	/* every room of the fixture: they can come a few at a time */
+	TH_WAIT_UNTIL(rooms_of(c) == FIXTURE_ROOMS &&
+	              lattice_room_list_model_lookup(lattice_app_get_rooms(c->app), ROOM) != NULL);
 }
 
 /* The daemon starts again and its store stays closed: what was on screen
