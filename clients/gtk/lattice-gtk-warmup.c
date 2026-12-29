@@ -6,9 +6,9 @@
  * GTK's renderer compiles a shader when something is first drawn with it.
  * Mesa finds most of them on disk; macOS keeps none, takes 0.1 to 0.3 s for
  * each, and Preferences needs a dozen: opening it froze the window for two
- * seconds after every start.  So once the window is up, a widget in its
- * corner draws one small shape per turn, each with a shader dialogs and
- * menus use, and then goes.
+ * seconds after every start, and the first rooms for half a second.  So
+ * once the window is up, a widget in its corner draws one small shape per
+ * turn, each with a shader dialogs, menus and messages use, and then goes.
  *
  * It has to be this window that draws them: the driver compiles once more
  * for each window (each GL context), so a renderer of our own would save
@@ -35,32 +35,44 @@ typedef enum
 	SHAPE_SHADOW,
 	SHAPE_INSET,
 	SHAPE_TEXTURE,
+	SHAPE_PICTURE,
 	SHAPE_GROUP,
 	SHAPE_GRADIENT,
 	SHAPE_FADE
 } Shape;
 
-/* A shader exists once per kind of clipping: none, and a rectangle that
- * does not end on whole pixels, which is what scrolled pages have. */
+/* A shader exists once per kind of clipping: none, a rectangle that does
+ * not end on whole pixels, which is what scrolled pages have, and a rounded
+ * one, which is what bubbles, cards and avatars are. */
+typedef enum
+{
+	CLIP_NONE,
+	CLIP_RECT,
+	CLIP_ROUNDED
+} Clip;
+
 static const struct
 {
-	Shape    shape;
-	gboolean clipped;
+	Shape shape;
+	Clip  clip;
 } steps[] = {
-	{ SHAPE_ROUNDED, FALSE },
-	{ SHAPE_TEXT, FALSE },
-	{ SHAPE_BORDER, FALSE },
-	{ SHAPE_ROUNDED, TRUE },
-	{ SHAPE_TEXT, TRUE },
-	{ SHAPE_BORDER, TRUE },
-	{ SHAPE_INSET, TRUE },
-	{ SHAPE_SHADOW, FALSE },
-	{ SHAPE_SHADOW, TRUE },
-	{ SHAPE_INSET, FALSE },
-	{ SHAPE_TEXTURE, FALSE },
-	{ SHAPE_GROUP, FALSE },
-	{ SHAPE_GRADIENT, FALSE },
-	{ SHAPE_FADE, FALSE },
+	{ SHAPE_ROUNDED, CLIP_NONE },
+	{ SHAPE_TEXT, CLIP_NONE },
+	{ SHAPE_BORDER, CLIP_NONE },
+	{ SHAPE_ROUNDED, CLIP_ROUNDED },
+	{ SHAPE_PICTURE, CLIP_NONE },
+	{ SHAPE_PICTURE, CLIP_ROUNDED },
+	{ SHAPE_ROUNDED, CLIP_RECT },
+	{ SHAPE_TEXT, CLIP_RECT },
+	{ SHAPE_BORDER, CLIP_RECT },
+	{ SHAPE_INSET, CLIP_RECT },
+	{ SHAPE_SHADOW, CLIP_NONE },
+	{ SHAPE_SHADOW, CLIP_RECT },
+	{ SHAPE_INSET, CLIP_NONE },
+	{ SHAPE_TEXTURE, CLIP_NONE },
+	{ SHAPE_GROUP, CLIP_NONE },
+	{ SHAPE_GRADIENT, CLIP_NONE },
+	{ SHAPE_FADE, CLIP_NONE },
 };
 
 #define LATTICE_TYPE_GTK_WARMUP (lattice_gtk_warmup_get_type())
@@ -120,10 +132,13 @@ draw_shape(
 		gtk_snapshot_append_inset_shadow(snapshot, &outline, &one, 0, 1, 0, 3);
 		break;
 	case SHAPE_TEXTURE:
+	case SHAPE_PICTURE:
 	{
+		/* a decoded picture's alpha is not multiplied in yet */
 		static const guint8 pixels[4 * 4 * 4] = { 2, 2, 2, 2 };
 		g_autoptr(GBytes) bytes = g_bytes_new_static(pixels, sizeof pixels);
-		g_autoptr(GdkTexture) texture = gdk_memory_texture_new(4, 4, GDK_MEMORY_R8G8B8A8_PREMULTIPLIED, bytes, 16);
+		g_autoptr(GdkTexture) texture = gdk_memory_texture_new(4, 4, shape == SHAPE_PICTURE ? GDK_MEMORY_R8G8B8A8
+		                                                       : GDK_MEMORY_R8G8B8A8_PREMULTIPLIED, bytes, 16);
 
 		gtk_snapshot_append_texture(snapshot, texture, &box);
 		break;
@@ -161,13 +176,21 @@ lattice_gtk_warmup_snapshot(
 	GtkSnapshot *snapshot
 ){
 	LatticeGtkWarmup *self = LATTICE_GTK_WARMUP(widget);
+	GskRoundedRect round;
+	Clip clip;
 
 	if (self->timer == 0 || self->step >= G_N_ELEMENTS(steps))
 		return;
-	if (steps[self->step].clipped)
+	clip = steps[self->step].clip;
+	if (clip == CLIP_RECT)
 		gtk_snapshot_push_clip(snapshot, &GRAPHENE_RECT_INIT(10.3f, 10.3f, 20.4f, 5.4f));
+	else if (clip == CLIP_ROUNDED)
+	{
+		gsk_rounded_rect_init_from_rect(&round, &GRAPHENE_RECT_INIT(6.3f, 6.3f, 38.4f, 30.4f), 9);
+		gtk_snapshot_push_rounded_clip(snapshot, &round);
+	}
 	draw_shape(widget, snapshot, steps[self->step].shape);
-	if (steps[self->step].clipped)
+	if (clip != CLIP_NONE)
 		gtk_snapshot_pop(snapshot);
 	self->drawn = TRUE;
 }
