@@ -1480,7 +1480,12 @@ smoke_locked_check(
 ){
 	LatticeGtkBackend *self = user_data;
 	AdwDialog *late;
+	static guint fading;
 
+	/* the lock page fades in over the window: on a busy computer that takes
+	 * longer than it should.  What shows once it has is what counts */
+	if (self->lock_stack != NULL && gtk_stack_get_transition_running(GTK_STACK(self->lock_stack)) && fading++ < 30)
+		return G_SOURCE_CONTINUE;
 	g_print("gui-smoke: locked: presence dots shown %s, header shown %s, lock page shown %s\n",
 	        smoke_has_mapped_class(GTK_WIDGET(self->window), "lattice-presence-dot") ? "yes" : "no",
 	        gtk_widget_get_mapped(GTK_WIDGET(self->chat->title)) ? "yes" : "no",
@@ -1598,13 +1603,37 @@ smoke_start_locked_check(
 	return G_SOURCE_REMOVE;
 }
 
+/* gui-smoke (presence run): a room with something unread that does not
+ * notify gets a dot, which is round, and a bold name */
+static void
+smoke_unread_dot(
+	LatticeGtkBackend *self
+){
+	g_autoptr(LatticeRoomData) data = lattice_room_data_new("!weekend:lattice.demo", "Weekend plans");
+	GtkWidget *dot;
+	gint w = 0;
+	gint h = 0;
+
+	lattice_room_data_set_activity(data, g_get_real_time() / 1000, "Dana Kim: In!");
+	lattice_room_data_set_flags(data, LATTICE_ROOM_FLAGS_UNREAD);
+	lattice_room_list_model_update_room(lattice_app_get_rooms(self->app), data);
+	dot = smoke_find_class(GTK_WIDGET(self->window), "lattice-unread-dot");
+	if (dot != NULL)
+	{
+		gtk_widget_measure(dot, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &w, NULL, NULL);
+		gtk_widget_measure(dot, GTK_ORIENTATION_VERTICAL, -1, NULL, &h, NULL, NULL);
+	}
+	g_print("gui-smoke: unread dot: %s, %d x %d\n", dot == NULL ? "none" : w == h ? "round" : "NOT ROUND", w, h);
+}
+
 /*
  * smoke_presence:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_PRESENCE=1, --demo, Bob's direct
  * chat): the room list's presence dots (Alice online, Bob away), the
  * header's line for Bob, the menu of Bob's undecryptable message (it must
- * offer Retry decryption), and the composer's Send later button.
+ * offer Retry decryption), and the composer's Send later button; also the
+ * dot of a room that is unread without notifying.
  */
 static gboolean
 smoke_presence(
@@ -1629,6 +1658,7 @@ smoke_presence(
 	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-presence-dot", "online") ? "yes" : "no",
 	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-presence-dot", "away") ? "yes" : "no");
 	g_print("gui-smoke: presence header: %s\n", adw_window_title_get_subtitle(self->chat->title));
+	smoke_unread_dot(self);
 	item = g_object_get_data(G_OBJECT(row), "lattice-item");
 	menu = lattice_gtk_chat_show_menu(self->chat, item, row, 60, 10);
 	items = lattice_gtk_message_menu_describe(menu);

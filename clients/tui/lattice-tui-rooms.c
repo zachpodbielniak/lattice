@@ -114,7 +114,7 @@ draw_room(
 	/* line 1: name, then the activity time on the right */
 	when = lattice_text_activity_label(lattice_room_list_item_get_last_activity(room), 0, self->time_format);
 	when_w = lattice_tui_text_width(when);
-	name_attr = (unread > 0 || highlight > 0 || (flags & LATTICE_ROOM_FLAGS_INVITE) != 0) ? A_BOLD : A_NORMAL;
+	name_attr = (lattice_room_list_item_get_unread(room) || (flags & LATTICE_ROOM_FLAGS_INVITE) != 0) ? A_BOLD : A_NORMAL;
 	name = lattice_tui_ellipsize(lattice_room_list_item_get_name(room), width - 3 - when_w - 1);
 	lattice_tui_draw_text(y, 2, width - 3, name, name_attr, base);
 	/* a direct chat's other person: ● online, ◌ away */
@@ -141,6 +141,12 @@ draw_room(
 	{
 		badge = unread > 99 ? g_strdup(" 99+ ") : g_strdup_printf(" %u ", unread);
 		badge_pair = PAIR_BADGE;
+	}
+	else if (lattice_room_list_item_get_unread(room))
+	{
+		/* unread, but nothing that notifies */
+		badge = g_strdup("\xe2\x97\x8f");
+		badge_pair = selected ? PAIR_SIDEBAR_SEL : PAIR_SIDEBAR_ACCENT;
 	}
 	else
 		badge_pair = PAIR_BADGE;

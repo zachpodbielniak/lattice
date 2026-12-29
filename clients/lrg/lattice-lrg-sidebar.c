@@ -242,7 +242,7 @@ row_paint(
 	}
 	right -= paint_marks(view, list, flags, right, y + 11.0f);
 	lattice_lrg_paint_label(self, list, lattice_room_list_item_get_name(room), text, y + 10.0f, right - text, 14.0f,
-	                        unread > 0 || highlights > 0 ? LRG_FACE_BOLD : LRG_FACE_REGULAR, &fg);
+	                        lattice_room_list_item_get_unread(room) ? LRG_FACE_BOLD : LRG_FACE_REGULAR, &fg);
 
 	right = x + width - 14.0f;
 	if ((flags & LATTICE_ROOM_FLAGS_INVITE) != 0)
@@ -253,6 +253,14 @@ row_paint(
 	}
 	else if (unread > 0 || highlights > 0)
 		right -= lattice_lrg_paint_badge(self, list, highlights > 0 ? highlights : unread, highlights > 0, right, y + 40.0f) + 8.0f;
+	else if (lattice_room_list_item_get_unread(room))
+	{
+		/* unread, but nothing that notifies */
+		GrlColor c = lattice_lrg_color(p->accent, 1.0);
+
+		lrg_paint_list_circle(list, right - 5.0f, y + 40.0f, 5.0f, &c);
+		right -= 18.0f;
+	}
 	/* a guess about the newest message, until it is read */
 	if (mark != NULL && (strstr(mark, "spam") != NULL || strstr(mark, "reply") != NULL))
 	{

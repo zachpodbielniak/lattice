@@ -499,8 +499,11 @@ on_bind(
 		}
 	}
 
-	/* the pill: mentions first (red), then unread; invitations get a tag */
+	/* the pill: mentions first (red), then unread; a dot for what is unread
+	 * but does not notify; invitations get a tag */
 	gtk_widget_remove_css_class(r->badge, "lattice-unread-badge");
+	gtk_widget_remove_css_class(r->badge, "lattice-unread-dot");
+	gtk_widget_set_tooltip_text(r->badge, NULL);
 	gtk_widget_remove_css_class(r->badge, "lattice-invite-badge");
 	gtk_widget_remove_css_class(r->badge, "highlight");
 	gtk_widget_remove_css_class(r->row, "unread");
@@ -522,6 +525,13 @@ on_bind(
 		gtk_widget_add_css_class(r->badge, "lattice-unread-badge");
 		if (highlight > 0)
 			gtk_widget_add_css_class(r->badge, "highlight");
+		gtk_widget_add_css_class(r->row, "unread");
+	}
+	else if (lattice_room_list_item_get_unread(room))
+	{
+		gtk_label_set_text(GTK_LABEL(r->badge), "");
+		gtk_widget_add_css_class(r->badge, "lattice-unread-dot");
+		gtk_widget_set_tooltip_text(r->badge, "Unread messages");
 		gtk_widget_add_css_class(r->row, "unread");
 	}
 	else

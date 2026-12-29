@@ -369,6 +369,18 @@ test_collapse(void)
 	g_assert_cmpuint(g_list_model_get_n_items(present), ==, 2);  /* Work (folded) and Rooms */
 	g_assert_false(lattice_room_list_model_get_group_summary(model, "people", NULL, NULL, NULL));
 
+	/* unread, but nothing that notifies, as in a muted room: folded away
+	 * it still shows on the group */
+	changed = 0;
+	add(model, "!w1", 30, LATTICE_ROOM_FLAGS_UNREAD, work);
+	g_assert_cmpuint(changed, ==, 1);
+	lattice_room_list_model_get_group_summary(model, "u.Work", &rooms_n, &unread, &highlights);
+	g_assert_cmpuint(unread, ==, 1);
+	g_assert_cmpuint(highlights, ==, 0);
+	add(model, "!w1", 30, LATTICE_ROOM_FLAGS_NONE, work);
+	lattice_room_list_model_get_group_summary(model, "u.Work", &rooms_n, &unread, &highlights);
+	g_assert_cmpuint(unread, ==, 0);
+
 	/* a mention in a folded room: the sums change, and the header hears */
 	changed = 0;
 	{

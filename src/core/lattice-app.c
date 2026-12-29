@@ -2844,8 +2844,7 @@ lattice_app_mark_all_read(
 
 		if ((flags & (LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE)) != 0)
 			continue;
-		unread = lattice_room_list_item_get_unread_count(item) > 0 ||
-		         lattice_room_list_item_get_highlight_count(item) > 0;
+		unread = lattice_room_list_item_get_unread(item);
 		/* the threads with unread replies: each gets its threaded receipt */
 		if (mark_unread_threads(self, room_id))
 			unread = TRUE;

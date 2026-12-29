@@ -29,6 +29,7 @@ static const GFlagsValue flag_values[] = {
 	{ LATTICE_ROOM_FLAGS_IDENTITY_CHANGED, "LATTICE_ROOM_FLAGS_IDENTITY_CHANGED", "identity-changed" },
 	{ LATTICE_ROOM_FLAGS_CALL, "LATTICE_ROOM_FLAGS_CALL", "call" },
 	{ LATTICE_ROOM_FLAGS_SMART_FOLDER, "LATTICE_ROOM_FLAGS_SMART_FOLDER", "smart-folder" },
+	{ LATTICE_ROOM_FLAGS_UNREAD, "LATTICE_ROOM_FLAGS_UNREAD", "unread" },
 	{ 0, NULL, NULL }
 };
 
@@ -679,7 +680,8 @@ lattice_room_list_item_update(
 	if (!strv_equal_nullable(self->spaces, data->spaces) || !strv_equal_nullable(self->tags, data->tags))
 		changed = TRUE;
 	/* read: the triage mark has served its purpose */
-	if (self->ai_mark != NULL && data->unread_count == 0 && data->highlight_count == 0)
+	if (self->ai_mark != NULL && data->unread_count == 0 && data->highlight_count == 0 &&
+	    (data->flags & LATTICE_ROOM_FLAGS_UNREAD) == 0)
 	{
 		g_clear_pointer(&self->ai_mark, g_free);
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_AI_MARK]);
@@ -825,6 +827,25 @@ lattice_room_list_item_get_last_activity(
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), 0);
 	return self->last_activity;
+}
+
+/**
+ * lattice_room_list_item_get_unread:
+ * @self: a #LatticeRoomListItem
+ *
+ * Whether the room holds messages the user has not read.  The counts say
+ * how many of them notify or mention the user; a room that is muted, or
+ * notifies for mentions only, can be unread with both at 0, and frontends
+ * then show a dot instead of a number.
+ *
+ * Returns: %TRUE while something in the room is unread
+ */
+gboolean
+lattice_room_list_item_get_unread(
+	LatticeRoomListItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), FALSE);
+	return self->unread_count > 0 || self->highlight_count > 0 || (self->flags & LATTICE_ROOM_FLAGS_UNREAD) != 0;
 }
 
 /**

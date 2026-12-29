@@ -340,6 +340,52 @@ test_sliding_presence_poll(void)
 	g_unsetenv("LATTICE_TEST_PRESENCE_POLL_MS");
 }
 
+/* A room that is not encrypted, read up to $s1, with one message after it
+ * and one that mentions alice.  Synapse sends 0 for both counts. */
+#define SLIDING_UNREAD_BODY \
+	"{\"pos\":\"p1\",\"lists\":{\"all_rooms\":{\"count\":1}},\"rooms\":{\"" SLIDING_ROOM "\":{" \
+	"\"name\":\"Sliding Lounge\",\"initial\":true,\"membership\":\"join\"," \
+	"\"notification_count\":0,\"highlight_count\":0,\"required_state\":[" \
+	"{\"type\":\"m.room.member\",\"state_key\":\"" TH_ALICE "\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$m1\"," \
+	"\"origin_server_ts\":1,\"content\":{\"membership\":\"join\"}}],\"timeline\":[" \
+	"{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$s1\",\"origin_server_ts\":1000," \
+	"\"content\":{\"msgtype\":\"m.text\",\"body\":\"read\"}}," \
+	"{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$s2\",\"origin_server_ts\":3000," \
+	"\"content\":{\"msgtype\":\"m.text\",\"body\":\"not read\"}}," \
+	"{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$s3\",\"origin_server_ts\":3001," \
+	"\"content\":{\"msgtype\":\"m.text\",\"body\":\"hey\",\"m.mentions\":{\"user_ids\":[\"" TH_ALICE "\"]}}}]}}," \
+	"\"extensions\":{\"receipts\":{\"rooms\":{\"" SLIDING_ROOM "\":{\"type\":\"m.receipt\",\"content\":{" \
+	"\"$s1\":{\"m.read\":{\"" TH_ALICE "\":{\"ts\":2000}}}}}}}}}"
+
+/* Over sliding sync the server's counts are 0 whatever is unread: they are
+ * made here, in rooms that are not encrypted too, and go with the receipt. */
+static void
+test_sliding_unread(void)
+{
+	Fixture f;
+	LatticeRoomListItem *item;
+
+	fixture_init(&f, "sliding", VERSIONS_SLIDING);
+	f.sliding.first = SLIDING_UNREAD_BODY;
+	fixture_login(&f);
+	TH_WAIT_UNTIL((item = lattice_room_list_model_lookup(lattice_account_get_rooms(f.account), SLIDING_ROOM)) != NULL);
+	TH_WAIT_UNTIL(lattice_room_list_item_get_unread_count(item) == 2);
+	g_assert_cmpuint(lattice_room_list_item_get_highlight_count(item), ==, 1);
+	g_assert_true(lattice_room_list_item_get_unread(item));
+
+	/* read on another device */
+	TH_WAIT_UNTIL(f.sliding.pending != NULL);
+	g_signal_handlers_disconnect_by_func(f.sliding.pending, on_pending_finished, &f.sliding);
+	th_respond(f.sliding.pending, 200,
+	           "{\"pos\":\"p2\",\"extensions\":{\"receipts\":{\"rooms\":{\"" SLIDING_ROOM "\":{\"type\":\"m.receipt\","
+	           "\"content\":{\"$s3\":{\"m.read\":{\"" TH_ALICE "\":{\"ts\":4000}}}}}}}}}");
+	soup_server_message_unpause(f.sliding.pending);
+	g_clear_object(&f.sliding.pending);
+	TH_WAIT_UNTIL(!lattice_room_list_item_get_unread(item));
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(item), ==, 0);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int    argc,
@@ -352,5 +398,6 @@ main(
 	g_test_add_func("/sync-mode/auto-v2", test_auto_v2);
 	g_test_add_func("/sync-mode/invalid-value", test_invalid_value);
 	g_test_add_func("/sync-mode/sliding-presence-poll", test_sliding_presence_poll);
+	g_test_add_func("/sync-mode/sliding-unread", test_sliding_unread);
 	return g_test_run();
 }
