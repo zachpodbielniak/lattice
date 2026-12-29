@@ -2454,6 +2454,24 @@ update_dm_presence(
 	                                     shown != LATTICE_PRESENCE_UNKNOWN ? status : NULL);
 }
 
+/*
+ * counts_are_local:
+ *
+ * Whether the server's unread counts of this room say nothing.  It cannot
+ * read an encrypted room, and over sliding sync Synapse sends 0 for every
+ * room.  matrix-glib then counts with the push rules, from the user's read
+ * position.
+ */
+static gboolean
+counts_are_local(
+	RoomBridge *rb
+){
+	MatrixClient *client = rb->bridge->client;
+
+	return matrix_room_is_encrypted(rb->room) ||
+	       (client != NULL && MATRIX_IS_SLIDING_SYNC(matrix_client_get_sync_provider(client)));
+}
+
 /* When the user's receipt for @event_id was sent, or 0. */
 static gint64
 receipt_time(
@@ -2578,13 +2596,11 @@ room_bridge_update_list(
 	if (preview == NULL && matrix_room_get_membership(rb->room) == MATRIX_MEMBERSHIP_INVITE)
 		preview = g_strdup("Invitation");
 	lattice_room_data_set_activity(data, last_ts, preview);
-	if (matrix_room_is_encrypted(rb->room))
+	if (counts_are_local(rb))
 	{
 		guint notifications;
 		guint highlights;
 
-		/* the server cannot read encrypted rooms: count with the push
-		 * rules here, after decryption, from the user's read receipt */
 		notifications = 0;
 		highlights = 0;
 		matrix_room_compute_unread_counts(rb->room, NULL, &notifications, &highlights);
@@ -2904,7 +2920,7 @@ on_room_notify(
 	{
 		if (rb->timeline != NULL)
 			lattice_timeline_model_set_fully_read(rb->timeline, matrix_room_get_fully_read(rb->room));
-		/* what is unread, and the local counts of an encrypted room, also
+		/* what is unread, and the local counts, also
 		 * start at the fully-read marker (another client may move only it) */
 		room_bridge_update_list(rb);
 		return;
@@ -2935,7 +2951,7 @@ on_receipts_changed(
 	rb = user_data;
 	sync_receipts(rb);
 	lattice_bridge_threads_update_counts(rb->threads);
-	/* what is unread, and the local counts of an encrypted room, start at
+	/* what is unread, and the local counts, start at
 	 * the receipt */
 	room_bridge_update_list(rb);
 }
