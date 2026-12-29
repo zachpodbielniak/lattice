@@ -869,6 +869,157 @@ test_sas(void)
 	e2_server_free(server);
 }
 
+/* @flow asked for by @from without encryption, and accepted by @party */
+static LatticeVerificationSession *
+accept_plain_request(
+	E2Server     *server,
+	Party        *party,
+	const gchar  *from,
+	const gchar  *from_device,
+	const gchar  *flow,
+	LatticeVerificationSession **incoming
+){
+	g_autoptr(GError) error = NULL;
+	const gchar *device = lattice_security_center_get_device_id(party->security);
+
+	g_clear_object(incoming);
+	e2_send_plain_verification(server, from, from_device, lattice_account_get_user_id(party->account),
+	                        device, flow, FALSE);
+	TH_WAIT_UNTIL(*incoming != NULL);
+	g_assert_true(lattice_verification_session_accept(*incoming, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_verification_session_get_state(*incoming), ==, LATTICE_VERIFICATION_STATE_READY);
+	return g_object_ref(*incoming);
+}
+
+/* Answers without encryption: not taken, and the user is told what to do
+ * instead of being left waiting; taken from who is listed, and only while
+ * nobody else is verifying. */
+static void
+test_unencrypted_verification(void)
+{
+	E2Server *server;
+	const gchar *bob_only[] = { TH_BOB, NULL };
+	const gchar *other[] = { "@mallory:example.org", NULL };
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeVerificationSession) incoming = NULL;
+	Party *alice;
+	Party *bob;
+	Party *second;
+	const gchar *mine;
+	const gchar *device;
+	const gchar *others;
+	guint i;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new("all");
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	second = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	party_wait_ready(second, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, NULL)) == 2);
+	mine = lattice_security_center_get_device_id(alice->security);
+	device = lattice_security_center_get_device_id(bob->security);
+	others = lattice_security_center_get_device_id(second->security);
+	g_signal_connect(alice->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
+
+	/* nobody is listed, then somebody else is: dropped, and said */
+	for (i = 0; i < 2; i++)
+	{
+		g_autofree gchar *flow = g_strdup_printf("plain-%u", i);
+		g_autofree gchar *status = NULL;
+		g_autoptr(LatticeVerificationSession) session = NULL;
+
+		if (i == 1)
+			g_assert_true(lattice_config_set_string_list(config, "security.verify_unencrypted_users", other,
+			                                             &error));
+		session = accept_plain_request(server, alice, TH_BOB, device, flow, &incoming);
+		e2_send_plain_verification(server, TH_BOB, device, TH_ALICE, mine,
+		                        flow, TRUE);
+		TH_WAIT_UNTIL((g_free(status), status = lattice_verification_session_dup_status_text(session),
+		               strstr(status, "without encryption") != NULL));
+		g_assert_nonnull(strstr(status, "security.verify_unencrypted_users"));
+		g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_READY);
+		lattice_verification_session_cancel(session);
+		TH_WAIT_UNTIL(lattice_verification_session_is_finished(session));
+	}
+
+	/* bob is listed */
+	g_assert_true(lattice_config_set_string_list(config, "security.verify_unencrypted_users", bob_only, &error));
+	g_assert_no_error(error);
+	{
+		g_autoptr(LatticeVerificationSession) session = NULL;
+
+		session = accept_plain_request(server, alice, TH_BOB, device, "plain-listed", &incoming);
+		e2_send_plain_verification(server, TH_BOB, device, TH_ALICE, mine,
+		                        "plain-listed", TRUE);
+		TH_WAIT_UNTIL(lattice_verification_session_get_state(session) == LATTICE_VERIFICATION_STATE_STARTED);
+		lattice_verification_session_cancel(session);
+		TH_WAIT_UNTIL(lattice_verification_session_is_finished(session));
+	}
+
+	/* alice's own other session, not listed, verifies at the same time:
+	 * neither is taken without encryption */
+	{
+		g_autoptr(LatticeVerificationSession) session = NULL;
+		g_autoptr(LatticeVerificationSession) own = NULL;
+		g_autofree gchar *status = NULL;
+
+		session = accept_plain_request(server, alice, TH_BOB, device, "plain-two", &incoming);
+		own = accept_plain_request(server, alice, TH_ALICE, others,
+		                           "plain-own", &incoming);
+		e2_send_plain_verification(server, TH_ALICE, others, TH_ALICE,
+		                        mine, "plain-own", TRUE);
+		TH_WAIT_UNTIL((g_free(status), status = lattice_verification_session_dup_status_text(own),
+		               strstr(status, "recovery key") != NULL));
+		g_assert_cmpint(lattice_verification_session_get_state(own), ==, LATTICE_VERIFICATION_STATE_READY);
+		/* over: bob's is the only one again */
+		lattice_verification_session_cancel(own);
+		TH_WAIT_UNTIL(lattice_verification_session_is_finished(own));
+		e2_send_plain_verification(server, TH_BOB, device, TH_ALICE, mine,
+		                        "plain-two", TRUE);
+		TH_WAIT_UNTIL(lattice_verification_session_get_state(session) == LATTICE_VERIFICATION_STATE_STARTED);
+	}
+
+	/* the switch for everybody: alice's own session, not listed, is taken too */
+	g_assert_true(lattice_config_set_boolean(config, "security.verify_unencrypted", TRUE, &error));
+	g_assert_no_error(error);
+	{
+		g_autoptr(LatticeVerificationSession) own = NULL;
+
+		own = accept_plain_request(server, alice, TH_ALICE, others, "plain-everybody", &incoming);
+		e2_send_plain_verification(server, TH_ALICE, others, TH_ALICE, mine, "plain-everybody", TRUE);
+		TH_WAIT_UNTIL(lattice_verification_session_get_state(own) == LATTICE_VERIFICATION_STATE_STARTED);
+		lattice_verification_session_cancel(own);
+		TH_WAIT_UNTIL(lattice_verification_session_is_finished(own));
+	}
+
+	/* and off again, with somebody else listed: dropped, as at first */
+	g_assert_true(lattice_config_set_boolean(config, "security.verify_unencrypted", FALSE, &error));
+	g_assert_true(lattice_config_set_string_list(config, "security.verify_unencrypted_users", other, &error));
+	g_assert_no_error(error);
+	{
+		g_autoptr(LatticeVerificationSession) session = NULL;
+		g_autofree gchar *status = NULL;
+
+		session = accept_plain_request(server, alice, TH_BOB, device, "plain-off", &incoming);
+		e2_send_plain_verification(server, TH_BOB, device, TH_ALICE, mine, "plain-off", TRUE);
+		TH_WAIT_UNTIL((g_free(status), status = lattice_verification_session_dup_status_text(session),
+		               strstr(status, "without encryption") != NULL));
+		g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_READY);
+	}
+
+	party_free(second);
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
 /* A mismatch cancels with a reason and trusts nothing. */
 static void
 test_sas_mismatch(void)
@@ -3274,6 +3425,7 @@ main(
 	g_test_add_func("/e2ee/late-key-rerender", test_late_key_rerender);
 	g_test_add_func("/e2ee/sas", test_sas);
 	g_test_add_func("/e2ee/sas-mismatch", test_sas_mismatch);
+	g_test_add_func("/e2ee/unencrypted-verification", test_unencrypted_verification);
 	g_test_add_func("/e2ee/identity-reset", test_identity_reset);
 	g_test_add_func("/e2ee/recovery", test_recovery);
 	g_test_add_func("/e2ee/recovery-key-shown", test_recovery_key_shown);

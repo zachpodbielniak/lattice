@@ -1723,6 +1723,39 @@ e2_create_room(
 	e2_kick(server);
 }
 
+/* One verification step to @to's session, without encryption, as Element
+ * sends them (and as a homeserver could make one up). */
+G_GNUC_UNUSED static void
+e2_send_plain_verification(
+	E2Server    *server,
+	const gchar *from,
+	const gchar *from_device,
+	const gchar *to,
+	const gchar *to_device,
+	const gchar *flow,
+	gboolean     start
+){
+	g_autofree gchar *pair = e2_pair(to, to_device);
+	g_autofree gchar *text = NULL;
+	JsonObject *event;
+
+	if (start)
+		text = g_strdup_printf("{\"type\":\"m.key.verification.start\",\"sender\":\"%s\",\"content\":{"
+		                       "\"from_device\":\"%s\",\"transaction_id\":\"%s\",\"method\":\"m.sas.v1\","
+		                       "\"key_agreement_protocols\":[\"curve25519-hkdf-sha256\"],\"hashes\":[\"sha256\"],"
+		                       "\"message_authentication_codes\":[\"hkdf-hmac-sha256.v2\"],"
+		                       "\"short_authentication_string\":[\"decimal\",\"emoji\"]}}", from, from_device, flow);
+	else
+		text = g_strdup_printf("{\"type\":\"m.key.verification.request\",\"sender\":\"%s\",\"content\":{"
+		                       "\"from_device\":\"%s\",\"transaction_id\":\"%s\",\"methods\":[\"m.sas.v1\"],"
+		                       "\"timestamp\":%" G_GINT64_FORMAT "}}", from, from_device, flow,
+		                       g_get_real_time() / 1000);
+	event = e2_parse(text);
+	g_assert_nonnull(event);
+	json_array_add_object_element(e2_array(server->inbox, pair), event);
+	e2_kick(server);
+}
+
 /* Releases to-device messages held with hold_to_device. */
 G_GNUC_UNUSED static void
 e2_release_to_device(

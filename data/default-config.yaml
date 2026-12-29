@@ -277,6 +277,15 @@ security:
   # type: boolean, default: true
   warn_unverified_devices: true
 
+  # Verify with everybody whose app sends the steps of a verification unencrypted, as Element does between two sessions. Off, lattice takes such steps only from the people in security.verify_unencrypted_users. On, anybody on the server can send a step, and only comparing the emoji on both screens proves the other session.
+  # type: boolean, default: false
+  verify_unencrypted: false
+
+  # People to verify with that way while security.verify_unencrypted is off, one Matrix ID per line; your own is for your own other sessions. In force while a verification is open and everybody who has one open is listed. Compare the emoji on both screens: nothing else proves the other session.
+  # type: list of strings, default: empty
+  # verify_unencrypted_users:
+  #   - "@alice:example.org"
+
   # Back up room keys to the server (encrypted with your recovery key) so history survives losing devices.
   # type: boolean, default: true
   key_backup: true

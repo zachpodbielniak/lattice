@@ -210,6 +210,14 @@ static const LatticeConfigOption schema[] = {
 	  "Which forwarded room keys to accept. `own_verified`: only from your own verified devices. `none`: never." },
 	{ "security.warn_unverified_devices", B, NF, "true", NULL, 0, 0, NULL,
 	  "Warn before sending into a room where a member has an unverified device." },
+	{ "security.verify_unencrypted", B, SC, "false", NULL, 0, 0, NULL,
+	  "Verify with everybody whose app sends the steps of a verification unencrypted, as Element does between two "
+	  "sessions. Off, lattice takes such steps only from the people in security.verify_unencrypted_users. On, anybody on "
+	  "the server can send a step, and only comparing the emoji on both screens proves the other session." },
+	{ "security.verify_unencrypted_users", L, CM | SC, "", NULL, 0, 0, "@alice:example.org",
+	  "People to verify with that way while security.verify_unencrypted is off, one Matrix ID per line; your own is "
+	  "for your own other sessions. In force while a verification is open and everybody who has one open is listed. "
+	  "Compare the emoji on both screens: nothing else proves the other session." },
 	{ "security.key_backup", B, NF, "true", NULL, 0, 0, NULL,
 	  "Back up room keys to the server (encrypted with your recovery key) so history survives losing devices." },
 	{ "security.send_presence", B, SC, "false", NULL, 0, 0, NULL,
