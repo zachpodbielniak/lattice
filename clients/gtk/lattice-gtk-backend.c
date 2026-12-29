@@ -1462,7 +1462,12 @@ smoke_locked_check(
 ){
 	LatticeGtkBackend *self = user_data;
 	AdwDialog *late;
+	static guint fading;
 
+	/* the lock page fades in over the window: on a busy computer that takes
+	 * longer than it should.  What shows once it has is what counts */
+	if (self->lock_stack != NULL && gtk_stack_get_transition_running(GTK_STACK(self->lock_stack)) && fading++ < 30)
+		return G_SOURCE_CONTINUE;
 	g_print("gui-smoke: locked: presence dots shown %s, header shown %s, lock page shown %s\n",
 	        smoke_has_mapped_class(GTK_WIDGET(self->window), "lattice-presence-dot") ? "yes" : "no",
 	        gtk_widget_get_mapped(GTK_WIDGET(self->chat->title)) ? "yes" : "no",
