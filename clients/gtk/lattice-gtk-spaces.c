@@ -257,7 +257,8 @@ on_space_item_clicked(
  * @room_id: the room
  *
  * Appends "Spaces": "Add to" or "Remove from" for each joined space whose
- * rooms the user may change.  Nothing without such a space.
+ * rooms the user may change.  Nothing without such a space, and nothing for
+ * an invitation: a room goes into a space once it was joined.
  */
 void
 lattice_gtk_spaces_fill_room_menu(
@@ -266,10 +267,14 @@ lattice_gtk_spaces_fill_room_menu(
 	const gchar       *room_id
 ){
 	g_autoptr(GListModel) spaces = NULL;
+	LatticeRoomListItem *room;
 	gboolean titled = FALSE;
 	guint i;
 
 	if (self->rooms == NULL || room_id == NULL || lattice_app_get_active_account(self->app) == NULL)
+		return;
+	room = lattice_room_list_model_lookup(self->rooms, room_id);
+	if (room == NULL || (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE))
 		return;
 	spaces = lattice_room_list_model_list_spaces(self->rooms);
 	for (i = 0; i < g_list_model_get_n_items(spaces); i++)
