@@ -24,6 +24,9 @@
  * settings do, and LATTICE_GUI_SMOKE_LINKS_OUT=1 draws video links as
  * Android does.
  *
+ * A message that wraps must fill its place first: one narrower than what
+ * it stands in was broken into short lines.
+ *
  * Each failure is a line "gui-smoke: fit: NAME: ..." that names the
  * widget; the last line is "gui-smoke: fit: N checked, M do not fit".
  * With LATTICE_GUI_SMOKE_FIT=/a/folder a picture of each is saved there.
@@ -52,6 +55,7 @@ typedef struct
 	guint                       waited;   /* ticks since it opened */
 	guint                       room;     /* the next row of the room list */
 	guint                       seen;     /* rooms opened */
+	guint                       wrapped;  /* messages seen that wrap */
 	guint                       page;     /* steps up the open room's history */
 	guint                       pane;     /* the next of PANES */
 	gboolean                    opened;
@@ -569,6 +573,44 @@ count_squeezed(
 	return n;
 }
 
+/* Messages under @widget that wrap though there is room beside them,
+ * printed.  A label is drawn in its own width; what it could have is its
+ * parent's, or that of the widget that draws around it (inline code,
+ * custom emoji). */
+static guint
+count_short_lines(
+	const gchar *name,
+	GtkWidget   *widget
+){
+	GtkWidget *child;
+	guint n = 0;
+
+	if (!gtk_widget_get_mapped(widget))
+		return 0;
+	if (GTK_IS_LABEL(widget) && gtk_widget_has_css_class(widget, "lattice-body"))
+	{
+		GtkWidget *drawn = widget;
+		GtkWidget *place = gtk_widget_get_parent(widget);
+
+		while (place != NULL && !GTK_IS_BOX(place))
+		{
+			drawn = place;
+			place = gtk_widget_get_parent(place);
+		}
+		if (place == NULL || !pango_layout_is_wrapped(gtk_label_get_layout(GTK_LABEL(widget))))
+			return 0;
+		fit.wrapped++;
+		if (gtk_widget_get_width(drawn) >= gtk_widget_get_width(place) - 2)
+			return 0;
+		g_print("gui-smoke: fit: %s: a message wraps at %d px of %d: \"%.40s\"\n", name, gtk_widget_get_width(drawn),
+		        gtk_widget_get_width(place), gtk_label_get_text(GTK_LABEL(widget)));
+		return 1;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_short_lines(name, child);
+	return n;
+}
+
 /* @widget as it draws, into the folder LATTICE_GUI_SMOKE_FIT names. */
 static void
 save_picture(
@@ -663,6 +705,7 @@ check(
 	if (inside)
 		bad += count_outside(name, content, window, width, height);
 	bad += count_squeezed(name, content);
+	bad += count_short_lines(name, content);
 	fit.checked++;
 	if (bad > 0)
 		fit.failed++;
@@ -862,7 +905,7 @@ rooms_tick(
 		fit.waited = 0;
 		return G_SOURCE_CONTINUE;
 	}
-	g_print("gui-smoke: fit: %u rooms\n", fit.seen);
+	g_print("gui-smoke: fit: %u rooms, %u times a message that wraps\n", fit.seen, fit.wrapped);
 	g_print("gui-smoke: fit: %u checked, %u do not fit\n", fit.checked, fit.failed);
 	g_application_quit(G_APPLICATION(self->adw_app));
 	return G_SOURCE_REMOVE;
