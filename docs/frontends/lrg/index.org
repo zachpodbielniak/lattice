@@ -136,6 +136,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-fit.c=, =lattice-gtk-touch-smoke.c= | =make gui-smoke='s checks that every dialog fits a phone, and of what a finger does | no: tools for the GTK frontend only |
 | =lattice-gtk-system-key.c= | Android's fingerprint for the passphrase store | no: Android only, and the GTK frontend is the one there |
 | =lattice-gtk-touch.c= | fingers, the touch layout, Android's Back | no: the GTK frontend is the one on phones |
+| =lattice-gtk-warmup.c= | macOS: compiles GTK's shaders early | no: about GTK's renderer |
 | =lattice-gtk-files.c= | choosing files, also Android's documents | yes, with paths |
 | =lattice-gtk-plugins.c= | plugins | yes |
 | =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; a =--standalone= window its own |

@@ -2630,6 +2630,18 @@ lattice_gtk_tray_follow_row(
 	const gchar       *subtitle
 );
 
+/* lattice-gtk-prefs.c: every option has its row (make gui-smoke) */
+void
+lattice_gtk_prefs_smoke(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-warmup.c */
+void
+lattice_gtk_warmup_attach(
+	GtkOverlay *overlay
+);
+
 /* lattice-gtk-touch.c */
 /* @pulled: how far below where it landed the finger is (0 once it left) */
 typedef void (*LatticeGtkTouchScrollFunc)(gdouble pulled, gpointer user_data);

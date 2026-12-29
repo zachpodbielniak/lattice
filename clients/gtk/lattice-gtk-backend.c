@@ -3544,6 +3544,10 @@ on_activate(
 		gtk_widget_set_valign(mb, GTK_ALIGN_END);
 		gtk_widget_set_halign(mb, GTK_ALIGN_FILL);
 		gtk_overlay_add_overlay(GTK_OVERLAY(over), mb);
+#ifdef GDK_WINDOWING_MACOS
+		/* the first dialog of a start waits for no shader */
+		lattice_gtk_warmup_attach(GTK_OVERLAY(over));
+#endif
 		adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), lattice_gtk_lock_wrap(self, over));
 	}
 
@@ -3735,6 +3739,8 @@ on_activate(
 			g_timeout_add(600, smoke_pinned, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOOLBAR_PLACE"), "1") == 0)
 			g_timeout_add(800, smoke_toolbar_place, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PREFS"), "1") == 0)
+			lattice_gtk_prefs_smoke(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOUCH"), "1") == 0)
 			lattice_gtk_touch_smoke(self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_REPORT_MS") != NULL)
@@ -3839,6 +3845,16 @@ gtk_backend_run(
 
 	self = LATTICE_GTK_BACKEND(backend);
 	self->app = app;
+#ifdef GDK_WINDOWING_MACOS
+	/*
+	 * GTK drops what its renderer has not used for 15 seconds, compiled
+	 * shaders included.  Mesa keeps those on disk; macOS compiles them
+	 * again, for a second or two, so each menu, dialog and page opened
+	 * after a pause froze the window.  Kept for a working day instead.
+	 * Not -1, which would also stop GTK from freeing dead textures.
+	 */
+	g_setenv("GSK_CACHE_TIMEOUT", "28800", FALSE);
+#endif
 	/* gui-smoke only with the screenshot path, i.e. under lattice-headless.sh */
 	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;
 	/* a window on these accounts already: it is shown, and this one ends */
