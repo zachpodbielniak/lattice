@@ -665,6 +665,72 @@ test_plugin_chain(void)
 	fixture_clear(&f);
 }
 
+/* Whether typing @text offers @label. */
+static gboolean
+offers(
+	Fixture                   *f,
+	LatticeComposerCompletion *completion,
+	const gchar               *text,
+	const gchar               *label
+){
+	g_autoptr(GListModel) items = lattice_chat_controller_complete(f->controller, completion, text, -1, 0);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(items); i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(items, i);
+
+		if (g_strcmp0(lattice_completion_item_get_label(item), label) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* A plugin that loads, or is turned off, while the room is open: its
+ * command is offered, and no longer, with the composer's completion set up
+ * once, when the room was opened. */
+static void
+test_completion_late_plugin(void)
+{
+	g_autofree gchar *root = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *late = NULL;
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autoptr(LatticeComposerCompletion) completion = lattice_composer_completion_new();
+	const gchar *grants[] = { "echo:commands", "late:commands", NULL };
+	Fixture f = { 0 };
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("built with LUA=0");
+		return;
+	}
+	root = test_plugin_root("late");
+	first = write_plugin(root, "echo", "lua", "[\"commands\"]", "[\"command\"]",
+	                     "lattice.register_command('echo', 'Say it back')\n"
+	                     "function on_command(ev) return ev.args end\n");
+	manager = test_manager(root, grants, 0, 0);
+	fixture_init(&f, manager);
+	lattice_chat_controller_update_completion(f.controller, completion);
+	g_assert_true(offers(&f, completion, "/ec", "/echo"));
+	g_assert_false(offers(&f, completion, "/late", "/latecomer"));
+
+	late = write_plugin(root, "late", "lua", "[\"commands\"]", "[\"command\"]",
+	                    "lattice.register_command('latecomer', 'Was not there before')\n"
+	                    "function on_command(ev) return ev.args end\n");
+	lattice_plugin_manager_load_all(manager);
+	test_turn_on_all(manager);
+	g_assert_true(offers(&f, completion, "/late", "/latecomer"));
+	g_assert_true(offers(&f, completion, "/ec", "/echo"));
+	/* only at the start of the text is it a command */
+	g_assert_false(offers(&f, completion, "see /late", "/latecomer"));
+
+	lattice_plugin_manager_unload_all(manager);
+	g_assert_false(offers(&f, completion, "/late", "/latecomer"));
+	g_assert_true(offers(&f, completion, "/jo", "/join"));
+	fixture_clear(&f);
+}
+
 /* ── modes and relations ─────────────────────────────────────────────── */
 
 static void
@@ -1275,6 +1341,7 @@ main(
 	g_test_add_func("/chat-controller/config-syntax", test_config_syntax);
 	g_test_add_func("/chat-controller/builtin-commands", test_builtin_commands);
 	g_test_add_func("/chat-controller/completion-commands", test_completion_commands);
+	g_test_add_func("/chat-controller/completion-commands-late-plugin", test_completion_late_plugin);
 	g_test_add_func("/chat-controller/room-commands", test_room_commands);
 	g_test_add_func("/chat-controller/refusals", test_refusals);
 	g_test_add_func("/chat-controller/plugin-chain", test_plugin_chain);

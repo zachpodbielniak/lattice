@@ -895,6 +895,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =_can_reply(item)= / =_can_edit(item)= / =_can_redact(item)= | menu decisions |
 | =_get_last_editable()= / =_get_last_failed()= | transfer none, nullable |
 | =_update_completion(completion)= | offers exactly the commands this controller runs, and its custom emoji |
+| =_complete(completion, text, cursor, max_results)= | transfer full: what a composer offers while the user types; for a =/command= the commands there are now (plugins load, and are turned on, after a room was opened). Frontends with a controller call this, not =lattice_composer_completion_complete()= |
 | =_set_members(members)= | the room's =LatticeMember= list (set by the app): names for pills; sends carry =LatticeEventData.mentions= for =m.mentions= |
 | =_set_custom_emoji(packs)= / =_get_custom_emoji()= | the room's image packs (set by the account or the demo on attach): =:shortcode:= naming one of their emoji is sent as =<img data-mx-emoticon>= in the formatted body, the body keeps the shortcode |
 | =_set_upload_limit(bytes)= / =_get_upload_limit()= | the server's =m.upload.size= (set by the account): =send_attachment()= and =send_sticker()= of a local image refuse larger files with =LATTICE_ERROR_TOO_LARGE= before queueing (an image =media.compress_images= may shrink is checked again after preparing) |

@@ -288,8 +288,8 @@ completion_update(
 		return;
 	text = buffer_text(chat);
 	g_clear_object(&chat->completion_items);
-	chat->completion_items = lattice_composer_completion_complete(chat->completion, text, cursor_offset(chat),
-	                                                              COMPLETION_ROWS);
+	chat->completion_items = lattice_chat_controller_complete(chat->controller, chat->completion, text,
+	                                                          cursor_offset(chat), COMPLETION_ROWS);
 	while ((child = gtk_widget_get_first_child(GTK_WIDGET(chat->completion_list))) != NULL)
 		gtk_list_box_remove(chat->completion_list, child);
 	n = g_list_model_get_n_items(chat->completion_items);

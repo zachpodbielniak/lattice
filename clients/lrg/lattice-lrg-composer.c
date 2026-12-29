@@ -73,7 +73,8 @@ update_matches(
 	LatticeLrgPane    *pane
 ){
 	const gchar *text = lrg_text_area_get_text(pane->entry);
-	GListModel *found = *text != '\0' ? lattice_composer_completion_complete(pane->completion, text, caret(pane), MATCHES)
+	GListModel *found = *text != '\0' && pane->controller != NULL
+	                    ? lattice_chat_controller_complete(pane->controller, pane->completion, text, caret(pane), MATCHES)
 	                    : NULL;
 
 	close_matches(pane);

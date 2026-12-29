@@ -331,6 +331,7 @@ struct _LatticeGtkChat
 	GtkWidget                 *toolbar_row;     /* weak: the highlighted row */
 	guint                      toolbar_hide_id;
 	guint                      toolbar_menus;   /* its menus open: it stays */
+	gboolean                   toolbar_hiding;   /* its buttons are being unmapped: they stay */
 
 	gchar                     *room_id;
 	LatticeTimelineModel      *timeline;        /* ref */
