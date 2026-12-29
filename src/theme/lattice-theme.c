@@ -385,6 +385,7 @@ static const gchar structure_css[] =
 	".lattice-space-rail { padding: 6px 4px; border-right: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-space-button { padding: 3px; border-radius: 12px; min-width: 0; min-height: 0; }\n"
 	".lattice-space-button:checked { background-color: alpha(@accent_bg_color, 0.30); }\n"
+	".lattice-space-button:drop(active) { background-color: alpha(@accent_bg_color, 0.45); box-shadow: none; }\n"
 	".lattice-space-badge { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 999px;"
 	" padding: 0 5px; font-size: x-small; font-weight: bold; }\n"
 	".lattice-space-badge.highlight { background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"

@@ -650,6 +650,12 @@ lattice_gtk_room_wait(
 );
 
 void
+lattice_gtk_room_avatar_choose(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+void
 lattice_gtk_room_settings_show(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
@@ -1067,6 +1073,20 @@ lattice_gtk_moderation_page_new(
 GtkWidget *
 lattice_gtk_spaces_rail_new(
 	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_spaces_show_new(
+	LatticeGtkBackend *self,
+	const gchar       *space_id,
+	gboolean           filled
+);
+
+void
+lattice_gtk_spaces_fill_room_menu(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *room_id
 );
 
 GtkWidget *

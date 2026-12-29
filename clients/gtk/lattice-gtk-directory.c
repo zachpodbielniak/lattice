@@ -58,6 +58,41 @@ on_room_ready(
 	open_when_ready(self, room_id);
 }
 
+/* A new space is shown as one, not opened as a conversation. */
+static void
+space_ready(
+	LatticeGtkBackend *self,
+	GObject           *source,
+	GAsyncResult      *result,
+	gboolean           filled
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *space_id = lattice_account_room_finish(LATTICE_ACCOUNT(source), result, &error);
+
+	if (space_id == NULL)
+		lattice_gtk_toast(self, error->message);
+	else
+		lattice_gtk_spaces_show_new(self, space_id, filled);
+}
+
+static void
+on_filled_space_ready(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	space_ready(user_data, source, result, TRUE);
+}
+
+static void
+on_empty_space_ready(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	space_ready(user_data, source, result, FALSE);
+}
+
 static LatticeAccount *
 active_or_toast(
 	LatticeGtkBackend *self
@@ -462,7 +497,7 @@ on_create_space_response(
 	/* the library validates the name and the rooms before any request */
 	lattice_account_create_space_async(account, field(ADW_DIALOG(dialog), "name"), *topic != '\0' ? topic : NULL,
 	                                   toggle(ADW_DIALOG(dialog), "public"), (const gchar * const *)ids->pdata,
-	                                   NULL, on_room_ready, self);
+	                                   NULL, ids->len > 1 ? on_filled_space_ready : on_empty_space_ready, self);
 }
 
 /* A new space: name, topic, public or private, and rooms to put in it. */

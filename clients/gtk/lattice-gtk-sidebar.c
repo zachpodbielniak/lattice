@@ -106,6 +106,64 @@ on_open_in_pane(
 		lattice_gtk_tiles_open(self, room_id, self->chat);
 }
 
+static void
+on_menu_picture(
+	GtkButton *button,
+	gpointer   user_data
+){
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	g_autofree gchar *id = g_strdup(g_object_get_data(G_OBJECT(button), "lattice-id"));
+
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	lattice_gtk_room_avatar_choose(user_data, id);
+}
+
+static void
+on_menu_settings(
+	GtkButton *button,
+	gpointer   user_data
+){
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	g_autofree gchar *id = g_strdup(g_object_get_data(G_OBJECT(button), "lattice-id"));
+
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	lattice_gtk_room_settings_show(user_data, id);
+}
+
+/* "Change picture…" and the settings of a space or a room. */
+static void
+settings_menu_fill(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *id,
+	gboolean           space
+){
+	LatticeRoom *room = lattice_app_get_room(self->app, id);
+	guint i;
+
+	if (room == NULL)
+		return;
+	for (i = 0; i < 2; i++)
+	{
+		GtkWidget *button;
+
+		/* offered while what the user may do is still on its way: the
+		 * library refuses the rest */
+		if (i == 0 && lattice_room_get_ready(room) && !lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_AVATAR))
+			continue;
+		button = gtk_button_new_with_label(i == 0 ? "Change picture\xe2\x80\xa6"
+		                                   : space ? "Space settings\xe2\x80\xa6" : "Room settings\xe2\x80\xa6");
+		gtk_widget_add_css_class(button, "flat");
+		if (GTK_IS_LABEL(gtk_button_get_child(GTK_BUTTON(button))))
+			gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), 0.0f);
+		g_object_set_data_full(G_OBJECT(button), "lattice-id", g_strdup(id), g_free);
+		g_signal_connect(button, "clicked", i == 0 ? G_CALLBACK(on_menu_picture) : G_CALLBACK(on_menu_settings), self);
+		gtk_box_append(GTK_BOX(box), button);
+	}
+}
+
 /* A smart folder's menu item: its command, for the folder's id. */
 static void
 on_folder_menu_activate(
@@ -215,6 +273,13 @@ read_menu_show(
 	else if (mode == READ_MENU_ROOM)
 		gtk_box_append(GTK_BOX(box), lattice_gtk_spaces_mute_item(self, g_object_get_data(G_OBJECT(anchor),
 		                                                                                 "lattice-room-id"), FALSE));
+	{
+		const gchar *id = g_object_get_data(G_OBJECT(anchor), mode == READ_MENU_ROOM ? "lattice-room-id"
+		                                                                              : "lattice-space-id");
+
+		if (id != NULL)
+			settings_menu_fill(self, box, id, mode != READ_MENU_ROOM);
+	}
 	/* a room's menu opens it beside the others (lattice-gtk-tiles.c) and
 	 * moves it between groups (lattice-gtk-room-groups.c) */
 	if (mode == READ_MENU_ROOM)
@@ -230,6 +295,7 @@ read_menu_show(
 		gtk_widget_set_visible(open, !lattice_gtk_is_touch() || !adw_overlay_split_view_get_collapsed(self->split));
 		gtk_box_append(GTK_BOX(box), open);
 		lattice_gtk_room_groups_fill_room_menu(self, box, g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
+		lattice_gtk_spaces_fill_room_menu(self, box, g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
 	}
 	gtk_popover_set_child(GTK_POPOVER(popover), lattice_gtk_touch_menu_child(self->window, box));
 	gtk_widget_set_parent(popover, anchor);
@@ -703,7 +769,7 @@ static void rooms_hold_top(LatticeGtkBackend *self);
  *
  * What stands where the rooms would be: nothing matches the search, the
  * accounts are being opened (and Android asks for the fingerprint), there
- * is no room, or nobody is signed in.
+ * is no room, nobody is signed in, or the chosen space is empty.
  */
 void
 lattice_gtk_sidebar_update_empty(
@@ -726,6 +792,11 @@ lattice_gtk_sidebar_update_empty(
 	}
 	else if (!lattice_app_get_demo(self->app) && lattice_app_get_active_account(self->app) == NULL)
 		text = "Sign in to see your chats";
+	else if (self->rooms != NULL && lattice_room_list_model_get_space(self->rooms) != NULL)
+	{
+		title = "Nothing in this space yet";
+		text = "Drag chats here from \xe2\x80\x9c" "All rooms\xe2\x80\x9d, or right-click a chat";
+	}
 	adw_status_page_set_title(ADW_STATUS_PAGE(self->room_empty), title);
 	adw_status_page_set_description(ADW_STATUS_PAGE(self->room_empty), text);
 }
