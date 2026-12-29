@@ -3490,6 +3490,19 @@ on_window_active(
 }
 
 static void
+window_follow_dark(
+	AdwStyleManager *style,
+	GParamSpec      *pspec,
+	gpointer         user_data
+){
+	(void)pspec;
+	if (adw_style_manager_get_dark(style))
+		gtk_widget_add_css_class(GTK_WIDGET(user_data), "lattice-dark");
+	else
+		gtk_widget_remove_css_class(GTK_WIDGET(user_data), "lattice-dark");
+}
+
+static void
 on_activate(
 	GApplication *application,
 	gpointer      user_data
@@ -3541,6 +3554,10 @@ on_activate(
 		smoke_lock_before_window(self);
 
 	self->window = adw_application_window_new(GTK_APPLICATION(self->adw_app));
+	/* the structural CSS has rules for a dark window (.lattice-dark) */
+	g_signal_connect_object(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(window_follow_dark),
+	                        self->window, G_CONNECT_DEFAULT);
+	window_follow_dark(adw_style_manager_get_default(), NULL, self->window);
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL)
 		g_signal_connect(self->window, "map", G_CALLBACK(on_smoke_first_map), self);
 	/* presence follows the window's focus (shared only with security.send_presence) */

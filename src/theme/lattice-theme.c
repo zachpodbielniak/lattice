@@ -376,8 +376,13 @@ static const gchar structure_css[] =
 	".lattice-room-row { padding: 6px 4px; border-radius: 8px; }\n"
 	".lattice-room-row .lattice-room-preview, .lattice-room-row .lattice-room-time"
 	" { color: @lattice_dim_fg; font-size: smaller; }\n"
-	".lattice-room-row.unread .lattice-room-name { font-weight: bold; }\n"
-	".lattice-room-row.unread .lattice-room-preview { color: inherit; }\n"
+	/* an unread room's text stands out from the text colour of the others:
+	 * towards white in a dark window (.lattice-dark), else towards black */
+	".lattice-room-row.unread .lattice-room-name, .lattice-room-row.unread .lattice-room-preview"
+	" { font-weight: 800; color: mix(@window_fg_color, black, 0.85); }\n"
+	".lattice-dark .lattice-room-row.unread .lattice-room-name,"
+	" .lattice-dark .lattice-room-row.unread .lattice-room-preview"
+	" { color: mix(@window_fg_color, white, 0.85); }\n"
 	".lattice-room-row.invite .lattice-room-preview { font-style: italic; }\n"
 	".lattice-room-icon { color: @lattice_dim_fg; }\n"
 
