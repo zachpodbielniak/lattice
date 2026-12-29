@@ -2144,9 +2144,17 @@ test_host_settings(void)
 		g_assert_nonnull(lattice_plugin_manager_lookup(manager, "host-test"));
 	}
 
-	/* texts */
-	raw_says(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "\"modules\"");
-	raw_says(&raw, &id, "text.qr", "{\"payload\":\"TUFUUklYAgD/\"}", "\"modules\"");
+	/* texts; without libqrencode (QRENCODE=0) the QR code is refused */
+	if (lattice_qr_is_supported())
+	{
+		raw_says(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "\"modules\"");
+		raw_says(&raw, &id, "text.qr", "{\"payload\":\"TUFUUklYAgD/\"}", "\"modules\"");
+	}
+	else
+	{
+		raw_refuses(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "without libqrencode");
+		raw_refuses(&raw, &id, "text.qr", "{\"payload\":\"TUFUUklYAgD/\"}", "without libqrencode");
+	}
 	raw_refuses(&raw, &id, "text.scan", "{\"data\":\"bm90IGEgcGljdHVyZQ==\"}", NULL);
 	raw_says(&raw, &id, "text.copy", "{\"text\":\"a b\",\"html\":\"a <strong>b</strong>\",\"format\":\"markdown\"}",
 	         "a **b**");
