@@ -469,6 +469,19 @@ main () {
 		exit 1
 	fi
 	grep -E '^gui-smoke: status row' "${log}"
+	# a start: the page says the accounts are being opened, and is the
+	# dashboard after; the question for the passphrase turns animations off
+	# for itself alone; the emoji chooser is made when it is asked for
+	if ! grep -q '^gui-smoke: accounts loading: page welcome, says so$' "${log}" ||
+		! grep -q '^gui-smoke: accounts opened: page home, says nothing of it$' "${log}" ||
+		! grep -q '^gui-smoke: passphrase question shown, animations off on$' "${log}" ||
+		! grep -q '^gui-smoke: emoji chooser not made at the start, made once asked for$' "${log}"
+	then
+		grep -E '^gui-smoke: (accounts|passphrase|emoji|no emoji)' "${log}" >&2
+		echo 'gui-smoke: a start does not show what it should, or makes too much of it at once' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (accounts|passphrase|emoji)' "${log}"
 	if ! grep -q '^gui-smoke: welcome offers sign-in: no' "${log}"
 	then
 		grep '^gui-smoke: welcome' "${log}" >&2

@@ -1690,6 +1690,25 @@ on_emoji_insert(
 	lattice_gtk_composer_focus(chat);
 }
 
+/* The emoji button's popover, made when it is first asked for: GTK fills
+ * it with every emoji there is, which held up the window's start. */
+static void
+create_emoji_chooser(
+	GtkMenuButton *button,
+	gpointer       user_data
+){
+	LatticeGtkChat *chat = user_data;
+	GtkWidget *chooser;
+
+	if (gtk_menu_button_get_popover(button) != NULL)
+		return;
+	chooser = gtk_emoji_chooser_new();
+	lattice_gtk_touch_browse_first(chooser);
+	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_insert), chat);
+	lattice_gtk_emoji_extend_chooser(chat, chooser);
+	gtk_menu_button_set_popover(button, chooser);
+}
+
 /* the sticker button: the picker, in the window (lattice-gtk-stickers.c) */
 static void
 on_sticker_clicked(
@@ -1812,6 +1831,21 @@ on_spellcheck_option(
 }
 #endif
 
+#ifdef LATTICE_HAVE_LIBSPELLING
+/* The dictionaries take a tenth of a second to open: with the first room
+ * on show, not before the window is. */
+static void
+on_view_map(
+	GtkWidget *view,
+	gpointer   user_data
+){
+	SpellingTextBufferAdapter *adapter = SPELLING_TEXT_BUFFER_ADAPTER(user_data);
+
+	g_signal_handlers_disconnect_by_func(view, on_view_map, user_data);
+	spelling_text_buffer_adapter_set_checker(adapter, spelling_checker_get_default());
+}
+#endif
+
 /*
  * composer_view:
  *
@@ -1836,7 +1870,8 @@ composer_view(
 	gtk_source_buffer_set_highlight_matching_brackets(source, FALSE);
 	gtk_source_buffer_set_style_scheme(source, NULL);
 	view = gtk_source_view_new_with_buffer(source);
-	adapter = spelling_text_buffer_adapter_new(source, spelling_checker_get_default());
+	adapter = spelling_text_buffer_adapter_new(source, NULL);
+	g_signal_connect_object(view, "map", G_CALLBACK(on_view_map), adapter, 0);
 	g_object_unref(source);
 	gtk_text_view_set_extra_menu(GTK_TEXT_VIEW(view), spelling_text_buffer_adapter_get_menu_model(adapter));
 	gtk_widget_insert_action_group(view, "spelling", G_ACTION_GROUP(adapter));
@@ -2346,7 +2381,6 @@ lattice_gtk_composer_new(
 	GtkWidget *overlay;
 	GtkWidget *attach;
 	GtkWidget *emoji;
-	GtkWidget *chooser;
 	GtkWidget *sticker;
 	GtkWidget *send;
 	GtkEventController *keys;
@@ -2507,11 +2541,7 @@ lattice_gtk_composer_new(
 	gtk_widget_add_css_class(emoji, "flat");
 	gtk_widget_set_valign(emoji, GTK_ALIGN_END);
 	gtk_widget_set_margin_bottom(emoji, 3);
-	chooser = gtk_emoji_chooser_new();
-	lattice_gtk_touch_browse_first(chooser);
-	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_insert), chat);
-	lattice_gtk_emoji_extend_chooser(chat, chooser);
-	gtk_menu_button_set_popover(GTK_MENU_BUTTON(emoji), chooser);
+	gtk_menu_button_set_create_popup_func(GTK_MENU_BUTTON(emoji), create_emoji_chooser, chat, NULL);
 	gtk_box_append(GTK_BOX(frame), emoji);
 
 	sticker = gtk_button_new_from_icon_name("insert-image-symbolic");
