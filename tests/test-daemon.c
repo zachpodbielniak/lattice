@@ -271,6 +271,9 @@ fixture_text(
 	return text;
 }
 
+/* the rooms and invitations in bridge-sync-initial.json */
+#define FIXTURE_ROOMS (5)
+
 /* alice, signed in at the daemon, with the fixture's rooms. */
 static LatticeAccount *
 side_alice(
@@ -280,7 +283,9 @@ side_alice(
 	LatticeAccount *account = th_login(side->th, manager_of(side->app), "alice", "correct horse", TH_ALICE_TOKEN);
 
 	th_push_sync(side->th, TH_ALICE_TOKEN, sync);
-	TH_WAIT_UNTIL(lattice_room_list_model_lookup(lattice_account_get_rooms(account), ROOM) != NULL);
+	/* every one of them: a test may count them */
+	TH_WAIT_UNTIL(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(account)) == FIXTURE_ROOMS &&
+	              lattice_room_list_model_lookup(lattice_account_get_rooms(account), ROOM) != NULL);
 	return account;
 }
 
@@ -2215,9 +2220,6 @@ rooms_of(
 
 	return rooms != NULL ? lattice_room_list_model_get_n_rooms(rooms) : 0;
 }
-
-/* the rooms and invitations in bridge-sync-initial.json */
-#define FIXTURE_ROOMS (5)
 
 /* The passphrase store with alice in it, signed in through @c, whose user
  * answers @prompt. */
