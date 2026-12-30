@@ -28,8 +28,21 @@ G_BEGIN_DECLS
 
 G_DECLARE_FINAL_TYPE(LatticeReaction, lattice_reaction, LATTICE, REACTION, GObject)
 
+/* the most bytes of a reaction that is not a custom emoji's mxc:// URI */
+#define LATTICE_REACTION_MAX_TEXT (64)
+
+gboolean
+lattice_reaction_key_is_valid(
+	const gchar *key
+);
+
 const gchar *
 lattice_reaction_get_key(
+	LatticeReaction *self
+);
+
+const gchar *
+lattice_reaction_get_image(
 	LatticeReaction *self
 );
 

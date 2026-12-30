@@ -25,8 +25,6 @@
 
 #include <string.h>
 
-/* The longest reaction key accepted (an emoji or a short text). */
-#define MAX_REACTION_KEY (64)
 
 /*
  * lattice_web_valid_id:
@@ -1579,7 +1577,7 @@ handle_react(
 	controller = controller_for(self, room_id, thread);
 	event_id = lattice_web_valid_id(param(request, "event"));
 	key = lattice_web_valid_id(param(request, "key"));
-	if (controller == NULL || event_id == NULL || key == NULL || strlen(key) > MAX_REACTION_KEY)
+	if (controller == NULL || event_id == NULL || !lattice_reaction_key_is_valid(key))
 		return not_found();
 	if (!lattice_chat_controller_toggle_reaction(controller, event_id, key, &error))
 		lattice_web_set_status(self, error->message);

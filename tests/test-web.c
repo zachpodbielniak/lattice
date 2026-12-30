@@ -585,9 +585,12 @@ test_send_roundtrip(void)
 	/* react and reply take ids; a bogus one is refused, not crashed on */
 	{
 		g_autofree gchar *bogus = g_strconcat(room, "&event=%01%02&key=x", NULL);
+		g_autofree gchar *image = g_strconcat(room, "&event=%24x&key=mxc%3A%2F%2Fbad", NULL);
 		g_autoptr(Reply) r = post_csrf("/react", bogus);
+		g_autoptr(Reply) malformed = post_csrf("/react", image);
 
 		g_assert_cmpuint(r->status, ==, 404);
+		g_assert_cmpuint(malformed->status, ==, 404);
 	}
 }
 

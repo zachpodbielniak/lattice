@@ -8,7 +8,7 @@
 
 * Overview
 
-The query pane is where queries are written, run and read. It opens with =C-c q= (=SPC s q=, =g q= in vim, =M-x query=, =/query [LQL]=), with a saved query (=SPC s h=, =M-x saved-queries=), with a past one (=SPC s p=, =M-x query-history=), or when RET is pressed on a search whose rows are not messages.
+The query pane is where queries are written, run and read. It opens with =C-c q= (Ctrl+Shift+L in the none profile, =SPC s q=, =g q= in vim, =M-x query=, =/query [LQL]=), with a saved query (=SPC s h=, =M-x saved-queries=), with a past one (=SPC s p=, =M-x query-history=), or when RET is pressed on a search whose rows are not messages.
 
 The frontends draw the same state (=LatticeQueryPane= in liblattice). That state holds the text, whether a query runs, the result or the error, the selected row and the history. Typing words instead of LQL works too: they are a quick search ([[file:quick-search.org][quick search]]).
 

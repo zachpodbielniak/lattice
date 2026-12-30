@@ -385,6 +385,7 @@ fill_showcase(
 	react(tl, "$r-06", "$dev-09", &user_bob, "\xf0\x9f\x8e\x89", today + span * 16 / 100);
 	react(tl, "$r-07", "$dev-09", &user_carol, "\xf0\x9f\x8e\x89", today + span * 16 / 100);
 	react(tl, "$r-08", "$dev-09", &user_you, "\xf0\x9f\x8e\x89", today + span * 17 / 100);
+	react(tl, "$r-20", "$dev-09", &user_bob, DEMO_EMOTE_PARTY, today + span * 17 / 100);
 	react(tl, "$r-09", "$dev-09", &user_dana, "\xf0\x9f\x98\x8d", today + span * 18 / 100);
 
 	data = message("$dev-10", &user_dana, today + span * 30 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,

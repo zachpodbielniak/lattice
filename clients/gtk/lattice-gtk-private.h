@@ -1519,7 +1519,7 @@ lattice_gtk_chat_show_touch_menu(
 	gdouble              y
 );
 
-void
+GtkWidget *
 lattice_gtk_chat_react_picker(
 	LatticeGtkChat *chat,
 	const gchar    *event_id,
@@ -2374,10 +2374,14 @@ lattice_gtk_emoji_dialog(
 	LatticeGtkChat *chat
 );
 
+/* What a custom emoji chosen under an emoji chooser is for. */
+typedef void (*LatticeGtkEmojiPicked)(LatticeGtkChat *chat, GtkWidget *chooser, LatticeSticker *emoji);
+
 void
 lattice_gtk_emoji_extend_chooser(
-	LatticeGtkChat *chat,
-	GtkWidget      *chooser
+	LatticeGtkChat        *chat,
+	GtkWidget             *chooser,
+	LatticeGtkEmojiPicked  picked
 );
 
 /* lattice-gtk-stickers.c: the sticker picker, inside the window */

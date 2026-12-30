@@ -925,11 +925,14 @@ newest_reaction_target(
 	return NULL;
 }
 
+/* the longest thing /react is asked with: a shortcode, or a custom emoji's URI */
+#define MAX_REACTION_ARGUMENT (512)
+
 /*
  * run_react:
  *
- * /react KEY: toggles the reaction KEY (an emoji, or a :shortcode: the
- * emoji table knows) on the message being replied to, else on the newest
+ * /react KEY: toggles the reaction KEY (an emoji, or the :shortcode: of a
+ * custom emoji or one the emoji table knows) on the message being replied to, else on the newest
  * message of someone else.  The reply target is consumed.  A frontend
  * without a reaction picker (the terminal) reacts with this.
  */
@@ -942,16 +945,16 @@ run_react(
 ){
 	g_autofree gchar *key = NULL;
 	g_autofree gchar *target = NULL;
-	const gchar *emoji;
+	g_autofree gchar *emoji = NULL;
 
 	key = g_strstrip(g_strdup(args));
-	if (*key == '\0' || strchr(key, ' ') != NULL || strlen(key) > 64)
+	if (*key == '\0' || strchr(key, ' ') != NULL || strlen(key) > MAX_REACTION_ARGUMENT)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/react needs one emoji: /react :thumbs_up:");
 		return FALSE;
 	}
-	emoji = (key[0] == ':') ? lattice_emoji_lookup(key) : NULL;
-	if (key[0] == ':' && emoji == NULL)
+	emoji = lattice_chat_controller_find_reaction_key(self, key);
+	if (emoji == NULL)
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no emoji called %s", key);
 		return FALSE;
@@ -962,12 +965,16 @@ run_react(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "nothing to react to here");
 		return FALSE;
 	}
-	if (!lattice_chat_controller_toggle_reaction(self, target, emoji != NULL ? emoji : key, error))
+	if (!lattice_chat_controller_toggle_reaction(self, target, emoji, error))
 		return FALSE;
 	if (self->reply_to != NULL)
 		set_string_prop(self, &self->reply_to, NULL, PROP_REPLY_TO);
 	if (feedback != NULL)
-		*feedback = g_strdup_printf("Reacted with %s", emoji != NULL ? emoji : key);
+	{
+		g_autofree gchar *name = lattice_chat_controller_describe_reaction(self, emoji);
+
+		*feedback = g_strdup_printf("Reacted with %s", name);
+	}
 	return TRUE;
 }
 
@@ -1868,10 +1875,74 @@ lattice_chat_controller_edit(
 }
 
 /**
+ * lattice_chat_controller_find_reaction_key:
+ * @self: a #LatticeChatController
+ * @text: what the user typed or chose: an emoji, or a `:shortcode:`
+ *
+ * What lattice_chat_controller_toggle_reaction() takes for @text.  A
+ * `:shortcode:` is that of one of the room's custom emoji first, as in
+ * completion, else a Unicode emoji's; anything else is returned as it is.
+ *
+ * Returns: (transfer full) (nullable): the key, or %NULL when no emoji has
+ *   that shortcode
+ */
+gchar *
+lattice_chat_controller_find_reaction_key(
+	LatticeChatController *self,
+	const gchar           *text
+){
+	gsize len;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	g_return_val_if_fail(text != NULL, NULL);
+	if (*text != ':')
+		return g_strdup(text);
+	len = strlen(text);
+	if (self->custom_emoji != NULL && len > 2 && text[len - 1] == ':')
+	{
+		g_autofree gchar *code = g_strndup(text + 1, len - 2);
+		g_autoptr(LatticeSticker) sticker = lattice_sticker_packs_find_emoticon(self->custom_emoji, code);
+
+		if (sticker != NULL)
+			return g_strdup(lattice_sticker_get_url(sticker));
+	}
+	return g_strdup(lattice_emoji_lookup(text));
+}
+
+/**
+ * lattice_chat_controller_describe_reaction:
+ * @self: a #LatticeChatController
+ * @key: a reaction's key
+ *
+ * @key in words, for where its picture is not drawn: a custom emoji's
+ * `:shortcode:` when one of the room's packs has it, else "custom emoji".
+ * A key that is no custom emoji is returned as it is: plain text of a
+ * stranger, never markup.
+ *
+ * Returns: (transfer full): the text
+ */
+gchar *
+lattice_chat_controller_describe_reaction(
+	LatticeChatController *self,
+	const gchar           *key
+){
+	g_autoptr(LatticeSticker) sticker = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	g_return_val_if_fail(key != NULL, NULL);
+	if (!lattice_sticker_validate_mxc_uri(key, NULL))
+		return g_strdup(key);
+	if (self->custom_emoji != NULL)
+		sticker = lattice_sticker_packs_find_image(self->custom_emoji, key);
+	return sticker != NULL ? g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker)) : g_strdup("custom emoji");
+}
+
+/**
  * lattice_chat_controller_toggle_reaction:
  * @self: a #LatticeChatController
  * @event_id: the message reacted to
- * @key: the reaction (an emoji)
+ * @key: the reaction: an emoji, or a custom emoji's `mxc://` URI
+ *   (lattice_reaction_key_is_valid())
  * @error: return location for a #GError
  *
  * Adds the own reaction @key to @event_id, or takes it back (a redaction
@@ -1895,8 +1966,7 @@ lattice_chat_controller_toggle_reaction(
 
 	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
 	item = lookup(self, event_id);
-	if (!lattice_chat_controller_can_reply(self, item) || key == NULL || *key == '\0' ||
-	    !g_utf8_validate(key, -1, NULL) || strlen(key) > 64)
+	if (!lattice_chat_controller_can_reply(self, item) || !lattice_reaction_key_is_valid(key))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "cannot react to that");
 		return FALSE;
