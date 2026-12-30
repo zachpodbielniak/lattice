@@ -1373,6 +1373,22 @@ on_link_device(
 	lattice_gtk_link_device_show(view->backend);
 }
 
+/* The options are Preferences' alone; this dialog makes way for them. */
+static void
+on_privacy_settings(
+	AdwActionRow *row,
+	gpointer      user_data
+){
+	SecurityView *view = user_data;
+	LatticeGtkBackend *self = view->backend;
+
+	(void)row;
+	/* closing frees @view */
+	adw_dialog_force_close(view->dialog);
+	if (!lattice_gtk_is_locked(self))
+		adw_dialog_present(lattice_gtk_prefs_new(self, "security"), self->window);
+}
+
 static void
 on_dehydrated_confirmed(
 	AdwAlertDialog *dialog,
@@ -1731,6 +1747,14 @@ security_rebuild(
 		if (state == LATTICE_DEHYDRATED_NEEDS_KEY)
 			row_button(row, "Enter recovery key", "suggested-action", G_CALLBACK(on_unlock_clicked), view);
 	}
+
+	/* the options live in Preferences: people look for them here too */
+	group = add_group(view, "Privacy", NULL);
+	row = add_row(group, "More privacy settings", "Online status, link previews, who receives keys: in Preferences",
+	              "security-high-symbolic");
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("go-next-symbolic"));
+	gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+	g_signal_connect(row, "activated", G_CALLBACK(on_privacy_settings), view);
 
 	/* sessions */
 	group = add_group(view, "Sessions", "Verify your sessions so they can read your encrypted messages; sign out "
