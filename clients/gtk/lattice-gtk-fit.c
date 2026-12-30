@@ -398,6 +398,18 @@ open_completion(
 	fit.other = self->chat->completion_revealer;
 }
 
+/* What to react with: the emoji chooser, with the room's custom emoji. */
+static void
+open_react(
+	LatticeGtkBackend *self
+){
+	GtkWidget *row = find_row(GTK_WIDGET(self->chat->view));
+
+	if (row != NULL)
+		fit.other = lattice_gtk_chat_react_picker(self->chat,
+			lattice_timeline_item_get_event_id(g_object_get_data(G_OBJECT(row), "lattice-item")), row, 60, 10);
+}
+
 /*
  * show_locked_out:
  *
@@ -484,6 +496,7 @@ static const FitStep STEPS[] =
 	{ "widget-settings", open_widget_settings },
 	{ "message-menu", open_message_menu },
 	{ "completion", open_completion },
+	{ "react", open_react },
 	{ "chess", open_chess },
 	{ "battleship", open_battleship },
 	{ "blackjack", open_blackjack },

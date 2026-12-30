@@ -1698,6 +1698,19 @@ on_emoji_insert(
 	lattice_gtk_composer_focus(chat);
 }
 
+static void
+on_custom_emoji_insert(
+	LatticeGtkChat *chat,
+	GtkWidget      *chooser,
+	LatticeSticker *emoji
+){
+	g_autofree gchar *text = g_strdup_printf(":%s: ", lattice_sticker_get_shortcode(emoji));
+
+	(void)chooser;
+	gtk_text_buffer_insert_at_cursor(chat->buffer, text, -1);
+	lattice_gtk_composer_focus(chat);
+}
+
 /* The emoji button's popover, made when it is first asked for: GTK fills
  * it with every emoji there is, which held up the window's start. */
 static void
@@ -1713,7 +1726,7 @@ create_emoji_chooser(
 	chooser = gtk_emoji_chooser_new();
 	lattice_gtk_touch_browse_first(chooser);
 	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_insert), chat);
-	lattice_gtk_emoji_extend_chooser(chat, chooser);
+	lattice_gtk_emoji_extend_chooser(chat, chooser, on_custom_emoji_insert);
 	gtk_menu_button_set_popover(button, chooser);
 }
 

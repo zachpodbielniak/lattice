@@ -237,7 +237,9 @@ choose(
 		lattice_lrg_send_sticker(self->pane, sticker);
 		break;
 	case LATTICE_LRG_PICK_REACTION:
-		(void)lattice_chat_controller_toggle_reaction(self->pane->controller, event_id, text, &error);
+		/* a custom emoji is reacted with by its picture */
+		(void)lattice_chat_controller_toggle_reaction(self->pane->controller, event_id,
+		                                              sticker != NULL ? lattice_sticker_get_url(sticker) : text, &error);
 		break;
 	case LATTICE_LRG_PICK_EMOJI:
 	default:

@@ -55,9 +55,8 @@ add_from_packs(
 /*
  * lattice_lrg_picks:
  *
- * What the picker shows for @query (empty: everything).  Custom emoji come
- * before Unicode ones when a message is written; a reaction is a Unicode
- * emoji only, which every client can show.
+ * What the picker shows for @query (empty: everything): custom emoji come
+ * before Unicode ones, in a message as in a reaction.
  */
 GPtrArray *
 lattice_lrg_picks(
@@ -76,8 +75,7 @@ lattice_lrg_picks(
 		add_from_packs(out, app, room_id, query, LATTICE_STICKER_USAGE_STICKER);
 		return out;
 	}
-	if (kind == LATTICE_LRG_PICK_EMOJI)
-		add_from_packs(out, app, room_id, query, LATTICE_STICKER_USAGE_EMOTICON);
+	add_from_packs(out, app, room_id, query, LATTICE_STICKER_USAGE_EMOTICON);
 	folded = g_ascii_strdown(query, -1);
 	g_strstrip(folded);
 	g_strdelimit(folded, ":", ' ');

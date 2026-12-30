@@ -774,29 +774,49 @@ lattice_gtk_chat_popover_at(
 	return popover;
 }
 
+/* Reacts with @key to the message the chooser was opened for. */
+static void
+react_with(
+	GtkWidget   *chooser,
+	const gchar *key
+){
+	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(chooser), "lattice-target");
+	g_autoptr(GError) error = NULL;
+	const gchar *event_id;
+
+	event_id = g_object_get_data(G_OBJECT(chooser), "lattice-event");
+	if (lattice_gtk_target_check(target) &&
+	    !lattice_chat_controller_toggle_reaction(target->controller, event_id, key, &error))
+		lattice_gtk_target_toast(target, error->message);
+}
+
 static void
 on_emoji_picked(
 	GtkEmojiChooser *chooser,
 	const gchar     *text,
 	gpointer         user_data
 ){
-	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(chooser), "lattice-target");
-	g_autoptr(GError) error = NULL;
-	const gchar *event_id;
-
 	(void)user_data;
-	event_id = g_object_get_data(G_OBJECT(chooser), "lattice-event");
-	if (lattice_gtk_target_check(target) &&
-	    !lattice_chat_controller_toggle_reaction(target->controller, event_id, text, &error))
-		lattice_gtk_target_toast(target, error->message);
+	react_with(GTK_WIDGET(chooser), text);
+}
+
+static void
+on_custom_emoji_picked(
+	LatticeGtkChat *chat,
+	GtkWidget      *chooser,
+	LatticeSticker *emoji
+){
+	(void)chat;
+	react_with(chooser, lattice_sticker_get_url(emoji));
 }
 
 /*
  * lattice_gtk_chat_react_picker:
  *
- * An emoji chooser that reacts to @event_id with the chosen emoji.
+ * An emoji chooser that reacts to @event_id with the chosen emoji, one of
+ * GTK's or one of the room's own.  Returns it, or NULL without an event.
  */
-void
+GtkWidget *
 lattice_gtk_chat_react_picker(
 	LatticeGtkChat *chat,
 	const gchar    *event_id,
@@ -810,9 +830,10 @@ lattice_gtk_chat_react_picker(
 	GdkRectangle rect;
 
 	if (event_id == NULL)
-		return;
+		return NULL;
 	chooser = gtk_emoji_chooser_new();
 	lattice_gtk_touch_browse_first(chooser);
+	lattice_gtk_emoji_extend_chooser(chat, chooser, on_custom_emoji_picked);
 	g_object_set_data_full(G_OBJECT(chooser), "lattice-event", g_strdup(event_id), g_free);
 	gtk_widget_set_parent(chooser, chat->overlay);
 	in.x = (gfloat)x;
@@ -832,6 +853,7 @@ lattice_gtk_chat_react_picker(
 	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_picked), NULL);
 	g_signal_connect(chooser, "closed", G_CALLBACK(on_popover_closed), NULL);
 	gtk_popover_popup(GTK_POPOVER(chooser));
+	return chooser;
 }
 
 /* ── opening rooms ───────────────────────────────────────────────────── */

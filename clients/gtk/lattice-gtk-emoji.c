@@ -17,15 +17,25 @@
 
 #define VIEW_KEY   "lattice-emoji-view"
 #define STRIP_KEY  "lattice-emoji-strip"
-#define ADD_KEY    "lattice-emoji-add"
 
 /* what the strip and the dialog show at most; ":" completion and M-x
  * remove-emoji have them all */
 #define STRIP_MAX (60)
+/* looked through for them: some have no picture on the server */
+#define STRIP_SEARCH_MAX (500)
 #define ROWS_MAX  (300)
 
 #define THUMB_SIZE   (24)
 #define PREVIEW_SIZE (48)
+
+/* what is under an emoji chooser */
+typedef struct
+{
+	GtkWidget             *box;     /* the custom emoji */
+	GtkWidget             *add;     /* "Add emoji" */
+	GtkWidget             *search;  /* the chooser's own search field, or NULL */
+	LatticeGtkEmojiPicked  picked;
+} Strip;
 
 /* a picture chosen, not added yet */
 typedef struct
@@ -688,13 +698,16 @@ on_strip_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	LatticeGtkChat *chat = user_data;
 	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	g_autoptr(GtkWidget) chooser = popover != NULL ? g_object_ref(popover) : NULL;
+	g_autoptr(LatticeSticker) emoji = g_object_ref(g_object_get_data(G_OBJECT(button), "lattice-emoji"));
+	Strip *strip;
 
-	if (popover != NULL)
-		gtk_popover_popdown(GTK_POPOVER(popover));
-	gtk_text_buffer_insert_at_cursor(chat->buffer, g_object_get_data(G_OBJECT(button), "lattice-text"), -1);
-	lattice_gtk_composer_focus(chat);
+	if (chooser == NULL)
+		return;
+	gtk_popover_popdown(GTK_POPOVER(chooser));
+	strip = g_object_get_data(G_OBJECT(chooser), STRIP_KEY);
+	strip->picked(user_data, chooser, emoji);
 }
 
 static void
@@ -709,6 +722,50 @@ on_add_clicked(
 	lattice_gtk_emoji_dialog(user_data);
 }
 
+/* The custom emoji whose names have what is searched for (all when nothing
+ * is): GTK's search knows its own only. */
+static void
+fill_strip(
+	LatticeGtkChat *chat,
+	Strip          *strip
+){
+	const gchar *query = strip->search != NULL ? gtk_editable_get_text(GTK_EDITABLE(strip->search)) : "";
+	g_autoptr(GListModel) packs = NULL;
+	g_autoptr(GListModel) found = NULL;
+	GtkWidget *child;
+	guint shown = 0;
+	guint i;
+
+	while ((child = gtk_widget_get_first_child(strip->box)) != NULL)
+		gtk_box_remove(GTK_BOX(strip->box), child);
+	if (chat->room_id != NULL)
+		packs = lattice_app_get_sticker_packs(chat->backend->app, chat->room_id, LATTICE_STICKER_USAGE_EMOTICON);
+	if (packs != NULL)
+		found = lattice_sticker_packs_search(packs, query, LATTICE_STICKER_USAGE_EMOTICON, STRIP_SEARCH_MAX);
+	for (i = 0; found != NULL && i < g_list_model_get_n_items(found) && shown < STRIP_MAX; i++)
+	{
+		g_autoptr(LatticeSticker) sticker = g_list_model_get_item(found, i);
+		g_autofree gchar *name = NULL;
+		GtkWidget *item;
+
+		/* only one the server has can be in a message or a reaction */
+		if (lattice_sticker_get_url(sticker) == NULL)
+			continue;
+		name = g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker));
+		item = gtk_button_new();
+		gtk_button_set_child(GTK_BUTTON(item), lattice_gtk_stickers_thumbnail(chat->backend,
+		                                                                     lattice_sticker_get_url(sticker), THUMB_SIZE));
+		gtk_widget_add_css_class(item, "flat");
+		gtk_widget_set_tooltip_text(item, name);
+		gtk_accessible_update_property(GTK_ACCESSIBLE(item), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
+		g_object_set_data_full(G_OBJECT(item), "lattice-emoji", g_object_ref(sticker), g_object_unref);
+		g_signal_connect(item, "clicked", G_CALLBACK(on_strip_clicked), chat);
+		gtk_box_append(GTK_BOX(strip->box), item);
+		shown++;
+	}
+	gtk_widget_set_visible(gtk_widget_get_ancestor(strip->box, GTK_TYPE_SCROLLED_WINDOW), shown > 0);
+}
+
 /* The chooser opens: the packs may have changed since, and the room. */
 static void
 on_chooser_shown(
@@ -716,75 +773,71 @@ on_chooser_shown(
 	gpointer   user_data
 ){
 	LatticeGtkChat *chat = user_data;
-	GtkWidget *strip = g_object_get_data(G_OBJECT(chooser), STRIP_KEY);
-	GtkWidget *button = g_object_get_data(G_OBJECT(chooser), ADD_KEY);
+	Strip *strip = g_object_get_data(G_OBJECT(chooser), STRIP_KEY);
 	LatticeAccount *account = lattice_app_get_active_account(chat->backend->app);
-	g_autoptr(GListModel) packs = NULL;
+
+	fill_strip(chat, strip);
+	gtk_widget_set_visible(strip->add, account != NULL && lattice_account_get_signed_in(account));
+}
+
+static void
+on_search_changed(
+	GtkEditable *search,
+	gpointer     user_data
+){
+	GtkWidget *chooser = gtk_widget_get_ancestor(GTK_WIDGET(search), GTK_TYPE_EMOJI_CHOOSER);
+
+	if (chooser != NULL && gtk_widget_get_visible(chooser))
+		fill_strip(user_data, g_object_get_data(G_OBJECT(chooser), STRIP_KEY));
+}
+
+/* The search field somewhere in @widget, or NULL. */
+static GtkWidget *
+find_search(
+	GtkWidget *widget
+){
 	GtkWidget *child;
-	guint shown = 0;
-	guint i;
-	guint k;
 
-	while ((child = gtk_widget_get_first_child(strip)) != NULL)
-		gtk_box_remove(GTK_BOX(strip), child);
-	if (chat->room_id != NULL)
-		packs = lattice_app_get_sticker_packs(chat->backend->app, chat->room_id, LATTICE_STICKER_USAGE_EMOTICON);
-	for (i = 0; packs != NULL && i < g_list_model_get_n_items(packs); i++)
+	if (GTK_IS_EDITABLE(widget))
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 	{
-		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
-		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
+		GtkWidget *found = find_search(child);
 
-		for (k = 0; k < g_list_model_get_n_items(stickers) && shown < STRIP_MAX; k++)
-		{
-			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, k);
-			g_autofree gchar *name = NULL;
-			GtkWidget *item;
-
-			/* only one the server has can be in a message */
-			if (lattice_sticker_get_url(sticker) == NULL ||
-			    (lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_EMOTICON) == 0)
-				continue;
-			name = g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker));
-			item = gtk_button_new();
-			gtk_button_set_child(GTK_BUTTON(item), lattice_gtk_stickers_thumbnail(chat->backend,
-			                                                                     lattice_sticker_get_url(sticker),
-			                                                                     THUMB_SIZE));
-			gtk_widget_add_css_class(item, "flat");
-			gtk_widget_set_tooltip_text(item, name);
-			gtk_accessible_update_property(GTK_ACCESSIBLE(item), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
-			g_object_set_data_full(G_OBJECT(item), "lattice-text", g_strconcat(name, " ", NULL), g_free);
-			g_signal_connect(item, "clicked", G_CALLBACK(on_strip_clicked), chat);
-			gtk_box_append(GTK_BOX(strip), item);
-			shown++;
-		}
+		if (found != NULL)
+			return found;
 	}
-	gtk_widget_set_visible(gtk_widget_get_ancestor(strip, GTK_TYPE_SCROLLED_WINDOW), shown > 0);
-	gtk_widget_set_visible(button, account != NULL && lattice_account_get_signed_in(account));
+	return NULL;
 }
 
 /*
  * lattice_gtk_emoji_extend_chooser:
  *
- * Puts the room's custom emoji and "Add emoji" under @chooser's own.
+ * Puts the room's custom emoji and "Add emoji" under @chooser's own;
+ * @picked is told which of them was clicked, after @chooser closed.
  */
 void
 lattice_gtk_emoji_extend_chooser(
-	LatticeGtkChat *chat,
-	GtkWidget      *chooser
+	LatticeGtkChat        *chat,
+	GtkWidget             *chooser,
+	LatticeGtkEmojiPicked  picked
 ){
 	GtkWidget *own = gtk_popover_get_child(GTK_POPOVER(chooser));
 	GtkWidget *box;
 	GtkWidget *scroller;
-	GtkWidget *strip;
 	GtkWidget *button;
+	Strip *strip;
 
 	if (own == NULL)
 		return;
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	strip = g_new0(Strip, 1);
+	strip->picked = picked;
+	strip->box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	strip->search = find_search(own);
 	scroller = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), strip);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), strip->box);
 	button = gtk_button_new_with_label("Add emoji\xe2\x80\xa6");
 	gtk_widget_add_css_class(button, "flat");
 	gtk_widget_set_tooltip_text(button, "Make an emoji of a picture, or remove one");
@@ -798,7 +851,9 @@ lattice_gtk_emoji_extend_chooser(
 	gtk_box_append(GTK_BOX(box), scroller);
 	gtk_box_append(GTK_BOX(box), button);
 	gtk_popover_set_child(GTK_POPOVER(chooser), box);
-	g_object_set_data(G_OBJECT(chooser), STRIP_KEY, strip);
-	g_object_set_data(G_OBJECT(chooser), ADD_KEY, button);
+	strip->add = button;
+	g_object_set_data_full(G_OBJECT(chooser), STRIP_KEY, strip, g_free);
+	if (strip->search != NULL)
+		g_signal_connect(strip->search, "changed", G_CALLBACK(on_search_changed), chat);
 	g_signal_connect(chooser, "show", G_CALLBACK(on_chooser_shown), chat);
 }

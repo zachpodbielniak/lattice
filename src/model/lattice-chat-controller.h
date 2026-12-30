@@ -176,6 +176,18 @@ lattice_chat_controller_toggle_reaction(
 	GError                **error
 );
 
+gchar *
+lattice_chat_controller_find_reaction_key(
+	LatticeChatController *self,
+	const gchar           *text
+);
+
+gchar *
+lattice_chat_controller_describe_reaction(
+	LatticeChatController *self,
+	const gchar           *key
+);
+
 gboolean
 lattice_chat_controller_redact(
 	LatticeChatController  *self,

@@ -134,6 +134,18 @@ lattice_sticker_packs_search(
 	guint                limit
 );
 
+LatticeSticker *
+lattice_sticker_packs_find_emoticon(
+	GListModel  *packs,
+	const gchar *shortcode
+);
+
+LatticeSticker *
+lattice_sticker_packs_find_image(
+	GListModel  *packs,
+	const gchar *url
+);
+
 gchar *
 lattice_sticker_packs_render_emoticons(
 	GListModel  *packs,

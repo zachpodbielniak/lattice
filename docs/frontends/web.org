@@ -140,7 +140,7 @@ One document (=GET /=) with two panes: the sidebar (room list, status line with 
 | =GET /export/download?id=ID= | the export file, once, as an attachment | (a download) |
 | =GET /events= | the server-sent event stream | — |
 
-Ids from requests are validated (present, at most 512 bytes, UTF-8, no control characters) and must name a room the active account has; a reaction key is at most 64 bytes. Anything else is a 404 and nothing is called.
+Ids from requests are validated (present, at most 512 bytes, UTF-8, no control characters) and must name a room the active account has; a reaction key is a text of at most 64 bytes or a valid =mxc://= URI, a custom emoji's (=lattice_reaction_key_is_valid()=). Anything else is a 404 and nothing is called.
 
 ** Media
 
