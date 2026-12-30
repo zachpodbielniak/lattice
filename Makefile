@@ -1396,6 +1396,8 @@ IOS_TARGET   ?=
 IOS_ID       ?= org.lattice.Client
 IOS_PROFILE  ?=
 IOS_IDENTITY ?=
+# development or production: the profile must have Push Notifications then
+IOS_PUSH     ?=
 IOS_YAML      = $(BUILDDIR)/ios/$(IOS_FRONTEND).yaml
 
 .PHONY: ios  ## macOS: the iOS app, with libreios (IOS_COMMAND=run, IOS_TARGET=iphoneos-arm64, IOS_FRONTEND=web)
@@ -1405,7 +1407,8 @@ ios: $(IOS_YAML)
 
 $(IOS_YAML): data/ios/$(IOS_FRONTEND).yaml.in config.mk FORCE
 	@mkdir -p $(@D)
-	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TOP@|$(CURDIR)|' -e 's|@ID@|$(IOS_ID)|' $< > $@
+	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TOP@|$(CURDIR)|' -e 's|@ID@|$(IOS_ID)|' \
+		-e 's|^@PUSH@$$|$(if $(IOS_PUSH),  push: $(IOS_PUSH))|' $< > $@
 	@$(if $(IOS_PROFILE)$(IOS_IDENTITY),printf '%s\n' 'signing:' $(if $(IOS_IDENTITY),'  identity: $(IOS_IDENTITY)') \
 		$(if $(IOS_PROFILE),'  profile: $(IOS_PROFILE)') >> $@,:)
 

@@ -188,7 +188,7 @@ static const LatticeConfigOption schema[] = {
 	{ "notifications.mentions_only", B, NF, "false", NULL, 0, 0, NULL,
 	  "Only notify for mentions and direct messages." },
 	{ "notifications.push", B, SC, "false", NULL, 0, 0, NULL,
-	  "iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says \"New message\"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name." },
+	  "iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says \"New message\"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name. The homeserver and the gateway are given the ids of the rooms muted on this device, to be quiet about them here alone; that needs a gateway with lattice's filter." },
 	{ "notifications.push_gateway", T, CM, "", NULL, 0, 0, "https://matrix.example.org/_matrix/push/v1/notify",
 	  "iOS only: the push gateway that passes notifications to Apple. It needs the app's own key for Apple. Empty: the one at your homeserver's address." },
 	{ "notifications.muted_rooms", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",

@@ -545,6 +545,8 @@ apple_payload(
  * @app_id: the app's name at the gateway
  * @device_display_name: (nullable): this device's name
  * @sound: whether a notification plays a sound
+ * @muted_rooms: (nullable) (array zero-terminated=1): the rooms this device
+ *   is not told of
  * @cancellable: (nullable): a #GCancellable
  * @callback: completed with lattice_account_pusher_finish()
  * @user_data: data for @callback
@@ -552,6 +554,10 @@ apple_payload(
  * Registers this device for notifications through Apple.  The pusher asks
  * the homeserver for ids alone (`event_id_only`), so no text and no name
  * goes to the gateway or to Apple; the notification says "New message".
+ *
+ * A homeserver mutes a room for the whole account or not at all, so
+ * @muted_rooms goes along as the pusher's `org.lattice.muted_rooms`, for a
+ * gateway that knows it (data/push/lattice_push.py); others ignore it.
  *
  * %LATTICE_ERROR_NOT_SUPPORTED when there is no gateway at @url, and with a
  * daemon (no app has one).
@@ -564,6 +570,7 @@ lattice_account_add_apple_pusher_async(
 	const gchar         *app_id,
 	const gchar         *device_display_name,
 	gboolean             sound,
+	const gchar * const *muted_rooms,
 	GCancellable        *cancellable,
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
@@ -571,6 +578,8 @@ lattice_account_add_apple_pusher_async(
 	GTask *task;
 	g_autoptr(MatrixPusher) pusher = NULL;
 	g_autoptr(GError) error = NULL;
+	JsonArray *muted;
+	guint i;
 	JsonObject *body;
 	JsonObject *data;
 	ApplePusher *apple;
@@ -592,6 +601,13 @@ lattice_account_add_apple_pusher_async(
 	body = matrix_pusher_to_json(pusher);
 	data = json_object_get_object_member(body, "data");
 	json_object_set_object_member(data, "default_payload", apple_payload(sound));
+	if (muted_rooms != NULL && muted_rooms[0] != NULL)
+	{
+		muted = json_array_new();
+		for (i = 0; muted_rooms[i] != NULL; i++)
+			json_array_add_string_element(muted, muted_rooms[i]);
+		json_object_set_array_member(data, "org.lattice.muted_rooms", muted);
+	}
 	/* another account on this device keeps its own */
 	json_object_set_boolean_member(body, "append", TRUE);
 	apple = g_new0(ApplePusher, 1);

@@ -10,6 +10,10 @@
  * it back.  What comes is "New message" and a room id: touching it opens
  * the room, once the accounts are read and the app lock is open.
  *
+ * A room or a space muted on this device (`notifications.muted_rooms`,
+ * `.muted_spaces`) goes along with the pusher, so that the gateway drops its
+ * messages for this device alone: the account's push rules stay as they are.
+ *
  * The token lets whoever has it and the app's key write to this device: it
  * is never logged, shown or stored.
  */
@@ -24,6 +28,8 @@
 
 /* on an account, while its homeserver has this device: "" on the way there */
 #define REGISTERED "lattice-push"
+/* and the muted rooms it was given, each on a line */
+#define MUTED "lattice-push-muted"
 
 struct _LatticeGtkPush
 {
@@ -34,6 +40,7 @@ struct _LatticeGtkPush
 	gchar             *room_id;    /* touched, not opened yet */
 	gboolean           asking;     /* for the token */
 	gboolean           told;       /* the user changed the option: say what fails */
+	guint              mute_id;    /* a look at the mutes, soon */
 };
 
 static void
@@ -53,6 +60,14 @@ push_unref(
 	LatticeGtkPush *push
 ){
 	g_rc_box_release_full(push, push_clear);
+}
+
+static int
+compare_ids(
+	const void *a,
+	const void *b
+){
+	return strcmp(*(gchar * const *)a, *(gchar * const *)b);
 }
 
 static LatticeConfig *
@@ -128,6 +143,89 @@ on_touched(
 	open_touched_room(push);
 }
 
+/* ── muted rooms ─────────────────────────────────────────────────────── */
+
+/* The rooms of @account that are muted on this device, by themselves or
+ * through a space.  Only its own: a homeserver learns nothing of another's. */
+static gchar **
+muted_rooms(
+	LatticeGtkPush *push,
+	LatticeAccount *account
+){
+	LatticeRoomListModel *rooms = lattice_account_get_rooms(account);
+	GStrvBuilder *builder = g_strv_builder_new();
+	g_autoptr(GListModel) list = NULL;
+	g_auto(GStrv) spaces = NULL;
+	gchar **found;
+	guint i;
+	guint j;
+
+	spaces = lattice_config_get_string_list(push_config(push), "notifications.muted_spaces");
+	list = rooms != NULL ? lattice_room_list_model_list_rooms(rooms) : NULL;
+	for (i = 0; list != NULL && i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(list, i);
+		const gchar *room_id = lattice_room_list_item_get_room_id(item);
+		gboolean muted = lattice_app_get_room_muted(push->backend->app, room_id);
+
+		for (j = 0; !muted && spaces != NULL && spaces[j] != NULL; j++)
+			muted = lattice_room_list_model_room_in_space(rooms, room_id, spaces[j]);
+		if (muted)
+			g_strv_builder_add(builder, room_id);
+	}
+	found = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	/* the list is sorted by the newest message */
+	qsort(found, g_strv_length(found), sizeof *found, compare_ids);
+	return found;
+}
+
+static void register_account(LatticeGtkPush *push, LatticeAccount *account);
+static void for_each_account(LatticeGtkPush *push, void (*func)(LatticeGtkPush *push, LatticeAccount *account));
+
+/* Registers @account's pusher again when other rooms are muted than it has;
+ * one on its way there is looked at when it is done. */
+static void
+refresh_mutes(
+	LatticeGtkPush *push,
+	LatticeAccount *account
+){
+	const gchar *registered = g_object_get_data(G_OBJECT(account), REGISTERED);
+	g_auto(GStrv) rooms = NULL;
+	g_autofree gchar *now = NULL;
+
+	if (registered == NULL || *registered == '\0')
+		return;
+	rooms = muted_rooms(push, account);
+	now = g_strjoinv("\n", rooms);
+	if (g_strcmp0(now, g_object_get_data(G_OBJECT(account), MUTED)) == 0)
+		return;
+	g_object_set_data(G_OBJECT(account), REGISTERED, NULL);
+	register_account(push, account);
+}
+
+static gboolean
+on_mute_time(
+	gpointer user_data
+){
+	LatticeGtkPush *push = user_data;
+
+	push->mute_id = 0;
+	for_each_account(push, refresh_mutes);
+	return G_SOURCE_REMOVE;
+}
+
+/* The mutes, the rooms or their spaces changed; often many at once. */
+static void
+on_mutes_changed(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->push != NULL && self->push->mute_id == 0 && push_wanted(self->push))
+		self->push->mute_id = g_timeout_add(500, on_mute_time, self->push);
+}
+
 /* ── the pushers ─────────────────────────────────────────────────────── */
 
 typedef struct
@@ -159,6 +257,8 @@ on_registered(
 		else if (push->told)
 			lattice_gtk_toast(push->backend, "Notifications come while lattice is closed");
 		push->told = FALSE;
+		if (ok)
+			on_mutes_changed(push->backend);
 	}
 	push_unref(push);
 	g_free(registering->token);
@@ -189,6 +289,8 @@ register_account(
 	LatticeAccount *account
 ){
 	Registering *registering;
+	LatticeRoomListModel *rooms;
+	g_auto(GStrv) muted = NULL;
 	g_autofree gchar *gateway = NULL;
 	g_autofree gchar *device = NULL;
 
@@ -199,12 +301,21 @@ register_account(
 	gateway = gateway_for(push, account);
 	device = lattice_ios_push_dup_device_name();
 	g_object_set_data_full(G_OBJECT(account), REGISTERED, g_strdup(""), g_free);
+	muted = muted_rooms(push, account);
+	g_object_set_data_full(G_OBJECT(account), MUTED, g_strjoinv("\n", muted), g_free);
+	rooms = lattice_account_get_rooms(account);
+	if (rooms != NULL)
+	{
+		g_signal_handlers_disconnect_by_func(rooms, on_mutes_changed, push->backend);
+		g_signal_connect_object(rooms, "items-changed", G_CALLBACK(on_mutes_changed), push->backend, G_CONNECT_SWAPPED);
+		g_signal_connect_object(rooms, "spaces-changed", G_CALLBACK(on_mutes_changed), push->backend, G_CONNECT_SWAPPED);
+	}
 	registering = g_new0(Registering, 1);
 	registering->push = g_rc_box_acquire(push);
 	registering->token = g_strdup(push->token);
 	lattice_account_add_apple_pusher_async(account, gateway, push->token, push->app_id, device,
 	                                       lattice_config_get_boolean(push_config(push), "notifications.sound"),
-	                                       push->cancellable, on_registered, registering);
+	                                       (const gchar * const *)muted, push->cancellable, on_registered, registering);
 }
 
 static void
@@ -446,6 +557,10 @@ lattice_gtk_push_start(
 	self->push = g_rc_box_new0(LatticeGtkPush);
 	self->push->backend = self;
 	self->push->cancellable = g_cancellable_new();
+	g_signal_connect_object(config, "changed::notifications.muted_rooms", G_CALLBACK(on_mutes_changed), self,
+	                        G_CONNECT_SWAPPED);
+	g_signal_connect_object(config, "changed::notifications.muted_spaces", G_CALLBACK(on_mutes_changed), self,
+	                        G_CONNECT_SWAPPED);
 	for (i = 0; i < G_N_ELEMENTS(options); i++)
 		g_signal_connect_object(config, options[i], G_CALLBACK(on_option), self, 0);
 	g_signal_connect_object(accounts, "items-changed", G_CALLBACK(on_accounts_changed), self, 0);
@@ -469,6 +584,7 @@ lattice_gtk_push_stop(
 		return;
 	lattice_ios_push_set_handler(NULL, NULL);
 	g_cancellable_cancel(push->cancellable);
+	g_clear_handle_id(&push->mute_id, g_source_remove);
 	push->backend = NULL;
 	push_unref(push);
 }

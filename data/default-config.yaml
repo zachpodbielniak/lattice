@@ -218,7 +218,7 @@ notifications:
   # type: boolean, default: false
   mentions_only: false
 
-  # iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says "New message"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name.
+  # iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says "New message"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name. The homeserver and the gateway are given the ids of the rooms muted on this device, to be quiet about them here alone; that needs a gateway with lattice's filter.
   # type: boolean, default: false
   push: false
 

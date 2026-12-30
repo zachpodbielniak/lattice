@@ -37,8 +37,9 @@ iOS stops an app that left the screen, so only Apple's push service can tell of 
 - What passes there are the ids of the room and the event and the unread count, and the words "New message". The pusher asks for =event_id_only=, so the homeserver sends no text and no name.
 - Touching a notification opens its room, after the app lock if there is one. Reading the room takes it away.
 - The gateway holds the app's key for Apple, so it belongs to whoever signs the app. [[https://github.com/element-hq/sygnal][Sygnal]] is one: an =apns= entry with the key (=keyfile=, =key_id=, =team_id=), =topic= the app's id, =convert_device_token_to_hex: false=. Its name is the app's id for the App Store (=platform: production=), and the app's id with =.dev= for an app installed from Xcode (=platform: sandbox=).
+- A room or a space muted on this device (=notifications.muted_rooms=, =notifications.muted_spaces=) is unknown to the homeserver, whose push rules are the whole account's. The pusher carries the ids of those rooms, and the gateway drops their messages for this device alone. Sygnal does that with =data/push/lattice_push.py= (its head says how to set it up); with another gateway a muted room goes on notifying.
 - lattice looks for it at the homeserver's address, =/_matrix/push/v1/notify=, unless =notifications.push_gateway= says another. It registers nothing where no gateway answers.
-- Building: the App ID needs Push Notifications, the provisioning profile must be made after that, and =libreios.yaml= needs =push: development= (=production= for the App Store) under =app=. It is not set in the tree, because a profile without push cannot sign such an app; without it the option says so and stays off.
+- Building: the App ID needs Push Notifications, the provisioning profile must be made after that, and =make ios= needs =IOS_PUSH=development= (=production= for the App Store). It is not on by itself, because a profile without push cannot sign such an app; without it the option says so and stays off.
 
 * What is missing
 
