@@ -340,6 +340,96 @@ test_server(void)
 	g_assert_nonnull(lattice_timeline_model_find_reaction(tl, "$dev-15", "\xf0\x9f\x91\x8d", NULL));
 }
 
+/* A frontend with the room in view: it marks the room read as rows come. */
+static void
+on_rows_in_view(
+	GListModel *model,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	(void)model;
+	(void)position;
+	(void)removed;
+	(void)added;
+	lattice_app_mark_read(LATTICE_APP(user_data), LATTICE_DEMO_ROOM_ID);
+}
+
+static void
+say(
+	LatticeTimelineModel *tl,
+	const gchar          *id
+){
+	g_autoptr(LatticeEventData) data = lattice_event_data_new(id, "@alice:lattice.demo", NOW_MS,
+	                                                          LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+	lattice_event_data_set_body(data, id, NULL);
+	lattice_timeline_model_append_event(tl, data);
+}
+
+/* The id of the message above the "New messages" row, or NULL without one. */
+static const gchar *
+read_up_to(
+	LatticeTimelineModel *tl
+){
+	const gchar *above = NULL;
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(tl)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(tl), i);
+
+		if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER)
+			return above;
+		above = lattice_timeline_item_get_event_id(item);
+	}
+	return NULL;
+}
+
+/* No "New messages" for what arrives in front of the reader.  The demo
+ * has no server, so nothing but the model can take the row out. */
+static void
+test_marker_in_view(void)
+{
+	g_autoptr(LatticeApp) app = lattice_app_new(NULL);
+	LatticeTimelineModel *tl;
+	gulong handler;
+
+	lattice_app_activate_demo(app);
+	tl = lattice_app_get_timeline(app, LATTICE_DEMO_ROOM_ID);
+	say(tl, "$v1");
+	lattice_timeline_model_set_fully_read(tl, "$v1");
+	g_assert_null(read_up_to(tl));
+
+	/* in view: none, also when the server's answer is behind what came
+	 * meanwhile; the fully-read event stays the server's */
+	handler = g_signal_connect(tl, "items-changed", G_CALLBACK(on_rows_in_view), app);
+	say(tl, "$v2");
+	g_assert_null(read_up_to(tl));
+	say(tl, "$v3");
+	g_assert_null(read_up_to(tl));
+	lattice_timeline_model_set_fully_read(tl, "$v2");
+	g_assert_null(read_up_to(tl));
+	g_assert_cmpstr(lattice_timeline_model_get_fully_read(tl), ==, "$v2");
+	g_signal_handler_disconnect(tl, handler);
+
+	/* not in view: after the last message that was */
+	say(tl, "$v4");
+	g_assert_cmpstr(read_up_to(tl), ==, "$v3");
+
+	/* back in the room it stays until the fully-read event moves, also
+	 * when another message comes */
+	lattice_app_mark_read(app, LATTICE_DEMO_ROOM_ID);
+	g_assert_cmpstr(read_up_to(tl), ==, "$v3");
+	handler = g_signal_connect(tl, "items-changed", G_CALLBACK(on_rows_in_view), app);
+	say(tl, "$v5");
+	g_assert_cmpstr(read_up_to(tl), ==, "$v3");
+	lattice_timeline_model_set_fully_read(tl, "$v5");
+	g_assert_null(read_up_to(tl));
+	g_signal_handler_disconnect(tl, handler);
+}
+
 /* The app: --demo / LATTICE_DEMO, and the accessors frontends use. */
 static void
 test_app(void)
@@ -476,5 +566,6 @@ main(
 	g_test_add_func("/demo/server", test_server);
 	g_test_add_func("/demo/pins", test_pins);
 	g_test_add_func("/demo/app", test_app);
+	g_test_add_func("/demo/marker-in-view", test_marker_in_view);
 	return g_test_run();
 }
