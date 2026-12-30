@@ -2681,18 +2681,18 @@ on_react_chosen(
 	LatticeChatController *c;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *key = NULL;
-	const gchar *emoji;
+	g_autofree gchar *emoji = NULL;
 
 	(void)candidate;
-	if (value == NULL || msg_item(a) == NULL)
+	if (value == NULL || msg_item(a) == NULL || (c = lattice_app_get_chat_controller(a->self->app, a->room_id)) == NULL)
 		return;
 	key = g_strstrip(g_strdup(value));
-	if (*key == '\0' || strlen(key) > 64 || strchr(key, ' ') != NULL)
+	if (*key == '\0' || strlen(key) > 512 || strchr(key, ' ') != NULL)
 	{
 		say(a->self, "One emoji, or a :shortcode:");
 		return;
 	}
-	emoji = key[0] == ':' ? lattice_emoji_lookup(key) : key;
+	emoji = lattice_chat_controller_find_reaction_key(c, key);
 	if (emoji == NULL)
 	{
 		g_autofree gchar *text = g_strdup_printf("No emoji called %s", key);
@@ -2700,14 +2700,14 @@ on_react_chosen(
 		say(a->self, text);
 		return;
 	}
-	c = lattice_app_get_chat_controller(a->self->app, a->room_id);
-	if (c == NULL || !lattice_chat_controller_toggle_reaction(c, a->event_id, emoji, &error))
+	if (!lattice_chat_controller_toggle_reaction(c, a->event_id, emoji, &error))
 	{
 		say(a->self, error != NULL ? error->message : "Could not react here");
 		return;
 	}
 	{
-		g_autofree gchar *text = g_strdup_printf("Reacted with %s", emoji);
+		g_autofree gchar *name = lattice_chat_controller_describe_reaction(c, emoji);
+		g_autofree gchar *text = g_strdup_printf("Reacted with %s", name);
 
 		say(a->self, text);
 	}
@@ -2725,10 +2725,24 @@ ask_react(
 		{ "\xe2\x9c\x85", "done" },              { "\xf0\x9f\x9a\x80", "ship it" },
 	};
 	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autoptr(GListModel) packs = NULL;
+	g_autoptr(GListModel) custom = NULL;
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(quick); i++)
 		g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, quick[i][0], quick[i][1], quick[i][0]));
+	/* the room's custom emoji, by name */
+	packs = lattice_app_get_sticker_packs(a->self->app, a->room_id, LATTICE_STICKER_USAGE_EMOTICON);
+	if (packs != NULL)
+		custom = lattice_sticker_packs_search(packs, "", LATTICE_STICKER_USAGE_EMOTICON, 500);
+	for (i = 0; custom != NULL && i < g_list_model_get_n_items(custom); i++)
+	{
+		g_autoptr(LatticeSticker) sticker = g_list_model_get_item(custom, i);
+		g_autofree gchar *code = g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker));
+
+		if (lattice_sticker_get_url(sticker) != NULL)
+			g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, code, "custom emoji", code));
+	}
 	lattice_minibuffer_read(a->self->minibuffer, "React with (an emoji or :shortcode:):", NULL, choices, NULL, NULL,
 	                        NULL, FALSE, on_react_chosen, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
 	                        msg_ask_free);

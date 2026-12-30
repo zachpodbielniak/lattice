@@ -543,12 +543,16 @@ preview_height(
 /* The width of one reaction's pill, and what is in it. */
 static gfloat
 reaction_width(
-	LatticeLrgBackend  *self,
+	LatticeLrgView     *view,
 	LatticeReaction    *reaction,
 	gchar             **text
 ){
-	*text = g_strdup_printf("%s %u", lattice_reaction_get_key(reaction), lattice_reaction_get_count(reaction));
-	return MIN(160.0f, lattice_lrg_label_width(self, *text, 12.5f, LRG_FACE_REGULAR)) + 18.0f;
+	LatticeChatController *controller = view->pane != NULL ? view->pane->controller : NULL;
+	const gchar *key = lattice_reaction_get_key(reaction);
+	g_autofree gchar *name = controller != NULL ? lattice_chat_controller_describe_reaction(controller, key) : g_strdup(key);
+
+	*text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(reaction));
+	return MIN(160.0f, lattice_lrg_label_width(view->lattice, *text, 12.5f, LRG_FACE_REGULAR)) + 18.0f;
 }
 
 /* Where the lines under the bubble begin: those of an own one may be longer than it. */
@@ -566,8 +570,8 @@ foot_left(
 /* Breaks the reactions into lines, for the width the row was measured at. */
 static void
 break_reactions(
-	LatticeLrgBackend *self,
-	Row               *row
+	LatticeLrgView *view,
+	Row            *row
 ){
 	GListModel *reactions = lattice_timeline_item_get_reactions(row->item);
 	guint n = reactions != NULL ? g_list_model_get_n_items(reactions) : 0;
@@ -582,7 +586,7 @@ break_reactions(
 	{
 		g_autoptr(LatticeReaction) reaction = g_list_model_get_item(reactions, i);
 		g_autofree gchar *text = NULL;
-		gfloat w = reaction_width(self, reaction, &text);
+		gfloat w = reaction_width(view, reaction, &text);
 
 		if (line.n > 0 && line.width + 6.0f + w > space)
 		{
@@ -696,7 +700,7 @@ row_measure(
 		row->bubble_w = ceilf(inner + row->pad_x * 2.0f);
 		row->bubble_x = row->own ? row->column - SIDE_PADDING - row->bubble_w
 		                : SIDE_PADDING + (row->compact ? COMPACT_TIME : GUTTER);
-		break_reactions(self, row);
+		break_reactions(view, row);
 		row->laid_width = width;
 	}
 
@@ -981,7 +985,7 @@ paint_foot(
 			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
 			gboolean mine = lattice_reaction_get_mine(r);
 			g_autofree gchar *text = NULL;
-			gfloat w = reaction_width(self, r, &text);
+			gfloat w = reaction_width(view, r, &text);
 			GrlColor bg;
 			GrlColor line;
 			GrlColor fg = lattice_lrg_color(p->text, 1.0);

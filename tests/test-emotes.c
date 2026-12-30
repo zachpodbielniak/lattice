@@ -352,6 +352,41 @@ test_controller(void)
 	data = g_ptr_array_index(sent, 2);
 	g_assert_null(data->formatted_body);
 
+	/* a reaction with one: its picture is the key, its name what is said */
+	{
+		g_autoptr(LatticeEventData) theirs = lattice_event_data_new("$theirs", "@bob:mock.test", 1000,
+		                                                            LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		g_autofree gchar *feedback = NULL;
+		g_autofree gchar *key = lattice_chat_controller_find_reaction_key(controller, ":party:");
+		g_autofree gchar *unicode = lattice_chat_controller_find_reaction_key(controller, ":rocket:");
+		g_autofree gchar *none = lattice_chat_controller_find_reaction_key(controller, ":no_such_emoji:");
+		g_autofree gchar *colon = lattice_chat_controller_find_reaction_key(controller, ":");
+		g_autofree gchar *name = lattice_chat_controller_describe_reaction(controller, "mxc://mock.test/party");
+		g_autofree gchar *unknown = lattice_chat_controller_describe_reaction(controller, "mxc://else.test/other");
+
+		g_assert_cmpstr(key, ==, "mxc://mock.test/party");
+		g_assert_cmpstr(unicode, ==, "\xf0\x9f\x9a\x80");
+		g_assert_null(none);
+		g_assert_null(colon);
+		g_assert_cmpstr(name, ==, ":party:");
+		g_assert_cmpstr(unknown, ==, "custom emoji");
+
+		lattice_event_data_set_body(theirs, "hello", NULL);
+		lattice_timeline_model_append_event(timeline, theirs);
+		g_assert_true(lattice_chat_controller_send_text(controller, "/react :party:", &feedback, &error));
+		g_assert_no_error(error);
+		data = g_ptr_array_index(sent, sent->len - 1);
+		g_assert_cmpint(data->relation, ==, LATTICE_EVENT_RELATION_ANNOTATION);
+		g_assert_cmpstr(data->relates_to, ==, "$theirs");
+		g_assert_cmpstr(data->reaction_key, ==, "mxc://mock.test/party");
+		g_assert_cmpstr(feedback, ==, "Reacted with :party:");
+		before = sent->len;
+		g_assert_false(lattice_chat_controller_toggle_reaction(controller, "$theirs", "mxc://mock.test/a?b", &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_assert_cmpuint(sent->len, ==, before);
+	}
+
 	/* the upload limit refuses before anything is queued */
 	lattice_chat_controller_set_upload_limit(controller, 1000);
 	g_assert_cmpuint(lattice_chat_controller_get_upload_limit(controller), ==, 1000);

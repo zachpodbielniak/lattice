@@ -1017,6 +1017,9 @@ on_add_reaction_clicked(
 	                              gtk_widget_get_height(GTK_WIDGET(button)) / 2.0);
 }
 
+/* a custom emoji's picture in a chip, as high as an emoji there */
+#define REACTION_IMAGE_SIZE (18)
+
 /* One chip per key, the own ones highlighted; a click toggles the own one. */
 static GtkWidget *
 reactions_bar(
@@ -1038,16 +1041,35 @@ reactions_bar(
 	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
 	{
 		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
-		g_autofree gchar *text = g_strdup_printf("%s %u", lattice_reaction_get_key(r), lattice_reaction_get_count(r));
+		const gchar *what = lattice_reaction_get_mine(r) ? "Click to take yours back" : "Click to add yours";
+		g_autofree gchar *name = chat->controller != NULL
+			? lattice_chat_controller_describe_reaction(chat->controller, lattice_reaction_get_key(r))
+			: g_strdup(lattice_reaction_get_key(r));
+		g_autofree gchar *text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(r));
+		g_autofree gchar *tip = NULL;
 		GtkWidget *chip;
 
-		chip = gtk_button_new_with_label(text);
+		if (lattice_reaction_get_image(r) != NULL)
+		{
+			/* a custom emoji: its picture beside the count, its name on hovering */
+			g_autofree gchar *count = g_strdup_printf("%u", lattice_reaction_get_count(r));
+			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+
+			gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend, lattice_reaction_get_image(r),
+			                                                           REACTION_IMAGE_SIZE));
+			gtk_box_append(GTK_BOX(box), gtk_label_new(count));
+			chip = gtk_button_new();
+			gtk_button_set_child(GTK_BUTTON(chip), box);
+			gtk_accessible_update_property(GTK_ACCESSIBLE(chip), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+			tip = g_strdup_printf("%s\n%s", name, what);
+		}
+		else
+			chip = gtk_button_new_with_label(text);
 		gtk_widget_add_css_class(chip, "lattice-reaction");
 		gtk_widget_add_css_class(chip, "flat");
 		if (lattice_reaction_get_mine(r))
 			gtk_widget_add_css_class(chip, "mine");
-		gtk_widget_set_tooltip_text(chip, lattice_reaction_get_mine(r) ? "Click to take yours back"
-		                                                               : "Click to add yours");
+		gtk_widget_set_tooltip_text(chip, tip != NULL ? tip : what);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-event",
 		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);

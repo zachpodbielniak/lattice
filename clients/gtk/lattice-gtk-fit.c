@@ -386,6 +386,18 @@ open_message_menu(
 		fit.other = lattice_gtk_chat_show_menu(self->chat, g_object_get_data(G_OBJECT(row), "lattice-item"), row, 60, 10);
 }
 
+/* What to react with: the emoji chooser, with the room's custom emoji. */
+static void
+open_react(
+	LatticeGtkBackend *self
+){
+	GtkWidget *row = find_row(GTK_WIDGET(self->chat->view));
+
+	if (row != NULL)
+		fit.other = lattice_gtk_chat_react_picker(self->chat,
+			lattice_timeline_item_get_event_id(g_object_get_data(G_OBJECT(row), "lattice-item")), row, 60, 10);
+}
+
 /*
  * show_locked_out:
  *
@@ -471,6 +483,7 @@ static const FitStep STEPS[] =
 	{ "viewer", open_viewer },
 	{ "widget-settings", open_widget_settings },
 	{ "message-menu", open_message_menu },
+	{ "react", open_react },
 	{ "chess", open_chess },
 	{ "battleship", open_battleship },
 	{ "blackjack", open_blackjack },
@@ -931,6 +944,9 @@ fit_tick(
 		}
 		/* a large one (the preferences) takes longer to come up */
 		if (fit.waited++ < 8 && top_dialog() != NULL && !is_up(top_dialog()))
+			return G_SOURCE_CONTINUE;
+		/* and what is not a dialog may not be laid out yet */
+		if (fit.waited < 8 && fit.other != NULL && gtk_widget_get_height(fit.other) == 0)
 			return G_SOURCE_CONTINUE;
 		fit.opened = FALSE;
 		fit.step++;

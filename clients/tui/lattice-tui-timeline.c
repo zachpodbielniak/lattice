@@ -692,7 +692,10 @@ layout_item(
 		{
 			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
 			gboolean mine = lattice_reaction_get_mine(r);
-			g_autofree gchar *chip = g_strdup_printf("%s%s %u%s", mine ? "[" : "", lattice_reaction_get_key(r),
+			g_autofree gchar *name = self->controller != NULL
+				? lattice_chat_controller_describe_reaction(self->controller, lattice_reaction_get_key(r))
+				: g_strdup(lattice_reaction_get_key(r));
+			g_autofree gchar *chip = g_strdup_printf("%s%s %u%s", mine ? "[" : "", name,
 			                                         lattice_reaction_get_count(r), mine ? "]" : "");
 
 			if (i > 0)
