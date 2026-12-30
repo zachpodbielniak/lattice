@@ -362,7 +362,9 @@ CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c clients/lattice-lo
 
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
-                 $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o)
+                 $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o) \
+                 $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/ios/lattice-ios-key.o \
+                 $(OBJDIR)/clients/ios/lattice-ios-notify.o)
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
 # tests/test-lrgui*.c lay out the real libregnum frontend: only with LRG_BACKEND=1
 TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c) $(if $(filter 1,$(LRG_BACKEND)),,$(wildcard tests/test-lrgui*.c)),$(wildcard tests/test-*.c))
@@ -533,6 +535,10 @@ $(OBJDIR)/clients/web/lattice-web-resources.o: $(WEB_RESOURCES_C) $(BUILD_FLAGS_
 
 $(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(HTMX_GLIB_LIB)
 	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
+
+# the iOS Keychain and Face ID (IOS=1)
+$(OBJDIR)/clients/ios/%.o: clients/ios/%.m $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
+	$(CC) $(CLIENT_ALL_CFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 
 # ── libregnum (LRG_BACKEND=1) ──────────────────────────────────────────
 #
@@ -1379,6 +1385,28 @@ ifeq ($(DARWIN),1)
 else
 	@echo "make app is for macOS; use make install-local here" >&2; exit 1
 endif
+
+# The app's version is config.mk's, so its description is written, never kept
+# in git.  libreios runs this Makefile again, in its own copy of the tree, and
+# hears nothing of this make's flags.
+LIBREIOS     ?= libreios
+IOS_COMMAND  ?= build
+IOS_TARGET   ?=
+IOS_ID       ?= org.lattice.Client
+IOS_PROFILE  ?=
+IOS_IDENTITY ?=
+IOS_YAML      = $(BUILDDIR)/ios/$(IOS_FRONTEND).yaml
+
+.PHONY: ios  ## macOS: the iOS app, with libreios (IOS_COMMAND=run, IOS_TARGET=iphoneos-arm64, IOS_FRONTEND=web)
+ios: $(IOS_YAML)
+	env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL $(LIBREIOS) $(IOS_COMMAND) \
+		$(if $(IOS_TARGET),-t $(IOS_TARGET)) -c $(IOS_YAML) .
+
+$(IOS_YAML): data/ios/$(IOS_FRONTEND).yaml.in config.mk FORCE
+	@mkdir -p $(@D)
+	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TOP@|$(CURDIR)|' -e 's|@ID@|$(IOS_ID)|' $< > $@
+	@$(if $(IOS_PROFILE)$(IOS_IDENTITY),printf '%s\n' 'signing:' $(if $(IOS_IDENTITY),'  identity: $(IOS_IDENTITY)') \
+		$(if $(IOS_PROFILE),'  profile: $(IOS_PROFILE)') >> $@,:)
 
 .PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry, icon and the built-in plugins, no libraries
 install-local: all install-plugins

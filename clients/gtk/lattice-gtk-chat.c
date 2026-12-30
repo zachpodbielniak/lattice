@@ -884,7 +884,8 @@ read_options(
  * The message column's width: ui.chat_width pixels at most (at least
  * 360), or with ui.chat_width 0, ui.chat_fill percent of the
  * conversation's width as it is now (chat->pane_width, from on_resized()),
- * so the column follows the window.  The composer is clamped the same.
+ * so the column follows the window; in a narrow window it is all of it.
+ * The composer is clamped the same.
  */
 static void
 apply_width(
@@ -902,6 +903,9 @@ apply_width(
 
 		width = (chat->pane_width > 0) ? (gint)(chat->pane_width * fill / 100) : 760;
 		width = MAX(width, 360);
+		/* a phone's screen is the column */
+		if (chat->narrow && chat->pane_width > 0)
+			width = MAX(chat->pane_width, 360);
 	}
 	if (adw_clamp_scrollable_get_maximum_size(chat->clamp) != width)
 		adw_clamp_scrollable_set_maximum_size(chat->clamp, width);
@@ -1007,6 +1011,7 @@ lattice_gtk_chat_set_narrow(
 	if (chat->widgets_gone || chat->narrow == narrow)
 		return;
 	chat->narrow = narrow;
+	apply_width(chat);
 	show_details_button(chat);
 	lattice_gtk_chat_update_subtitle(chat);
 	lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));

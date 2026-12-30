@@ -1,0 +1,37 @@
+#+title: The iOS app
+#+description: Building the GTK frontend as an iOS app with libreios, what the app has and lacks, and how the build works
+
+The iOS app is the GTK frontend, drawn by GTK itself: [[https://github.com/averagenative/libreios][libreios]] brings GTK 4 and libadwaita with a backend for iOS. It runs in the simulator and on an iPhone. The web frontend in an app shell is the other choice (=IOS_FRONTEND=web=); an app with the same id opens the sign-in that the other one left.
+
+* Build
+
+On a Mac with Xcode 26, after building libreios and its libraries, and with Rust's =aarch64-apple-ios= and =x86_64-apple-ios= targets:
+
+#+begin_src sh
+git submodule update --init --recursive
+make ios IOS_COMMAND=run                      # the booted simulator
+make ios IOS_COMMAND=run IOS_FRONTEND=web     # the web frontend
+make ios IOS_TARGET=iphoneos-arm64 \
+    IOS_ID=org.example.lattice IOS_IDENTITY=... IOS_PROFILE=/path/to/file.mobileprovision   # an iPhone
+#+end_src
+
+=data/ios/gtk.yaml.in= and =web.yaml.in= describe the app; =make ios= writes them with the version of =config.mk= into =build/ios/= and starts =libreios= (=LIBREIOS== names another one). An iPhone needs a signing identity and a profile for the app's id. libreios runs =make IOS=1= in its own copy of the files git tracks; =IOS=1= is not for calling by hand.
+
+* How it differs from macOS
+
+- One frontend is built (=IOS_FRONTEND=, =gtk= or =web=). Lua, Suet, calls, AI, GStreamer and archives are off.
+- No daemon: an iOS app cannot start another program, so lattice always runs as with =--standalone=.
+- TLS is linked in (=libreios-tls=), with the certificate authorities the app carries.
+- =src/compat/ios/sys/random.h= stands in for the header iOS lacks, through =CCRandomGenerateBytes()=.
+- Nobody types the passphrase of the secret store: it is in the Keychain, readable only while the device is unlocked and never in a backup or iCloud ([[file:../accounts/index.org][accounts]], "The system's key"; =clients/ios/lattice-ios-key.m=). An install that had a typed one asks for it once more.
+- "App lock…" in the account menu (Security & Privacy in the web frontend) has a switch, off at first, to unlock with Face ID, Touch ID or the passcode. iOS then guards the Keychain item itself, and the app lock closes each time the app leaves the screen. Turning it on or off needs the user's face, too.
+- iOS stops an app that left the screen, so the account connects anew when it was away for more than a few seconds, as on Android.
+- The "+" of the composer offers the photos of the phone beside its files, and an avatar is chosen from them. There is no question for permission: iOS gives lattice only what was chosen.
+- The app carries the themes of =data/themes= in =assets/share= (=data/ios/share=, a link).
+- =ui.theme= is =catppuccin-mocha= unless set, the colours of the icon and the sign-in screen.
+
+* What is missing
+
+- Notifications: there is no push. A verification request makes a local one, but iOS stops the app about half a minute after it left the screen, and nothing is told until it is back.
+- Recording voice messages, scanning a QR code with the camera, calls, and plugins.
+- In the web frontend, its gaps ([[file:../frontends/web.org][web.org]]), such as entering a recovery key.

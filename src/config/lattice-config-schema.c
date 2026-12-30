@@ -17,6 +17,16 @@
 
 #include <string.h>
 #include <stdlib.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+
+/* the iOS app starts in the colours of its icon and its sign-in screen */
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#define DEFAULT_THEME "catppuccin-mocha"
+#else
+#define DEFAULT_THEME "system"
+#endif
 
 #define S  LATTICE_CONFIG_TYPE_SECTION
 #define B  LATTICE_CONFIG_TYPE_BOOLEAN
@@ -39,7 +49,7 @@ static const LatticeConfigOption schema[] = {
 	  "Frontend started when --backend is not given. `gtk` is an alias of `gtk4`; `htmx` is an alias of `web` (the browser frontend, see `web`).\n"
 	  "Precedence: --backend, then $LATTICE_BACKEND, then this option.\n"
 	  "When this is left at the default and no display is available, lattice falls back to `tui` with a notice." },
-	{ "ui.theme", T, NF, "system", NULL, 0, 0, NULL,
+	{ "ui.theme", T, NF, DEFAULT_THEME, NULL, 0, 0, NULL,
 	  "Colour theme nick. Built in: system, light, dark, catppuccin-mocha, catppuccin-latte, gruvbox-dark, nord.\n"
 	  "User themes are *.css files in ~/.config/lattice/themes/; the file name (without .css) is the nick.\n"
 	  "The same theme colours both the GTK and the terminal backend." },
@@ -934,7 +944,25 @@ lattice_config_option_is_for_this_system(
 	const LatticeConfigOption *option
 ){
 	g_return_val_if_fail(option != NULL, FALSE);
-#ifdef __APPLE__
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	/* the app has one frontend, one process and no window buttons, and
+	 * what is not built in there (docs/development/ios.org) needs no
+	 * settings */
+	static const gchar *const others[] = {
+		"ui.backend", "ui.window_buttons", "ui.tray", "ui.close_to_tray", "ui.tui", "plugins", "calls", "ai",
+		"daemon", "web"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(others); i++)
+	{
+		gsize n = strlen(others[i]);
+
+		if (strncmp(option->key, others[i], n) == 0 && (option->key[n] == '\0' || option->key[n] == '.'))
+			return FALSE;
+	}
+	return TRUE;
+#elif defined(__APPLE__)
 	return TRUE;
 #else
 	return (option->flags & LATTICE_CONFIG_FLAG_MACOS) == 0;

@@ -24,6 +24,7 @@
  *   lattice-web-query.c    the query pane (LatticeQueryPane), quick search
  *   lattice-web-ai.c       the AI pane: LatticeAi's gate and confirmation
  *                          steps, the answer streamed over /events
+ *   lattice-web-account.c  the account: profile, themes, settings, sign out
  *   lattice-web-actions.c  message actions (thread, pin, forward, copy as,
  *                          source, report, remove), attachments, polls,
  *                          export
@@ -39,6 +40,7 @@
 #define LATTICE_WEB_PRIVATE_H
 
 #include <lattice.h>
+#include "../ios/lattice-ios.h"
 #include <htmx-glib.h>
 
 G_BEGIN_DECLS
@@ -65,6 +67,9 @@ G_BEGIN_DECLS
 /* an image inside a message (a custom emoji): this square thumbnail */
 #define LATTICE_WEB_INLINE_SIZE (96)
 
+/* the account's own picture: this square thumbnail */
+#define LATTICE_WEB_AVATAR_SIZE (256)
+
 /* the most suggestions shown above the composer */
 #define LATTICE_WEB_MAX_COMPLETIONS (8)
 
@@ -90,6 +95,14 @@ G_BEGIN_DECLS
 
 #define LATTICE_TYPE_WEB_BACKEND (lattice_web_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE, WEB_BACKEND, LatticeBackend)
+
+/* why the device's key did not open lattice at the start */
+typedef enum
+{
+	LATTICE_WEB_LOCKED_OUT_NO,
+	LATTICE_WEB_LOCKED_OUT_CLOSED,  /* the user said no, or it failed: again */
+	LATTICE_WEB_LOCKED_OUT_LOST     /* the key is gone: sign in again */
+} LatticeWebLockedOut;
 
 /* A question whose "Send anyway" sends what was refused (lattice-web-confirm.c). */
 typedef struct _LatticeWebConfirm LatticeWebConfirm;
@@ -131,9 +144,12 @@ struct _LatticeWebBackend
 	LatticeRoomListModel *rooms;       /* the active account's list */
 	gulong           rooms_changed_id;
 	GSList          *app_handlers;     /* signal ids on the app */
+	LatticeAccount  *account;          /* the active one, followed for its picture (ref) */
+	gboolean         me_dirty;         /* that picture is another one */
 	LatticeSecurityCenter *security;   /* the active account's, followed for the setup notice */
 	LatticeVerificationSession *verify; /* the verification the security pane shows (ref) */
 	guint            verify_n;         /* which one that is, counted: the buttons name it */
+	guint            verify_seen;      /* the one whose popup was answered or whose pane was opened */
 	guint            idle_id;          /* the app lock's idle check */
 
 	/* accounts (outside the demo) */
@@ -164,6 +180,12 @@ struct _LatticeWebBackend
 	/* the app lock */
 	gboolean         unlock_busy;
 	gchar           *unlock_error;
+
+	/* the device's key (iOS; else NULL) */
+	LatticeIosKey *device_key;
+	LatticeWebLockedOut locked_out;
+	gboolean         device_again;     /* the passphrase question ends: ask the key once more */
+	gboolean         device_busy;      /* asking for the user is being turned on or off */
 
 	/* widgets: the ones a page shows are visible (they refresh) */
 	GPtrArray       *shown;            /* LatticeWidgetInstance (ref) */
@@ -546,6 +568,9 @@ HtmxResponse *
 lattice_web_not_found(void);
 
 HtmxResponse *
+lattice_web_see_page(void);
+
+HtmxResponse *
 lattice_web_gated(
 	LatticeWebBackend *self
 );
@@ -690,6 +715,49 @@ lattice_web_accounts_start(
 );
 
 void
+lattice_web_accounts_load(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_passphrase_cancel(
+	LatticeWebBackend *self
+);
+
+gboolean
+lattice_web_verification_waits(
+	LatticeWebBackend *self
+);
+
+gchar *
+lattice_web_render_verify_ask(
+	LatticeWebBackend *self
+);
+
+/* lattice-web-device.c */
+void
+lattice_web_device_start(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_device_stop(
+	LatticeWebBackend *self
+);
+
+gboolean
+lattice_web_device_load_failed(
+	LatticeWebBackend *self,
+	const GError      *error
+);
+
+void
+lattice_web_device_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
+);
+
+void
 lattice_web_accounts_stop(
 	LatticeWebBackend *self
 );
@@ -727,6 +795,43 @@ void
 lattice_web_picker_register(
 	LatticeWebBackend *self,
 	HtmxRouter        *router
+);
+
+/* lattice-web-account.c */
+
+gchar *
+lattice_web_render_account(
+	LatticeWebBackend *self,
+	const gchar       *name
+);
+
+HtmxA *
+lattice_web_account_back(void);
+
+HtmxSpan *
+lattice_web_account_face(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_account_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
+);
+
+/* lattice-web-routes.c, for a picture that is not in a room */
+HtmxResponse *
+lattice_web_picture(
+	LatticeWebBackend *self,
+	const gchar       *mxc,
+	guint              size
+);
+
+/* lattice-web-render.c: a round initial in @id's colour */
+HtmxSpan *
+lattice_web_initial(
+	const gchar *id,
+	const gchar *name
 );
 
 G_END_DECLS
