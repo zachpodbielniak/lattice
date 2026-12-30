@@ -336,6 +336,7 @@ test_none(void)
 		{ "C-f", "search-room" },     { "C-F", "search-all" },  { "C-P", "execute-command" },
 		{ "C-p", "execute-command" }, { "C-,", "preferences" }, { "C-A", "attach-file" },
 		{ "C-I", "room-info" },       { "C-T", "threads" },     { "F1", "describe-bindings" },
+		{ "C-L", "query" },
 	};
 	static const gchar *const passes[] = { "C-x", "C-c", "M-x", "SPC", "M-SPC", "j", "g", "C-g", "ESC", "C-u",
 	                                       "C-a", "C-e", "C-w", "C-k" };

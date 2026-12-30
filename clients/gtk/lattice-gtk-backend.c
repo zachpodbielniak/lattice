@@ -3341,6 +3341,7 @@ on_action_shortcuts(
 		{ "Ctrl+K", "search rooms" },
 		{ "Ctrl+F", "search the open room's messages" },
 		{ "Ctrl+Shift+F", "search every room (ui.keymap none)" },
+		{ "Ctrl+Shift+L", "the query pane (ui.keymap none)" },
 		{ "Ctrl+Shift+P", "the command palette (ui.keymap none)" },
 		{ "F1", "every key in force (ui.keymap none)" },
 		{ "Alt+Up / Alt+Down", "previous / next room" },

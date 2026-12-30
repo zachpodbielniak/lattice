@@ -1202,6 +1202,11 @@ test_search_demo_note(void)
 	gint64 until;
 
 	fixture_setup(&f);
+	/* no room open: every room, not a refusal */
+	lattice_commands_set_room_id(f.cmds, NULL);
+	g_assert_true(lattice_commands_run(f.cmds, "search-room"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Search all rooms:");
+	lattice_minibuffer_cancel(f.mb);
 	lattice_commands_set_room_id(f.cmds, WEEKEND);
 	g_assert_true(lattice_commands_run(f.cmds, "search-room"));
 	g_assert_null(lattice_minibuffer_get_note(f.mb));
