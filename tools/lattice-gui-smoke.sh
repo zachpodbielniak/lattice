@@ -220,7 +220,7 @@ touch_expect () {
 # pasted; Back closes the menu, the bar and the prompt, one at a time; the
 # first tap on a board in the chat opens the game; the field gives up the
 # focus when the keyboard goes, has it again when the keyboard is back, and
-# Backspace deletes there.
+# Backspace deletes there; "Jump to latest" ends the glide of a flick.
 touch_check () {
 	local build
 	local name
@@ -242,6 +242,8 @@ touch_check () {
 	pids+=("$!")
 	touch_run "${build}" typing '!lattice-dev:lattice.demo' \
 		'composer @a @b @c @F9 @F10 @F9 @BackSpace composer~ @BackSpace @d' &
+	pids+=("$!")
+	touch_run "${build}" jump '!lattice-dev:lattice.demo' 'message:0,300 [Jump_to_latest] =2' &
 	pids+=("$!")
 	for name in "${pids[@]}"
 	do
@@ -297,7 +299,18 @@ touch_check () {
 	touch_expect "${log}" '@BackSpace' 'composer "ab", typing in the composer'
 	touch_expect "${log}" '@BackSpace' 'composer "", typing in the composer'
 	touch_expect "${log}" '@d' 'composer "d", typing in the composer'
-	echo 'gui-smoke: real touches: scroll, hold, copy and paste, a prompt, a game, typing, Back: as expected'
+	# the transcript still glides after the finger when the button is tapped,
+	# and does not glide on from where it was
+	log="${build}/gui-smoke-touch-jump.log"
+	touch_expect "${log}" 'message:0,300' 'transcript scrolled up'
+	touch_expect "${log}" '[Jump_to_latest]' 'transcript at its end'
+	if ! grep '^gui-smoke: touch: ' "${log}" | tail -n 1 | grep -q 'transcript at its end'
+	then
+		grep -E '^(real-touch|gui-smoke: touch):' "${log}" >&2
+		echo 'gui-smoke: touch: the glide went on after the jump to the latest message' >&2
+		exit 1
+	fi
+	echo 'gui-smoke: real touches: scroll, jump to latest, hold, copy and paste, a prompt, a game, typing, Back: as expected'
 }
 
 # start_mock <build dir> <dir> [mock options...]:
