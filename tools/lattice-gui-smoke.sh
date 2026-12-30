@@ -1673,6 +1673,29 @@ EDITOR
 	fi
 	grep '^gui-smoke: audio' "${audio_log}"
 
+	# what another app shares (on Android): a room is asked for, as the one
+	# it named is not in the list; the link goes into the composer, unsent
+	local share_log="${build}/gui-smoke-share.log"
+	local share_home="${home}/share"
+
+	# a phone: no window buttons, and the settings a new user has
+	mkdir -p "${share_home}/.config/gtk-4.0"
+	printf '[Settings]\ngtk-decoration-layout=:\n' > "${share_home}/.config/gtk-4.0/settings.ini"
+	tools/lattice-headless.sh --size 412x900 env HOME="${share_home}" XDG_CONFIG_HOME="${share_home}/.config" \
+		XDG_DATA_HOME="${share_home}/.local/share" XDG_STATE_HOME="${share_home}/.local/state" \
+		XDG_CACHE_HOME="${share_home}/.cache" LATTICE_SCREENSHOT_SIZE=412x880 LATTICE_SCREENSHOT_WAIT_MS=4000 \
+		LATTICE_GUI_SMOKE_SHARE=pick LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-share.png")" \
+		"${build}/lattice" --demo --backend gtk > "${share_log}" 2>&1 || { tail -20 "${share_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: share: [1-9][0-9]* rooms to choose from$' "${share_log}" ||
+		! grep -qE '^gui-smoke: share: room ![^ ]*, composer "https://example.org/shared"$' "${share_log}" ||
+		grep -E 'CRITICAL|WARNING' "${share_log}" >&2
+	then
+		tail -20 "${share_log}" >&2
+		echo "gui-smoke: share: the link is not in the composer of the room that was picked (${share_log})" >&2
+		exit 1
+	fi
+	grep '^gui-smoke: share: room' "${share_log}"
+
 	# a 1280x720 screen: nothing asks for more than it has.  The threads
 	# pane beside a room with a video card (0.35.1: "GtkStack exceeds
 	# AdwApplicationWindow width: requested 1379 px, 1280 px available"),

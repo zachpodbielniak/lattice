@@ -70,6 +70,8 @@ Rules for tests:
 
 | Case | What it checks |
 |------+----------------|
+| =/share/rooms= | where a share can go: the rooms the user wrote in, the latest first, then by activity; reactions do not count, invitations are left out |
+| =/share/text= | the composer's text after a share: a draft is kept, the title only without a text, a =/= at the start is never a command |
 | =/people/match= | the order of matches, names with spaces and accents, the next id after a comma or a whole id, the cursor in the middle, who is typed already or in the room left out |
 | =/people/apply=, =/people/split-and-complete= | the text and cursor once somebody was chosen (one id, or several), the ids of a field, when Return is the dialog's |
 | =/people/account= | from a sync: direct chats first, then shared rooms; not the account itself, an ignored user, who left or who only sent an invitation; the smaller room's name, without its line break and direction override; no directory request; a cancelled listing; =lattice_app_get_people()= fills, and is emptied by a switch of accounts |
