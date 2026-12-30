@@ -942,7 +942,25 @@ lattice_config_option_is_for_this_system(
 	const LatticeConfigOption *option
 ){
 	g_return_val_if_fail(option != NULL, FALSE);
-#ifdef __APPLE__
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	/* the app has one frontend, one process and no window buttons, and
+	 * what is not built in there (docs/development/ios.org) needs no
+	 * settings */
+	static const gchar *const others[] = {
+		"ui.backend", "ui.window_buttons", "ui.tray", "ui.close_to_tray", "ui.tui", "plugins", "calls", "ai",
+		"daemon", "web"
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(others); i++)
+	{
+		gsize n = strlen(others[i]);
+
+		if (strncmp(option->key, others[i], n) == 0 && (option->key[n] == '\0' || option->key[n] == '.'))
+			return FALSE;
+	}
+	return TRUE;
+#elif defined(__APPLE__)
 	return TRUE;
 #else
 	return (option->flags & LATTICE_CONFIG_FLAG_MACOS) == 0;

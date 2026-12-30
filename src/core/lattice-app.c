@@ -1611,6 +1611,13 @@ lattice_app_select_backend(
 
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	configured = lattice_config_get_string(self->config, "ui.backend");
+	/* an iOS app has the one frontend: a choice in the file, from a time
+	 * when it was offered, must not keep it from starting */
+	if (!lattice_config_option_is_for_this_system(lattice_config_schema_lookup("ui.backend")))
+	{
+		g_free(configured);
+		configured = g_strdup(LATTICE_DEFAULT_BACKEND);
+	}
 
 	/*
 	 * Compare backends, not strings: "gtk", "GTK4" and "gtk4" all name the

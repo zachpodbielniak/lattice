@@ -50,6 +50,9 @@
  * the account's LatticeSecurityCenter.
  */
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include "lattice.h"
 #include "account/lattice-account-private.h"
 #include "bridge/lattice-matrix-bridge-private.h"
@@ -1417,8 +1420,8 @@ on_sync_progress(
 #define NETWORK_SETTLE_MS (500)
 /* Suspended for this long, a machine's connections are not trusted. */
 #define SLEPT_US (1 * G_USEC_PER_SEC)
-/* Android freezes an app that is not on the screen and takes its network
- * away, and says neither. */
+/* Android and iOS stop an app that is not on the screen and take its network
+ * away, and say neither. */
 #define FROZEN_US (5 * G_USEC_PER_SEC)
 
 static gboolean
@@ -4356,7 +4359,7 @@ lattice_account_set_user_active(
 		                   self->sync_state == LATTICE_SYNC_STATE_CONNECTING;
 		gboolean stale = lattice_suspended_us_internal() - self->away_suspended >= SLEPT_US;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 		stale = stale || g_get_monotonic_time() - self->away_at >= FROZEN_US;
 #endif
 		self->away_at = 0;
