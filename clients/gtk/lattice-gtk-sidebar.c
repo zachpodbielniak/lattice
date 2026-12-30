@@ -482,6 +482,7 @@ on_bind(
 	LatticeRoomListItem *room;
 	RoomRow *r;
 	LatticeRoomFlags flags;
+	LatticeTrustLevel trust;
 	guint unread;
 	guint highlight;
 	g_autofree gchar *when = NULL;
@@ -509,7 +510,17 @@ on_bind(
 	g_object_set_data(G_OBJECT(r->avatar), "lattice-media-key", NULL);
 	lattice_gtk_media_load_avatar(self, r->avatar, lattice_room_list_item_get_avatar_mxc(room));
 	gtk_label_set_text(GTK_LABEL(r->name), lattice_room_list_item_get_name(room));
-	gtk_widget_set_visible(r->lock, (flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
+	/* the shield of the conversation's header, but not its amber: most
+	 * rooms hold somebody unverified, and the list would be full of it */
+	trust = lattice_room_flags_get_trust(flags);
+	lattice_gtk_shield_update(r->lock, trust);
+	if (trust == LATTICE_TRUST_LEVEL_UNVERIFIED)
+	{
+		gtk_widget_remove_css_class(r->lock, "lattice-shield-unverified");
+		gtk_widget_add_css_class(r->lock, "lattice-room-icon");
+	}
+	else
+		gtk_widget_remove_css_class(r->lock, "lattice-room-icon");
 	gtk_widget_set_visible(r->dm, (flags & LATTICE_ROOM_FLAGS_DM) != 0);
 	gtk_widget_set_visible(r->call, (flags & LATTICE_ROOM_FLAGS_CALL) != 0);
 	/* a smart folder's row: no room behind it */
