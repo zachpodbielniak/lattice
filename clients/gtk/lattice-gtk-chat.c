@@ -473,12 +473,34 @@ lattice_gtk_mark_all_seen(
 }
 
 /*
+ * connection_line:
+ *
+ * What the room list's header says while the account is not up to date
+ * ("Connecting…", "Syncing…"), or NULL.  In a narrow window an open
+ * conversation covers the room list, and one that misses the newest
+ * messages looked complete.
+ */
+static const gchar *
+connection_line(
+	LatticeGtkChat *chat
+){
+	LatticeSyncState state = lattice_app_get_sync_state(chat->backend->app);
+	const gchar *status = lattice_app_get_sync_status(chat->backend->app);
+
+	if (!chat->narrow || chat->room_id == NULL || state == LATTICE_SYNC_STATE_ONLINE ||
+	    state == LATTICE_SYNC_STATE_SIGNED_OUT)
+		return NULL;
+	return status != NULL ? status : lattice_sync_state_get_label(state);
+}
+
+/*
  * lattice_gtk_chat_update_subtitle:
  *
- * The header's second line: who is typing (from the library) while
- * anyone is, otherwise the topic or address; and the same "Alice is
- * typing…" just above the composer, where the eye is while writing (as
- * other chat clients show it).  Plain text.
+ * The header's second line: on a phone that the account is not up to
+ * date, else who is typing (from the library) while anyone is, otherwise
+ * the topic or address; and the same "Alice is typing…" just above the
+ * composer, where the eye is while writing (as other chat clients show
+ * it).  Plain text.
  */
 void
 lattice_gtk_chat_update_subtitle(
@@ -487,21 +509,25 @@ lattice_gtk_chat_update_subtitle(
 	g_autofree gchar *typing = NULL;
 	LatticeConfig *config;
 
+	if (chat->widgets_gone)
+		return;
 	config = lattice_app_get_config(chat->backend->app);
 	if (chat->room_id != NULL && lattice_config_get_boolean(config, "ui.show_typing"))
 		typing = lattice_app_get_typing_label(chat->backend->app, chat->room_id);
 	/* a direct chat: the other person's presence and status, else the topic */
 	{
 		g_autofree gchar *presence_line = NULL;
+		const gchar *connection = connection_line(chat);
 
 		if (chat->presence_item != NULL)
 			presence_line = lattice_presence_describe(lattice_room_list_item_get_presence(chat->presence_item),
 			                                          lattice_room_list_item_get_status_message(chat->presence_item));
-		adw_window_title_set_subtitle(chat->title, typing != NULL ? typing
+		adw_window_title_set_subtitle(chat->title, connection != NULL ? connection
+		                              : typing != NULL ? typing
 		                              : presence_line != NULL ? presence_line
 		                              : (chat->topic_line != NULL ? chat->topic_line : ""));
 	}
-	if (chat->typing_revealer != NULL && !chat->widgets_gone)
+	if (chat->typing_revealer != NULL)
 	{
 		/* keep the last text while it fades out */
 		if (typing != NULL)
@@ -927,6 +953,7 @@ lattice_gtk_chat_set_narrow(
 		return;
 	chat->narrow = narrow;
 	show_details_button(chat);
+	lattice_gtk_chat_update_subtitle(chat);
 	lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));
 	lattice_gtk_timeline_narrow_changed(chat);
 	lattice_gtk_call_update(chat);
