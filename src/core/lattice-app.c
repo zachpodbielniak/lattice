@@ -70,6 +70,7 @@ struct _LatticeApp
 	GListStore              *people;    /* LatticeMember: whom the active account knows; lazy */
 	GCancellable            *people_cancel; /* of the listing under way, or NULL */
 	gint64                   people_read; /* monotonic: when @people was last read, 0: never */
+	GHashTable              *media_shown; /* "room id\nevent id" of hidden pictures the user clicked; lazy */
 };
 
 static void on_app_lock_locked(GObject *object, GParamSpec *pspec, gpointer user_data);
@@ -341,6 +342,7 @@ lattice_app_dispose(
 	g_clear_object(&self->watched);
 	people_forget(self);
 	g_clear_object(&self->people);
+	g_clear_pointer(&self->media_shown, g_hash_table_unref);
 	if (self->accounts != NULL)
 	{
 		g_signal_handlers_disconnect_by_data(self->accounts, self);
@@ -2853,6 +2855,124 @@ lattice_app_get_room(
 		return lattice_demo_source_get_room(self->demo, room_id);
 	account = lattice_app_get_active_account(self);
 	return (account != NULL) ? lattice_account_get_room(account, room_id) : NULL;
+}
+
+/**
+ * lattice_app_get_room_media_hidden:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ *
+ * Whether @room_id is in `media.hidden_rooms`: its pictures, stickers and
+ * video previews are shown only once they are clicked.
+ *
+ * Returns: %TRUE if the room's media is hidden here
+ *
+ * Since: 0.67.7
+ */
+gboolean
+lattice_app_get_room_media_hidden(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	return muted_list_has(self, "media.hidden_rooms", room_id);
+}
+
+/**
+ * lattice_app_set_room_media_hidden:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ * @hidden: %TRUE to hide its media, %FALSE to show it
+ * @error: return location for a #GError
+ *
+ * Adds @room_id to `media.hidden_rooms` or takes it out, and saves the
+ * configuration in the background.  It is this device's setting.  What was
+ * shown with lattice_app_show_media() is hidden again.
+ *
+ * Returns: %TRUE if the setting is in force
+ *
+ * Since: 0.67.7
+ */
+gboolean
+lattice_app_set_room_media_hidden(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	gboolean      hidden,
+	GError      **error
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	if (*room_id != '!')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a room's id");
+		return FALSE;
+	}
+	if (hidden && self->media_shown != NULL)
+		g_hash_table_remove_all(self->media_shown);
+	return muted_list_set(self, "media.hidden_rooms", room_id, hidden, error);
+}
+
+/**
+ * lattice_app_get_media_shown:
+ * @self: a #LatticeApp
+ * @room_id: (nullable): the room @item is in
+ * @item: a message
+ *
+ * What a frontend asks before it draws or downloads anything of a
+ * message's picture, sticker, video preview or link preview's picture, its
+ * BlurHash included.  An own message still being sent is always shown.
+ *
+ * Returns: %FALSE when only a stand-in may be drawn, for the user to click
+ *   (lattice_app_show_media())
+ *
+ * Since: 0.67.7
+ */
+gboolean
+lattice_app_get_media_shown(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+){
+	g_autofree gchar *key = NULL;
+	const gchar *event_id;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(item), FALSE);
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (room_id == NULL || event_id == NULL || !lattice_app_get_room_media_hidden(self, room_id))
+		return TRUE;
+	key = g_strdup_printf("%s\n%s", room_id, event_id);
+	return self->media_shown != NULL && g_hash_table_contains(self->media_shown, key);
+}
+
+/**
+ * lattice_app_show_media:
+ * @self: a #LatticeApp
+ * @room_id: (nullable): the room @item is in
+ * @item: a message whose media is hidden
+ *
+ * The user clicked it: lattice_app_get_media_shown() is %TRUE for this
+ * message until lattice ends or the room's media is hidden again.
+ *
+ * Since: 0.67.7
+ */
+void
+lattice_app_show_media(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+){
+	const gchar *event_id;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	g_return_if_fail(LATTICE_IS_TIMELINE_ITEM(item));
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (room_id == NULL || event_id == NULL)
+		return;
+	if (self->media_shown == NULL)
+		self->media_shown = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_hash_table_add(self->media_shown, g_strdup_printf("%s\n%s", room_id, event_id));
 }
 
 /**

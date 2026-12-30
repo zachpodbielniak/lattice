@@ -2300,6 +2300,26 @@ lattice_gtk_sidebar_smoke_spaces(
 	GSourceFunc        next
 );
 
+/* lattice-gtk-room-addresses.c: a room's addresses in its settings */
+void
+lattice_gtk_room_addresses_add(
+	LatticeGtkBackend  *self,
+	LatticeRoom        *room,
+	AdwPreferencesPage *page
+);
+
+void
+lattice_gtk_room_addresses_smoke(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
+/* lattice-gtk-timeline.c, make gui-smoke */
+void
+lattice_gtk_timeline_smoke_media(
+	LatticeGtkBackend *self
+);
+
 /* lattice-gtk-people.c: people to choose from under a field that names one */
 GtkWidget *
 lattice_gtk_people_new(

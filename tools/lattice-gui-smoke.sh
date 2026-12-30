@@ -19,7 +19,8 @@
 # loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
 # Then the people offered under an "Invite" field (people_field below), and
-# putting rooms into spaces (space_menus below).
+# putting rooms into spaces (space_menus below), and the addresses and media
+# of a room's settings (room_settings below).
 # Then the account button's face (account_face below): initials, a picture,
 # initials again, another account.
 #
@@ -502,6 +503,54 @@ space_menus () {
 	stop_mock
 }
 
+# room_settings <build dir>:
+# A room's addresses in its settings (LATTICE_GUI_SMOKE_ADDRESSES), signed
+# in to a mock homeserver of its own: a local one is added, made the main
+# one (the chat tells of it), the room listed in the directory, the address
+# deleted.  Then, in the demo, a room whose media is hidden
+# (LATTICE_GUI_SMOKE_MEDIA): nothing of a picture until "Show".
+room_settings () {
+	local build="${1}"
+	local rhome="${home}/room-settings"
+	local log="${build}/gui-smoke-room-settings.log"
+	local line
+
+	mkdir -p "${rhome}/.config/lattice" "${rhome}-media"
+	stop_mock
+	start_mock "${build}" "${rhome}"
+	"${build}/lattice" --generate-yaml-config \
+		| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		> "${rhome}/.config/lattice/config.yaml"
+	tools/lattice-headless.sh env HOME="${rhome}" XDG_CONFIG_HOME="${rhome}/.config" \
+		XDG_DATA_HOME="${rhome}/.local/share" XDG_STATE_HOME="${rhome}/.local/state" \
+		XDG_CACHE_HOME="${rhome}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_SCREENSHOT_ROOM='!design:mock.test' \
+		LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+		LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_GUI_SMOKE_ADDRESSES=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-room-settings.png")" \
+		"${build}/lattice" --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+	stop_mock
+	tools/lattice-headless.sh env HOME="${rhome}-media" XDG_CONFIG_HOME="${rhome}-media/.config" \
+		XDG_DATA_HOME="${rhome}-media/.local/share" XDG_STATE_HOME="${rhome}-media/.local/state" \
+		XDG_CACHE_HOME="${rhome}-media/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_MEDIA=1 \
+		LATTICE_SCREENSHOT_ROOM='!lattice-dev:lattice.demo' LATTICE_SCREENSHOT_WAIT_MS=7000 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-media-hidden.png")" \
+		"${build}/lattice" --demo --backend gtk >> "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+	for line in 'addresses: at first none' 'addresses: local one added: yes' \
+		'addresses: main one published: yes, told in the chat: yes' 'addresses: listed: yes' \
+		'addresses: local one deleted: yes' 'media at first: some shown, none hidden' \
+		'media hidden: none shown, some hidden' 'media after Show: some shown, none hidden' \
+		'media shown again: some shown, none hidden'
+	do
+		if ! grep -qxF "gui-smoke: ${line}" "${log}"
+		then
+			grep -E '^gui-smoke: (addresses|media)' "${log}" >&2
+			echo "gui-smoke: a room's settings: never saw: ${line}" >&2
+			exit 1
+		fi
+	done
+	grep -E '^gui-smoke: (addresses|media)' "${log}"
+}
+
 # search_back <build dir>:
 # A chat of months, of which the first sync brought the newest messages
 # (lattice-mock-hs --long): C-c s says the day it searched back to and
@@ -654,6 +703,7 @@ main () {
 	account_face "${build}"
 	people_field "${build}"
 	space_menus "${build}"
+	room_settings "${build}"
 	search_back "${build}"
 
 	# the demo's call view, headless (test patterns only, no capture device)

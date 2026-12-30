@@ -338,6 +338,11 @@ media:
   # type: integer 0..1024, default: 10
   auto_download_max_mb: 10
 
+  # Rooms, by room id, whose pictures, stickers and video previews stay hidden on this device, and are not downloaded, until you click them.
+  # type: list of strings, default: empty
+  # hidden_rooms:
+  #   - "!abcdefg:example.org"
+
   # Maximum size of the (encrypted) media cache, in MiB.
   # type: integer 16..65536, default: 512
   cache_max_mb: 512

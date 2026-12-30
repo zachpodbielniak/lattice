@@ -208,6 +208,8 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_open_room(self, room_id)= / =lattice_app_mark_read(self, room_id)= | | the =room_opened= hook and the read marker (the demo clears the room's counts) |
 | =lattice_app_get_room_muted(self, room_id)= | whether the room is muted | the room itself is in =notifications.muted_rooms=: its messages never notify on this device |
 | =lattice_app_set_room_muted(self, room_id, muted, error)= | =TRUE= when in force | adds the room to that list or takes it out, saved in the background |
+| =lattice_app_get_room_media_hidden(self, room_id)= / =_set_room_media_hidden(self, room_id, hidden, error)= | | the room is in =media.hidden_rooms=: this device's setting |
+| =lattice_app_get_media_shown(self, room_id, item)= / =lattice_app_show_media(self, room_id, item)= | | whether anything of a message's picture may be drawn or downloaded; the user clicked it |
 | =lattice_app_get_space_muted(self, space_id)= | whether the space is muted | the space itself is in =notifications.muted_spaces=: messages in its rooms never notify on this device |
 | =lattice_app_set_space_muted(self, space_id, muted, error)= | =TRUE= when in force | adds the space to that list or takes it out, saved in the background |
 | =lattice_app_mark_all_read(self, space_id)= | the number of rooms marked | "Mark all as read": every room with unread messages or mentions in a space (sub-spaces included), or every room for =NULL=; spaces and invitations are skipped |
@@ -1017,6 +1019,9 @@ Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base
 | =_can(permission)= | =LatticeRoomPermission=: =SET_NAME=, =SET_TOPIC=, =SET_AVATAR=, =ENABLE_ENCRYPTION= (never in an encrypted room), =SET_JOIN_RULE=, =SET_HISTORY_VISIBILITY=, =SET_GUEST_ACCESS=, =SET_POWER_LEVELS=, =INVITE=, =KICK=, =BAN=, =REDACT_OTHERS=, =SEND_MESSAGE=, =MANAGE_SPACE= (=m.space.child=, spaces only), =UPGRADE= (=m.room.tombstone=), =SET_SERVER_ACL= (power levels; the server decides) |
 | =_set_name_async=, =_set_topic_async=, =_set_avatar_async(path)=, =_enable_encryption_async= (irreversible), =_set_join_rule_async= (public, invite, knock), =_set_history_visibility_async=, =_set_guest_access_async=, =_set_power_level_async(user, level)=, =_invite_async=, =_kick_async(user, reason)=, =_ban_async(user, reason)=, =_unban_async=, =_leave_async=, =_forget_async=, =_accept_invite_async=, =_decline_invite_async= | all complete with =lattice_room_action_finish()= (GI: =finish-func=); an offline (demo) room fails with =LATTICE_ERROR_NOT_SUPPORTED= |
 | =_get_pinned_events()= (transfer full) / =_is_pinned(event_id)= / =_set_pinned_async(event_id, pinned)= | =m.room.pinned_events=, oldest first; at most =LATTICE_ROOM_PINNED_MAX= (100: pinning one more unpins the oldest); =LATTICE_ROOM_PERMISSION_PIN=; an offline (demo) room keeps its pins itself and says so with =::changed= |
+| =_get_other_addresses()= (transfer full) / =_publish_addresses_async(main, others)= | the published addresses beside =_get_canonical_alias()=; both replaced (=LATTICE_ROOM_PERMISSION_SET_ADDRESSES=) |
+| =_load_local_addresses_async()= / =_finish(&listed)=, =_add_local_address_async(address)=, =_remove_local_address_async(address)=, =_set_listed_async(listed)= | the own homeserver's addresses for the room, and its public directory |
+| =_normalize_address(text, error)= / =_get_address_server()= (transfer full) | =my-room= is =#my-room:server= |
 
 =LatticePublicRoom= (final, read-only) is a directory entry: =_get_room_id()=, =_get_name()=, =_get_topic()= (one clean line each), =_get_canonical_alias()= and =_get_avatar_mxc()= (validated or =NULL=), =_get_member_count()=, =_get_world_readable()=.
 

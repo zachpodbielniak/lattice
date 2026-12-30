@@ -22,6 +22,9 @@
  *   add-emoji          a custom emoji from a picture: the file, its name, for whom
  *   remove-emoji       take a custom emoji out of your pack or the room's
  *   mute-room          a room never notifies on this device, or does again
+ *   room-address       the open room's addresses: add NAME, remove NAME, main
+ *                      NAME (or none), publish NAME, unpublish NAME
+ *   toggle-room-media  the open room's pictures stay hidden until clicked, or not
  *   mute-space         a space's rooms never notify on this device, or do again
  *   reply-last         reply to the newest message from someone else
  *   edit-last          edit your newest editable message
@@ -4477,6 +4480,132 @@ cmd_smart_folder_watch(
 	pick_folder(self, "Watch smart folder:", argument, watch_folder_next);
 }
 
+static void
+on_address_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeCommands) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
+		say(self, "The room's addresses are changed");
+	else
+		say(self, error->message);
+}
+
+/* What was asked for: a word for what to do, and the address. */
+static void
+run_room_address(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	LatticeRoom *room = self->app != NULL && self->room_id != NULL ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	g_auto(GStrv) words = NULL;
+	g_autofree gchar *address = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *what;
+
+	(void)candidate;
+	if (value == NULL || room == NULL)
+		return;
+	words = g_strsplit_set(value, " \t", 2);
+	what = words[0] != NULL ? words[0] : "";
+	if (words[0] != NULL && words[1] != NULL)
+		g_strstrip(words[1]);
+	if (strcmp(what, "main") == 0 && words[1] != NULL && strcmp(words[1], "none") == 0)
+		address = NULL;
+	else if (words[0] == NULL || words[1] == NULL)
+	{
+		say(self, "add NAME, remove NAME, main NAME (or none), publish NAME, unpublish NAME");
+		return;
+	}
+	else if ((address = lattice_room_normalize_address(room, words[1], &error)) == NULL)
+	{
+		say(self, error->message);
+		return;
+	}
+	if (strcmp(what, "add") == 0)
+		lattice_room_add_local_address_async(room, address, NULL, on_address_done, g_object_ref(self));
+	else if (strcmp(what, "remove") == 0)
+		lattice_room_remove_local_address_async(room, address, NULL, on_address_done, g_object_ref(self));
+	else if (strcmp(what, "main") == 0 || strcmp(what, "publish") == 0 || strcmp(what, "unpublish") == 0)
+	{
+		g_auto(GStrv) others = lattice_room_get_other_addresses(room);
+		g_autoptr(GPtrArray) next = g_ptr_array_new();
+		gboolean first = strcmp(what, "main") == 0;
+		guint i;
+
+		for (i = 0; others[i] != NULL; i++)
+			if (strcmp(what, "unpublish") != 0 || g_strcmp0(others[i], address) != 0)
+				g_ptr_array_add(next, others[i]);
+		if (strcmp(what, "publish") == 0)
+			g_ptr_array_add(next, address);
+		g_ptr_array_add(next, NULL);
+		lattice_room_publish_addresses_async(room, first ? address : lattice_room_get_canonical_alias(room),
+		                                     (const gchar * const *)next->pdata, NULL, on_address_done,
+		                                     g_object_ref(self));
+	}
+	else
+		say(self, "add NAME, remove NAME, main NAME (or none), publish NAME, unpublish NAME");
+}
+
+/* room-address [WHAT NAME]: the open room's addresses */
+static void
+cmd_room_address(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeRoom *room = self->app != NULL && self->room_id != NULL ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	g_autofree gchar *prompt = NULL;
+	const gchar *now;
+
+	(void)user_data;
+	if (room == NULL)
+	{
+		say(self, "Open a room first");
+		return;
+	}
+	if (argument != NULL && *argument != '\0')
+	{
+		run_room_address(argument, NULL, self);
+		return;
+	}
+	now = lattice_room_get_canonical_alias(room);
+	prompt = g_strdup_printf("Address (now %s; add, remove, main, publish, unpublish NAME):", now != NULL ? now : "none");
+	lattice_minibuffer_read(self->minibuffer, prompt, NULL, NULL, NULL, NULL, NULL, FALSE, run_room_address, self, NULL);
+}
+
+/* toggle-room-media: whether the open room's pictures wait for a click */
+static void
+cmd_toggle_room_media(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GError) error = NULL;
+	const gchar *room_id = lattice_commands_get_room_id(self);
+	gboolean hidden;
+
+	(void)argument;
+	(void)user_data;
+	if (self->app == NULL || room_id == NULL)
+	{
+		say(self, "Open a room first");
+		return;
+	}
+	hidden = !lattice_app_get_room_media_hidden(self->app, room_id);
+	if (!lattice_app_set_room_media_hidden(self->app, room_id, hidden, &error))
+		say(self, error->message);
+	else
+		say(self, hidden ? "This room's pictures and video previews are hidden on this device"
+		                 : "This room's pictures and video previews are shown");
+}
+
 /* mute-room [NAME]: this device's notifications of a room, off or on again */
 static void
 on_mute_room_picked(
@@ -4742,6 +4871,10 @@ lattice_commands_new(
 	                          cmd_remove_emoji, NULL, NULL);
 	lattice_commands_register(self, "mute-room", "Mute a room's notifications on this device, or let them through",
 	                          cmd_mute_room, NULL, NULL);
+	lattice_commands_register(self, "room-address", "Add, remove or publish an address of this room",
+	                          cmd_room_address, NULL, NULL);
+	lattice_commands_register(self, "toggle-room-media", "Hide this room's pictures until clicked, or show them",
+	                          cmd_toggle_room_media, NULL, NULL);
 	lattice_commands_register(self, "mute-space", "Mute a space's notifications on this device, or let them through",
 	                          cmd_mute_space, NULL, NULL);
 	lattice_commands_register(self, "reply-last", "Reply to the newest message from someone else", cmd_reply_last,

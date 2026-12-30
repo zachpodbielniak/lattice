@@ -56,7 +56,7 @@ tests=("$@")
 if [[ ${#tests[@]} -eq 0 ]]
 then
 	tests=(account account-admin bridge calls dashboard dehydrated e2ee emotes games-bridge location moderation
-	       notifications people polls qr-login search-reach smart-folders spaces threads)
+	       notifications people polls qr-login room-addresses search-reach smart-folders spaces threads)
 	# the libregnum frontend itself, in a build that has it
 	if [[ -x "${outdir}/tests/test-lrgui-live" ]]
 	then

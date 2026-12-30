@@ -364,6 +364,11 @@ room_details(
 	lattice_ipc_set_string(object, "topic", lattice_room_get_topic(room));
 	lattice_ipc_set_string(object, "avatar_mxc", lattice_room_get_avatar_mxc(room));
 	lattice_ipc_set_string(object, "canonical_alias", lattice_room_get_canonical_alias(room));
+	{
+		g_auto(GStrv) others = lattice_room_get_other_addresses(room);
+
+		lattice_ipc_set_strv(object, "other_addresses", (const gchar * const *)others);
+	}
 	json_object_set_boolean_member(object, "encrypted", lattice_room_get_encrypted(room));
 	lattice_ipc_set_enum(object, "join_rule", LATTICE_TYPE_JOIN_RULE, (gint)lattice_room_get_join_rule(room));
 	lattice_ipc_set_enum(object, "history_visibility", LATTICE_TYPE_HISTORY_VISIBILITY,

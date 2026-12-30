@@ -646,6 +646,16 @@ layout_item(
 	 * the BlurHash first, the real thumbnail once liblattice fetched it */
 	if (self->gfx != TUI_GFX_NONE &&
 	    (lattice_timeline_item_get_media_blurhash(item) != NULL || lattice_timeline_item_get_media_mxc(item) != NULL) &&
+	    (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER) &&
+	    !lattice_app_get_media_shown(self->app, self->room_id, item))
+	{
+		TuiLine *hidden = lattice_tui_line_new(gutter);
+
+		lattice_tui_line_add(hidden, "picture hidden in this room (M-x toggle-room-media)", A_NORMAL, PAIR_DIM);
+		g_ptr_array_add(out, hidden);
+	}
+	else if (self->gfx != TUI_GFX_NONE &&
+	    (lattice_timeline_item_get_media_blurhash(item) != NULL || lattice_timeline_item_get_media_mxc(item) != NULL) &&
 	    (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER))
 	{
 		TuiLine *slot = lattice_tui_line_new(gutter);
