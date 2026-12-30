@@ -837,6 +837,7 @@ group_row(
 
 			label = gtk_label_new(badge);
 			gtk_widget_add_css_class(label, "lattice-unread-badge");
+			gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
 			if (highlights > 0)
 				gtk_widget_add_css_class(label, "highlight");
 			gtk_box_append(GTK_BOX(box), label);

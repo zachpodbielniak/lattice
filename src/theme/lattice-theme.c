@@ -366,7 +366,7 @@ static const gchar structure_css[] =
 	".lattice-unread-dot { background-color: @accent_bg_color; border-radius: 999px; min-width: 10px; min-height: 10px;"
 	" font-size: 1px; }\n"
 	".lattice-invite-badge { color: @accent_color; border: 1px solid @accent_color; border-radius: 999px;"
-	" padding: 0 7px; font-size: smaller; font-weight: bold; }\n"
+	" padding: 0 7px; min-height: 18px; font-size: smaller; font-weight: bold; }\n"
 	".lattice-ai-mark { color: @accent_color; font-size: smaller; font-style: italic; }\n"
 	".lattice-presence-dot { min-width: 10px; min-height: 10px; border-radius: 9999px;"
 	" border: 2px solid @window_bg_color; }\n"
@@ -386,7 +386,8 @@ static const gchar structure_css[] =
 	".lattice-space-button { padding: 3px; border-radius: 12px; min-width: 0; min-height: 0; }\n"
 	".lattice-space-button:checked { background-color: alpha(@accent_bg_color, 0.30); }\n"
 	".lattice-space-badge { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 999px;"
-	" padding: 0 5px; font-size: x-small; font-weight: bold; }\n"
+	/* one or two digits make a circle, whatever the height of the font's line */
+	" padding: 0 3px; min-width: 12px; min-height: 18px; font-size: x-small; font-weight: bold; }\n"
 	".lattice-space-badge.highlight { background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"
 
 	/* the composer */
