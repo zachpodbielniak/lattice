@@ -87,9 +87,11 @@ fresh_dir(
 	const gchar *name
 ){
 	gchar *dir = g_build_filename(g_get_tmp_dir(), "stickers", name, NULL);
+#ifndef G_OS_WIN32
 	g_autofree gchar *cmd = g_strdup_printf("rm -rf '%s'", dir);
 
 	g_assert_true(g_spawn_command_line_sync(cmd, NULL, NULL, NULL, NULL));
+#endif
 	g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
 	return dir;
 }

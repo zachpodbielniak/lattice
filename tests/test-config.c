@@ -311,7 +311,7 @@ test_malformed_files(void)
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *p1 = write_tmp("syntax.yaml", "ui: [unclosed\n");
 	g_autofree gchar *p2 = write_tmp("list.yaml", "- a\n- b\n");
-	g_autofree gchar *p3 = g_build_filename(g_get_tmp_dir(), "nul.yaml", NULL);
+	g_autofree gchar *p3 = g_build_filename(g_get_tmp_dir(), "null-byte.yaml", NULL);
 	g_autofree gchar *p4 = write_tmp("empty.yaml", "");
 	LatticeConfig *c;
 
@@ -355,6 +355,10 @@ test_search_order(void)
 	g_autofree gchar *sys_path = g_build_filename(sys_dir, "config.yaml", NULL);
 	LatticeConfig *c;
 
+#ifdef G_OS_WIN32
+	g_test_skip("there is no system config on Windows: any user can write to the folders it would be in");
+	return;
+#endif
 	/* Nothing anywhere: built-in. */
 	g_assert_null(lattice_config_find_path());
 
@@ -647,6 +651,10 @@ test_save_through_link(void)
 	g_autofree gchar *target = NULL;
 	GStatBuf st;
 
+#ifdef G_OS_WIN32
+	g_test_skip("a config file that is a link is replaced by a file there");
+	return;
+#endif
 	g_assert_cmpint(g_mkdir_with_parents(repo, 0700), ==, 0);
 	g_assert_cmpint(g_mkdir_with_parents(home, 0700), ==, 0);
 	/* reached through a directory that is a link itself, as /home may be */

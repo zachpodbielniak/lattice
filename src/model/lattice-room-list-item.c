@@ -652,6 +652,7 @@ lattice_room_list_item_update(
 	const LatticeRoomData *data
 ){
 	gboolean changed;
+	gboolean flags_changed;
 	gchar *name;
 	g_autofree gchar *folded_name = NULL;
 	g_autofree gchar *folded_alias = NULL;
@@ -676,6 +677,7 @@ lattice_room_list_item_update(
 	self->last_activity = data->last_activity_ms;
 	self->unread_count = data->unread_count;
 	self->highlight_count = data->highlight_count;
+	flags_changed = self->flags != data->flags;
 	self->flags = data->flags;
 	if (!strv_equal_nullable(self->spaces, data->spaces) || !strv_equal_nullable(self->tags, data->tags))
 		changed = TRUE;
@@ -703,6 +705,9 @@ lattice_room_list_item_update(
 	g_free(self->sort_name);
 	self->sort_name = g_utf8_collate_key(folded_name, -1);
 	g_object_notify(G_OBJECT(self), "name");
+	/* an open room's header follows its shield */
+	if (flags_changed)
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_FLAGS]);
 	return TRUE;
 }
 

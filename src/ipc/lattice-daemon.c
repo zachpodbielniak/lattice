@@ -1040,6 +1040,11 @@ listen_on_socket(
 	mode_t old;
 	gboolean ok;
 
+#ifdef G_OS_WIN32
+	/* no client could be checked (lattice_ipc_link_check_peer()) */
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "There is no lattice daemon on Windows");
+	return FALSE;
+#endif
 	if (g_mkdir_with_parents(dir, 0700) != 0 || lstat(dir, &info) != 0)
 	{
 		gint saved = errno;

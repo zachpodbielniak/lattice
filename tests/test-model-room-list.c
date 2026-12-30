@@ -342,6 +342,39 @@ test_items(void)
 	}
 }
 
+static void
+on_flags(
+	GObject    *item,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)pspec;
+	/* the listener reads them from the item: the new ones by now */
+	*(LatticeTrustLevel *)user_data = lattice_room_flags_get_trust(lattice_room_list_item_get_flags(LATTICE_ROOM_LIST_ITEM(item)));
+}
+
+/* An open room's header follows its shield by "notify::flags": without it a
+ * room opened before everybody was verified kept the amber lock. */
+static void
+test_flags_notify(void)
+{
+	g_autoptr(LatticeRoomListModel) m = lattice_room_list_model_new();
+	LatticeRoomListItem *item;
+	LatticeTrustLevel told = LATTICE_TRUST_LEVEL_NONE;
+
+	put(m, "!a", "Alpha", 100, LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_UNVERIFIED, 0);
+	item = lattice_room_list_model_lookup(m, "!a");
+	g_signal_connect(item, "notify::flags", G_CALLBACK(on_flags), &told);
+	put(m, "!a", "Alpha", 100, LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_VERIFIED, 0);
+	g_assert_cmpint(told, ==, LATTICE_TRUST_LEVEL_VERIFIED);
+	put(m, "!a", "Alpha", 100, LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_IDENTITY_CHANGED, 0);
+	g_assert_cmpint(told, ==, LATTICE_TRUST_LEVEL_IDENTITY_CHANGED);
+	/* something else changed: nothing is said of the flags */
+	told = LATTICE_TRUST_LEVEL_NONE;
+	put(m, "!a", "Alpha", 200, LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_IDENTITY_CHANGED, 1);
+	g_assert_cmpint(told, ==, LATTICE_TRUST_LEVEL_NONE);
+}
+
 int
 main(
 	int    argc,
@@ -354,5 +387,6 @@ main(
 	g_test_add_func("/room-list/filters", test_filters);
 	g_test_add_func("/room-list/ai-mark", test_ai_mark);
 	g_test_add_func("/room-list/items", test_items);
+	g_test_add_func("/room-list/flags-notify", test_flags_notify);
 	return g_test_run();
 }

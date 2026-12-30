@@ -1,0 +1,80 @@
+#+title: Windows
+#+description: Building lattice for Windows on Linux, the installer, what differs, and how it is tested
+#+created: 2026-12-29
+
+* Installing
+
+=lattice-X.Y.Z-windows-x86_64-setup.exe= installs for the user who runs it, into =%LOCALAPPDATA%\Programs\Lattice=, without asking for an administrator. The zip beside it is the same program: unpack it and start =bin\lattice.exe=. Windows 10 (1903) or later, 64 bit.
+
+The program is not signed. SmartScreen says "Windows protected your PC" the first time; "More info", then "Run anyway" starts it.
+
+lattice asks for a passphrase the first time and at every start: it encrypts the tokens and the store's key, and it cannot be recovered. Settings are in =%LOCALAPPDATA%\lattice\config.yaml=, accounts and messages in the same folder. Uninstalling leaves that folder: it holds the keys of encrypted rooms.
+
+* Building
+
+On Linux, for 64-bit x86 (there is no 32-bit build):
+
+#+begin_src sh
+git submodule update --init --recursive
+make WINDOWS=1 -j8 all                # build/release-win-x86_64/lattice.exe
+make WINDOWS=1 -j8 windows-package    # the installer and the zip, in build/release-win-x86_64/dist
+make WINDOWS=1 -j8 windows-check      # the test programs, under Wine
+make WINDOWS=1 DEBUG=1 -j8 all        # build/debug-win-x86_64/lattice.exe
+#+end_src
+
+The first run fetches the libraries (about 230 MB) and, when =x86_64-w64-mingw32ucrt-gcc= is not installed, builds the toolchain container with rootless podman and does all of it in there, the unpacking too: the computer itself needs only make, git and podman. When a mirror of MSYS2 does not answer, =LATTICE_MSYS2_MIRROR=https://repo.msys2.org/mingw/ucrt64= asks its main server; the signature of the index is checked all the same.
+
+- =ci/windows/Containerfile= is the toolchain: mingw-w64's gcc for the UCRT, Rust's Windows library for the vodozemac shim, NSIS, Wine. The packages are listed in =ci/windows/packages.txt=. =lattice-windows-container.sh= builds the image the first time and when that folder changes.
+- =lattice-windows-sysroot.sh= unpacks MSYS2's UCRT64 packages into =build/windows-sysroot=: GTK, libadwaita, libsoup, SQLCipher and what they need. The index has to carry a good signature by one of MSYS2's packagers, whose fingerprints are pinned in the script, and each download has to match the SHA-256 the index gives; otherwise the build stops ([[*The signing keys][The signing keys]]). MSYS2 has no fixed releases: a later run may get newer versions, and =packages.txt= (also in the package, under =share/licenses=) says which were used.
+- =WINDOWS=1= builds copies of the submodules in =build/windows-deps=, so a Linux build of the same tree is never mixed with it. Output is in =build/release-win-x86_64=.
+- =src/compat/lattice-windows.h= is force-included into our objects and those of =deps/= and stands in for the POSIX calls Windows lacks; no submodule is patched. The headers in =src/compat/windows/= are named as the POSIX ones that do not exist there.
+- =tools/lattice-windows-package.sh= reads the import tables to find every DLL, takes only the image loaders of =data/windows/loaders.cache=, and writes the zip and the installer (=data/windows/lattice.nsi=).
+
+** The signing keys
+
+=tools/lattice-windows-sysroot.sh= has the fingerprints of the two people who sign MSYS2's index, and =ci/windows/msys2-keys.gpg= their public keys, so nothing about trust is fetched. =gpgv= checks the signature. It says that MSYS2 made this index, not that it is the newest: a mirror could still hand out an old one that was signed then.
+
+MSYS2 changes its packagers rarely. When the check fails and [[https://www.msys2.org/dev/keyring/][MSYS2's keyring page]] names another key, compare the fingerprint there with the =packager-keyids= of [[https://github.com/msys2/MSYS2-keyring][MSYS2-keyring]], then change =signers= in the script and the file in the same commit:
+
+#+begin_src sh
+gpg --export-options export-minimal --export FINGERPRINT... > ci/windows/msys2-keys.gpg
+#+end_src
+
+A =build/windows-sysroot= from before the check is not looked at again: remove it to fetch it anew.
+
+* What differs from Linux
+
+| | Windows |
+|-+---------|
+| Frontends | GTK only |
+| Daemon | none: a unix socket there does not say whose program is at the other end, and =lattice_ipc_link_check_peer()= refuses what it cannot check. The window has the accounts itself, as with =--standalone= |
+| Secrets | the start-up passphrase, whatever =security.secret_backend= says |
+| Private folders | made with an access list of the user, SYSTEM and Administrators only, which files inside inherit. There are no modes; =0600= on a file means its folder's list |
+| System folders | none are read: =/etc= and =/usr/share= would be =C:\etc= and =C:\usr\share=, and =C:\ProgramData= is open too: any user can make folders there. Themes come from the program's own folder |
+| File names from others | =\ / : * ? " < > |=, device names (=CON=, =NUL.txt=) and dots at the end are replaced |
+| Config file | a =config.yaml= that is a symbolic link is replaced by a file when settings are saved |
+| Notifications | an icon in the notification area; a click opens the room and brings the window to the front (=lattice_gtk_windows_raise()=: GTK alone does not) |
+| Not there yet | calls, voice messages, video, plugins, spell checking, animated images (their first frame shows), closing to the tray, screen sharing |
+| Hardening | =-fstack-protector-strong=, =_FORTIFY_SOURCE=3=, ASLR (high entropy), DEP. No CET: mingw's libraries are not built for it. Pictures are decoded in lattice's own process, as on macOS |
+
+* Testing
+
+=make WINDOWS=1 windows-check= builds the test programs as =.exe= files and runs them under Wine (=tools/lattice-windows-tests.sh=), with a home and a prefix in =build/release-win-x86_64/wine=, no display and no session bus. =windows-tests= only builds them. CI does both and keeps the installer and the zip ([[file:ci.org][ci.org]], =windows=). By hand, a window under Wine only under =tools/lattice-headless.sh=, with =GDK_BACKEND= unset. Under Wine set =PANGOCAIRO_BACKEND=fc=: its DirectWrite gives Pango no fonts and every text is blank. Windows itself needs neither.
+
+** What was tried where
+
+| | Wine | Windows 10 or 11 |
+|-+------+------------------|
+| The test programs (all but =WINDOWS_NO_TEST= in the =Makefile=) | every CI run | no |
+| Install, uninstall, install again | by hand | yes; nothing left in the Start menu |
+| Install over an older version | by hand | yes (a test build of 0.69.0 with this branch) |
+| "Run Lattice" at the end of the installer | no | started, but behind other windows; changed since, not tried again |
+| Choose a passphrase, sign in | by hand, to =lattice-mock-hs= | yes (0.67.5) |
+| Read and send in an encrypted room | no | yes |
+| A notification | no | yes, "New message" without the text, as =notifications.show_content= says |
+| A click on it | the click's message sent to the icon's window, with another program in front, by hand | the window did not come to the front; fixed since, not tried again |
+| Restart | no | yes, the messages were still there |
+| Sign out and in again with keys and messages deleted | no | yes; messages from before then say "Sender not confirmed": their keys came from the backup |
+| Sign out and in again, keys and messages kept | sign-out in the test programs | yes; messages from before then say "Unknown session", because signing out deletes the session that sent them ([[file:../e2ee-ux/index.org][encryption]]) |
+
+The Windows column is one laptop with Windows 11 (=10.0.26300.10251=), on 2026-12-30, reported by its user. The lattice version is given where it is known. Write down here what was tried, with the version of Windows and of lattice, when somebody goes through the list.

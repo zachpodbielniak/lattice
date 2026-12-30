@@ -674,6 +674,8 @@ remove_tree(
 
 		remove_tree(child);
 	}
+	/* Windows removes no folder that is still being read */
+	g_clear_pointer(&dir, g_dir_close);
 	g_rmdir(path);
 }
 

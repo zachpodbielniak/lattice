@@ -122,6 +122,7 @@ document_read(
 	g_autofree gchar *path = g_file_get_path(backing);
 	GFileInputStream *in;
 
+	g_clear_object(&io);   /* Windows replaces no open file */
 	g_assert_true(g_file_set_contents(path, ((Document *)file)->contents, -1, NULL));
 	in = g_file_read(backing, cancellable, error);
 	(void)g_unlink(path);
@@ -353,6 +354,10 @@ test_leftovers(void)
 	g_autofree gchar *file = g_build_filename(old, "photo.png", NULL);
 	struct utimbuf then = { 1000000, 1000000 };
 
+#ifdef G_OS_WIN32
+	g_test_skip("utime() sets no time of a folder there");
+	return;
+#endif
 	g_assert_true(g_file_set_contents(file, "left behind", -1, NULL));
 	g_assert_cmpint(g_mkdir(other, 0700), ==, 0);
 	g_assert_cmpint(utime(old, &then), ==, 0);

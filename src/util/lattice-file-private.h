@@ -47,6 +47,27 @@ lattice_file_resolve_link_internal(
 	GError      **error
 );
 
+/*
+ * Where lattice's own files are installed (its themes and plugins are in
+ * folders there): $(DATADIR)/lattice, on Android the app's, on Windows
+ * share\\lattice beside the folder of lattice.exe.  Never a fixed path on
+ * Windows: "/usr/share" is C:\\usr\\share there, which anybody may make.
+ */
+G_GNUC_INTERNAL gchar *
+lattice_file_installed_dir_internal(
+	const gchar *name
+);
+
+/*
+ * @name with what Windows takes for more than a name replaced: separators,
+ * the ':' of a drive or a hidden stream, wildcards, a device (CON, NUL),
+ * dots and spaces at the end.  Elsewhere @name as it is.
+ */
+G_GNUC_INTERNAL gchar *
+lattice_file_portable_name_internal(
+	const gchar *name
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_FILE_PRIVATE_H */

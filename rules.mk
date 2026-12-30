@@ -37,10 +37,10 @@ $(OBJDIR)/clients/%.o: clients/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $
 # in-process mock homeserver (tests/mock-homeserver.c includes it) and
 # inspect the in-memory secret store.
 TEST_MATRIX_CFLAGS = -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT) -I$(MATRIX_GLIB_DIR)/tests
-$(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
+$(OUTDIR)/tests/%$(TEST_EXE): tests/%.c $(TEST_LIB) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	$(CC) $(CLIENT_ALL_CFLAGS) $(TEST_MATRIX_CFLAGS) $(TEST_EXTRA_CFLAGS) -MMD -MP -Itests \
 		-DLATTICE_TEST_FIXTURES='"$(CURDIR)/tests/fixtures"' -DLATTICE_SRCDIR='"$(CURDIR)"' \
-		$< -o $@ -Wl,-rpath,'$(RPATH_ORIGIN)/..' $(RPATH_LINK) -L$(OUTDIR) $(LINK_LATTICE) $(LINK_MATRIX) \
+		$< -o $@ $(TEST_LINK) \
 		$(call link_libs,$(LIB_PKG_LIBS) $(TEST_EXTRA_LIBS) -lm) $(LDFLAGS_SAN)
 
 # test-web drives the real binary (`lattice --demo --backend web`) over HTTP
@@ -55,21 +55,21 @@ $(OUTDIR)/tests/test-web-signin: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(absp
 $(OUTDIR)/tests/test-web-signin: $(if $(filter 1,$(WEB)),$(BIN_TARGET) $(MOCK_HS))
 
 # test-media decodes a WebP picture: with PIXBUF=1 macOS has to be able to
-$(OUTDIR)/tests/test-media: TEST_EXTRA_CFLAGS = $(if $(filter 1,$(PIXBUF)),-DLATTICE_TEST_PIXBUF=1)
+$(OUTDIR)/tests/test-media$(TEST_EXE): TEST_EXTRA_CFLAGS = $(if $(filter 1,$(PIXBUF)),-DLATTICE_TEST_PIXBUF=1)
 
 # test-daemon-start runs `lattice daemon start` by the binary's path
 $(OUTDIR)/tests/test-daemon-start: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(abspath $(BIN_TARGET))"'
 $(OUTDIR)/tests/test-daemon-start: $(BIN_TARGET)
 
 # test-voice records through GStreamer (audiotestsrc, never a microphone) when GST=1
-$(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
+$(OUTDIR)/tests/test-voice$(TEST_EXE): TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
 # a call's pictures: the library's objects, for what only GStreamer calls
 # (matrix-glib first: its SQLCipher has to be loaded before anything that
 # brings plain SQLite)
 # (and what the daemon says to the desktop: its notifier is internal; and
 # how an account looks for the network: lattice-route-private.h)
-CALL_TESTS = $(OUTDIR)/tests/test-daemon-calls $(OUTDIR)/tests/test-calls $(OUTDIR)/tests/test-daemon-notify \
-             $(OUTDIR)/tests/test-account
+CALL_TESTS = $(OUTDIR)/tests/test-daemon-calls$(TEST_EXE) $(OUTDIR)/tests/test-calls$(TEST_EXE) $(OUTDIR)/tests/test-daemon-notify$(TEST_EXE) \
+             $(OUTDIR)/tests/test-account$(TEST_EXE)
 $(CALL_TESTS): $(LIB_STATIC)
 $(CALL_TESTS): TEST_EXTRA_CFLAGS = -DLATTICE_COMPILATION -Isrc $(OPT_CFLAGS)
 $(CALL_TESTS): LINK_LATTICE = $(LIB_STATIC) $(LIB_PRIVATE_ARCHIVES) $(LINK_MATRIX) $(call link_libs,$(LIB_LDFLAGS))
@@ -157,4 +157,4 @@ help:
 	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 WEB=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 QRENCODE=0|1 ZBAR=0|1 GST=0|1 CALLS=0|1 SPELL=0|1 PREFIX=/path"
 	@echo "         LRG_BACKEND=1 (the libregnum frontend) LRG_DIR=/path (its checkout; default ../libregnum)"
 
--include $(shell find $(OUTDIR) -name '*.d' 2>/dev/null)
+-include $(shell find $(OUTDIR) -type f -name '*.d' 2>/dev/null)

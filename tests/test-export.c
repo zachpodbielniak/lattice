@@ -697,7 +697,7 @@ test_media(void)
 	add_hostile(demo, PLAIN_ROOM, NOW_MS);
 	room = lattice_demo_source_get_room(demo, PLAIN_ROOM);
 	media = lattice_room_export_media_dir(path);
-	g_assert_true(g_str_has_suffix(media, "/chat_files"));
+	g_assert_true(g_str_has_suffix(media, G_DIR_SEPARATOR_S "chat_files"));
 	lattice_export_options_set_include_media(options, TRUE);
 	g_assert_true(lattice_export_options_get_include_media(options));
 	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_ORG, path, options, NULL, &error));
@@ -735,6 +735,7 @@ test_media(void)
 	}
 
 	/* the user's own odd file name stays a link target, never markup */
+#ifndef G_OS_WIN32   /* no " in a name there */
 	if (lattice_media_can_decode())
 	{
 		g_autofree gchar *odd = g_build_filename(dir, "odd [x] \"q\".html", NULL);
@@ -751,6 +752,8 @@ test_media(void)
 		org = read_file(odd_org);
 		g_assert_nonnull(strstr(org, "[[file:odd \\[x\\]_files/0006-bashrc_x_.png]["));
 	}
+#endif
+
 }
 
 /* Date ranges and state events. */
