@@ -318,6 +318,8 @@ touch_check () {
 start_mock () {
 	local i
 
+	# there before it is read: a busy machine starts the mock late
+	: > "${2}/mock.out"
 	"${1}/tests/lattice-mock-hs" "${@:3}" > "${2}/mock.out" &
 	mock_pid=$!
 	url=""
