@@ -2334,6 +2334,9 @@ lattice_gtk_composer_set_narrow(
 	GListModel *scheduled;
 
 	frame_margins(chat);
+	/* it keeps its line while nobody types, so that nothing jumps; a phone
+	 * has the header for it */
+	gtk_widget_set_visible(chat->typing_revealer, !narrow);
 	if (narrow == gtk_widget_get_visible(chat->composer_more))
 		return;
 	g_object_set_data(G_OBJECT(chat->scheduled_button), "lattice-narrow", GINT_TO_POINTER(narrow));
@@ -2459,6 +2462,9 @@ lattice_gtk_composer_new(
 	chat->banner_revealer = gtk_revealer_new();
 	gtk_revealer_set_child(GTK_REVEALER(chat->banner_revealer), banner);
 	gtk_box_append(GTK_BOX(outer), chat->banner_revealer);
+	/* closed, it has no height, but the space between two children */
+	gtk_widget_set_visible(chat->banner_revealer, FALSE);
+	lattice_gtk_revealer_hide_closed(chat->banner_revealer);
 
 	/* completion, above the text */
 	chat->completion_list = GTK_LIST_BOX(gtk_list_box_new());
@@ -2476,6 +2482,8 @@ lattice_gtk_composer_new(
 	                                 GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
 	gtk_revealer_set_child(GTK_REVEALER(chat->completion_revealer), scroller);
 	gtk_box_append(GTK_BOX(outer), chat->completion_revealer);
+	gtk_widget_set_visible(chat->completion_revealer, FALSE);
+	lattice_gtk_revealer_hide_closed(chat->completion_revealer);
 
 	/* attachment chips */
 	chat->chips = gtk_flow_box_new();
@@ -2516,6 +2524,8 @@ lattice_gtk_composer_new(
 	gtk_text_view_set_bottom_margin(chat->text, 7);
 	gtk_text_view_set_left_margin(chat->text, 2);
 	gtk_text_view_set_accepts_tab(chat->text, FALSE);
+	/* a keyboard on the screen starts a sentence with a capital letter */
+	gtk_text_view_set_input_hints(chat->text, GTK_INPUT_HINT_UPPERCASE_SENTENCES);
 	gtk_widget_set_hexpand(GTK_WIDGET(chat->text), TRUE);
 	g_signal_connect(chat->buffer, "changed", G_CALLBACK(on_buffer_changed), chat);
 	/* Ctrl+V of files or an image attaches them (on_paste_clipboard) */
