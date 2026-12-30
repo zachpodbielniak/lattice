@@ -157,8 +157,8 @@ event_is_touch(
  * @gesture: a gesture with one point (a click, a drag, a drag source)
  *
  * For a handler of "pressed": a finger that lands may be about to scroll,
- * so what a mouse does on the press a finger does on "released", which
- * only comes when it neither moved away nor was held.
+ * so what a mouse does on the press a finger does on "released", if
+ * lattice_gtk_gesture_is_tap().
  *
  * Returns: whether a finger is what @gesture follows
  */
@@ -169,6 +169,187 @@ lattice_gtk_gesture_is_touch(
 	GdkEventSequence *sequence = gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(gesture));
 
 	return event_is_touch(gtk_gesture_get_last_event(gesture, sequence));
+}
+
+/* where and when a finger landed */
+typedef struct
+{
+	gdouble x;
+	gdouble y;
+	gint64  time;
+} Landed;
+
+/**
+ * lattice_gtk_gesture_landed:
+ * @gesture: a click gesture, in its "pressed"
+ * @x: from the signal
+ * @y: from the signal
+ *
+ * Remembers the press for lattice_gtk_gesture_is_tap().
+ */
+void
+lattice_gtk_gesture_landed(
+	GtkGesture *gesture,
+	gdouble     x,
+	gdouble     y
+){
+	Landed *landed = g_new(Landed, 1);
+
+	landed->x = x;
+	landed->y = y;
+	landed->time = g_get_monotonic_time();
+	g_object_set_data_full(G_OBJECT(gesture), "lattice-landed", landed, g_free);
+}
+
+static guint
+hold_time(
+	GtkWidget *widget
+){
+	guint ms = 500;
+
+	g_object_get(gtk_widget_get_settings(widget), "gtk-long-press-time", &ms, NULL);
+	return ms;
+}
+
+/**
+ * lattice_gtk_gesture_is_tap:
+ * @gesture: a click gesture, in its "released"
+ * @x: from the signal
+ * @y: from the signal
+ *
+ * GTK tells of a release also when the finger had moved away or was held.
+ *
+ * Returns: whether a finger touched and left again, at one place
+ */
+gboolean
+lattice_gtk_gesture_is_tap(
+	GtkGesture *gesture,
+	gdouble     x,
+	gdouble     y
+){
+	Landed *landed = g_object_get_data(G_OBJECT(gesture), "lattice-landed");
+	GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+
+	return landed != NULL && lattice_gtk_gesture_is_touch(gesture) &&
+	       !gtk_drag_check_threshold(widget, (gint)landed->x, (gint)landed->y, (gint)x, (gint)y) &&
+	       g_get_monotonic_time() - landed->time < (gint64)hold_time(widget) * 1000;
+}
+
+/* ── holding a message ───────────────────────────────────────────────── */
+
+/* how far a finger that holds may wander: GtkGestureLongPress gives up after
+ * half of it, and a thumb that presses rolls further */
+#define HOLD_WANDER_PX (16)
+
+typedef struct
+{
+	GtkGesture         *gesture;   /* not owned: it owns this */
+	LatticeGtkHoldFunc  func;
+	gpointer            user_data;
+	guint               timeout_id;
+} Hold;
+
+static void
+hold_stop(
+	Hold *hold
+){
+	g_clear_handle_id(&hold->timeout_id, g_source_remove);
+}
+
+static void
+hold_free(
+	gpointer data,
+	GClosure *closure
+){
+	(void)closure;
+	hold_stop(data);
+	g_free(data);
+}
+
+static gboolean
+on_hold_time(
+	gpointer user_data
+){
+	Hold *hold = user_data;
+	GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(hold->gesture));
+	gdouble x;
+	gdouble y;
+
+	hold->timeout_id = 0;
+	if (widget != NULL && gtk_gesture_drag_get_start_point(GTK_GESTURE_DRAG(hold->gesture), &x, &y) &&
+	    hold->func(widget, x, y, hold->user_data))
+		gtk_gesture_set_state(hold->gesture, GTK_EVENT_SEQUENCE_CLAIMED);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_hold_begin(
+	GtkGestureDrag *gesture,
+	gdouble         x,
+	gdouble         y,
+	gpointer        user_data
+){
+	Hold *hold = user_data;
+
+	(void)x;
+	(void)y;
+	hold_stop(hold);
+	hold->timeout_id = g_timeout_add(hold_time(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture))),
+	                                 on_hold_time, hold);
+}
+
+static void
+on_hold_update(
+	GtkGestureDrag *gesture,
+	gdouble         dx,
+	gdouble         dy,
+	gpointer        user_data
+){
+	(void)gesture;
+	if (dx * dx + dy * dy > HOLD_WANDER_PX * HOLD_WANDER_PX)
+		hold_stop(user_data);
+}
+
+/* lifted, or something else has the finger, as the list that scrolls */
+static void
+on_hold_end(
+	GtkGestureDrag *gesture,
+	gdouble         dx,
+	gdouble         dy,
+	gpointer        user_data
+){
+	(void)gesture;
+	(void)dx;
+	(void)dy;
+	hold_stop(user_data);
+}
+
+/**
+ * lattice_gtk_touch_add_hold:
+ * @widget: a widget
+ * @func: called when a finger rested on @widget
+ * @user_data: data for @func
+ *
+ * As a #GtkGestureLongPress for fingers alone, that lets them wander a
+ * little.  When @func returns %TRUE, letting go neither presses a button nor
+ * opens a picture.
+ */
+void
+lattice_gtk_touch_add_hold(
+	GtkWidget          *widget,
+	LatticeGtkHoldFunc  func,
+	gpointer            user_data
+){
+	Hold *hold = g_new0(Hold, 1);
+
+	hold->gesture = gtk_gesture_drag_new();
+	hold->func = func;
+	hold->user_data = user_data;
+	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(hold->gesture), TRUE);
+	g_signal_connect(hold->gesture, "drag-update", G_CALLBACK(on_hold_update), hold);
+	g_signal_connect(hold->gesture, "drag-end", G_CALLBACK(on_hold_end), hold);
+	g_signal_connect_data(hold->gesture, "drag-begin", G_CALLBACK(on_hold_begin), hold, hold_free, G_CONNECT_DEFAULT);
+	gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(hold->gesture));
 }
 
 /* ── finding widgets ─────────────────────────────────────────────────── */

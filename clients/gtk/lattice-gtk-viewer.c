@@ -863,10 +863,10 @@ on_avatar_pressed(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
 	/* a finger may be about to scroll: on_avatar_released() */
-	if (!lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		lattice_gtk_gesture_landed(GTK_GESTURE(gesture), x, y);
+	else
 		avatar_open(gesture, user_data);
 }
 
@@ -879,9 +879,7 @@ on_avatar_released(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
-	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_tap(GTK_GESTURE(gesture), x, y))
 		avatar_open(gesture, user_data);
 }
 

@@ -2820,6 +2820,30 @@ lattice_gtk_gesture_is_touch(
 );
 
 void
+lattice_gtk_gesture_landed(
+	GtkGesture *gesture,
+	gdouble     x,
+	gdouble     y
+);
+
+gboolean
+lattice_gtk_gesture_is_tap(
+	GtkGesture *gesture,
+	gdouble     x,
+	gdouble     y
+);
+
+/* a finger rests at @x, @y of @widget; returns whether that did something */
+typedef gboolean (*LatticeGtkHoldFunc)(GtkWidget *widget, gdouble x, gdouble y, gpointer user_data);
+
+void
+lattice_gtk_touch_add_hold(
+	GtkWidget          *widget,
+	LatticeGtkHoldFunc  func,
+	gpointer            user_data
+);
+
+void
 lattice_gtk_touch_init(
 	LatticeGtkBackend *self
 );
