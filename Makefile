@@ -169,6 +169,7 @@ LIB_SOURCES = \
 	src/account/lattice-notification-settings.c \
 	src/account/lattice-homeserver.c \
 	src/account/lattice-room.c \
+	src/account/lattice-room-addresses.c \
 	src/account/lattice-loopback.c \
 	src/account/lattice-account.c \
 	src/account/lattice-account-manager.c \

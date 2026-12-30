@@ -364,6 +364,21 @@ info_row(
 	return row;
 }
 
+static void
+on_media_toggled(
+	GObject    *row,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	Settings *s = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)pspec;
+	if (!lattice_app_set_room_media_hidden(s->self->app, lattice_room_get_room_id(s->room),
+	                                       !adw_switch_row_get_active(ADW_SWITCH_ROW(row)), &error))
+		lattice_gtk_toast(s->self, error->message);
+}
+
 static GtkWidget *
 general_page(
 	Settings *s
@@ -414,6 +429,8 @@ general_page(
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
 
+	lattice_gtk_room_addresses_add(s->self, room, ADW_PREFERENCES_PAGE(page));
+
 	/* notifications: the room's push-rule level */
 	group = lattice_gtk_notifications_room_group_new(s->self, lattice_room_get_room_id(room));
 	if (group != NULL)
@@ -454,10 +471,25 @@ general_page(
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
 
+	/* this device's own; a space has no messages */
+	if (!lattice_room_get_is_space(room))
+	{
+		group = adw_preferences_group_new();
+		adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Media");
+		row = adw_switch_row_new();
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Show media in the chat");
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Off: pictures, stickers and video previews stay hidden, and are "
+		                            "not downloaded, until you click them. Only on this device.");
+		adw_switch_row_set_active(ADW_SWITCH_ROW(row), !lattice_app_get_room_media_hidden(s->self->app,
+		                          lattice_room_get_room_id(room)));
+		g_signal_connect(row, "notify::active", G_CALLBACK(on_media_toggled), s);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+		adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
+	}
+
 	/* identity */
 	group = adw_preferences_group_new();
 	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), lattice_room_get_is_space(room) ? "Space" : "Room");
-	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), info_row("Address", lattice_room_get_canonical_alias(room)));
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), info_row("Room ID", lattice_room_get_room_id(room)));
 	button = gtk_button_new_with_label(lattice_room_get_is_space(room) ? "Leave space" : "Leave room");
 	gtk_widget_add_css_class(button, "destructive-action");

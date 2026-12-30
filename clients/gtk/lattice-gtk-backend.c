@@ -3217,6 +3217,11 @@ smoke_tick(
 				lattice_gtk_accounts_smoke_face(self);
 				return G_SOURCE_REMOVE;
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_ADDRESSES") != NULL)
+			{
+				lattice_gtk_room_addresses_smoke(self, screenshot_tick);
+				return G_SOURCE_REMOVE;
+			}
 			if (g_getenv("LATTICE_GUI_SMOKE_SPACES") != NULL)
 			{
 				lattice_gtk_sidebar_smoke_spaces(self, screenshot_tick);
@@ -3736,6 +3741,7 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.chat_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.chat_fill", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::media.hidden_rooms", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.tab_width", G_CALLBACK(on_appearance_changed), self, 0);
@@ -3877,6 +3883,8 @@ on_activate(
 			g_timeout_add(300, smoke_viewer, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PRESENCE"), "1") == 0)
 			g_timeout_add(500, smoke_presence, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_MEDIA"), "1") == 0 && self->chat->room_id != NULL)
+			lattice_gtk_timeline_smoke_media(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_UNREAD"), "1") == 0)
 			g_timeout_add(800, smoke_unread_text, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0)

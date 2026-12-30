@@ -889,7 +889,8 @@ paint_image(
 	LatticeLrgBackend *self = view->lattice;
 	const gchar *mxc = lattice_timeline_item_get_media_mxc(row->item);
 	guint64 size = lattice_timeline_item_get_media_size(row->item);
-	gboolean allowed = lattice_lrg_auto_load(self->config, size) || lattice_lrg_media_has(self, mxc, IMAGE_SIDE);
+	gboolean shown = lattice_app_get_media_shown(self->app, view->pane->room_id, row->item);
+	gboolean allowed = shown && (lattice_lrg_auto_load(self->config, size) || lattice_lrg_media_has(self, mxc, IMAGE_SIDE));
 	GrlTexture *texture = NULL;
 	gfloat w = (gfloat)row->image_w;
 	gfloat h = (gfloat)row->image_h;
@@ -920,7 +921,7 @@ paint_image(
 		if (texture != NULL)
 			return;
 	}
-	if (texture == NULL)
+	if (texture == NULL && shown)
 		texture = lattice_lrg_media_blurhash(self, lattice_timeline_item_get_media_blurhash(row->item));
 	if (texture != NULL)
 	{
@@ -940,7 +941,8 @@ paint_image(
 	if (!allowed)
 	{
 		g_autofree gchar *amount = size > 0 ? lattice_text_format_size(size) : NULL;
-		g_autofree gchar *label = amount != NULL ? g_strdup_printf("Load (%s)", amount) : g_strdup("Load");
+		g_autofree gchar *label = !shown ? g_strdup("Hidden: show") : amount != NULL ? g_strdup_printf("Load (%s)", amount)
+		                                                                      : g_strdup("Load");
 		gfloat bw = MIN(w - 8.0f, lattice_lrg_label_width(self, label, 13.0f, LRG_FACE_BOLD) + 28.0f);
 
 		lattice_lrg_paint_button(view, list, LRG_ICON_NONE, label, x + (w - bw) * 0.5f, y + h * 0.5f - 15.0f, bw, 30.0f,
@@ -1310,7 +1312,8 @@ row_paint(
 		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 0.80);
 
 		const gchar *site = lattice_url_preview_get_site_name(preview);
-		GrlTexture *picture = lattice_lrg_media_get(self, lattice_url_preview_get_image_mxc(preview), 160);
+		GrlTexture *picture = lattice_app_get_media_shown(self->app, view->pane->room_id, row->item)
+		                      ? lattice_lrg_media_get(self, lattice_url_preview_get_image_mxc(preview), 160) : NULL;
 		gfloat from = bx + row->pad_x + 12.0f;
 		gfloat space = inner - 12.0f;
 
@@ -1488,6 +1491,7 @@ act(
 		lattice_lrg_open_uri(self, hit->data);
 		break;
 	case HIT_IMAGE:
+		lattice_app_show_media(self->app, pane->room_id, row->item);
 		(void)lattice_lrg_media_get(self, lattice_timeline_item_get_media_mxc(row->item), IMAGE_SIDE);
 		break;
 	case HIT_SOUND:

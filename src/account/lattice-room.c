@@ -91,6 +91,7 @@ lattice_room_permission_get_type(void)
 		{ LATTICE_ROOM_PERMISSION_UPGRADE, "LATTICE_ROOM_PERMISSION_UPGRADE", "upgrade" },
 		{ LATTICE_ROOM_PERMISSION_SET_SERVER_ACL, "LATTICE_ROOM_PERMISSION_SET_SERVER_ACL", "set-server-acl" },
 		{ LATTICE_ROOM_PERMISSION_PIN, "LATTICE_ROOM_PERMISSION_PIN", "pin" },
+		{ LATTICE_ROOM_PERMISSION_SET_ADDRESSES, "LATTICE_ROOM_PERMISSION_SET_ADDRESSES", "set-addresses" },
 		{ 0, NULL, NULL }
 	};
 
@@ -989,6 +990,9 @@ lattice_room_can(
 	case LATTICE_ROOM_PERMISSION_PIN:
 		state_type = "m.room.pinned_events";
 		break;
+	case LATTICE_ROOM_PERMISSION_SET_ADDRESSES:
+		state_type = "m.room.canonical_alias";
+		break;
 	default:
 		return FALSE;
 	}
@@ -1859,6 +1863,33 @@ lattice_public_room_get_world_readable(
 }
 
 /* ── pinned messages ─────────────────────────────────────────────────── */
+
+/**
+ * lattice_room_get_other_addresses:
+ * @self: a #LatticeRoom
+ *
+ * The published addresses beside the main one
+ * (lattice_room_get_canonical_alias()): `alt_aliases` of
+ * `m.room.canonical_alias`.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the addresses,
+ *   empty when there are none
+ *
+ * Since: 0.67.7
+ */
+gchar **
+lattice_room_get_other_addresses(
+	LatticeRoom *self
+){
+	gchar **others = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (self->details != NULL)
+		others = lattice_ipc_get_strv(self->details, "other_addresses");
+	else if (self->room != NULL)
+		others = matrix_room_get_alt_aliases(self->room);
+	return others != NULL ? others : g_new0(gchar *, 1);
+}
 
 /**
  * lattice_room_get_pinned_events:

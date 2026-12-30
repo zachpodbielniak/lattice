@@ -208,6 +208,7 @@ struct _VideoSession
 	gchar              *error;
 	GdkTexture         *thumbnail;
 	gboolean            thumbnail_asked;
+	gboolean            hidden;          /* the room's media is (media.hidden_rooms): no picture before Play */
 	GCancellable       *cancellable;
 	Playback           *playback;
 	Where               where;
@@ -917,7 +918,7 @@ on_resolved(
 	g_clear_object(&s->format);
 	s->info = info;
 	s->state = SESSION_READY;
-	if (!s->thumbnail_asked && lattice_video_info_get_thumbnail_url(info) != NULL)
+	if (!s->hidden && !s->thumbnail_asked && lattice_video_info_get_thumbnail_url(info) != NULL)
 	{
 		s->thumbnail_asked = TRUE;
 		lattice_video_fetch_thumbnail_async(s->backend->app, info, NULL, on_thumbnail, session_ref(s));
@@ -1840,11 +1841,11 @@ card_fill(
 		/* busy only once Play was pressed (a lookup for the thumbnail
 		 * alone leaves Play to press) */
 		gboolean busy = s->state == SESSION_RESOLVING && s->play_when_ready;
-		const gchar *hash = s->upload && s->item != NULL ? lattice_timeline_item_get_media_blurhash(s->item) : NULL;
+		const gchar *hash = !s->hidden && s->upload && s->item != NULL ? lattice_timeline_item_get_media_blurhash(s->item) : NULL;
 		g_autoptr(GdkTexture) blur = hash != NULL ? upload_blurhash(hash, s->aspect) : NULL;
 		GtkWidget *big = gtk_button_new_from_icon_name(busy ? "content-loading-symbolic" : "media-playback-start-symbolic");
 
-		if (s->thumbnail != NULL || blur != NULL)
+		if (!s->hidden && (s->thumbnail != NULL || blur != NULL))
 		{
 			/* a link's thumbnail, or an uploaded file's BlurHash */
 			base = gtk_picture_new_for_paintable(GDK_PAINTABLE(s->thumbnail != NULL ? s->thumbnail : blur));
@@ -1955,7 +1956,10 @@ lattice_gtk_video_card(
 	g_object_weak_ref(G_OBJECT(card), on_card_gone, session_ref(s));
 	load = lattice_config_get_string(config, "media.video.load");
 	thumbnails = lattice_config_get_string(config, "media.video.thumbnails");
-	if (links_play_here() && g_strcmp0(load, "automatic") == 0 && !encrypted && s->state == SESSION_IDLE)
+	s->hidden = !lattice_app_get_media_shown(chat->backend->app, chat->room_id, item);
+	if (s->hidden)
+		;
+	else if (links_play_here() && g_strcmp0(load, "automatic") == 0 && !encrypted && s->state == SESSION_IDLE)
 		resolve(s);
 	else if (s->state == SESSION_IDLE && !s->thumbnail_asked &&
 	         (g_strcmp0(thumbnails, "always") == 0 || (g_strcmp0(thumbnails, "unencrypted") == 0 && !encrypted)))
@@ -2037,6 +2041,7 @@ lattice_gtk_video_upload_card(
 		g_object_weak_unref(G_OBJECT(s->card), on_card_gone, s), session_unref(s);
 	s->card = card;
 	g_object_weak_ref(G_OBJECT(card), on_card_gone, session_ref(s));
+	s->hidden = !lattice_app_get_media_shown(chat->backend->app, chat->room_id, item);
 	card_fill(s);
 	return card;
 #else

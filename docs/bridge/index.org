@@ -51,7 +51,8 @@ When =m.ignored_user_list= changes, matrix-glib removes the ignored users' event
 | =m.room.member= | =STATE= | "Carol joined", "Bob invited Carol", "Carol left", "Carol declined the invitation", "Bob removed Carol: reason", "Bob banned Carol", "Bob unbanned Carol", "Carol asked to join", "Old changed their display name to New"; avatar-only changes with hidden events only |
 | =m.room.name= / =m.room.topic= / =m.room.avatar= | =STATE= | "Alice changed the room name to …" (names and topics cut to a line) |
 | =m.room.encryption= / =m.room.create= / =m.room.tombstone= | =STATE= | "turned on end-to-end encryption", "created the room", "upgraded this room" |
-| =m.room.canonical_alias=, =join_rules=, =history_visibility=, =guest_access=, =power_levels=, =pinned_events=, other state | =STATE= with =ui.show_hidden_events= only | "Alice changed the power levels", "Alice sent [type]" |
+| =m.room.canonical_alias= | =STATE=: the main address set or removed, else another one added or removed | "Alice set the main address to #dev:server" |
+| =m.room.join_rules=, =history_visibility=, =guest_access=, =power_levels=, =pinned_events=, other state | =STATE= with =ui.show_hidden_events= only | "Alice changed the power levels", "Alice sent [type]" |
 | other event types | =STATE= "[type]" with =ui.show_hidden_events= only | |
 
 Sender names come from the room's member list (matrix-glib disambiguates and sanitises them) and every summary is plain text, one line, without control or bidi characters: the timeline model escapes it again before it reaches a markup parser.
