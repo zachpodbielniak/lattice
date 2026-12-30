@@ -17,6 +17,7 @@
  *                               the transcript is at its end, a prompt, how
  *                               many windows there are
  *
+ * and F9 and F10 make it believe that the on-screen keyboard came and went,
  * so the test drives real touches by name and reads what came of them.
  */
 
@@ -316,6 +317,24 @@ on_look(
 	return G_SOURCE_CONTINUE;
 }
 
+/* F9: the on-screen keyboard comes; F10: it goes. */
+static gboolean
+on_smoke_key(
+	GtkEventControllerKey *controller,
+	guint                  keyval,
+	guint                  keycode,
+	GdkModifierType        state,
+	gpointer               user_data
+){
+	(void)controller;
+	(void)keycode;
+	(void)state;
+	if (keyval != GDK_KEY_F9 && keyval != GDK_KEY_F10)
+		return GDK_EVENT_PROPAGATE;
+	lattice_gtk_touch_pretend_keyboard(user_data, keyval == GDK_KEY_F9 ? 300 : 0);
+	return GDK_EVENT_STOP;
+}
+
 /**
  * lattice_gtk_touch_smoke:
  * @self: the backend, its window on show
@@ -328,9 +347,14 @@ lattice_gtk_touch_smoke(
 	LatticeGtkBackend *self
 ){
 	Look *look;
+	GtkEventController *keys;
 
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOUCH"), "1") != 0)
 		return;
+	keys = gtk_event_controller_key_new();
+	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_smoke_key), self);
+	gtk_widget_add_controller(self->window, keys);
 	{
 		GtkWidgetClass *popovers = GTK_WIDGET_CLASS(g_type_class_ref(GTK_TYPE_POPOVER));
 

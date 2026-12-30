@@ -218,7 +218,9 @@ touch_expect () {
 # touchscreen: a slide over a message scrolls and selects nothing; held, a
 # message has its menu and a field its text bar; what was copied is
 # pasted; Back closes the menu, the bar and the prompt, one at a time; the
-# first tap on a board in the chat opens the game.
+# first tap on a board in the chat opens the game; the field gives up the
+# focus when the keyboard goes, has it again when the keyboard is back, and
+# Backspace deletes there.
 touch_check () {
 	local build
 	local name
@@ -237,6 +239,9 @@ touch_check () {
 		'message~ [Copy_text] composer~ [Paste] handle [Select_all] [Cut] composer~ [Paste] handle~' &
 	pids+=("$!")
 	touch_run "${build}" game '!games:lattice.demo' '172,300:0,260 172,300:0,260 square =1' &
+	pids+=("$!")
+	touch_run "${build}" typing '!lattice-dev:lattice.demo' \
+		'composer @a @b @c @F9 @F10 @F9 @BackSpace composer~ @BackSpace @d' &
 	pids+=("$!")
 	for name in "${pids[@]}"
 	do
@@ -285,7 +290,14 @@ touch_check () {
 		exit 1
 	fi
 	touch_expect "${build}/gui-smoke-touch-game.log" 'square' 'windows 2'
-	echo 'gui-smoke: real touches: scroll, hold, copy and paste, a prompt, a game, Back: as expected'
+	log="${build}/gui-smoke-touch-typing.log"
+	touch_expect "${log}" '@c' 'composer "abc", typing in the composer'
+	touch_expect "${log}" '@F10' 'composer "abc", typing nowhere'
+	touch_expect "${log}" '@F9' 'composer "abc", typing in the composer'
+	touch_expect "${log}" '@BackSpace' 'composer "ab", typing in the composer'
+	touch_expect "${log}" '@BackSpace' 'composer "", typing in the composer'
+	touch_expect "${log}" '@d' 'composer "d", typing in the composer'
+	echo 'gui-smoke: real touches: scroll, hold, copy and paste, a prompt, a game, typing, Back: as expected'
 }
 
 # start_mock <build dir> <dir> [mock options...]:

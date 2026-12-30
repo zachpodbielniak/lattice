@@ -2793,6 +2793,12 @@ lattice_gtk_touch_keyboard_up(
 	LatticeGtkBackend *self
 );
 
+void
+lattice_gtk_touch_pretend_keyboard(
+	LatticeGtkBackend *self,
+	gint               height
+);
+
 gboolean
 lattice_gtk_touch_back(
 	LatticeGtkBackend *self
