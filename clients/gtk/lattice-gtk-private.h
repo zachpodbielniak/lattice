@@ -2371,6 +2371,11 @@ lattice_gtk_emote_set_preview(
 	const gchar       *name
 );
 
+void
+lattice_gtk_emote_smoke_report(
+	LatticeGtkBackend *self
+);
+
 GtkWidget *
 lattice_gtk_emote_pack_header(
 	LatticeGtkChat     *chat,

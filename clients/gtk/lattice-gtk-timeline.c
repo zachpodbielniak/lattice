@@ -1077,7 +1077,7 @@ on_add_reaction_clicked(
 	                              gtk_widget_get_height(GTK_WIDGET(button)) / 2.0);
 }
 
-/* a custom emoji's picture in a chip, as high as an emoji there */
+/* a custom emoji's picture in a chip at 100 % zoom, as high as an emoji there */
 #define REACTION_IMAGE_SIZE (18)
 
 /* One chip per key, the own ones highlighted; a click toggles the own one. */
@@ -1117,7 +1117,7 @@ reactions_bar(
 			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
 
 			gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend, lattice_reaction_get_image(r),
-			                                                           REACTION_IMAGE_SIZE));
+			                               lattice_gtk_zoom_px(chat->backend, REACTION_IMAGE_SIZE)));
 			gtk_box_append(GTK_BOX(box), gtk_label_new(count));
 			chip = gtk_button_new();
 			gtk_button_set_child(GTK_BUTTON(chip), box);

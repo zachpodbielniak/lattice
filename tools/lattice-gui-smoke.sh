@@ -1503,6 +1503,14 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: zoom' "${zoom_log}"
+	# custom emoji too (20, 18 and ui.emoji_preview_size 96 at 100 %)
+	if ! grep -q '^gui-smoke: a custom emoji is 24 px in a message, 22 px in a reaction, 115 px on hovering$' "${zoom_log}"
+	then
+		grep '^gui-smoke:' "${zoom_log}" >&2
+		echo 'gui-smoke: custom emoji do not follow the zoom, or hovering does not show one larger' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: a custom emoji' "${zoom_log}"
 
 	# tiles: Alice and Matrix HQ open beside the showcase, Alice again only
 	# takes the focus, the grid puts the window's buttons on the top-right

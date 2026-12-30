@@ -20,7 +20,7 @@
 
 #include <string.h>
 
-/* How tall a custom emoji is drawn inline, in pixels (about text height). */
+/* How tall a custom emoji is drawn inline, in pixels at 100 % zoom (about text height). */
 #define EMOTE_INLINE_SIZE (20)
 
 /* ── the larger emoji on hovering ────────────────────────────────────── */
@@ -120,7 +120,7 @@ on_preview_tooltip(
  *
  * Hovering over @widget shows the emoji ui.emoji_preview_size high with
  * @name under it.  @name is the tooltip's text as well, which is what a
- * finger held on it gets.
+ * finger held on it gets.  Once per widget.
  */
 void
 lattice_gtk_emote_set_preview(
@@ -138,8 +138,8 @@ lattice_gtk_emote_set_preview(
 	preview->backend = self;
 	preview->image = g_strdup(image);
 	preview->emoji = g_strdup(emoji);
-	g_signal_connect_data(widget, "query-tooltip", G_CALLBACK(on_preview_tooltip), preview,
-	                      (GClosureNotify)(void (*)(void))preview_free, 0);
+	g_object_set_data_full(G_OBJECT(widget), "lattice-emoji-preview", preview, (GDestroyNotify)preview_free);
+	g_signal_connect(widget, "query-tooltip", G_CALLBACK(on_preview_tooltip), preview);
 }
 
 /* Whether @item's text has a custom emoji. */
@@ -172,7 +172,7 @@ lattice_gtk_emote_present(
  *
  * The label shows the library's object markup
  * (lattice_rich_text_get_object_markup()), where each emoji is one
- * U+FFFC; a Pango shape attribute reserves an EMOTE_INLINE_SIZE square
+ * U+FFFC; a Pango shape attribute reserves a square of @size
  * for it, so wrapping and line height are the label's own.  The images
  * are child GtkPictures placed over those squares after the label is
  * allocated (pango_layout_index_to_pos()).  Measuring is the label's.
@@ -187,6 +187,7 @@ struct _LatticeGtkEmoteLabel
 	GtkWidget *label;
 	GPtrArray *pictures;  /* GtkPicture, borrowed (children) */
 	GArray    *indices;   /* gint: byte index of each U+FFFC in the label text */
+	gint       size;      /* EMOTE_INLINE_SIZE, zoomed; a new zoom makes new rows */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeGtkEmoteLabel, lattice_gtk_emote_label, GTK_TYPE_WIDGET)
@@ -264,9 +265,9 @@ lattice_gtk_emote_label_size_allocate(
 
 		pango_layout_index_to_pos(layout, g_array_index(self->indices, gint, i), &rect);
 		x = ox + PANGO_PIXELS(rect.x);
-		y = oy + PANGO_PIXELS(rect.y) + MAX(0, (PANGO_PIXELS(rect.height) - EMOTE_INLINE_SIZE) / 2);
+		y = oy + PANGO_PIXELS(rect.y) + MAX(0, (PANGO_PIXELS(rect.height) - self->size) / 2);
 		where = gsk_transform_translate(NULL, &GRAPHENE_POINT_INIT((float)x, (float)y));
-		gtk_widget_allocate(g_ptr_array_index(self->pictures, i), EMOTE_INLINE_SIZE, EMOTE_INLINE_SIZE, -1, where);
+		gtk_widget_allocate(g_ptr_array_index(self->pictures, i), self->size, self->size, -1, where);
 	}
 }
 
@@ -323,6 +324,7 @@ lattice_gtk_emote_text(
 		return lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_body(item));
 
 	self = g_object_new(LATTICE_TYPE_GTK_EMOTE_LABEL, NULL);
+	self->size = lattice_gtk_zoom_px(chat->backend, EMOTE_INLINE_SIZE);
 	self->label = lattice_gtk_markup_label(markup, NULL);
 	gtk_widget_set_parent(self->label, GTK_WIDGET(self));
 	gtk_widget_set_halign(GTK_WIDGET(self), GTK_ALIGN_START);
@@ -332,8 +334,8 @@ lattice_gtk_emote_text(
 	text = gtk_label_get_text(GTK_LABEL(self->label));
 	for (p = strstr(text, LATTICE_RICH_TEXT_OBJECT); p != NULL; p = strstr(p + 3, LATTICE_RICH_TEXT_OBJECT))
 	{
-		PangoRectangle box = { 0, -EMOTE_INLINE_SIZE * PANGO_SCALE * 4 / 5, EMOTE_INLINE_SIZE * PANGO_SCALE,
-		                       EMOTE_INLINE_SIZE * PANGO_SCALE };
+		PangoRectangle box = { 0, -self->size * PANGO_SCALE * 4 / 5, self->size * PANGO_SCALE,
+		                       self->size * PANGO_SCALE };
 		PangoAttribute *shape;
 		gint index;
 
@@ -368,11 +370,71 @@ lattice_gtk_emote_text(
 		gtk_accessible_update_property(GTK_ACCESSIBLE(picture), GTK_ACCESSIBLE_PROPERTY_LABEL, code, -1);
 		gtk_widget_set_parent(picture, GTK_WIDGET(self));
 		g_ptr_array_add(self->pictures, picture);
-		lattice_gtk_media_load_picture(chat->backend, picture, lattice_text_span_get_link(span), EMOTE_INLINE_SIZE,
-		                               EMOTE_INLINE_SIZE);
+		lattice_gtk_media_load_picture(chat->backend, picture, lattice_text_span_get_link(span),
+		                               (guint)self->size, (guint)self->size);
 		k++;
 	}
 	return GTK_WIDGET(self);
+}
+
+/* ── the check of make gui-smoke ─────────────────────────────────────── */
+
+/* The first widget under @widget (itself included) that is an emoji label
+ * or, with @chip, a reaction of a custom emoji. */
+static GtkWidget *
+smoke_find(
+	GtkWidget *widget,
+	gboolean   chip
+){
+	GtkWidget *child;
+
+	if (chip ? gtk_widget_has_css_class(widget, "lattice-reaction") && GTK_IS_BOX(gtk_button_get_child(GTK_BUTTON(widget)))
+	         : LATTICE_IS_GTK_EMOTE_LABEL(widget))
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = smoke_find(child, chip);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+/*
+ * lattice_gtk_emote_smoke_report:
+ *
+ * How large the custom emoji of the open room are: in a message, in a
+ * reaction, and in what hovering over that reaction shows.
+ */
+void
+lattice_gtk_emote_smoke_report(
+	LatticeGtkBackend *self
+){
+	GtkWidget *label = smoke_find(self->chat->scroller, FALSE);
+	GtkWidget *chip = smoke_find(self->chat->scroller, TRUE);
+	gint inline_size = 0;
+	gint chip_size = 0;
+	gint hover_size = 0;
+
+	if (label != NULL && LATTICE_GTK_EMOTE_LABEL(label)->pictures->len > 0)
+		inline_size = gtk_widget_get_height(g_ptr_array_index(LATTICE_GTK_EMOTE_LABEL(label)->pictures, 0));
+	if (chip != NULL)
+	{
+		g_autoptr(GtkTooltip) tooltip = g_object_new(GTK_TYPE_TOOLTIP, NULL);
+		Preview *preview = g_object_get_data(G_OBJECT(chip), "lattice-emoji-preview");
+		gboolean shown = FALSE;
+
+		/* measured, not its height: the row may not be on screen */
+		gtk_widget_measure(gtk_widget_get_first_child(gtk_button_get_child(GTK_BUTTON(chip))), GTK_ORIENTATION_VERTICAL, -1,
+		                   NULL, &chip_size, NULL, NULL);
+		g_signal_emit_by_name(chip, "query-tooltip", 0, 0, FALSE, tooltip, &shown);
+		if (shown && preview != NULL && preview->shown != NULL)
+			gtk_widget_measure(gtk_widget_get_first_child(preview->shown), GTK_ORIENTATION_VERTICAL, -1, NULL,
+			                   &hover_size, NULL, NULL);
+	}
+	g_print("gui-smoke: a custom emoji is %d px in a message, %d px in a reaction, %d px on hovering\n", inline_size,
+	        chip_size, hover_size);
 }
 
 /* ── pack actions in the sticker picker ──────────────────────────────── */
