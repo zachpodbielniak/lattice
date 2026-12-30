@@ -14,8 +14,9 @@
 #   PLACE*2      double tap
 #   PLACE~       hold (longer than GTK's long press), then let go
 #   PLACE:DX,DY  put a finger down there and drag it that far
-#   @NAME        type a key: Back (what Android's Back sends), Escape or a
-#                character
+#   @NAME        type a key: Back (what Android's Back sends), Escape,
+#                BackSpace or a character; F9 and F10: the on-screen
+#                keyboard comes and goes (the window pretends)
 #   =SECONDS     wait
 #
 # PLACE is X,Y or a name the window tells (LATTICE_GUI_SMOKE_TOUCH=1, see
@@ -48,7 +49,8 @@ from gi.repository import Gio, GLib  # noqa: E402
 RD: str = 'org.gnome.Mutter.RemoteDesktop'
 SC: str = 'org.gnome.Mutter.ScreenCast'
 DC: str = 'org.gnome.Mutter.DisplayConfig'
-KEYS: dict[str, int] = {'Back': 0x1008ff26, 'Escape': 0xff1b, 'Return': 0xff0d, 'Shift': 0xffe1}
+KEYS: dict[str, int] = {'Back': 0x1008ff26, 'Escape': 0xff1b, 'Return': 0xff0d, 'Shift': 0xffe1,
+                        'BackSpace': 0xff08, 'F9': 0xffc6, 'F10': 0xffc7}
 MOVES: int = 16
 HOLD_S: float = 0.9
 

@@ -58,6 +58,8 @@
 #define DATA_READY "lattice-touch-ready"
 #define DATA_FOCUS "lattice-touch-focus"
 #define DATA_OURS  "lattice-touch-ours"
+#define DATA_TYPED "lattice-touch-typed"
+#define DATA_PREEDIT "lattice-touch-preedit"
 
 typedef struct
 {
@@ -77,6 +79,8 @@ typedef struct
 	gint64             before_us;
 	GdkEventSequence  *sequence;     /* only compared */
 	GtkWidget         *unfocused;    /* weak: a field pressed, focused only once it is let go */
+	GtkWidget         *text;         /* weak: the field that had the focus last, where the keyboard types */
+	guint              return_id;    /* the keyboard is back: so is the focus */
 	guint              place_id;     /* the bar follows its text once the window is laid out */
 	gboolean           had_bar;      /* the bar was open when it came down */
 	gboolean           on_handle;    /* on a handle of GTK's */
@@ -85,6 +89,7 @@ typedef struct
 	gint               width;        /* the window's size, for the keyboard */
 	gint               height;
 	gint               full_height;  /* the most it had at this width */
+	gint               pretended;    /* tests: what a keyboard that is not there takes */
 } Touch;
 
 /* ── is it a phone, is it a finger ───────────────────────────────────── */
@@ -1704,6 +1709,174 @@ follow_finger(
 	}
 }
 
+/* ── typing on the on-screen keyboard ────────────────────────────────── */
+
+/*
+ * Android's keyboard types into the field that asked for it last, whatever
+ * has the focus now; only its Backspace is a key, and goes to the focus.
+ *
+ * GTK's fields start the keyboard's input anew after every Backspace, and
+ * a keyboard whose key is held then lets go of it: one character went, not
+ * the word.  Nothing has to start anew when no text is being composed, so
+ * the two handlers below delete what GTK would have and leave the keyboard
+ * alone; what is not that simple they leave to GTK.
+ */
+static void
+on_preedit(
+	GtkWidget   *field,
+	const gchar *preedit,
+	gpointer     user_data
+){
+	(void)user_data;
+	g_object_set_data(G_OBJECT(field), DATA_PREEDIT, GINT_TO_POINTER(preedit != NULL && *preedit != '\0'));
+}
+
+static void
+on_view_backspace(
+	GtkTextView *view,
+	gpointer     user_data
+){
+	GtkTextBuffer *buffer = gtk_text_view_get_buffer(view);
+	GtkTextMark *cursor = gtk_text_buffer_get_insert(buffer);
+	gboolean editable = gtk_text_view_get_editable(view);
+	GtkTextIter at;
+
+	(void)user_data;
+	if (g_object_get_data(G_OBJECT(view), DATA_PREEDIT) != NULL)
+		return;
+	if (!gtk_text_buffer_delete_selection(buffer, TRUE, editable))
+	{
+		gtk_text_buffer_get_iter_at_mark(buffer, &at, cursor);
+		if (!gtk_text_buffer_backspace(buffer, &at, TRUE, editable))
+			return;
+		gtk_text_view_scroll_mark_onscreen(view, cursor);
+	}
+	g_signal_stop_emission_by_name(view, "backspace");
+}
+
+/* Where the character (all that is drawn as one) before @at begins, or -1:
+ * only a part of it is to go. */
+static gint
+before(
+	GtkText *text,
+	gint     at
+){
+	const gchar *all = gtk_editable_get_text(GTK_EDITABLE(text));
+	g_autofree PangoLogAttr *attrs = NULL;
+	glong n = g_utf8_strlen(all, -1);
+	gint from = at - 1;
+
+	/* dots are deleted one by one */
+	if (!gtk_text_get_visibility(text))
+		return from;
+	attrs = g_new0(PangoLogAttr, (gsize)n + 1);
+	pango_get_log_attrs(all, -1, -1, NULL, attrs, (gint)n + 1);
+	while (from > 0 && !attrs[from].is_cursor_position)
+		from--;
+	if (attrs[at].backspace_deletes_character)
+	{
+		g_autofree gchar *cluster = g_utf8_substring(all, from, at);
+		g_autofree gchar *parts = g_utf8_normalize(cluster, -1, G_NORMALIZE_NFD);
+
+		if (parts == NULL || g_utf8_strlen(parts, -1) > 1)
+			return -1;
+	}
+	return from;
+}
+
+static void
+on_text_backspace(
+	GtkText  *text,
+	gpointer  user_data
+){
+	GtkEditable *field = GTK_EDITABLE(text);
+	gint at = gtk_editable_get_position(field);
+	gint from;
+
+	(void)user_data;
+	if (!gtk_editable_get_editable(field) || g_object_get_data(G_OBJECT(text), DATA_PREEDIT) != NULL)
+		return;
+	if (gtk_editable_get_selection_bounds(field, NULL, NULL))
+		gtk_editable_delete_selection(field);
+	else
+	{
+		from = at > 0 ? before(text, at) : -1;
+		if (from < 0)
+			return;
+		gtk_editable_delete_text(field, from, at);
+	}
+	g_signal_stop_emission_by_name(text, "backspace");
+}
+
+/* The focus moved: a field that has it is where the keyboard types. */
+static void
+on_focus_moved(
+	GtkWidget  *window,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	Touch *t = user_data;
+	GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(window));
+
+	(void)pspec;
+	if (focus == NULL || !(GTK_IS_TEXT_VIEW(focus) || GTK_IS_TEXT(focus)))
+		return;
+	g_set_weak_pointer(&t->text, focus);
+	if (g_object_get_data(G_OBJECT(focus), DATA_TYPED) != NULL)
+		return;
+	g_object_set_data(G_OBJECT(focus), DATA_TYPED, GINT_TO_POINTER(1));
+	g_signal_connect(focus, "preedit-changed", G_CALLBACK(on_preedit), NULL);
+	g_signal_connect(focus, "backspace",
+	                 GTK_IS_TEXT(focus) ? G_CALLBACK(on_text_backspace) : G_CALLBACK(on_view_backspace), NULL);
+}
+
+static gboolean
+keyboard_is_up(
+	Touch *t
+){
+	return t->full_height > 0 && t->height <= t->full_height - KEYBOARD_MIN_PX;
+}
+
+/*
+ * focus_back:
+ *
+ * The keyboard is up and types into a field that has lost the focus: to a
+ * button, or because the keyboard was away (on_window_layout()).  Without
+ * this there was no cursor, and Backspace did nothing.  Not while a menu or
+ * a dialog has the focus.
+ *
+ * Returns: whether the field got it back
+ */
+static gboolean
+focus_back(
+	Touch *t
+){
+	GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(t->window));
+
+	if (t->text == NULL || !keyboard_is_up(t) || !gtk_widget_get_mapped(t->text) ||
+	    !gtk_widget_is_sensitive(t->text) || gtk_widget_get_root(t->text) != GTK_ROOT(t->window))
+		return FALSE;
+	if (focus != NULL &&
+	    (GTK_IS_TEXT_VIEW(focus) || GTK_IS_TEXT(focus) ||
+	     gtk_widget_get_ancestor(focus, GTK_TYPE_POPOVER) != gtk_widget_get_ancestor(t->text, GTK_TYPE_POPOVER) ||
+	     gtk_widget_get_ancestor(focus, ADW_TYPE_DIALOG) != gtk_widget_get_ancestor(t->text, ADW_TYPE_DIALOG)))
+		return FALSE;
+	/* a field of one line would select all it has */
+	return GTK_IS_TEXT(t->text) ? gtk_text_grab_focus_without_selecting(GTK_TEXT(t->text))
+	                            : gtk_widget_grab_focus(t->text);
+}
+
+static gboolean
+on_keyboard_back(
+	gpointer user_data
+){
+	Touch *t = user_data;
+
+	t->return_id = 0;
+	focus_back(t);
+	return G_SOURCE_REMOVE;
+}
+
 static gboolean
 on_window_event(
 	GtkEventControllerLegacy *controller,
@@ -1765,6 +1938,13 @@ on_window_event(
 	else if (type == GDK_KEY_PRESS && gdk_key_event_get_keyval(event) == GDK_KEY_Back && lattice_gtk_is_touch() &&
 	         t->window == t->backend->window)
 		return lattice_gtk_touch_back(t->backend);
+	else if (type == GDK_KEY_PRESS && gdk_key_event_get_keyval(event) == GDK_KEY_BackSpace && lattice_gtk_is_touch() &&
+	         focus_back(t))
+	{
+		/* this one was on its way to what had the focus */
+		g_signal_emit_by_name(t->text, "backspace");
+		return GDK_EVENT_STOP;
+	}
 	return GDK_EVENT_PROPAGATE;
 }
 
@@ -1823,7 +2003,8 @@ lattice_gtk_touch_browse_first(
  * The keyboard went (the window is as high again as it was, and as wide):
  * the reader put it away, so the field gives up the focus.  It would
  * otherwise get it back from every menu and dialog that closes, and the
- * keyboard would slide up with it.
+ * keyboard would slide up with it.  When the keyboard comes up without
+ * being asked, as Android brings it back with the app, so does the focus.
  */
 static void
 on_window_layout(
@@ -1836,6 +2017,7 @@ on_window_layout(
 	GtkWidget *focus;
 
 	(void)surface;
+	height -= t->pretended;
 	if (width != t->width)
 	{
 		t->width = width;
@@ -1857,6 +2039,30 @@ on_window_layout(
 		t->full_height = MAX(t->full_height, height);
 	}
 	t->height = height;
+	if (t->text != NULL && t->return_id == 0 && keyboard_is_up(t))
+		t->return_id = g_idle_add(on_keyboard_back, t);
+}
+
+/**
+ * lattice_gtk_touch_pretend_keyboard:
+ * @self: the backend, its window on show
+ * @height: what the keyboard takes of the window, in pixels; 0: it goes
+ *
+ * For tests: what the window does when the on-screen keyboard comes and
+ * goes.  Nothing is drawn or laid out differently.
+ */
+void
+lattice_gtk_touch_pretend_keyboard(
+	LatticeGtkBackend *self,
+	gint               height
+){
+	Touch *t = g_object_get_data(G_OBJECT(self->window), "lattice-touch");
+	GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(self->window));
+
+	if (t == NULL || surface == NULL)
+		return;
+	t->pretended = height;
+	on_window_layout(surface, gdk_surface_get_width(surface), gdk_surface_get_height(surface), t);
 }
 
 /**
@@ -1875,7 +2081,7 @@ lattice_gtk_touch_keyboard_up(
 ){
 	Touch *t = self->window != NULL ? g_object_get_data(G_OBJECT(self->window), "lattice-touch") : NULL;
 
-	return t != NULL && t->full_height > 0 && t->height <= t->full_height - KEYBOARD_MIN_PX;
+	return t != NULL && keyboard_is_up(t);
 }
 
 /* ── each window ─────────────────────────────────────────────────────── */
@@ -1891,11 +2097,13 @@ touch_free(
 	g_clear_handle_id(&t->held_id, g_source_remove);
 	g_clear_handle_id(&t->place_id, g_source_remove);
 	g_clear_handle_id(&t->free_id, g_source_remove);
+	g_clear_handle_id(&t->return_id, g_source_remove);
 	g_clear_weak_pointer(&t->bar);
 	g_clear_weak_pointer(&t->bar_text);
 	g_clear_weak_pointer(&t->tip);
 	g_clear_weak_pointer(&t->handle_text);
 	g_clear_weak_pointer(&t->unfocused);
+	g_clear_weak_pointer(&t->text);
 	g_free(t);
 }
 
@@ -1915,6 +2123,7 @@ on_window_destroy(
 	g_clear_handle_id(&t->held_id, g_source_remove);
 	g_clear_handle_id(&t->place_id, g_source_remove);
 	g_clear_handle_id(&t->free_id, g_source_remove);
+	g_clear_handle_id(&t->return_id, g_source_remove);
 	if (bar != NULL && gtk_widget_get_parent(bar) != NULL)
 		gtk_widget_unparent(bar);
 	if (tip != NULL && gtk_widget_get_parent(tip) != NULL)
@@ -1972,6 +2181,7 @@ attach(
 		gtk_widget_add_css_class(window, "lattice-touch");
 		g_signal_connect(window, "realize", G_CALLBACK(on_window_realize), t);
 		g_signal_connect(window, "unrealize", G_CALLBACK(on_window_unrealize), t);
+		g_signal_connect(window, "notify::focus-widget", G_CALLBACK(on_focus_moved), t);
 		if (gtk_widget_get_realized(window))
 			on_window_realize(window, t);
 	}

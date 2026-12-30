@@ -128,7 +128,7 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 | Feature | On Android |
 |---------+------------|
 | Chat, encryption, verification, rooms, threads, search, themes, QR codes to show | built in |
-| Messages while the app is not on the screen | no: there is no background service and no push, and Android stops an app it does not show. They come in as soon as you are back: lattice then asks the server at once, on a new connection |
+| Messages while the app is not on the screen | no: there is no background service and no push, and Android stops an app it does not show. They come in as soon as you are back: lattice then asks the server at once, on a new connection. On the screen it does so too when the phone changes networks or has one again |
 | Notifications, tray | no: they need a session bus. Only "In a call" is shown |
 | Voice and video calls | yes ([[*Calls][below]]), without sharing the screen. A call rings only while the app is on the screen |
 | Voice messages, sound and video files | no: =GST=0= |
