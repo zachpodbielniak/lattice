@@ -316,9 +316,10 @@ lattice_gtk_prompt_init(
  *
  * GTK calls a window active once a key or a finger reached it, and on
  * Android it stays so when another app is opened.  There the surface knows
- * better: Android tells it when the window gets and loses the focus.
+ * better: Android tells it when the window gets and loses the focus.  On
+ * iOS it stays active as well, but is suspended once the app left the screen.
  *
- * Returns: whether @window has the focus
+ * Returns: whether @window has the focus, and can be seen
  */
 gboolean
 lattice_gtk_window_in_front(
@@ -329,6 +330,8 @@ lattice_gtk_window_in_front(
 
 	return surface != NULL && GDK_IS_TOPLEVEL(surface) &&
 	       (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_FOCUSED) != 0;
+#elif defined(LATTICE_GTK_IOS)
+	return gtk_window_is_active(GTK_WINDOW(window)) && !gtk_window_is_suspended(GTK_WINDOW(window));
 #else
 	return gtk_window_is_active(GTK_WINDOW(window));
 #endif
@@ -353,6 +356,9 @@ lattice_gtk_window_follow_front(
 	g_signal_connect(gtk_native_get_surface(GTK_NATIVE(window)), "notify::state", callback, user_data);
 #else
 	g_signal_connect(window, "notify::is-active", callback, user_data);
+#ifdef LATTICE_GTK_IOS
+	g_signal_connect(window, "notify::suspended", callback, user_data);
+#endif
 #endif
 }
 
