@@ -3502,6 +3502,16 @@ lattice_matrix_bridge_has_room(
 	return lookup_room(self, room_id) != NULL;
 }
 
+LatticeTimelineModel *
+lattice_matrix_bridge_peek_timeline(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+
+	return rb != NULL ? rb->timeline : NULL;
+}
+
 /*
  * lattice_matrix_bridge_get_timeline:
  *

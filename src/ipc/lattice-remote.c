@@ -654,6 +654,16 @@ open_timeline(
 }
 
 LatticeTimelineModel *
+lattice_remote_account_peek_timeline(
+	LatticeRemoteAccount *self,
+	const gchar          *room_id
+){
+	Timeline *t = find_timeline(self, room_id, NULL);
+
+	return t != NULL ? t->model : NULL;
+}
+
+LatticeTimelineModel *
 lattice_remote_account_get_timeline(
 	LatticeRemoteAccount *self,
 	const gchar          *room_id,
