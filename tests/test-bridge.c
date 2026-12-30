@@ -1802,9 +1802,9 @@ test_mark_read_builds_nothing(void)
 	lattice_app_mark_read(f.app, MAIN_ROOM);
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers") > 0);
 	g_assert_cmpuint(changes, ==, 0);
-	/* building it is seen here */
+	/* building it is seen here; a client of the daemon gets the messages later */
 	g_assert_nonnull(lattice_app_get_timeline(f.app, MAIN_ROOM));
-	g_assert_cmpuint(changes, >, 0);
+	TH_WAIT_UNTIL(changes > 0);
 	g_signal_remove_emission_hook(signal_id, hook);
 	fixture_clear(&f);
 }
