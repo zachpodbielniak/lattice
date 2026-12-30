@@ -72,6 +72,7 @@ LIB_SOURCES = \
 	src/core/lattice-log.c \
 	src/core/lattice-app.c \
 	src/core/lattice-app-groups.c \
+	src/core/lattice-app-share.c \
 	src/core/lattice-instance.c \
 	src/tray/lattice-tray.c \
 	src/tray/lattice-tray-icon.c \

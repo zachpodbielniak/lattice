@@ -254,6 +254,138 @@ test_account(void)
 	th_server_free(th);
 }
 
+/* ── what another app shares ─────────────────────────────────────────── */
+
+#define SENT(sender, type, id, ts) \
+	"{\"type\":\"" type "\",\"event_id\":\"" id "\",\"sender\":\"" sender "\",\"origin_server_ts\":" ts "," \
+	"\"content\":{\"msgtype\":\"m.text\",\"body\":\"x\"}}"
+#define TALK(id, events) \
+	"\"" id "\":{\"state\":{\"events\":[" MEMBER("@alice:mock.test", "Alice", "join") "]}," \
+	"\"timeline\":{\"events\":[" events "]}}"
+
+static gchar *
+room_ids_of(
+	GListModel *rooms
+){
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	g_assert_nonnull(rooms);
+	for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(rooms, i);
+
+		g_string_append_printf(out, "%s%s", i > 0 ? " " : "", lattice_room_list_item_get_room_id(room));
+	}
+	return g_string_free(out, FALSE);
+}
+
+static gchar *
+share_rooms(
+	LatticeApp *app,
+	guint       max
+){
+	g_autoptr(GListModel) rooms = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	lattice_app_list_share_rooms_async(app, max, NULL, mock_store_result, &result);
+	mock_await(&result);
+	rooms = lattice_app_list_share_rooms_finish(app, result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	return room_ids_of(rooms);
+}
+
+static void
+test_share_rooms(void)
+{
+	static const gchar body[] =
+		"{\"next_batch\":\"s1\",\"rooms\":{\"join\":{"
+		TALK("!quiet:mock.test", SENT("@bob:mock.test", "m.room.message", "$q", "1000")) ","
+		TALK("!loud:mock.test", SENT("@bob:mock.test", "m.room.message", "$l", "9000")) ","
+		TALK("!first:mock.test", SENT("@alice:mock.test", "m.room.message", "$f", "2000") ","
+		     SENT("@bob:mock.test", "m.room.message", "$g", "8000")) ","
+		TALK("!second:mock.test", SENT("@alice:mock.test", "m.sticker", "$s", "3000")) ","
+		TALK("!voted:mock.test", SENT("@alice:mock.test", "m.reaction", "$v", "4000"))
+		"},\"invite\":{\"!spam:mock.test\":{\"invite_state\":{\"events\":["
+		"{\"type\":\"m.room.member\",\"state_key\":\"@alice:mock.test\",\"sender\":\"@spammer:mock.test\","
+		"\"content\":{\"membership\":\"invite\"}}]}}}}}";
+	g_autoptr(LatticeConfig) config = th_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GCancellable) cancel = g_cancellable_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = th_fresh_dir();
+	g_autofree gchar *none = NULL;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *two = NULL;
+	LatticeAccountManager *manager = lattice_app_get_accounts(app);
+	ThServer *th = th_server_new(FALSE);
+	GAsyncResult *result = NULL;
+
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	none = share_rooms(app, 0);
+	g_assert_cmpstr(none, ==, "");
+
+	th_push_sync(th, TH_ALICE_TOKEN, body);
+	account = th_login(th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(G_LIST_MODEL(lattice_account_get_rooms(account))) >= 6);
+	/* the index is filled on its own thread */
+	TH_WAIT_UNTIL((g_free(two), two = share_rooms(app, 2),
+	               g_strcmp0(two, "!second:mock.test !first:mock.test") == 0));
+	/* then the latest activity; a reaction is no message, the invitation no room */
+	all = share_rooms(app, 0);
+	g_assert_true(g_str_has_prefix(all, "!second:mock.test !first:mock.test !loud:mock.test "));
+	g_assert_nonnull(strstr(all, "!quiet:mock.test"));
+	g_assert_nonnull(strstr(all, "!voted:mock.test"));
+	g_assert_null(strstr(all, "!spam:mock.test"));
+
+	lattice_app_list_share_rooms_async(app, 0, cancel, mock_store_result, &result);
+	g_cancellable_cancel(cancel);
+	mock_await(&result);
+	g_assert_null(lattice_app_list_share_rooms_finish(app, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_object(&result);
+
+	lattice_account_manager_stop_all(manager);
+	g_clear_object(&account);
+	g_clear_object(&app);
+	th_catch_up();
+	th_server_free(th);
+}
+
+static void
+check_shared(
+	const gchar *draft,
+	const gchar *subject,
+	const gchar *text,
+	const gchar *want
+){
+	g_autofree gchar *got = lattice_app_merge_shared_text(draft, subject, text);
+
+	g_assert_cmpstr(got, ==, want);
+}
+
+static void
+test_shared_text(void)
+{
+	check_shared(NULL, NULL, "https://example.org", "https://example.org");
+	check_shared("", "A page", "https://example.org\n", "https://example.org");
+	check_shared(NULL, "A page", NULL, "A page");
+	check_shared(NULL, NULL, NULL, "");
+	/* what was being written stays */
+	check_shared("look:", NULL, "https://example.org", "look:\nhttps://example.org");
+	check_shared("look:\n", NULL, "x", "look:\nx");
+	check_shared("look:", NULL, " \n", "look:");
+	/* never a command, also not one after spaces */
+	check_shared(NULL, NULL, "/leave", "//leave");
+	check_shared(NULL, NULL, " \n/leave", "//leave");
+	check_shared("a", NULL, "/leave", "a\n/leave");
+	check_shared(NULL, NULL, "a\xff", "a\xef\xbf\xbd");
+}
+
 /* ── the composer ────────────────────────────────────────────────────── */
 
 /* Whether typing @text in @controller's composer offers @user_id. */
@@ -324,5 +456,7 @@ main(
 	g_test_add_func("/people/split-and-complete", test_split_and_complete);
 	g_test_add_func("/people/account", test_account);
 	g_test_add_func("/people/commands", test_commands);
+	g_test_add_func("/share/rooms", test_share_rooms);
+	g_test_add_func("/share/text", test_shared_text);
 	return g_test_run();
 }

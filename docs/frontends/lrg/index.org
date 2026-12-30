@@ -113,6 +113,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-emoji.c= | adding and removing custom emoji | =M-x add-emoji= and =M-x remove-emoji= |
 | =lattice-gtk-people.c= | people to choose from under a field that names one | in the composer: =/invite @= and =/dm @=; the pages' own fields take ids only |
 | =lattice-gtk-room-addresses.c= | a room's addresses | =M-x room-address= (add, remove, main, publish, unpublish NAME) |
+| =lattice-gtk-share.c= | what another app shares on Android | no: Android only |
 | =lattice-gtk-stickers.c= | the sticker picker | yes, and one for emoji and reactions |
 | =lattice-gtk-media-picker.c= | plugins' picture pickers | [[file:workspace.org::*A plugin's pictures][yes]] |
 | =lattice-gtk-threads.c= | threads | a thread opens in place of the room, with a button to put the room beside it; their list is in the minibuffer |

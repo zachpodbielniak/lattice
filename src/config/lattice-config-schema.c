@@ -126,6 +126,10 @@ static const LatticeConfigOption schema[] = {
 	  "GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks "
 	  "first: the unread total, encrypted rooms included, is then readable by the panel and any program on the "
 	  "session bus, whatever notifications.show_content says." },
+	{ "ui.share_rooms", B, NF, "true", NULL, 0, 0, NULL,
+	  "Offer the rooms you wrote in last in Android's share sheet, and on a long press on lattice's icon (GTK on "
+	  "Android). Android then keeps the names and pictures of up to eight rooms outside of lattice, and shows them "
+	  "while lattice is locked too. Off, lattice asks for the room after you chose it in the share sheet." },
 	{ "ui.close_to_tray", B, NF, "false", NULL, 0, 0, NULL,
 	  "Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); "
 	  "without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit." },

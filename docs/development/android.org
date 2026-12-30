@@ -54,6 +54,7 @@ The question comes as soon as the window is in front, about a second after the s
 - *A phone without a screen lock*: Android has nothing to ask for, so lattice opens without a question. Once there is a screen lock, the next start seals the passphrase again with a key that needs it.
 - *The prompt was closed*: "lattice is locked", with a button that asks again.
 - *The screen lock was removed*: Android destroys the key. With a typed passphrase lattice asks for that; without one, what is stored can never be read again, so "Sign in again" moves it into =unreadable-<time>= and opens the sign-in with the server and the user filled in. The recovery key or another device brings the encrypted messages back. A new fingerprint does not do this.
+- *The key does not open what is stored* (=G_IO_ERROR_INVALID_DATA=: the file is damaged, or it was sealed with a key that is gone and a newer one has its place): lattice cannot tell which, so its page offers both, another try and "Sign in again".
 
 All files are in the app's internal storage, which no other app and no computer on the USB port can read; lattice sets that up itself (=android_init()= in =clients/main.c=), because GTK's own choice is the external storage. An update keeps them, uninstalling the app removes them, and Android's backup is off for the app.
 
@@ -113,7 +114,7 @@ The job runs in =git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all        # makes the toolchain image, when there is none
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ci-image
 podman login git.podbielniak.com                             # a token with the write:package scope
-podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.11.0
+podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.12.0
 #+end_src
 
 - =ci-image= takes libredroid and yaml-glib as they are committed, and records libredroid's commit in the label =org.lattice.libredroid.commit=.
@@ -129,6 +130,7 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 |---------+------------|
 | Chat, encryption, verification, rooms, threads, search, themes, QR codes to show | built in |
 | Messages while the app is not on the screen | no: there is no background service and no push, and Android stops an app it does not show. They come in as soon as you are back: lattice then asks the server at once, on a new connection. On the screen it does so too when the phone changes networks or has one again |
+| Sharing from other apps | yes ([[*Sharing to lattice][below]]): text, links and files, with the rooms you wrote in last in the share sheet |
 | Notifications, tray | no: they need a session bus. Only "In a call" is shown |
 | Voice and video calls | yes ([[*Calls][below]]), without sharing the screen. A call rings only while the app is on the screen |
 | Voice messages, sound and video files | no: =GST=0= |
@@ -165,6 +167,20 @@ The layout is not Android's own: a phone is a narrow window, and the desktop sho
 The finger is no mouse either: what it does, the touch layout and Back are in [[file:../frontends/gtk.org::*Fingers (=lattice-gtk-touch.c=)][the GTK frontend]]. Two parts are Android's only: libadwaita's own answer to Back is taken out (it closed a whole dialog when a list in it was open), and a video link's card opens the page in the browser, because =yt-dlp= is not there.
 
 A new time zone of the phone counts from the app's next start.
+
+** Sharing to lattice
+
+lattice is in Android's share sheet for text, links and any file (=share:= in =data/android/libredroid.yaml.in=, =clients/gtk/lattice-gtk-share.c=):
+
+- *The rooms you wrote in last* are offered beside the apps, up to eight (=ui.share_rooms=, on). Android decides how many it shows, and orders them by how often you use them too. They are also in the menu of lattice's icon (a long press), where a tap opens the room.
+- *lattice itself* asks for the room: those you wrote in last on top, then the others by activity, with a search.
+- What was shared goes into the room's composer, after a draft if there is one. *Nothing is sent until you press send.* A text that starts with =/= is never a command.
+- Files are copied into a private folder first, 100 at most, and the copy leaves 256 MB of storage free. The folder is wiped when lattice closes, and at the next start after it was killed.
+- When lattice is locked or not running, the share waits until it is unlocked and the rooms are there.
+
+Any app can start this and name any room, so the name is only a suggestion: it is looked up in your own list, and an unknown one leads to the question. The rooms offered are kept by Android, outside of lattice's encrypted store: their names, pictures and ids can be seen in the share sheet while lattice is locked. =ui.share_rooms: false= takes them back, and so does signing out of the last account.
+
+The order comes from =lattice_app_list_share_rooms_async()=: the newest messages the account itself sent, from the local event index.
 
 ** Calls
 
