@@ -60,6 +60,7 @@
 
 #include "lattice.h"
 #include "keys/lattice-commands-private.h"
+#include "config/lattice-config-private.h"
 
 #include <string.h>
 
@@ -5166,6 +5167,101 @@ compare_candidates(
 ){
 	return g_strcmp0(lattice_candidate_get_label(*(LatticeCandidate * const *)a),
 	                 lattice_candidate_get_label(*(LatticeCandidate * const *)b));
+}
+
+/* A command and how well it goes with a query. */
+typedef struct
+{
+	Command *command;
+	gchar   *keys;
+	guint    found;
+	guint    score;
+} KeyHit;
+
+static void
+key_hit_clear(
+	gpointer data
+){
+	g_free(((KeyHit *)data)->keys);
+}
+
+static gint
+compare_key_hits(
+	gconstpointer a,
+	gconstpointer b
+){
+	const KeyHit *x = a;
+	const KeyHit *y = b;
+
+	if (x->score != y->score)
+		return x->score > y->score ? -1 : 1;
+	return strcmp(x->command->name, y->command->name);
+}
+
+/**
+ * lattice_commands_search_keys:
+ * @self: a #LatticeCommands
+ * @query: what somebody looks for, in their own words, or a key ("C-f", "Ctrl+F")
+ *
+ * The keys in force that go with @query, the best first, as
+ * lattice_config_schema_search() finds options: a settings page shows them
+ * beside those.
+ *
+ * Returns: (transfer full) (element-type LatticeCandidate): per command its
+ *   name as the value, its description as the label and a key as the detail
+ */
+GPtrArray *
+lattice_commands_search_keys(
+	LatticeCommands *self,
+	const gchar     *query
+){
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_auto(GStrv) words = NULL;
+	g_autoptr(GArray) hits = NULL;
+	GHashTableIter iter;
+	gpointer value;
+	guint most = 0;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), out);
+	words = lattice_search_words_internal(query);
+	hits = g_array_new(FALSE, FALSE, sizeof(KeyHit));
+	g_array_set_clear_func(hits, key_hit_clear);
+	g_hash_table_iter_init(&iter, self->commands);
+	while (words[0] != NULL && g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		KeyHit hit = { value, NULL, 0, 0 };
+		g_autofree gchar *shown = NULL;
+
+		hit.keys = lattice_keymap_where_is(self->keymap, hit.command->name);
+		if (hit.keys == NULL)
+			continue;
+		shown = lattice_key_sequence_describe(hit.keys);
+		hit.score = lattice_search_score_internal(words, hit.command->description, hit.command->name, shown, &hit.found);
+		/* the key itself, in either spelling */
+		if (g_ascii_strcasecmp(hit.keys, query) == 0 || g_ascii_strcasecmp(shown, query) == 0)
+		{
+			hit.found = g_strv_length(words);
+			hit.score += 1000;
+		}
+		if (hit.score == 0)
+		{
+			g_free(hit.keys);
+			continue;
+		}
+		most = MAX(most, hit.found);
+		g_array_append_val(hits, hit);
+	}
+	g_array_sort(hits, compare_key_hits);
+	for (i = 0; i < hits->len; i++)
+	{
+		const KeyHit *hit = &g_array_index(hits, KeyHit, i);
+
+		if (hit->found == most)
+			g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_COMMAND, hit->command->description,
+			                                           hit->command->name, hit->keys));
+	}
+	return out;
 }
 
 /**

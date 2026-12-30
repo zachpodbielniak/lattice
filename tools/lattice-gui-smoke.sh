@@ -784,6 +784,7 @@ main () {
 	if ! grep -q '^gui-smoke: preferences closed with rows still to come$' "${prefs_log}" ||
 		! grep -qE '^gui-smoke: preferences: [1-9][0-9]+ pages, ([1-9][0-9]+) rows for \1 options, \1 in their place, built when shown$' "${prefs_log}" ||
 		! grep -q '^gui-smoke: preferences: 1 page(s) waited for the dialog to open$' "${prefs_log}" ||
+		! grep -q '^gui-smoke: preferences: "online status" and Enter: page security, security.send_presence, in sight$' "${prefs_log}" ||
 		! grep -q '^gui-smoke: preferences: 0 page(s) picked in the open dialog had to wait$' "${prefs_log}" ||
 		! grep -qE '^gui-smoke: preferences page notifications: [3-9] group' "${prefs_log}" ||
 		! grep -qE '^gui-smoke: preferences page security: [3-9] group' "${prefs_log}" ||

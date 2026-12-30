@@ -1080,10 +1080,29 @@ draw_settings(
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_POPUP);
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
 	                      self->ov_editing ? "Enter save \xc2\xb7 Esc cancel"
-	                      : self->ov_finding ? "Enter jump to the option \xc2\xb7 Esc cancel"
+	                      : self->ov_finding ? "type what it is about \xc2\xb7 Up/Down other matches \xc2\xb7 Enter stay there \xc2\xb7 Esc cancel"
 	                      : "j/k move \xc2\xb7 / find \xc2\xb7 Enter toggle/choose/edit \xc2\xb7 \xe2\x9a\xa0 privacy \xc2\xb7 "
 	                        "\xe2\x86\xbb needs restart \xc2\xb7 Esc close",
 	                      A_NORMAL, PAIR_POPUP_DIM);
+}
+
+/* Selects the option @step results further on for what is typed. */
+static void
+find_setting(
+	LatticeTuiBackend *self,
+	GArray            *options,
+	gint               step
+){
+	g_auto(GStrv) found = lattice_config_schema_search(self->ov_edit->str);
+	gint n = (gint)g_strv_length(found);
+	guint i;
+
+	if (n == 0)
+		return;
+	self->ov_find_at = (self->ov_find_at + step + n) % n;
+	for (i = 0; i < options->len; i++)
+		if (strcmp(lattice_config_schema_get_option(g_array_index(options, guint, i))->key, found[self->ov_find_at]) == 0)
+			self->ov_sel = (gint)i;
 }
 
 static void
@@ -1133,32 +1152,28 @@ settings_key(
 		g_clear_pointer(&self->ov_pending_value, g_free);
 		return;
 	}
-	/* "/": the next option whose key holds what is typed */
+	/* "/": the best option for what is typed, as it is typed; Down and Up
+	 * go through the others */
 	if (self->ov_finding)
 	{
 		if (!function_key && ch == 27)
 			self->ov_finding = FALSE;
 		else if (is_enter(ch, function_key))
 		{
-			guint i;
+			g_auto(GStrv) found = lattice_config_schema_search(self->ov_edit->str);
 
 			self->ov_finding = FALSE;
-			for (i = 1; i <= options->len && self->ov_edit->len > 0; i++)
-			{
-				guint at = ((guint)self->ov_sel + i) % options->len;
-
-				if (strstr(lattice_config_schema_get_option(g_array_index(options, guint, at))->key,
-				           self->ov_edit->str) != NULL)
-				{
-					self->ov_sel = (gint)at;
-					break;
-				}
-			}
-			if (i > options->len && self->ov_edit->len > 0)
+			if (found[0] == NULL && self->ov_edit->len > 0)
 				set_ov_status(self, "no option matches");
 		}
+		else if (function_key && (ch == KEY_DOWN || ch == KEY_UP))
+			find_setting(self, options, ch == KEY_DOWN ? 1 : -1);
 		else
+		{
 			lattice_tui_field_key(self->ov_edit, ch, function_key, 64);
+			self->ov_find_at = 0;
+			find_setting(self, options, 0);
+		}
 		return;
 	}
 	if (self->ov_editing)
@@ -1183,6 +1198,7 @@ settings_key(
 	{
 		g_string_truncate(self->ov_edit, 0);
 		self->ov_finding = TRUE;
+		self->ov_find_at = 0;
 	}
 	else if (is_down(ch, function_key))
 		self->ov_sel = MIN(self->ov_sel + 1, (gint)options->len - 1);

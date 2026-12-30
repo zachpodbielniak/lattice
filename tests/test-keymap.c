@@ -628,6 +628,72 @@ test_picker(void)
 #undef P_VIM
 }
 
+static void
+test_describe(void)
+{
+	static const struct { const gchar *sequence; const gchar *shown; } cases[] = {
+		{ "C-f", "Ctrl+F" }, { "C-F", "Ctrl+Shift+F" }, { "C-S-p", "Ctrl+Shift+P" }, { "C-x C-f", "Ctrl+X Ctrl+F" },
+		{ "M-x", "Alt+X" }, { "SPC h b", "Space h b" }, { "F1", "F1" }, { "C--", "Ctrl+-" }, { "-", "-" },
+		{ "G", "Shift+G" }, { "C-", "C-" }, { "", "" }, { NULL, "" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *shown = lattice_key_sequence_describe(cases[i].sequence);
+
+		g_assert_cmpstr(shown, ==, cases[i].shown);
+	}
+}
+
+static void
+ignore_command(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)commands;
+	(void)argument;
+	(void)user_data;
+}
+
+/* The keys that go with what somebody types: only commands with one. */
+static void
+test_search_keys(void)
+{
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_NONE);
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeCommands) commands = lattice_commands_new(NULL, mb, map);
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GPtrArray) by_key = NULL;
+	g_autoptr(GPtrArray) none = NULL;
+	g_autoptr(GPtrArray) null = NULL;
+	const LatticeCandidate *first;
+
+	lattice_commands_register(commands, "frobnicate", "Frobnicate the gadget", ignore_command, NULL, NULL);
+	lattice_commands_register(commands, "unbound", "Another gadget, without a key", ignore_command, NULL, NULL);
+	lattice_keymap_bind(map, LATTICE_KEYMAP_STATE_GLOBAL, "C-M-j", "frobnicate", NULL);
+
+	found = lattice_commands_search_keys(commands, "how do I frobnicate gadgets");
+	g_assert_cmpuint(found->len, ==, 1);
+	first = g_ptr_array_index(found, 0);
+	g_assert_cmpstr(lattice_candidate_get_label(first), ==, "Frobnicate the gadget");
+	g_assert_cmpstr(lattice_candidate_get_detail(first), ==, "frobnicate");
+	g_assert_cmpstr(lattice_candidate_get_value(first), ==, "C-M-j");
+	/* the key itself */
+	by_key = lattice_commands_search_keys(commands, "c-m-j");
+	g_assert_cmpuint(by_key->len, >, 0);
+	g_assert_cmpstr(lattice_candidate_get_detail(g_ptr_array_index(by_key, 0)), ==, "frobnicate");
+	g_ptr_array_unref(by_key);
+	by_key = lattice_commands_search_keys(commands, "ctrl+alt+j");
+	g_assert_cmpuint(by_key->len, >, 0);
+	g_assert_cmpstr(lattice_candidate_get_detail(g_ptr_array_index(by_key, 0)), ==, "frobnicate");
+	none = lattice_commands_search_keys(commands, "");
+	g_assert_cmpuint(none->len, ==, 0);
+	null = lattice_commands_search_keys(commands, NULL);
+	g_assert_cmpuint(null->len, ==, 0);
+}
+
 int
 main(
 	int    argc,
@@ -643,5 +709,7 @@ main(
 	g_test_add_func("/keys/dashboard", test_dashboard_keys);
 	g_test_add_func("/keys/sticker-picker", test_sticker_picker_keys);
 	g_test_add_func("/keys/picker", test_picker);
+	g_test_add_func("/keys/search", test_search_keys);
+	g_test_add_func("/keys/describe", test_describe);
 	return g_test_run();
 }
