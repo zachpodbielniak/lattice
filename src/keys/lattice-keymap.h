@@ -287,6 +287,11 @@ lattice_keymap_list_bindings(
 );
 
 gchar *
+lattice_key_sequence_describe(
+	const gchar *sequence
+);
+
+gchar *
 lattice_keymap_where_is(
 	LatticeKeymap *self,
 	const gchar   *command

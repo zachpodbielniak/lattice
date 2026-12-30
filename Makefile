@@ -89,6 +89,7 @@ LIB_SOURCES = \
 	src/keys/lattice-commands.c \
 	src/keys/lattice-commands-ai.c \
 	src/config/lattice-config-schema.c \
+	src/config/lattice-config-search.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-scene.c \
 	src/theme/lattice-theme.c \
@@ -253,6 +254,7 @@ PUBLIC_HEADERS = \
 	src/keys/lattice-minibuffer.h \
 	src/keys/lattice-commands.h \
 	src/config/lattice-config-schema.h \
+	src/config/lattice-config-search.h \
 	src/config/lattice-config.h \
 	src/theme/lattice-scene.h \
 	src/theme/lattice-theme.h \

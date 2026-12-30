@@ -295,6 +295,7 @@ struct _LatticeTuiBackend
 	GString                *ov_edit;       /* inline editor / search text */
 	gboolean                ov_editing;    /* the editor has the keys */
 	gboolean                ov_finding;    /* settings: "/" is finding an option by its key; stickers: the filter has the keys */
+	gint                    ov_find_at;    /* settings: which of the matches is selected */
 	gchar                  *ov_status;     /* a line of feedback in the overlay */
 	gchar                  *reader_title;  /* TUI_OVERLAY_TEXT (lattice-tui-reader.c) */
 	GString                *ai_text;       /* TUI_OVERLAY_AI: the answer so far (lattice-tui-ai.c) */

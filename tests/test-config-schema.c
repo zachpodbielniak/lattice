@@ -267,6 +267,117 @@ test_ai_options(void)
 	g_assert_cmpuint(n_dynamic, >=, 12);
 }
 
+/* What somebody types, and the option they mean. */
+static void
+test_search(void)
+{
+	static const struct
+	{
+		const gchar *query;
+		const gchar *key;
+	} cases[] = {
+		{ "presence", "security.send_presence" },
+		{ "online status", "security.send_presence" },
+		{ "appear offline", "security.send_presence" },
+		{ "who is online", "security.show_presence" },
+		{ "dark mode", "ui.theme" },
+		{ "How do I change the font?", "ui.font" },
+		{ "make everything bigger", "ui.zoom" },
+		{ "keymap", "ui.keymap" },
+		{ "vim", "ui.keymap" },
+		{ "hotkeys", "ui.keymap" },
+		{ "remap", "keys.bindings" },
+		{ "profile pictures", "ui.show_avatars" },
+		{ "pfp", "ui.show_avatars" },
+		{ "Do Not Disturb", "notifications.enabled" },
+		{ "link previews", "security.url_previews" },
+		{ "pin", "security.app_lock" },
+		{ "tor", "matrix.proxy" },
+		{ "exif", "media.strip_metadata" },
+		{ "microphone", "calls.audio_device" },
+		{ "security.send_presence", "security.send_presence" },
+		{ "SPELLING", "composer.spellcheck" },
+		/* as it is typed */
+		{ "onl", "security.send_presence" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_auto(GStrv) found = lattice_config_schema_search(cases[i].query);
+
+		if (found[0] == NULL)
+			g_error("nothing found for \"%s\"", cases[i].query);
+		if (strcmp(found[0], cases[i].key) != 0 && (found[1] == NULL || strcmp(found[1], cases[i].key) != 0))
+			g_error("\"%s\" finds %s, %s, not %s", cases[i].query, found[0], found[1], cases[i].key);
+	}
+	/* every option by its title, and by its key */
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+	{
+		const LatticeConfigOption *o = lattice_config_schema_get_option(i);
+		g_autofree gchar *title = lattice_config_option_get_title(o);
+		g_auto(GStrv) by_title = lattice_config_schema_search(title);
+		g_auto(GStrv) by_key = lattice_config_schema_search(o->key);
+		gboolean wanted = o->type != LATTICE_CONFIG_TYPE_SECTION && lattice_config_option_is_for_this_system(o);
+
+		if (g_strv_contains((const gchar * const *)by_title, o->key) != wanted ||
+		    g_strv_contains((const gchar * const *)by_key, o->key) != wanted)
+			g_error("%s is %s", o->key, wanted ? "not found by its own title or key" : "found");
+	}
+}
+
+/* The table of other names is about options there are, each once. */
+static void
+test_search_names(void)
+{
+	guint named = 0;
+	guint i;
+
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+	{
+		const gchar *names = lattice_config_schema_get_aliases(lattice_config_schema_get_option(i)->key);
+		g_auto(GStrv) each = NULL;
+		guint j;
+
+		if (names == NULL)
+			continue;
+		named++;
+		each = g_strsplit(names, "|", -1);
+		for (j = 0; each[j] != NULL; j++)
+			if (*each[j] == '\0' || g_strcmp0(g_strstrip(each[j]), "") == 0)
+				g_error("%s has an empty name", lattice_config_schema_get_option(i)->key);
+	}
+	g_assert_cmpuint(named, ==, lattice_config_schema_get_n_aliases());
+	g_assert_null(lattice_config_schema_get_aliases("no.such.option"));
+	g_assert_null(lattice_config_schema_get_aliases(NULL));
+}
+
+/* Nothing typed, nothing sensible, too much. */
+static void
+test_search_edges(void)
+{
+	const gchar * const nothing[] = { "", "   ", "?!", "xyzzyplugh", "\xff\xfe" };
+	g_autofree gchar *huge = g_strnfill(100000, 'a');
+	g_auto(GStrv) null = lattice_config_schema_search(NULL);
+	g_auto(GStrv) long_one = lattice_config_schema_search(huge);
+	g_auto(GStrv) filler = lattice_config_schema_search("on");
+	g_auto(GStrv) half = lattice_config_schema_search("xyzzy font");
+	guint i;
+
+	g_assert_null(null[0]);
+	g_assert_null(long_one[0]);
+	for (i = 0; i < G_N_ELEMENTS(nothing); i++)
+	{
+		g_auto(GStrv) found = lattice_config_schema_search(nothing[i]);
+
+		g_assert_null(found[0]);
+	}
+	/* a word that says nothing is all there is: the start of "online" */
+	g_assert_nonnull(filler[0]);
+	/* one word that goes with nothing does not hide the other's */
+	g_assert_cmpstr(half[0], ==, "ui.font");
+}
+
 int
 main(
 	int   argc,
@@ -281,5 +392,8 @@ main(
 	g_test_add_func("/schema/validator-edges", test_validator_edges);
 	g_test_add_func("/schema/start-page", test_start_page);
 	g_test_add_func("/schema/ai-options", test_ai_options);
+	g_test_add_func("/schema/search", test_search);
+	g_test_add_func("/schema/search-names", test_search_names);
+	g_test_add_func("/schema/search-edges", test_search_edges);
 	return g_test_run();
 }
