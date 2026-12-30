@@ -240,6 +240,7 @@ row_option(
 /* ── string lists ────────────────────────────────────────────────────── */
 
 static void list_fill(Prefs *prefs, GtkWidget *expander);
+static gchar *row_subtitle(const LatticeConfigOption *opt);
 
 /* The list value with entry @skip removed (or none, -1) and @extra appended. */
 static gchar *
@@ -303,7 +304,8 @@ on_list_add(
  * list_fill:
  *
  * (Re)builds a string list's rows from the stored value: one row per
- * entry (plain text, with a remove button) and the add row last.
+ * entry (plain text, with a remove button) and the add row last, which
+ * shows the schema's example of an entry.
  * AdwExpanderRow cannot list its rows, so they are kept on it.
  */
 static void
@@ -314,7 +316,9 @@ list_fill(
 	GPtrArray *rows;
 	const LatticeConfigOption *opt;
 	g_auto(GStrv) list = NULL;
+	g_autofree gchar *what = NULL;
 	g_autofree gchar *subtitle = NULL;
+	g_autofree gchar *add_title = NULL;
 	GtkWidget *add;
 	guint i;
 
@@ -345,7 +349,11 @@ list_fill(
 		g_ptr_array_add(rows, row);
 	}
 	add = adw_entry_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(add), "Add\xe2\x80\xa6");
+	/* an example may hold a quote or a "<": it is text */
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(add), FALSE);
+	add_title = opt->example != NULL ? g_strdup_printf("Add, for example %s", opt->example)
+	                                 : g_strdup("Add\xe2\x80\xa6");
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(add), add_title);
 	adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(add), TRUE);
 	g_object_set_data(G_OBJECT(add), "lattice-expander", expander);
 	g_signal_connect(add, "apply", G_CALLBACK(on_list_add), prefs);
@@ -353,8 +361,9 @@ list_fill(
 	adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), add);
 	g_ptr_array_add(rows, add);
 
-	subtitle = (list[0] == NULL) ? g_strdup("None")
-	           : g_strdup_printf("%u entr%s", g_strv_length(list), g_strv_length(list) == 1 ? "y" : "ies");
+	what = row_subtitle(opt);
+	subtitle = (list[0] == NULL) ? g_strdup_printf("%s\nNone", what)
+	           : g_strdup_printf("%s\n%u entr%s", what, g_strv_length(list), g_strv_length(list) == 1 ? "y" : "ies");
 	adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(expander), subtitle);
 }
 
