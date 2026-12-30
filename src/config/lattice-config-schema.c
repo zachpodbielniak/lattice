@@ -187,6 +187,10 @@ static const LatticeConfigOption schema[] = {
 	  "Play a sound with notifications." },
 	{ "notifications.mentions_only", B, NF, "false", NULL, 0, 0, NULL,
 	  "Only notify for mentions and direct messages." },
+	{ "notifications.push", B, SC, "false", NULL, 0, 0, NULL,
+	  "iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says \"New message\"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name." },
+	{ "notifications.push_gateway", T, CM, "", NULL, 0, 0, "https://matrix.example.org/_matrix/push/v1/notify",
+	  "iOS only: the push gateway that passes notifications to Apple. It needs the app's own key for Apple. Empty: the one at your homeserver's address." },
 	{ "notifications.muted_rooms", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
 	  "Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected." },
 	{ "notifications.muted_spaces", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
@@ -962,10 +966,15 @@ lattice_config_option_is_for_this_system(
 			return FALSE;
 	}
 	return TRUE;
-#elif defined(__APPLE__)
+#else
+	/* an app of another system gets nothing from Apple's push service */
+	if (g_str_has_prefix(option->key, "notifications.push"))
+		return FALSE;
+#ifdef __APPLE__
 	return TRUE;
 #else
 	return (option->flags & LATTICE_CONFIG_FLAG_MACOS) == 0;
+#endif
 #endif
 }
 

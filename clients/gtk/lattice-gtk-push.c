@@ -1,0 +1,494 @@
+/* lattice-gtk-push.c - notifications through Apple while lattice is closed
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * iOS stops an app that left the screen, so only Apple can tell of a new
+ * message then (`notifications.push`, off at first).  With it on, lattice
+ * asks iOS for this device's token and registers it at the homeserver of
+ * every account (lattice_account_add_apple_pusher_async()); off, it takes
+ * it back.  What comes is "New message" and a room id: touching it opens
+ * the room, once the accounts are read and the app lock is open.
+ *
+ * The token lets whoever has it and the app's key write to this device: it
+ * is never logged, shown or stored.
+ */
+
+#include "lattice-gtk-private.h"
+
+#ifdef LATTICE_GTK_IOS
+
+#include <libreios-push.h>
+
+#include "../ios/lattice-ios.h"
+
+/* on an account, while its homeserver has this device: "" on the way there */
+#define REGISTERED "lattice-push"
+
+struct _LatticeGtkPush
+{
+	LatticeGtkBackend *backend;    /* NULL once stopped */
+	GCancellable      *cancellable;
+	gchar             *token;      /* secret */
+	gchar             *app_id;
+	gchar             *room_id;    /* touched, not opened yet */
+	gboolean           asking;     /* for the token */
+	gboolean           told;       /* the user changed the option: say what fails */
+};
+
+static void
+push_clear(
+	gpointer data
+){
+	LatticeGtkPush *push = data;
+
+	g_clear_object(&push->cancellable);
+	g_free(push->token);
+	g_free(push->app_id);
+	g_free(push->room_id);
+}
+
+static void
+push_unref(
+	LatticeGtkPush *push
+){
+	g_rc_box_release_full(push, push_clear);
+}
+
+static LatticeConfig *
+push_config(
+	LatticeGtkPush *push
+){
+	return lattice_app_get_config(push->backend->app);
+}
+
+static gboolean
+push_wanted(
+	LatticeGtkPush *push
+){
+	return lattice_config_get_boolean(push_config(push), "notifications.push") &&
+	       lattice_config_get_boolean(push_config(push), "notifications.enabled");
+}
+
+/*
+ * lattice_gtk_push_active:
+ *
+ * Returns: whether Apple tells of @account_id's messages while lattice is
+ *   not in front, so that lattice itself must not tell of them again
+ */
+gboolean
+lattice_gtk_push_active(
+	LatticeGtkBackend *self,
+	const gchar       *account_id
+){
+	LatticeAccount *account;
+	const gchar *state;
+
+	if (self->push == NULL || account_id == NULL || !push_wanted(self->push))
+		return FALSE;
+	account = lattice_account_manager_lookup(lattice_app_get_accounts(self->app), account_id);
+	state = account != NULL ? g_object_get_data(G_OBJECT(account), REGISTERED) : NULL;
+	return state != NULL && *state != '\0';
+}
+
+/* ── the room of a notification ──────────────────────────────────────── */
+
+static void
+open_touched_room(
+	LatticeGtkPush *push
+){
+	LatticeGtkBackend *self = push->backend;
+	LatticeAccountManager *manager = lattice_app_get_accounts(self->app);
+	GListModel *accounts = lattice_account_manager_get_accounts(manager);
+	LatticeAccount *account;
+	g_autofree gchar *room_id = NULL;
+
+	if (push->room_id == NULL || self->window == NULL || self->accounts_loading || lattice_gtk_is_locked(self) ||
+	    g_list_model_get_n_items(accounts) == 0)
+		return;
+	account = lattice_account_manager_find_room_account(manager, push->room_id);
+	/* with one account the room can still come with the next sync */
+	if (account == NULL && g_list_model_get_n_items(accounts) > 1)
+		return;
+	room_id = g_steal_pointer(&push->room_id);
+	lattice_gtk_show_room(self, account != NULL ? lattice_account_get_user_id(account) : NULL, room_id);
+}
+
+static void
+on_touched(
+	const gchar *room_id,
+	gpointer     user_data
+){
+	LatticeGtkPush *push = user_data;
+
+	if (room_id == NULL)
+		return;
+	g_free(push->room_id);
+	push->room_id = g_strdup(room_id);
+	open_touched_room(push);
+}
+
+/* ── the pushers ─────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkPush *push;    /* ref */
+	gchar          *token;
+} Registering;
+
+static void
+on_registered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Registering *registering = user_data;
+	LatticeGtkPush *push = registering->push;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_account_pusher_finish(LATTICE_ACCOUNT(source), result, &error);
+
+	/* changed meanwhile: that change has seen to it */
+	if (push->backend != NULL && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		/* a failure is tried again when the account is next online */
+		g_object_set_data_full(source, REGISTERED, ok ? g_strdup(registering->token) : NULL, g_free);
+		if (!ok && push->told)
+			lattice_gtk_toast(push->backend, error->message);
+		else if (!ok)
+			g_message("push: %s", error->message);
+		else if (push->told)
+			lattice_gtk_toast(push->backend, "Notifications come while lattice is closed");
+		push->told = FALSE;
+	}
+	push_unref(push);
+	g_free(registering->token);
+	g_free(registering);
+}
+
+/* The gateway of the option, or the one beside @account's homeserver. */
+static gchar *
+gateway_for(
+	LatticeGtkPush *push,
+	LatticeAccount *account
+){
+	g_autofree gchar *set = lattice_config_get_string(push_config(push), "notifications.push_gateway");
+	const gchar *homeserver = lattice_account_get_homeserver(account);
+	gsize n;
+
+	if (set != NULL && *set != '\0')
+		return g_steal_pointer(&set);
+	if (homeserver == NULL)
+		return NULL;
+	for (n = strlen(homeserver); n > 0 && homeserver[n - 1] == '/'; n--);
+	return g_strdup_printf("%.*s/_matrix/push/v1/notify", (gint)n, homeserver);
+}
+
+static void
+register_account(
+	LatticeGtkPush *push,
+	LatticeAccount *account
+){
+	Registering *registering;
+	g_autofree gchar *gateway = NULL;
+	g_autofree gchar *device = NULL;
+
+	if (push->token == NULL || push->app_id == NULL || !push_wanted(push) || !lattice_account_get_signed_in(account) ||
+	    lattice_account_get_sync_state(account) != LATTICE_SYNC_STATE_ONLINE ||
+	    g_object_get_data(G_OBJECT(account), REGISTERED) != NULL)
+		return;
+	gateway = gateway_for(push, account);
+	device = lattice_ios_push_dup_device_name();
+	g_object_set_data_full(G_OBJECT(account), REGISTERED, g_strdup(""), g_free);
+	registering = g_new0(Registering, 1);
+	registering->push = g_rc_box_acquire(push);
+	registering->token = g_strdup(push->token);
+	lattice_account_add_apple_pusher_async(account, gateway, push->token, push->app_id, device,
+	                                       lattice_config_get_boolean(push_config(push), "notifications.sound"),
+	                                       push->cancellable, on_registered, registering);
+}
+
+static void
+on_account_changed(
+	LatticeAccount *account,
+	GParamSpec     *pspec,
+	gpointer        user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)pspec;
+	if (self->push == NULL)
+		return;
+	register_account(self->push, account);
+	open_touched_room(self->push);
+}
+
+static void
+on_accounts_changed(
+	GListModel *accounts,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self = user_data;
+	guint i;
+
+	(void)removed;
+	if (self->push == NULL)
+		return;
+	for (i = position; i < position + added; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+
+		/* one that only moved is followed already */
+		g_signal_handlers_disconnect_by_func(account, on_account_changed, self);
+		g_signal_connect_object(account, "notify::sync-state", G_CALLBACK(on_account_changed), self, 0);
+		on_account_changed(account, NULL, self);
+	}
+}
+
+static void
+for_each_account(
+	LatticeGtkPush *push,
+	void          (*func)(LatticeGtkPush *push, LatticeAccount *account)
+){
+	GListModel *accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(push->backend->app));
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(accounts); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+
+		func(push, account);
+	}
+}
+
+static void
+on_removed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkPush *push = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_account_pusher_finish(LATTICE_ACCOUNT(source), result, &error) && push->backend != NULL)
+		lattice_gtk_toast(push->backend, error->message);
+	push_unref(push);
+}
+
+static void
+unregister_account(
+	LatticeGtkPush *push,
+	LatticeAccount *account
+){
+	/* one on its way there too: the homeserver takes them in turn */
+	if (g_object_get_data(G_OBJECT(account), REGISTERED) == NULL)
+		return;
+	g_object_set_data(G_OBJECT(account), REGISTERED, NULL);
+	if (push->token != NULL && push->app_id != NULL)
+		lattice_account_remove_pusher_async(account, push->app_id, push->token, NULL, on_removed,
+		                                    g_rc_box_acquire(push));
+}
+
+static void
+forget_registered(
+	LatticeGtkPush *push,
+	LatticeAccount *account
+){
+	(void)push;
+	g_object_set_data(G_OBJECT(account), REGISTERED, NULL);
+}
+
+/* ── the token ───────────────────────────────────────────────────────── */
+
+static void
+app_id_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)data;
+	(void)cancellable;
+	g_task_return_pointer(task, lattice_ios_push_dup_app_id(), g_free);
+}
+
+static void
+on_app_id(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkPush *push = user_data;
+
+	(void)source;
+	g_free(push->app_id);
+	push->app_id = g_task_propagate_pointer(G_TASK(result), NULL);
+	push->asking = FALSE;
+	if (push->backend != NULL)
+		for_each_account(push, register_account);
+	push_unref(push);
+}
+
+static void
+on_token(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkPush *push = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GTask) task = NULL;
+	gchar *token = libreios_push_get_token_finish(result, &error);
+
+	(void)source;
+	if (token == NULL)
+	{
+		push->asking = FALSE;
+		if (push->backend != NULL && push->told)
+		{
+			push->told = FALSE;
+			lattice_gtk_toast(push->backend, error->message);
+			/* the switch does not stay on for nothing */
+			if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED) ||
+			    g_error_matches(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED))
+			{
+				(void)lattice_config_set_boolean(push_config(push), "notifications.push", FALSE, NULL);
+				lattice_config_save_in_background(push_config(push));
+			}
+		}
+		else
+			g_message("push: %s", error->message);
+		push_unref(push);
+		return;
+	}
+	g_free(push->token);
+	push->token = token;
+	task = g_task_new(NULL, NULL, on_app_id, push);
+	g_task_run_in_thread(task, app_id_thread);
+}
+
+static void
+ask_token(
+	LatticeGtkPush *push
+){
+	if (push->asking)
+		return;
+	push->asking = TRUE;
+	libreios_push_get_token_async(NULL, on_token, g_rc_box_acquire(push));
+}
+
+static void
+on_option(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+	LatticeGtkPush *push = self->push;
+
+	(void)config;
+	if (push == NULL)
+		return;
+	g_cancellable_cancel(push->cancellable);
+	g_object_unref(push->cancellable);
+	push->cancellable = g_cancellable_new();
+	if (!push_wanted(push))
+	{
+		push->told = FALSE;
+		for_each_account(push, unregister_account);
+		return;
+	}
+	/* the same token replaces its pusher, with the new address or sound */
+	for_each_account(push, forget_registered);
+	push->told = g_strcmp0(key, "notifications.sound") != 0;
+	if (push->token != NULL && push->app_id != NULL)
+		for_each_account(push, register_account);
+	else
+		ask_token(push);
+}
+
+/* ── start and stop ──────────────────────────────────────────────────── */
+
+static void
+on_locked(
+	GObject    *lock,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)lock;
+	(void)pspec;
+	if (self->push != NULL)
+		open_touched_room(self->push);
+}
+
+/*
+ * lattice_gtk_push_start:
+ *
+ * Follows the options and the accounts, before these are loaded.
+ */
+void
+lattice_gtk_push_start(
+	LatticeGtkBackend *self
+){
+	static const gchar *const options[] = {
+		"changed::notifications.push", "changed::notifications.push_gateway", "changed::notifications.enabled",
+		"changed::notifications.sound"
+	};
+	LatticeConfig *config = lattice_app_get_config(self->app);
+	GListModel *accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(self->app));
+	guint i;
+
+	self->push = g_rc_box_new0(LatticeGtkPush);
+	self->push->backend = self;
+	self->push->cancellable = g_cancellable_new();
+	for (i = 0; i < G_N_ELEMENTS(options); i++)
+		g_signal_connect_object(config, options[i], G_CALLBACK(on_option), self, 0);
+	g_signal_connect_object(accounts, "items-changed", G_CALLBACK(on_accounts_changed), self, 0);
+	on_accounts_changed(accounts, 0, 0, g_list_model_get_n_items(accounts), self);
+	/* after the lock page is gone (lattice-gtk-lock.c) */
+	g_signal_connect_object(lattice_app_get_app_lock(self->app), "notify::locked", G_CALLBACK(on_locked), self,
+	                        G_CONNECT_AFTER);
+	lattice_ios_push_set_handler(on_touched, self->push);
+	/* the token can be another one at each start */
+	if (push_wanted(self->push))
+		ask_token(self->push);
+}
+
+void
+lattice_gtk_push_stop(
+	LatticeGtkBackend *self
+){
+	LatticeGtkPush *push = g_steal_pointer(&self->push);
+
+	if (push == NULL)
+		return;
+	lattice_ios_push_set_handler(NULL, NULL);
+	g_cancellable_cancel(push->cancellable);
+	push->backend = NULL;
+	push_unref(push);
+}
+
+/* The accounts are read: lattice_gtk_accounts_load() is over. */
+void
+lattice_gtk_push_accounts_loaded(
+	LatticeGtkBackend *self
+){
+	if (self->push != NULL)
+		open_touched_room(self->push);
+}
+
+void
+lattice_gtk_push_withdraw(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+){
+	if (self->push != NULL && room_id != NULL)
+		lattice_ios_push_withdraw(room_id);
+}
+
+#endif /* LATTICE_GTK_IOS */

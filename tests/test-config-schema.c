@@ -37,6 +37,7 @@ test_other_systems(void)
 {
 	g_autofree gchar *all = lattice_config_schema_render_yaml();
 	g_autofree gchar *here = lattice_config_schema_render_system_yaml();
+	const gchar * const ios[] = { "notifications.push", "notifications.push_gateway" };
 	const gchar * const macos[] = { "media.macos", "media.macos.animate_unencrypted", "media.macos.animate_encrypted" };
 #ifdef __APPLE__
 	gboolean shown = TRUE;
@@ -53,10 +54,19 @@ test_other_systems(void)
 		g_assert_nonnull(o);
 		g_assert_cmpint(lattice_config_option_is_for_this_system(o), ==, shown);
 	}
+	for (i = 0; i < G_N_ELEMENTS(ios); i++)
+	{
+		const LatticeConfigOption *o = lattice_config_schema_lookup(ios[i]);
+
+		g_assert_nonnull(o);
+		g_assert_false(lattice_config_option_is_for_this_system(o));
+	}
 	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
 		if (!lattice_config_option_is_for_this_system(lattice_config_schema_get_option(i)))
 			others++;
-	g_assert_cmpuint(others, ==, shown ? 0 : G_N_ELEMENTS(macos));
+	g_assert_cmpuint(others, ==, G_N_ELEMENTS(ios) + (shown ? 0 : G_N_ELEMENTS(macos)));
+	g_assert_nonnull(strstr(all, "  push: false\n"));
+	g_assert_null(strstr(here, "  push: false\n"));
 	g_assert_true(lattice_config_option_is_for_this_system(lattice_config_schema_lookup("media.strip_metadata")));
 
 	g_assert_nonnull(strstr(all, "  macos:\n"));

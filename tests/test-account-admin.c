@@ -559,6 +559,84 @@ test_pushers(void)
 	fixture_clear(&f);
 }
 
+/*
+ * A pusher for Apple: the gateway is looked for first, without the access
+ * token, and what the homeserver is told holds no more than ids and the
+ * same words for every message.
+ */
+static void
+test_apple_pusher(void)
+{
+	Fixture f;
+	GAsyncResult *result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autofree gchar *gateway = NULL;
+	JsonObject *data;
+	JsonObject *aps;
+	const gchar *path = "/_matrix/push/v1/notify";
+
+	fixture_init(&f);
+	gateway = g_strconcat(lattice_account_get_homeserver(f.account), path, NULL);
+	mock_homeserver_add_response(f.th->mock, "POST", "/_matrix/client/v3/pushers/set", 200, "{}", NULL, NULL);
+
+	/* no gateway there: the homeserver is not asked */
+	mock_homeserver_add_response(f.th->mock, "GET", path, 404, "{\"errcode\":\"M_UNRECOGNIZED\"}", NULL, NULL);
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL,
+	                                       mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"), ==, 0);
+
+	/* nor for an address or a token that cannot be */
+	lattice_account_add_apple_pusher_async(f.account, "http://gateway.example/_matrix/push/v1/notify", "00ff",
+	                                       "org.example.app", NULL, TRUE, NULL, mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	lattice_account_add_apple_pusher_async(f.account, gateway, "", "org.example.app", NULL, TRUE, NULL,
+	                                       mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	fixture_clear(&f);
+
+	/* one that takes only a POST */
+	fixture_init(&f);
+	g_free(gateway);
+	gateway = g_strconcat(lattice_account_get_homeserver(f.account), path, NULL);
+	mock_homeserver_add_response(f.th->mock, "POST", "/_matrix/client/v3/pushers/set", 200, "{}", NULL, NULL);
+	mock_homeserver_add_response(f.th->mock, "GET", path, 405, "", NULL, NULL);
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL,
+	                                       mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	g_assert_no_error(error);
+	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
+	g_assert_cmpstr(json_object_get_string_member(body, "kind"), ==, "http");
+	g_assert_cmpstr(json_object_get_string_member(body, "app_id"), ==, "org.example.app.dev");
+	g_assert_cmpstr(json_object_get_string_member(body, "pushkey"), ==, "00ff");
+	g_assert_true(json_object_get_boolean_member(body, "append"));
+	data = json_object_get_object_member(body, "data");
+	g_assert_cmpstr(json_object_get_string_member(data, "format"), ==, "event_id_only");
+	g_assert_cmpstr(json_object_get_string_member(data, "url"), ==, gateway);
+	aps = json_object_get_object_member(json_object_get_object_member(data, "default_payload"), "aps");
+	g_assert_cmpstr(json_object_get_string_member(aps, "sound"), ==, "default");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(aps, "alert"), "body"), ==,
+	                "New message");
+	g_clear_pointer(&body, json_object_unref);
+
+	/* silent */
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, NULL,
+	                                       mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
+	data = json_object_get_object_member(body, "data");
+	aps = json_object_get_object_member(json_object_get_object_member(data, "default_payload"), "aps");
+	g_assert_false(json_object_has_member(aps, "sound"));
+	fixture_clear(&f);
+}
+
 int
 main(
 	int    argc,
@@ -571,5 +649,6 @@ main(
 	g_test_add_func("/account-admin/deactivate", test_deactivate);
 	g_test_add_func("/account-admin/devices", test_devices_via_matrix_glib);
 	g_test_add_func("/account-admin/pushers", test_pushers);
+	g_test_add_func("/account-admin/apple-pusher", test_apple_pusher);
 	return g_test_run();
 }

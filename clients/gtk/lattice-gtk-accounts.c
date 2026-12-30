@@ -84,6 +84,12 @@ notifier_show(
 	     g_strcmp0(lattice_account_get_user_id(account), lattice_notification_get_account_id(notification)) == 0) &&
 	    lattice_gtk_window_shows_room(self->backend, lattice_notification_get_room_id(notification)))
 		return TRUE;
+#ifdef LATTICE_GTK_IOS
+	/* out of sight Apple tells of it: not twice */
+	if (!lattice_gtk_window_in_front(self->backend->window) &&
+	    lattice_gtk_push_active(self->backend, lattice_notification_get_account_id(notification)))
+		return TRUE;
+#endif
 	body = lattice_notification_get_body(notification);
 	n = g_notification_new(lattice_notification_get_title(notification));
 	g_notification_set_body(n, body != NULL ? body : "New message");
@@ -114,6 +120,9 @@ notifier_withdraw(
 		return;
 	id = notification_id(account_id, room_id);
 	g_application_withdraw_notification(G_APPLICATION(self->backend->adw_app), id);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_withdraw(self->backend, room_id);
+#endif
 }
 
 static void
@@ -520,6 +529,9 @@ on_loaded(
 			lattice_gtk_toast(self, error->message);
 	}
 	on_rooms_changed(NULL, self);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_accounts_loaded(self);
+#endif
 	if (error == NULL && self->sign_in_again && self->window != NULL)
 	{
 		self->sign_in_again = FALSE;
@@ -644,6 +656,9 @@ lattice_gtk_accounts_start(
 	if (self->smoke)
 		lattice_account_manager_use_memory_secrets(manager);
 	lattice_gtk_held_start(self);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_start(self);
+#endif
 	lattice_gtk_accounts_load(self);
 }
 
@@ -653,6 +668,9 @@ lattice_gtk_accounts_stop(
 	LatticeGtkBackend *self
 ){
 	lattice_gtk_held_stop(self);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_stop(self);
+#endif
 	if (self->notifier != NULL)
 	{
 		LATTICE_GTK_NOTIFIER(self->notifier)->backend = NULL;

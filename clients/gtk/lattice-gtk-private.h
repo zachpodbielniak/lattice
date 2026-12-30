@@ -109,6 +109,9 @@ G_BEGIN_DECLS
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
 typedef struct _LatticeGtkHeld LatticeGtkHeld;
+#ifdef LATTICE_GTK_IOS
+typedef struct _LatticeGtkPush LatticeGtkPush;
+#endif
 typedef struct _LatticeGtkChat LatticeGtkChat;
 typedef struct _LatticeGtkCallView LatticeGtkCallView;
 
@@ -225,6 +228,9 @@ struct _LatticeGtkBackend
 	GtkWidget           *account_popover;  /* weak */
 	GObject             *notifier;         /* LatticeNotifier */
 	GObject             *prompt;           /* LatticeSecretPrompt */
+#ifdef LATTICE_GTK_IOS
+	LatticeGtkPush      *push;             /* lattice-gtk-push.c */
+#endif
 	LatticeSystemKey    *system_key;       /* Android's or iOS's; NULL elsewhere */
 	gboolean             accounts_loading; /* the accounts are being read and unlocked */
 	gboolean             sign_in_again;    /* its key was lost: once the accounts are listed */
@@ -763,6 +769,36 @@ void
 lattice_gtk_create_space_show(
 	LatticeGtkBackend *self
 );
+
+/* lattice-gtk-push.c: notifications through Apple */
+#ifdef LATTICE_GTK_IOS
+void
+lattice_gtk_push_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_push_stop(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_push_accounts_loaded(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_push_active(
+	LatticeGtkBackend *self,
+	const gchar       *account_id
+);
+
+void
+lattice_gtk_push_withdraw(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+#endif
 
 /* lattice-gtk-pushers.c: push gateways */
 void

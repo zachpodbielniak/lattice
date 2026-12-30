@@ -167,6 +167,14 @@ Desktop and terminal notifications.
 - =notifications.mentions_only= :: Only notify for mentions and direct messages.
   - Type: boolean; default =false=
 
+- =notifications.push= :: iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says "New message"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name.
+  - Type: boolean; default =false=
+  - Security-relevant: loosening it asks for confirmation
+
+- =notifications.push_gateway= :: iOS only: the push gateway that passes notifications to Apple. It needs the app's own key for Apple. Empty: the one at your homeserver's address.
+  - Type: string; default =""=
+  - Optional; example =https://matrix.example.org/_matrix/push/v1/notify=
+
 - =notifications.muted_rooms= :: Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected.
   - Type: list of strings; default empty
   - Optional; example =!abcdefg:example.org=
