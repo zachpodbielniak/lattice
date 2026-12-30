@@ -59,6 +59,13 @@ lattice_matrix_bridge_get_rooms(
 	LatticeMatrixBridge *self
 );
 
+/* The timeline of a room when it is built already, else NULL. */
+G_GNUC_INTERNAL LatticeTimelineModel *
+lattice_matrix_bridge_peek_timeline(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+);
+
 G_GNUC_INTERNAL LatticeTimelineModel *
 lattice_matrix_bridge_get_timeline(
 	LatticeMatrixBridge *self,

@@ -62,6 +62,9 @@ struct _LatticeTimelineModel
 	GHashTable           *dividers;  /* "YYYYMMDD" -> divider item */
 	LatticeTimelineItem  *marker;
 	gchar                *fully_read;
+	LatticeTimelineItem  *seen;      /* the newest event that arrived in view, or NULL */
+	gboolean              marking;   /* the rows being reported bring the unread marker in */
+	gboolean              in_view;   /* and a listener said they were read as they came */
 	GHashTable           *dirty;     /* items changed in place since the last rebuild */
 	GHashTable           *threads;   /* root event id -> LatticeThread (summaries) */
 	GHashTable           *polls;     /* poll start event id -> LatticePoll */
@@ -180,6 +183,7 @@ lattice_timeline_model_finalize(
 	self = LATTICE_TIMELINE_MODEL(object);
 	g_free(self->own_user_id);
 	g_free(self->mono);
+	g_clear_object(&self->seen);
 	g_free(self->fully_read);
 	g_ptr_array_unref(self->events);
 	g_ptr_array_unref(self->items);
@@ -365,6 +369,74 @@ breaks_runs(
 	       kind == LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING;
 }
 
+/* Whether @item is the newest event that came in view: by its id as well,
+ * as a timeline read anew has another item for the same event. */
+static gboolean
+is_seen(
+	LatticeTimelineModel *self,
+	LatticeTimelineItem  *item
+){
+	const gchar *event_id;
+
+	if (self->seen == NULL)
+		return FALSE;
+	if (item == self->seen)
+		return TRUE;
+	event_id = lattice_timeline_item_get_event_id(item);
+	return event_id != NULL && g_strcmp0(event_id, lattice_timeline_item_get_event_id(self->seen)) == 0;
+}
+
+/*
+ * read_position:
+ *
+ * Where the reader is: the fully-read event or the newest one that came
+ * while the room was in view, whichever is later.
+ *
+ * Returns: its index in the events, or %G_MAXUINT when neither is loaded
+ */
+static guint
+read_position(
+	LatticeTimelineModel *self
+){
+	guint i;
+
+	if (self->fully_read == NULL && self->seen == NULL)
+		return G_MAXUINT;
+	for (i = self->events->len; i > 0; i--)
+	{
+		LatticeTimelineItem *item = self->events->pdata[i - 1];
+
+		if (is_seen(self, item) ||
+		    (self->fully_read != NULL &&
+		     g_strcmp0(lattice_timeline_item_get_event_id(item), self->fully_read) == 0))
+			return i - 1;
+	}
+	return G_MAXUINT;
+}
+
+/*
+ * drop_event:
+ *
+ * Takes @item out of the events.  When it is the newest one that came in
+ * view, the one before it is that now: what the reader has seen does not
+ * become new because a message went.
+ */
+static void
+drop_event(
+	LatticeTimelineModel *self,
+	LatticeTimelineItem  *item
+){
+	guint at;
+
+	if (is_seen(self, item) && g_ptr_array_find(self->events, item, &at))
+	{
+		LatticeTimelineItem *before = at > 0 ? self->events->pdata[at - 1] : NULL;
+
+		g_set_object(&self->seen, before);
+	}
+	g_ptr_array_remove(self->events, item);
+}
+
 /*
  * rebuild:
  *
@@ -377,6 +449,9 @@ rebuild(
 	LatticeTimelineModel *self
 ){
 	GPtrArray *next;
+	gboolean had_marker;
+	gboolean has_marker = FALSE;
+	guint read_at;
 	g_autoptr(GHashTable) used = NULL;
 	GHashTableIter it;
 	gpointer key;
@@ -391,6 +466,8 @@ rebuild(
 		return;
 	}
 	self->stale = FALSE;
+	had_marker = self->items->len == 0 || g_ptr_array_find(self->items, self->marker, NULL);
+	read_at = read_position(self);
 	next = g_ptr_array_new_with_free_func(g_object_unref);
 	used = g_hash_table_new(g_str_hash, g_str_equal);
 	zone = g_time_zone_new_local();
@@ -435,9 +512,11 @@ rebuild(
 		if (lattice_timeline_item_set_run_start(item, run))
 			mark_dirty(self, item);
 		g_ptr_array_add(next, g_object_ref(item));
-		if (self->fully_read != NULL && i + 1 < self->events->len &&
-		    g_strcmp0(lattice_timeline_item_get_event_id(item), self->fully_read) == 0)
+		if (i == read_at && i + 1 < self->events->len)
+		{
 			g_ptr_array_add(next, g_object_ref(self->marker));
+			has_marker = TRUE;
+		}
 		prev = item;
 	}
 
@@ -449,8 +528,39 @@ rebuild(
 			g_hash_table_iter_remove(&it);
 	}
 
+	self->marking = has_marker && !had_marker;
+	self->in_view = FALSE;
 	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty, NULL, NULL);
 	g_hash_table_remove_all(self->dirty);
+	self->marking = FALSE;
+
+	/* read as it came: the marker goes again before anything is drawn,
+	 * not when the server has answered */
+	if (self->in_view && self->events->len > 0)
+	{
+		self->in_view = FALSE;
+		g_set_object(&self->seen, self->events->pdata[self->events->len - 1]);
+		rebuild(self);
+	}
+}
+
+/*
+ * lattice_timeline_model_seen_internal:
+ *
+ * The room is marked read.  Called from a listener of the change that
+ * brings the unread marker in, the new messages arrived in front of the
+ * reader: they are not "new", and the marker is taken out once every
+ * listener has heard of the rows (never from inside the signal).  At any
+ * other time nothing happens: a marker that was there when the reader
+ * came goes when the fully-read event moves.  Only what is shown: the
+ * fully-read event stays the server's.
+ */
+void
+lattice_timeline_model_seen_internal(
+	LatticeTimelineModel *self
+){
+	if (self->marking)
+		self->in_view = TRUE;
 }
 
 /*
@@ -867,7 +977,7 @@ add_event(
 			unregister_reply(self, item);
 			g_hash_table_remove(self->dirty, item);
 			g_hash_table_remove(self->by_txn, data->txn_id);
-			g_ptr_array_remove(self->events, item);
+			drop_event(self, item);
 			lattice_timeline_model_replace_event(self, data);
 			rebuild(self);
 			return;
@@ -1120,7 +1230,7 @@ lattice_timeline_model_remove_local_echo(
 	journal(self, LATTICE_TIMELINE_OP_REMOVE_ECHO, NULL, txn_id, NULL, 0, NULL);
 	unregister_reply(self, item);
 	g_hash_table_remove(self->dirty, item);
-	g_ptr_array_remove(self->events, item);
+	drop_event(self, item);
 	g_hash_table_remove(self->by_txn, txn_id);
 	rebuild(self);
 	return TRUE;
@@ -1191,7 +1301,7 @@ lattice_timeline_model_remove_event(
 	g_hash_table_remove(self->by_id, event_id);
 	g_hash_table_remove(self->dirty, item);
 	refresh_replies(self, event_id);
-	g_ptr_array_remove(self->events, item);
+	drop_event(self, item);
 	rebuild(self);
 	return TRUE;
 }
@@ -1202,7 +1312,8 @@ lattice_timeline_model_remove_event(
  * @event_id: (nullable): the fully-read event (`m.fully_read`), or %NULL
  *
  * Places the unread marker after @event_id when it is loaded and is not
- * the last event; %NULL removes it.
+ * the last event; %NULL removes it.  Messages that arrived while the
+ * room was in view count as read whatever @event_id is.
  */
 void
 lattice_timeline_model_set_fully_read(
@@ -1309,7 +1420,8 @@ lattice_timeline_model_get_n_events(
  * @self: a #LatticeTimelineModel
  *
  * Forgets every event, pending relation and receipt (for a timeline
- * reset or a gap that cannot be filled).
+ * reset or a gap that cannot be filled).  Where the reader is stays
+ * known, for when the events come again.
  */
 void
 lattice_timeline_model_clear(
@@ -1325,6 +1437,16 @@ lattice_timeline_model_clear(
 	g_hash_table_remove_all(self->replies);
 	g_hash_table_remove_all(self->receipts);
 	g_hash_table_remove_all(self->dirty);
+	/* the newest one seen is known by its id when the events come again; an
+	 * echo has none yet, so the one before it stands for it */
+	while (self->seen != NULL && lattice_timeline_item_get_event_id(self->seen) == NULL)
+	{
+		g_autoptr(LatticeTimelineItem) echo = g_object_ref(self->seen);
+
+		drop_event(self, echo);
+		if (self->seen == echo)
+			g_clear_object(&self->seen);
+	}
 	g_ptr_array_set_size(self->events, 0);
 	rebuild(self);
 }
