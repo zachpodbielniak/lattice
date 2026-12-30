@@ -6,8 +6,8 @@
  * Clicking an image opens it in a dialog, first fitted to the window
  * (never enlarged).  From there:
  *
- *   - zoom: Ctrl + the scroll wheel (around the pointer), a touchpad
- *     pinch, + and - (keys or the header's buttons), up to
+ *   - zoom: Ctrl + the scroll wheel (around the pointer), a pinch on a
+ *     touchpad or a touchscreen, + and - (keys or the header's buttons), up to
  *     LATTICE_GTK_VIEWER_MAX_ZOOM times the image's own size;
  *   - 0 or the zoom label fits it again, 1 or "1:1" shows it at its own
  *     size, a double click switches between the fit and 100 % (200 % for
@@ -311,8 +311,10 @@ on_pinch_begin(
 ){
 	Viewer *v = user_data;
 
-	(void)gesture;
 	(void)sequence;
+	/* two fingers are for the image: not for the scroller, nor for the
+	 * sheet the dialog is on a phone, which one finger drags away */
+	gtk_gesture_set_state(gesture, GTK_EVENT_SEQUENCE_CLAIMED);
 	v->pinch_scale = current_scale(v);
 }
 
@@ -752,6 +754,7 @@ viewer_open(
 	g_signal_connect(controller, "scroll", G_CALLBACK(on_scroll), v);
 	gtk_widget_add_controller(v->scroller, controller);
 	gesture = gtk_gesture_zoom_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
 	g_signal_connect(gesture, "begin", G_CALLBACK(on_pinch_begin), v);
 	g_signal_connect(gesture, "scale-changed", G_CALLBACK(on_pinch), v);
 	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));

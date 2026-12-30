@@ -13,6 +13,8 @@
  *     picture.  The same stream moves into a fullscreen window (the
  *     dialog's video lets go of it meanwhile, so it plays once), and
  *     comes back on Escape, F, a double click or the window closing;
+ *   - a pinch zooms the picture, on a touchscreen or a touchpad, and a drag
+ *     then moves it;
  *   - keys, in the dialog and in fullscreen: Space plays or pauses, M
  *     mutes, Up / Down change the volume by 10 %, Left / Right seek 5 s;
  *   - pop out: the stream moves into a window of its own (resizable, with
@@ -309,7 +311,191 @@ on_click(
 		player_later(user_data, PLAYER_LATER_TOGGLE_FULLSCREEN);
 }
 
-/* The keys on @widget, the double click on @picture_area. */
+/* ── a closer look ───────────────────────────────────────────────────── */
+
+#define VIDEO_MAX_ZOOM (8.0)
+
+/* How a video is zoomed: a CSS transform on GtkVideo's own picture alone,
+ * so its controls stay as they are. */
+typedef struct
+{
+	GtkWidget      *video;       /* owns this */
+	GtkWidget      *picture;     /* in it */
+	GtkCssProvider *css;
+	gdouble         scale;       /* 1: fitted */
+	gdouble         x;           /* from the middle, in pixels */
+	gdouble         y;
+	gdouble         from_scale;  /* when the fingers came down */
+	gdouble         from_x;
+	gdouble         from_y;
+	gdouble         finger_x;
+	gdouble         finger_y;
+} VideoZoom;
+
+static void
+video_zoom_free(
+	gpointer data
+){
+	VideoZoom *zoom = data;
+
+	g_object_unref(zoom->css);
+	g_free(zoom);
+}
+
+static GtkWidget *
+find_picture(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	GtkWidget *found = GTK_IS_PICTURE(widget) ? widget : NULL;
+
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL;
+	     child = gtk_widget_get_next_sibling(child))
+		found = find_picture(child);
+	return found;
+}
+
+static void
+video_zoom_apply(
+	VideoZoom *zoom
+){
+	gdouble width = gtk_widget_get_width(zoom->picture);
+	gdouble height = gtk_widget_get_height(zoom->picture);
+	GdkPaintable *shown = gtk_picture_get_paintable(GTK_PICTURE(zoom->picture));
+	gdouble aspect = shown != NULL ? gdk_paintable_get_intrinsic_aspect_ratio(shown) : 0.0;
+	gdouble film_width = aspect > 0.0 ? MIN(width, height * aspect) : width;
+	gdouble film_height = aspect > 0.0 ? MIN(height, width / aspect) : height;
+	gdouble most_x = MAX(0.0, (film_width * zoom->scale - width) / 2.0);
+	gdouble most_y = MAX(0.0, (film_height * zoom->scale - height) / 2.0);
+	gchar x[G_ASCII_DTOSTR_BUF_SIZE];
+	gchar y[G_ASCII_DTOSTR_BUF_SIZE];
+	gchar scale[G_ASCII_DTOSTR_BUF_SIZE];
+	g_autofree gchar *css = NULL;
+
+	/* the film's edges stay outside the view, or it is in the middle: what
+	 * is black beside it is nothing to look at */
+	zoom->x = CLAMP(zoom->x, -most_x, most_x);
+	zoom->y = CLAMP(zoom->y, -most_y, most_y);
+	if (zoom->scale > 1.0)
+		css = g_strdup_printf("picture { transform: translate(%spx, %spx) scale(%s); }",
+		                      g_ascii_formatd(x, sizeof x, "%.2f", zoom->x),
+		                      g_ascii_formatd(y, sizeof y, "%.2f", zoom->y),
+		                      g_ascii_formatd(scale, sizeof scale, "%.4f", zoom->scale));
+	gtk_css_provider_load_from_string(zoom->css, css != NULL ? css : "");
+}
+
+static void
+on_video_pinch_begin(
+	GtkGesture       *gesture,
+	GdkEventSequence *sequence,
+	gpointer          user_data
+){
+	VideoZoom *zoom = user_data;
+
+	(void)sequence;
+	/* not for the sheet the dialog is on a phone */
+	gtk_gesture_set_state(gesture, GTK_EVENT_SEQUENCE_CLAIMED);
+	zoom->from_scale = zoom->scale;
+	zoom->from_x = zoom->x;
+	zoom->from_y = zoom->y;
+	if (!gtk_gesture_get_bounding_box_center(gesture, &zoom->finger_x, &zoom->finger_y))
+		zoom->finger_x = zoom->finger_y = 0;
+}
+
+/* What was between the fingers stays there. */
+static void
+on_video_pinch(
+	GtkGestureZoom *gesture,
+	gdouble         scale,
+	gpointer        user_data
+){
+	VideoZoom *zoom = user_data;
+	gdouble middle_x = gtk_widget_get_width(zoom->video) / 2.0;
+	gdouble middle_y = gtk_widget_get_height(zoom->video) / 2.0;
+	gdouble x = zoom->finger_x;
+	gdouble y = zoom->finger_y;
+	gdouble grown;
+
+	gtk_gesture_get_bounding_box_center(GTK_GESTURE(gesture), &x, &y);
+	zoom->scale = CLAMP(zoom->from_scale * scale, 1.0, VIDEO_MAX_ZOOM);
+	grown = zoom->scale / zoom->from_scale;
+	zoom->x = x - middle_x - (zoom->finger_x - middle_x - zoom->from_x) * grown;
+	zoom->y = y - middle_y - (zoom->finger_y - middle_y - zoom->from_y) * grown;
+	video_zoom_apply(zoom);
+}
+
+static void
+on_video_drag_begin(
+	GtkGestureDrag *gesture,
+	gdouble         x,
+	gdouble         y,
+	gpointer        user_data
+){
+	VideoZoom *zoom = user_data;
+	GtkWidget *under = gtk_widget_pick(zoom->video, x, y, GTK_PICK_DEFAULT);
+
+	/* the controls have sliders, which are dragged as well */
+	if (zoom->scale <= 1.0 ||
+	    (under != NULL && gtk_widget_get_ancestor(under, GTK_TYPE_MEDIA_CONTROLS) != NULL))
+		gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
+	zoom->from_x = zoom->x;
+	zoom->from_y = zoom->y;
+}
+
+static void
+on_video_drag_update(
+	GtkGestureDrag *gesture,
+	gdouble         dx,
+	gdouble         dy,
+	gpointer        user_data
+){
+	VideoZoom *zoom = user_data;
+
+	if (zoom->scale <= 1.0 || !gtk_drag_check_threshold(zoom->video, 0, 0, (gint)dx, (gint)dy))
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	zoom->x = zoom->from_x + dx;
+	zoom->y = zoom->from_y + dy;
+	video_zoom_apply(zoom);
+}
+
+/* A pinch on @video zooms its picture, and a drag then moves it. */
+static void
+make_zoomable(
+	GtkWidget *video
+){
+	GtkWidget *picture = find_picture(video);
+	GtkGesture *gesture;
+	VideoZoom *zoom;
+
+	if (picture == NULL)
+		return;
+	zoom = g_new0(VideoZoom, 1);
+	zoom->video = video;
+	zoom->picture = picture;
+	zoom->scale = 1.0;
+	zoom->css = gtk_css_provider_new();
+	/* for this one widget: one for the display would restyle every window
+	 * while the fingers move */
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+	gtk_style_context_add_provider(gtk_widget_get_style_context(picture), GTK_STYLE_PROVIDER(zoom->css),
+	                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+G_GNUC_END_IGNORE_DEPRECATIONS
+	gtk_widget_set_overflow(video, GTK_OVERFLOW_HIDDEN);
+	g_object_set_data_full(G_OBJECT(video), "lattice-video-zoom", zoom, video_zoom_free);
+	gesture = gtk_gesture_zoom_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
+	g_signal_connect(gesture, "begin", G_CALLBACK(on_video_pinch_begin), zoom);
+	g_signal_connect(gesture, "scale-changed", G_CALLBACK(on_video_pinch), zoom);
+	gtk_widget_add_controller(video, GTK_EVENT_CONTROLLER(gesture));
+	gesture = gtk_gesture_drag_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
+	g_signal_connect(gesture, "drag-begin", G_CALLBACK(on_video_drag_begin), zoom);
+	g_signal_connect(gesture, "drag-update", G_CALLBACK(on_video_drag_update), zoom);
+	gtk_widget_add_controller(video, GTK_EVENT_CONTROLLER(gesture));
+}
+
+/* The keys on @widget, the double click and the pinch on @picture_area. */
 static void
 attach_input(
 	Player    *p,
@@ -326,6 +512,7 @@ attach_input(
 	{
 		g_signal_connect(click, "pressed", G_CALLBACK(on_click), p);
 		gtk_widget_add_controller(picture_area, GTK_EVENT_CONTROLLER(click));
+		make_zoomable(picture_area);
 	}
 	else
 		g_object_unref(click);
