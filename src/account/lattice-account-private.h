@@ -561,6 +561,14 @@ lattice_account_dup_remote_ignored_internal(
 	LatticeAccount *self
 );
 
+/* The timeline of @room_id when something has asked for it before, else NULL:
+ * lattice_account_get_timeline() builds it, or opens it on the daemon. */
+G_GNUC_INTERNAL LatticeTimelineModel *
+lattice_account_peek_timeline_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
 /* The packs of @room_id ("": the account's own) as emotes.open answers. */
 G_GNUC_INTERNAL JsonObject *
 lattice_account_emotes_describe_internal(

@@ -753,6 +753,28 @@ on_attach_clicked(
 	                              lattice_gtk_target_new(chat));
 }
 
+#ifdef LATTICE_GTK_IOS
+/* A dialog for nothing but pictures and films is the photos of the phone,
+ * and there is no question for permission. */
+static void
+on_photos_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	g_autoptr(GtkFileDialog) dialog = NULL;
+
+	(void)button;
+	if (chat->controller == NULL)
+		return;
+	dialog = gtk_file_dialog_new();
+	gtk_file_dialog_set_title(dialog, "Photos and videos");
+	lattice_gtk_file_dialog_photos(dialog, TRUE);
+	gtk_file_dialog_open_multiple(dialog, GTK_WINDOW(chat->backend->window), NULL, on_files_chosen,
+	                              lattice_gtk_target_new(chat));
+}
+#endif
+
 /*
  * lattice_gtk_composer_attach_path:
  *
@@ -2298,6 +2320,21 @@ add_button_words(
 	}
 }
 
+/* the composer's edges are those of the messages */
+static void
+frame_margins(
+	LatticeGtkChat *chat
+){
+	GtkWidget *outer = chat->composer_clamp != NULL ? adw_clamp_get_child(ADW_CLAMP(chat->composer_clamp)) : NULL;
+
+	if (outer == NULL)
+		return;
+	gtk_widget_set_margin_start(outer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_end(outer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_start(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_end(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
+}
+
 /*
  * lattice_gtk_composer_set_narrow:
  *
@@ -2319,6 +2356,10 @@ lattice_gtk_composer_set_narrow(
 	GtkWidget *button;
 	GListModel *scheduled;
 
+	frame_margins(chat);
+	/* it keeps its line while nobody types, so that nothing jumps; a phone
+	 * has the header for it.  A narrow pane of a wide window keeps it */
+	gtk_widget_set_visible(chat->typing_revealer, !chat->narrow);
 	if (narrow == gtk_widget_get_visible(chat->composer_more))
 		return;
 	g_object_set_data(G_OBJECT(chat->scheduled_button), "lattice-narrow", GINT_TO_POINTER(narrow));
@@ -2407,8 +2448,8 @@ lattice_gtk_composer_new(
 	GtkEventController *keys;
 
 	outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-	gtk_widget_set_margin_start(outer, LATTICE_GTK_ROW_MARGIN);
-	gtk_widget_set_margin_end(outer, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_start(outer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_end(outer, lattice_gtk_timeline_margin(chat));
 	gtk_widget_set_margin_top(outer, 6);
 	gtk_widget_set_margin_bottom(outer, 12);
 
@@ -2444,6 +2485,9 @@ lattice_gtk_composer_new(
 	chat->banner_revealer = gtk_revealer_new();
 	gtk_revealer_set_child(GTK_REVEALER(chat->banner_revealer), banner);
 	gtk_box_append(GTK_BOX(outer), chat->banner_revealer);
+	/* closed, it has no height, but the space between two children */
+	gtk_widget_set_visible(chat->banner_revealer, FALSE);
+	lattice_gtk_revealer_hide_closed(chat->banner_revealer);
 
 	/* completion, right above the composer */
 	chat->completion_list = GTK_LIST_BOX(gtk_list_box_new());
@@ -2463,8 +2507,8 @@ lattice_gtk_composer_new(
 	/* over the end of the messages, not between them and the text: a phone
 	 * on its side has no height left for it, and nothing moves as it opens */
 	gtk_widget_set_valign(chat->completion_revealer, GTK_ALIGN_END);
-	gtk_widget_set_margin_start(chat->completion_revealer, LATTICE_GTK_ROW_MARGIN);
-	gtk_widget_set_margin_end(chat->completion_revealer, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_start(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_end(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
 	gtk_overlay_add_overlay(GTK_OVERLAY(chat->overlay), chat->completion_revealer);
 
 	/* attachment chips */
@@ -2481,6 +2525,14 @@ lattice_gtk_composer_new(
 	gtk_box_append(GTK_BOX(row), attach);
 	/* "New poll" and "Share location" (lattice-gtk-poll.c) */
 	lattice_gtk_poll_composer_buttons(chat, row);
+#ifdef LATTICE_GTK_IOS
+	{
+		GtkWidget *photos = icon_button("image-x-generic-symbolic", "Photos and videos");
+
+		g_signal_connect(photos, "clicked", G_CALLBACK(on_photos_clicked), chat);
+		gtk_box_prepend(GTK_BOX(chat->composer_extra), photos);
+	}
+#endif
 	chat->composer_more = gtk_menu_button_new();
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(chat->composer_more), "list-add-symbolic");
 	gtk_widget_set_tooltip_text(chat->composer_more, "Attach files, a sticker, a poll, a location or a game");
@@ -2498,6 +2550,8 @@ lattice_gtk_composer_new(
 	gtk_text_view_set_bottom_margin(chat->text, 7);
 	gtk_text_view_set_left_margin(chat->text, 2);
 	gtk_text_view_set_accepts_tab(chat->text, FALSE);
+	/* a keyboard on the screen starts a sentence with a capital letter */
+	gtk_text_view_set_input_hints(chat->text, GTK_INPUT_HINT_UPPERCASE_SENTENCES);
 	gtk_widget_set_hexpand(GTK_WIDGET(chat->text), TRUE);
 	g_signal_connect(chat->buffer, "changed", G_CALLBACK(on_buffer_changed), chat);
 	/* Ctrl+V of files or an image attaches them (on_paste_clipboard) */

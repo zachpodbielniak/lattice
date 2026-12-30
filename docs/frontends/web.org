@@ -44,6 +44,7 @@ The frontend is compiled into the =lattice= binary when =WEB=1= (auto-detected: 
 | File | Does |
 |------+------|
 | =lattice-web-private.h= | the backend struct and the functions the files share |
+| =lattice-web-account.c= | the account: profile, themes, settings, switching, signing out |
 | =lattice-web-backend.c= | the =LatticeBackend=, the =HtmxServer=, the guard middleware (size, headers, Host, session, CSRF, Origin), the access token and sessions, static files, =/theme.css=, the =/events= stream |
 | =lattice-web-render.c= | all HTML: the document shell (=HtmxBuilder=), the room list with unread badges, the timeline with run grouping, the composer, the gates (token, app lock, passphrase, sign-in), built with htmx-glib's typed elements |
 | =lattice-web-routes.c= | what requests do: open a room, send, reply, react, edit, cancel; sign-in, the passphrase prompt (=LatticeSecretPrompt=), the app lock; the notifier (=LatticeNotifier=) |
@@ -104,12 +105,20 @@ One document (=GET /=) with two panes: the sidebar (room list, status line with 
 | =POST /complete/apply= (=room=, =thread=, =body=, =cursor=, =key= = the position in the list) | the composer holding the completed text, the cursor after the insertion | =#composer= |
 | =GET /room-settings?room=ID[&part=1]= | the room's settings in the chat pane's place (=part=1=: =#room-settings= only) | =#chat= |
 | =POST /room/name=, =/room/topic=, =/room/notify=, =/room/join-rule=, =/room/history= (=room=, =value=) | one change, made by the library; the settings with what happened | =#room-settings= |
+| =GET /account[?page=profile\vert{}look\vert{}settings\vert{}signout]= | the account's pages in the chat pane's place | =#chat= |
+| =GET /account/face= | the Account tab's drawing: the picture, or a figure | =#tab-face= |
+| =GET /account/avatar= | the active account's own picture as a thumbnail; the address is the library's, never the request's | |
+| =POST /account/name= (=name=), =/account/avatar= (multipart: =file=), =/account/avatar/remove= | the profile, changed by the library; the page with what happened | =#account-part= |
+| =POST /account/theme= (=theme=), =/account/set= (=key=, =on=, =sure=) | a theme; one switch of the settings page | =#account-part= |
+| =POST /account/switch= (=user=), =/account/signout= (=user=, =delete=) | another account in front; sign out | =#account-part= |
 | =POST /room/encrypt=, =/room/leave= (=room=) | turn encryption on; leave (then a redirect to the page) — both ask first | =#room-settings= |
 | =GET /threads?room=ID= | the room's threads in the chat pane's place | =#chat= |
 | =GET /thread?room=ID&root=ID= | one thread (root, replies, its own composer) in the chat pane's place | =#chat= |
+| =GET /avatar?room=ID[&event=ID]= | the picture of a room (a direct chat: of the other person), or of an event's sender, as a thumbnail; the address is the library's, never the request's; none with =ui.show_avatars= off | (an =<img>= over the initial) |
 | =GET /media?room=ID&event=ID[&thumb=1 or &inline=MXC]= | the media of one event (see Media below) | (an =<img>= or a download) |
 | =GET /security[?part=1]= | Security & Privacy in the chat pane's place (=part=1=: the refreshable part) | =#chat= (=#security=) |
 | =POST /verify= (=device=) | starts verifying one of our own sessions; the security part | =#security= |
+| =GET /verify/ask=, =POST /verify/later= (=n=) | the popup of a waiting request; "Not now" to it | =#verify-ask= |
 | =POST /verification= (=action= =accept=, =sas=, =match=, =mismatch=, =cancel=, =close=; =n=: which verification the button was drawn for) | one step of the verification the pane shows, and nothing when it is another one by now; the security part | =#security= |
 | =POST /signin=, =/passphrase=, =/unlock= | 303 to =/= (post, redirect, get) | (a navigation) |
 | =POST /logout= | the token page, and a cookie that expires at once | (a navigation) |
@@ -157,6 +166,14 @@ Images inside a message's HTML (custom emoji, MSC2545, and the rare inline =<img
 - The usual headers apply: =nosniff=, =Cache-Control: no-store= (decrypted media never goes to the browser's disk cache), the strict policy.
 - =thumb=1= is refused for anything but images and stickers; =inline= for a source that is not in the event's HTML. An unknown event, an event of another room, a room the account does not hold, or an invalid id is a 404. A failed download is a 502 with a plain message.
 
+** Account
+
+"Account" beside Query (on a narrow page, the bar at the bottom) opens who is signed in, and from there the profile (name and picture), Appearance, Settings, Security & Privacy, the other accounts, and signing out. The offline demo has no profile and no sign-out.
+
+- Appearance shows every theme of =lattice_app_list_themes()= as a small drawing in its colours: an =<svg>= of numbers, so no text of a theme file reaches the page.
+- Settings has the options that this frontend or the library under it follows, from a fixed table (=groups= in =lattice-web-account.c=); =POST /account/set= takes no other key. When =lattice_config_needs_confirmation()= says so, the page asks before anything changes. Every other option stays with the config file.
+- A picture must be PNG, JPEG, GIF or WebP by its first bytes; the library takes its metadata out before it is uploaded.
+
 ** Room settings
 
 "Settings" in the room header opens the room's settings, from the library's =LatticeRoom= (=lattice_app_get_room()=):
@@ -192,7 +209,7 @@ Every action of a thread pane names its root: the composer holds a hidden =threa
 
 ** Security & Privacy
 
-The sidebar's status area links to Security & Privacy; while someone's request waits it reads "Verify Alice Chen — open" instead (a browser has no modal that could interrupt typing, so the notice is the prompt). The pane shows:
+The sidebar's status area links to Security & Privacy; while someone's request waits it reads "Verify Alice Chen — open" instead. A popup over whatever is open says the same (=#verify-ask=): "Show request" opens the pane, "Not now" puts the popup away and leaves the request waiting. It takes no focus, so it does not interrupt typing. The iOS app also makes a notification when it is not in front, which says no name. The pane shows, a verification in progress first:
 
 - the library's summary (=lattice_security_center_dup_summary()=, highlighted while =needs_setup()= or =needs_verification()=) and this session's fingerprint;
 - the verification in progress, if any: an incoming request (=LatticeSecurityCenter::verification-requested=) or one of our sessions being verified. The title and status line come from =LatticeVerificationSession=; while the emoji are to be compared the seven emoji show with their names. The buttons are the steps the state allows, as in the terminal's overlay: Accept / Decline, Compare emoji, They match / They don't match, Cancel, then Close;
@@ -223,6 +240,7 @@ A message that arrived unencrypted in an encrypted room says "⚠ not encrypted"
 - =gate= with a short name — which gate the page should show (=lattice_web_gate_state()=: =open=, or a hash of the gate's card); sent when it changes and when a stream opens. While there is a gate it is the only event besides =theme=: no page hears which room moved, or a piece of an AI answer, behind the app lock;
 - =rooms= — the room list changed;
 - =timeline= with a room id — that room's rows changed;
+- =me= — the account's picture is another one (the Account tab loads it);
 - =theme= — the theme changed (the page reloads =/theme.css=);
 - =security= — the account's encryption or a verification changed (the security pane refreshes);
 - =widgets= — a widget a page shows, or the room info, changed (=#dashboard= and =#room-info= refresh);

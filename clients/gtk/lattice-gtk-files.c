@@ -414,3 +414,27 @@ lattice_gtk_file_save_finish(
 ){
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
+
+/**
+ * lattice_gtk_file_dialog_photos:
+ * @dialog: a file dialog
+ * @videos: films as well
+ *
+ * Only pictures can be chosen in @dialog.  On iOS that makes it the photos
+ * of the phone instead of its files.
+ */
+void
+lattice_gtk_file_dialog_photos(
+	GtkFileDialog *dialog,
+	gboolean       videos
+){
+	g_autoptr(GListStore) filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+	g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
+
+	gtk_file_filter_set_name(filter, videos ? "Photos and videos" : "Images");
+	gtk_file_filter_add_mime_type(filter, "image/*");
+	if (videos)
+		gtk_file_filter_add_mime_type(filter, "video/*");
+	g_list_store_append(filters, filter);
+	gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+}

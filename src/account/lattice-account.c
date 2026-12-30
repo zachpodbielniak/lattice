@@ -50,6 +50,9 @@
  * the account's LatticeSecurityCenter.
  */
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include "lattice.h"
 #include "account/lattice-account-private.h"
 #include "account/lattice-route-private.h"
@@ -1493,8 +1496,8 @@ crypto_is_starting(
 #define ROUTE_EVERY_MS (2000)
 /* Suspended for this long, a machine's connections are not trusted. */
 #define SLEPT_US (1 * G_USEC_PER_SEC)
-/* Android freezes an app that is not on the screen and takes its network
- * away, and says neither. */
+/* Android and iOS stop an app that is not on the screen and take its network
+ * away, and say neither. */
 #define FROZEN_US (5 * G_USEC_PER_SEC)
 
 static gboolean
@@ -4120,6 +4123,16 @@ lattice_account_get_bridge_internal(
 	return self->bridge;
 }
 
+LatticeTimelineModel *
+lattice_account_peek_timeline_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	if (self->remote != NULL)
+		return lattice_remote_account_peek_timeline(self->remote, room_id);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_peek_timeline(self->bridge, room_id) : NULL;
+}
+
 /**
  * lattice_account_get_timeline:
  * @self: a #LatticeAccount
@@ -4530,7 +4543,7 @@ lattice_account_set_user_active(
 		                   self->sync_state == LATTICE_SYNC_STATE_CONNECTING;
 		gboolean stale = lattice_suspended_us_internal() - self->away_suspended >= SLEPT_US;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 		stale = stale || g_get_monotonic_time() - self->away_at >= FROZEN_US;
 #endif
 		self->away_at = 0;
@@ -5512,6 +5525,20 @@ lattice_account_query_directory_finish(
 
 /* ── profile ─────────────────────────────────────────────────────────── */
 
+/* The change is made; now the account shows it, too, before the caller
+ * hears so.  A profile that does not come back does not undo it. */
+static void
+on_profile_read_back(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+
+	on_profile(source, result, g_object_ref(g_task_get_source_object(task)));
+	g_task_return_boolean(task, TRUE);
+}
+
 static void
 on_profile_set(
 	GObject      *source,
@@ -5538,7 +5565,11 @@ on_profile_set(
 		return;
 	}
 	if (self->client != NULL)
-		matrix_client_get_profile_async(self->client, self->user_id, NULL, on_profile, g_object_ref(self));
+	{
+		matrix_client_get_profile_async(self->client, self->user_id, NULL, on_profile_read_back,
+		                                g_steal_pointer(&task));
+		return;
+	}
 	g_task_return_boolean(task, TRUE);
 }
 

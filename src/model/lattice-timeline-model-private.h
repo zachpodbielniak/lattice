@@ -1,4 +1,5 @@
-/* lattice-timeline-model-private.h - adding many events at once
+/* lattice-timeline-model-private.h - adding many events at once, and what
+ * is read as it comes
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -27,6 +28,12 @@ lattice_timeline_model_freeze_internal(
 
 G_GNUC_INTERNAL void
 lattice_timeline_model_thaw_internal(
+	LatticeTimelineModel *self
+);
+
+/* The room is marked read: what arrives in view gets no unread marker. */
+G_GNUC_INTERNAL void
+lattice_timeline_model_seen_internal(
 	LatticeTimelineModel *self
 );
 

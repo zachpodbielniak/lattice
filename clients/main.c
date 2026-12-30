@@ -23,6 +23,12 @@
 #include <unistd.h>
 
 #include "clients.h"
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+#include <libreios-tls.h>
+#endif
 #ifdef __ANDROID__
 #include <libredroid-dirs.h>
 #include <libredroid-timezone.h>
@@ -500,9 +506,9 @@ attach(
 	g_auto(GStrv) command = NULL;
 	g_autoptr(GError) error = NULL;
 
-#if defined(__ANDROID__) || defined(G_OS_WIN32)
-	/* Android: an app cannot start a program that outlives it.  Windows:
-	 * there is no daemon (lattice-daemon-main.c) */
+#if defined(__ANDROID__) || defined(G_OS_WIN32) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+	/* Android: an app cannot start a program that outlives it (iOS: none at
+	 * all).  Windows: there is no daemon (lattice-daemon-main.c) */
 	opt_standalone = TRUE;
 #endif
 	/* the smoke test signs in by itself, with secrets in memory only */
@@ -699,6 +705,25 @@ android_init(void)
 }
 #endif
 
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+/*
+ * ios_init:
+ *
+ * An iOS app cannot load GIO's TLS module, so it is linked and registered
+ * here, with the certificates the app carries.  Without them every
+ * connection fails by itself, and the demo still runs.  The directories are
+ * the app's own, named in the environment by libreios.
+ */
+static void
+ios_init(void)
+{
+	g_autoptr(GError) error = NULL;
+
+	if (!libreios_tls_init(&error))
+		g_warning("no TLS: %s", error->message);
+}
+#endif
+
 int
 main(
 	int   argc,
@@ -728,6 +753,9 @@ main(
 #ifdef __ANDROID__
 	if (!android_init())
 		return EXIT_FAILURE;
+#endif
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	ios_init();
 #endif
 	if (argc > 1 && strcmp(argv[1], "daemon") == 0)
 		return lattice_daemon_main(argc - 1, argv + 1);

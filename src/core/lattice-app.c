@@ -26,6 +26,7 @@
 #include "call/lattice-call-private.h"
 #include "widget/lattice-widget-private.h"
 #include "model/lattice-timeline-item-private.h"
+#include "model/lattice-timeline-model-private.h"
 #include "theme/lattice-theme-private.h"
 #include "ipc/lattice-remote-private.h"
 
@@ -1634,6 +1635,13 @@ lattice_app_select_backend(
 
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	configured = lattice_config_get_string(self->config, "ui.backend");
+	/* an iOS app has the one frontend: a choice in the file, from a time
+	 * when it was offered, must not keep it from starting */
+	if (!lattice_config_option_is_for_this_system(lattice_config_schema_lookup("ui.backend")))
+	{
+		g_free(configured);
+		configured = g_strdup(LATTICE_DEFAULT_BACKEND);
+	}
 
 	/*
 	 * Compare backends, not strings: "gtk", "GTK4" and "gtk4" all name the
@@ -3033,6 +3041,10 @@ lattice_app_open_room(
  * nothing while the app lock is closed: nothing is on screen then, and
  * a read marker (and receipt) would tell the sender a message was seen
  * that nobody saw.  Frontends mark the open room read again on unlock.
+ *
+ * Called from the timeline's #GListModel::items-changed, for messages that
+ * arrive while the room is in view, it also keeps the "New messages" row
+ * from being shown for them.
  */
 void
 lattice_app_mark_read(
@@ -3040,16 +3052,24 @@ lattice_app_mark_read(
 	const gchar *room_id
 ){
 	LatticeAccount *account;
+	LatticeTimelineModel *timeline;
 
 	g_return_if_fail(LATTICE_IS_APP(self));
 	if (lattice_app_get_app_lock(self) != NULL && lattice_app_lock_get_locked(lattice_app_get_app_lock(self)))
 		return;
+	account = lattice_app_get_active_account(self);
+	/* only one that is there: "Mark all as read" comes by for every room */
+	if (self->demo != NULL)
+		timeline = lattice_demo_source_get_timeline(self->demo, room_id);
+	else
+		timeline = account != NULL ? lattice_account_peek_timeline_internal(account, room_id) : NULL;
+	if (timeline != NULL)
+		lattice_timeline_model_seen_internal(timeline);
 	if (self->demo != NULL)
 	{
 		lattice_demo_source_mark_read(self->demo, room_id);
 		return;
 	}
-	account = lattice_app_get_active_account(self);
 	if (account != NULL)
 		lattice_account_mark_read(account, room_id);
 }

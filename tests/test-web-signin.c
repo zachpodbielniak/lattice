@@ -444,6 +444,119 @@ test_sso(void)
 	run_stop(&run);
 }
 
+/* POSTs @bytes as @type to @path, as htmx does (the CSRF token in a header). */
+static gchar *
+post_htmx(
+	Run         *run,
+	const gchar *path,
+	const gchar *type,
+	const gchar *bytes,
+	gsize        length,
+	guint       *status
+){
+	static const gchar marker[] = "X-CSRF-Token&quot;:&quot;";
+	g_autofree gchar *html = page(run, "/");
+	g_autofree gchar *url = g_strconcat(run->origin, path, NULL);
+	g_autofree gchar *csrf = NULL;
+	g_autoptr(SoupMessage) msg = soup_message_new("POST", url);
+	g_autoptr(GBytes) payload = g_bytes_new(bytes, length);
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *at = strstr(html, marker);
+	const gchar *end;
+
+	g_assert_nonnull(at);
+	at += strlen(marker);
+	end = strstr(at, "&quot;");
+	g_assert_nonnull(end);
+	csrf = g_strndup(at, (gsize)(end - at));
+	soup_message_headers_replace(soup_message_get_request_headers(msg), "Cookie", run->cookie);
+	soup_message_headers_replace(soup_message_get_request_headers(msg), "X-CSRF-Token", csrf);
+	soup_message_headers_replace(soup_message_get_request_headers(msg), "HX-Request", "true");
+	soup_message_set_request_body_from_bytes(msg, type, payload);
+	body = soup_session_send_and_read(run->session, msg, NULL, &error);
+	g_assert_no_error(error);
+	*status = soup_message_get_status(msg);
+	return g_strndup(g_bytes_get_data(body, NULL), g_bytes_get_size(body));
+}
+
+/*
+ * test_account:
+ *
+ * The routes of a signed-in account: a file that is no picture is no
+ * avatar, whatever it says it is, and signing out names its account.
+ */
+static void
+test_account(void)
+{
+	static const gchar fake[] =
+		"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"me.png\"\r\n"
+		"Content-Type: image/png\r\n\r\n<svg onload=\"alert(1)\"></svg>\r\n--b--\r\n";
+	static const gchar urlencoded[] = "application/x-www-form-urlencoded";
+	static const gchar other[] = "user=%40bob%3Amock.test&delete=1";
+	static const gchar alice[] = "user=%40alice%3Amock.test";
+	Run run = { 0 };
+	g_autofree gchar *options = NULL;
+	g_autofree gchar *waiting = NULL;
+	g_autofree gchar *link = NULL;
+	g_autofree gchar *redirect = NULL;
+	g_autofree gchar *back = NULL;
+	g_autofree gchar *answer = NULL;
+	g_autofree gchar *rooms = NULL;
+	g_autofree gchar *no_picture = NULL;
+	g_autofree gchar *no_file = NULL;
+	g_autofree gchar *refused = NULL;
+	g_autofree gchar *nobody = NULL;
+	g_autofree gchar *still = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *gone = NULL;
+	guint status = 0;
+
+#ifndef LATTICE_TEST_WEB
+	g_test_skip("web frontend not built (WEB=0)");
+	return;
+#endif
+	if (!run_start(&run, ""))
+	{
+		run_stop(&run);
+		g_test_skip("lattice did not start its web frontend");
+		return;
+	}
+	session_and_store(&run);
+	options = find_options(&run);
+	g_assert_cmpuint(post_form(&run, "/signin/sso", "idp="), ==, 303);
+	waiting = after_choice(&run, "/login/sso/redirect?redirectUrl=");
+	link = sso_link(waiting);
+	redirect = g_uri_unescape_string(strstr(link, "redirectUrl=") + strlen("redirectUrl="), NULL);
+	back = g_strdup_printf("%s&loginToken=%s", redirect, SSO_TOKEN);
+	answer = fetch(&run, "GET", back, NULL, &status);
+	g_assert_cmpuint(status, ==, 200);
+	rooms = wait_for_page(&run, "Smoke test lobby");
+
+	/* a picture by its bytes, not by its name or its type */
+	no_picture = post_htmx(&run, "/account/avatar", "multipart/form-data; boundary=b", fake, strlen(fake), &status);
+	g_assert_cmpuint(status, ==, 200);
+	g_assert_nonnull(strstr(no_picture, "That file is no picture"));
+	g_assert_null(strstr(no_picture, "Picture saved."));
+	no_file = post_htmx(&run, "/account/avatar", urlencoded, "file=x", 6, &status);
+	g_assert_cmpuint(status, ==, 404);
+
+	/* somebody who is not signed in here: nobody is signed out */
+	refused = post_htmx(&run, "/account/signout", urlencoded, other, strlen(other), &status);
+	g_assert_cmpuint(status, ==, 404);
+	nobody = post_htmx(&run, "/account/signout", urlencoded, "delete=1", 8, &status);
+	g_assert_cmpuint(status, ==, 404);
+	still = page(&run, "/");
+	g_assert_nonnull(strstr(still, "Smoke test lobby"));
+
+	/* the account the page named */
+	out = post_htmx(&run, "/account/signout", urlencoded, alice, strlen(alice), &status);
+	g_assert_cmpuint(status, ==, 200);
+	gone = wait_for_page(&run, "Sign in to Matrix");
+	g_assert_null(strstr(gone, "Smoke test lobby"));
+	run_stop(&run);
+}
+
 /* Cancel while waiting for the browser: back to the sign-in form. */
 static void
 test_sso_cancel(void)
@@ -599,6 +712,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/web-signin/sso", test_sso);
 	g_test_add_func("/web-signin/sso-cancel", test_sso_cancel);
+	g_test_add_func("/web-signin/account", test_account);
 	g_test_add_func("/web-signin/locked", test_locked);
 	return g_test_run();
 }

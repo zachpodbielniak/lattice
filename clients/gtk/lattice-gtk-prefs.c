@@ -2169,7 +2169,8 @@ lattice_gtk_prefs_new(
 		const gchar *icon;
 		const gchar *name;
 
-		if (opt->type != LATTICE_CONFIG_TYPE_SECTION || strchr(opt->key, '.') != NULL)
+		if (opt->type != LATTICE_CONFIG_TYPE_SECTION || strchr(opt->key, '.') != NULL ||
+		    !lattice_config_option_is_for_this_system(opt))
 			continue;
 		title = lattice_config_option_get_title(opt);
 		name = page_title(opt->key, &icon);

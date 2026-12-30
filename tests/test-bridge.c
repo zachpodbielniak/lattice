@@ -1769,6 +1769,46 @@ test_unread(void)
 	fixture_clear(&f);
 }
 
+/* Counts the changes of timelines, whichever they are. */
+static gboolean
+count_timeline_changes(
+	GSignalInvocationHint *hint,
+	guint                  n_values,
+	const GValue          *values,
+	gpointer               user_data
+){
+	guint *n = user_data;
+
+	(void)hint;
+	(void)n_values;
+	if (LATTICE_IS_TIMELINE_MODEL(g_value_get_object(&values[0])))
+		(*n)++;
+	return TRUE;
+}
+
+/* A room nobody opened is marked read ("Mark all as read") without its
+ * timeline being built for that. */
+static void
+test_mark_read_builds_nothing(void)
+{
+	Fixture f = { 0 };
+	guint signal_id;
+	gulong hook;
+	guint changes = 0;
+
+	fixture_init(&f);
+	signal_id = g_signal_lookup("items-changed", G_TYPE_LIST_MODEL);
+	hook = g_signal_add_emission_hook(signal_id, 0, count_timeline_changes, &changes, NULL);
+	lattice_app_mark_read(f.app, MAIN_ROOM);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers") > 0);
+	g_assert_cmpuint(changes, ==, 0);
+	/* building it is seen here */
+	g_assert_nonnull(lattice_app_get_timeline(f.app, MAIN_ROOM));
+	g_assert_cmpuint(changes, >, 0);
+	g_signal_remove_emission_hook(signal_id, hook);
+	fixture_clear(&f);
+}
+
 /* ── plugin hooks ────────────────────────────────────────────────────── */
 
 static void
@@ -2951,6 +2991,7 @@ main(
 	g_test_add_func("/bridge/dm-avatar", test_dm_avatar);
 	g_test_add_func("/bridge/report-after-signout", test_report_after_signout);
 	g_test_add_func("/bridge/no-read-while-locked", test_no_read_while_locked);
+	g_test_add_func("/bridge/mark-read-builds-nothing", test_mark_read_builds_nothing);
 	g_test_add_func("/bridge/sticker-upload-reused", test_sticker_upload_reused);
 	g_test_add_func("/bridge/attachment-retry", test_attachment_retry);
 	g_test_add_func("/bridge/photo-orientation", test_photo_orientation);

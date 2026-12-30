@@ -21,7 +21,9 @@
  *   - appends the pieces of an AI answer ("ai-delta") as text, never
  *     markup;
  *   - copies a text box or an answer (buttons with data-copy);
- *   - opens links from messages in a new tab without an opener.
+ *   - opens links from messages in a new tab without an opener;
+ *   - on a narrow page, shows the chat pane when something opened in it
+ *     and the room list again after the back link.
  * No inline script exists anywhere (the Content-Security-Policy forbids
  * it), so this file is the whole of the page's own code.
  */
@@ -34,10 +36,12 @@
 		return chat ? chat.getAttribute("data-room") : null;
 	}
 
-	/* asks htmx to re-fetch an element that listens for lattice-refresh */
+	/* asks htmx to re-fetch an element that listens for lattice-refresh.  The
+	 * security pane only where it is seen: a narrow page keeps it behind the
+	 * room list, and fetching it counts as having seen the request in it */
 	function refresh(id) {
 		var el = document.getElementById(id);
-		if (el && window.htmx) {
+		if (el && window.htmx && (id !== "security" || el.offsetParent !== null)) {
 			window.htmx.trigger(el, "lattice-refresh");
 		}
 	}
@@ -73,7 +77,7 @@
 		var key;
 
 		if (!chat || !timeline || !scroller || !room || !window.htmx || gated() ||
-		    document.visibilityState !== "visible" || timeline.hasAttribute("data-window") ||
+		    document.visibilityState !== "visible" || chat.offsetParent === null || timeline.hasAttribute("data-window") ||
 		    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight >= 48) {
 			return;
 		}
@@ -94,9 +98,19 @@
 		window.htmx.ajax("POST", "/read", {source: document.body, target: document.body, swap: "none", values: values});
 	}
 
-	function connect() {
-		var source;
+	/* asks for every part again: what was told meanwhile did not get here */
+	function refreshAll() {
+		if (gated()) {
+			return;
+		}
+		["rooms", "timeline", "pins", "security", "verify-ask", "dashboard", "room-info", "query-result", "ai"].forEach(refresh);
+	}
 
+	/* the stream of events, and whether it was open before */
+	var source = null;
+	var wasOpen = false;
+
+	function connect() {
 		if (!window.EventSource) {
 			/* no server-sent events: poll instead */
 			window.setInterval(function () {
@@ -109,20 +123,28 @@
 				}).catch(function () {
 					/* lattice is away: the next one asks again */
 				});
-				if (gated()) {
-					return;
-				}
-				refresh("rooms");
-				["timeline", "pins", "security", "dashboard", "room-info", "query-result", "ai"].forEach(refresh);
+				refreshAll();
 			}, 5000);
 			return;
 		}
 		source = new window.EventSource("/events");
+		/* open again after a break (lattice was restarted, or a phone stopped
+		 * the page): the server does not repeat what it sent meanwhile */
+		source.addEventListener("open", function () {
+			if (wasOpen) {
+				refreshAll();
+			}
+			wasOpen = true;
+		});
 		source.addEventListener("gate", function (event) {
 			onGate(event.data);
 		});
 		source.addEventListener("rooms", function () {
 			refresh("rooms");
+		});
+		/* the account has another picture */
+		source.addEventListener("me", function () {
+			refresh("tab-face");
 		});
 		source.addEventListener("timeline", function (event) {
 			if (event.data === currentRoom()) {
@@ -166,6 +188,7 @@
 		/* the security pane, when it is open (a verification moved on) */
 		source.addEventListener("security", function () {
 			refresh("security");
+			refresh("verify-ask");
 		});
 		source.addEventListener("theme", function () {
 			var link = document.getElementById("theme-css");
@@ -269,6 +292,42 @@
 		}
 	}
 
+	/* a narrow page shows the room list or the chat pane (lattice.css) */
+	function showChat(open) {
+		var app = document.getElementById("app");
+		if (app) {
+			app.classList.toggle("chat-open", open);
+			if (open) {
+				refresh("security");
+			}
+		}
+	}
+
+	/* a touch keyboard has no Shift+Enter to explain */
+	function shortHint() {
+		var text = document.getElementById("composer-text");
+		if (text && window.matchMedia("(pointer: coarse)").matches) {
+			text.setAttribute("placeholder", "Message");
+		}
+	}
+
+	/* a picture that cannot be loaded: the initial under it shows again */
+	document.addEventListener("error", function (event) {
+		var image = event.target;
+		if (image && image.matches && image.matches(".avatar img")) {
+			image.remove();
+		}
+	}, true);
+
+	document.addEventListener("click", function (event) {
+		var back = event.target && event.target.closest ? event.target.closest("#to-rooms, .tab-chats") : null;
+		if (back) {
+			event.preventDefault();
+			showChat(false);
+			window.history.replaceState(null, "", "/");
+		}
+	});
+
 	document.addEventListener("click", function (event) {
 		var button = event.target && event.target.closest ? event.target.closest("[data-copy]") : null;
 		if (button) {
@@ -322,6 +381,11 @@
 	});
 
 	document.addEventListener("htmx:afterSettle", function (event) {
+		if (event.target && event.target.id === "chat") {
+			showChat(true);
+			stickToBottom = true;
+		}
+		shortHint();
 		trackScroll();
 		fixLinks(event.target);
 		if (event.target && (event.target.id === "chat" || event.target.id === "timeline")) {
@@ -343,7 +407,30 @@
 		}
 	});
 
+	/* what is round the page (a phone's status bar, the iOS app) takes its colour */
+	function tellColour() {
+		var meta = document.querySelector("meta[name=theme-color]");
+		if (!meta) {
+			meta = document.createElement("meta");
+			meta.setAttribute("name", "theme-color");
+			document.head.appendChild(meta);
+		}
+		meta.setAttribute("content", window.getComputedStyle(document.body).backgroundColor);
+	}
+
+	/* another theme has been loaded */
+	document.addEventListener("load", function (event) {
+		if (event.target && event.target.id === "theme-css") {
+			tellColour();
+		}
+	}, true);
+	if (window.matchMedia) {
+		window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", tellColour);
+	}
+
 	document.addEventListener("DOMContentLoaded", function () {
+		tellColour();
+		shortHint();
 		trackScroll();
 		fixLinks(document);
 		stickToBottom = true;
@@ -352,8 +439,13 @@
 		reportRead();
 	});
 
-	/* back at a tab that was hidden: what came meanwhile is seen now */
+	/* back at a tab that was hidden: what came meanwhile is seen now; a
+	 * stream that the browser gave up is opened again */
 	document.addEventListener("visibilitychange", function () {
+		if (document.visibilityState === "visible" && source !== null &&
+		    source.readyState === window.EventSource.CLOSED) {
+			connect();
+		}
 		reportRead();
 	});
 }());
