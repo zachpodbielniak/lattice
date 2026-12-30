@@ -1,0 +1,49 @@
+#+title: Windows
+#+description: Building lattice for Windows on Linux, the installer, what differs, and how it is tested
+#+created: 2026-12-29
+
+* Installing
+
+=lattice-X.Y.Z-windows-x86_64-setup.exe= installs for the user who runs it, into =%LOCALAPPDATA%\Programs\Lattice=, without asking for an administrator. The zip beside it is the same program: unpack it and start =bin\lattice.exe=. Windows 10 (1903) or later, 64 bit.
+
+The program is not signed. SmartScreen says "Windows protected your PC" the first time; "More info", then "Run anyway" starts it.
+
+lattice asks for a passphrase the first time and at every start: it encrypts the tokens and the store's key, and it cannot be recovered. Settings are in =%LOCALAPPDATA%\lattice\config.yaml=, accounts and messages in the same folder. Uninstalling leaves that folder: it holds the keys of encrypted rooms.
+
+* Building
+
+On Linux, for 64-bit x86 (there is no 32-bit build):
+
+#+begin_src sh
+git submodule update --init --recursive
+make WINDOWS=1 -j8 all                # build/release-win-x86_64/lattice.exe
+make WINDOWS=1 -j8 windows-package    # the installer and the zip, in build/release-win-x86_64/dist
+make WINDOWS=1 DEBUG=1 -j8 all        # build/debug-win-x86_64/lattice.exe
+#+end_src
+
+The first run fetches the libraries (about 230 MB) and, when =x86_64-w64-mingw32ucrt-gcc= is not installed, builds the toolchain container with rootless podman and runs inside it.
+
+- =ci/windows/Containerfile= is the toolchain: mingw-w64's gcc for the UCRT, Rust's Windows library for the vodozemac shim, NSIS. =lattice-windows-container.sh= builds the image the first time.
+- =lattice-windows-sysroot.sh= unpacks MSYS2's UCRT64 packages into =build/windows-sysroot=: GTK, libadwaita, libsoup, SQLCipher and what they need. Each download is checked against the SHA-256 in MSYS2's index; the index's own signature is not checked, only HTTPS stands behind it. MSYS2 has no fixed releases: a later run may get newer versions, and =packages.txt= (also in the package, under =share/licenses=) says which were used.
+- =WINDOWS=1= builds copies of the submodules in =build/windows-deps=, so a Linux build of the same tree is never mixed with it. Output is in =build/release-win-x86_64=.
+- =src/compat/lattice-windows.h= is force-included into our objects and those of =deps/= and stands in for the POSIX calls Windows lacks; no submodule is patched. The headers in =src/compat/windows/= are named as the POSIX ones that do not exist there.
+- =tools/lattice-windows-package.sh= reads the import tables to find every DLL, takes only the image loaders of =data/windows/loaders.cache=, and writes the zip and the installer (=data/windows/lattice.nsi=).
+
+* What differs from Linux
+
+| | Windows |
+|-+---------|
+| Frontends | GTK only |
+| Daemon | none: a unix socket there does not say whose program is at the other end, and =lattice_ipc_link_check_peer()= refuses what it cannot check. The window has the accounts itself, as with =--standalone= |
+| Secrets | the start-up passphrase, whatever =security.secret_backend= says |
+| Private folders | made with an access list of the user, SYSTEM and Administrators only, which files inside inherit. There are no modes; =0600= on a file means its folder's list |
+| System folders | none are read: =/etc= and =/usr/share= would be =C:\etc= and =C:\usr\share=, and =C:\ProgramData= is open too: any user can make folders there. Themes come from the program's own folder |
+| File names from others | =\ / : * ? " < > |=, device names (=CON=, =NUL.txt=) and dots at the end are replaced |
+| Config file | a =config.yaml= that is a symbolic link is replaced by a file when settings are saved |
+| Notifications | an icon in the notification area; a click opens the room |
+| Not there yet | calls, voice messages, video, plugins, spell checking, animated images (their first frame shows), closing to the tray, screen sharing |
+| Hardening | =-fstack-protector-strong=, =_FORTIFY_SOURCE=3=, ASLR (high entropy), DEP. No CET: mingw's libraries are not built for it. Pictures are decoded in lattice's own process, as on macOS |
+
+* Testing
+
+=make WINDOWS=1 windows-tests= builds the test programs as =.exe= files. They run on Windows, or under Wine with a =HOME= and =WINEPREFIX= of their own; a window only under =tools/lattice-headless.sh=, with =GDK_BACKEND= unset. Under Wine set =PANGOCAIRO_BACKEND=fc=: its DirectWrite gives Pango no fonts and every text is blank. Windows itself needs neither.

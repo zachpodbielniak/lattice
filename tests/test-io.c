@@ -428,6 +428,10 @@ test_config_followed_link(void)
 	Wait w = { 0 };
 	gint64 until;
 
+#ifdef G_OS_WIN32
+	g_test_skip("a config file that is a link is replaced by a file there");
+	return;
+#endif
 	g_assert_true(lattice_file_write_atomic(file, "ui:\n  zoom: 100\n", -1, 0600, &error));
 	g_assert_cmpint(symlink("dotfiles/config.yaml", link), ==, 0);
 	config = lattice_config_new_from_file(link, &error);
@@ -571,6 +575,7 @@ test_drafts_shared(void)
 	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!a:x"), ==, "again");
 	g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!c:x"), ==, "more");
 
+#ifndef G_OS_WIN32   /* the folder holds its lock file there */
 	/* a save that fails gives nothing up */
 	{
 		g_autofree gchar *dir = g_path_get_dirname(path);
@@ -590,6 +595,7 @@ test_drafts_shared(void)
 		g_assert_true(lattice_draft_store_load(disk, &error));
 		g_assert_cmpstr(lattice_draft_store_get(disk, NULL, "!d:x"), ==, "kept");
 	}
+#endif
 }
 
 /* ── sticker packs ───────────────────────────────────────────────────── */

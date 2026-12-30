@@ -26,6 +26,7 @@
  */
 
 #include "lattice.h"
+#include "util/lattice-file-private.h"
 #include "media/lattice-media-private.h"
 
 #include <string.h>
@@ -158,6 +159,15 @@ lattice_media_sniff_mimetype(
 		g_free(mime);
 		mime = g_strdup("text/plain");
 	}
+	/* GLib on Windows asks the registry, and makes up "application/x-ext-..."
+	 * for an extension nobody registered */
+	if (mime != NULL && g_str_has_prefix(mime, "application/x-ext-"))
+	{
+		gboolean text = d != NULL && len > 0 && g_utf8_validate((const gchar *)d, (gssize)len, NULL);
+
+		g_free(mime);
+		mime = text ? g_strdup("text/plain") : NULL;
+	}
 	/* never claim an image type the magic bytes did not confirm */
 	if (mime != NULL && mimetype_is_tame(mime) && !g_str_has_prefix(mime, "image/"))
 		return g_steal_pointer(&mime);
@@ -193,6 +203,7 @@ lattice_media_suggest_filename(
 		{ "text/plain", "txt" }, { "application/pdf", "pdf" }
 	};
 	g_autofree gchar *name = NULL;
+	g_autofree gchar *portable = NULL;
 	g_autofree gchar *type = NULL;
 	const gchar *dot;
 	const gchar *p;
@@ -200,11 +211,14 @@ lattice_media_suggest_filename(
 	guint i;
 
 	name = (filename != NULL && *filename != '\0') ? g_path_get_basename(filename) : g_strdup("download");
-	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, "/") == 0)
+	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, G_DIR_SEPARATOR_S) == 0)
 	{
 		g_free(name);
 		name = g_strdup("download");
 	}
+	portable = lattice_file_portable_name_internal(name);
+	g_free(name);
+	name = g_steal_pointer(&portable);
 	/* an ending: up to 8 letters and digits after a dot inside the name */
 	dot = strrchr(name, '.');
 	if (dot != NULL && dot != name && dot[1] != '\0' && strlen(dot + 1) <= 8)

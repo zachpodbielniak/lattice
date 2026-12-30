@@ -160,7 +160,7 @@ Report suspected vulnerabilities privately to the maintainer (Zach Podbielniak).
 
 ## Build and test
 
-All builds use GNU make (4.3 or newer) and gcc; there is no meson. macOS builds with clang and Homebrew with the same commands (`make install-deps`, `make`; an old make hands the run to Homebrew's `gmake`; `Formula/lattice.rb`, `docs/development/macos.org`): `DARWIN` in `config.mk` (from `uname`, never passed) holds the differences, `src/compat/lattice-darwin.h` the missing libc calls; never an `#ifdef __APPLE__` in a submodule. Android is asked for (`ANDROID=1`, `docs/development/android.org`): `android.mk` hands this tree to libredroid, whose make runs the ordinary Makefile again with `ANDROID_STAGE=program`; GTK only, `git add` new files first. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
+All builds use GNU make (4.3 or newer) and gcc; there is no meson. macOS builds with clang and Homebrew with the same commands (`make install-deps`, `make`; an old make hands the run to Homebrew's `gmake`; `Formula/lattice.rb`, `docs/development/macos.org`): `DARWIN` in `config.mk` (from `uname`, never passed) holds the differences, `src/compat/lattice-darwin.h` the missing libc calls; never an `#ifdef __APPLE__` in a submodule. Android is asked for (`ANDROID=1`, `docs/development/android.org`): `android.mk` hands this tree to libredroid, whose make runs the ordinary Makefile again with `ANDROID_STAGE=program`; GTK only, `git add` new files first. Windows is asked for too (`WINDOWS=1`, `docs/development/windows.org`): GTK only, cross-built in `ci/windows/Containerfile` against MSYS2's libraries, no daemon; the missing POSIX calls are in `src/compat/lattice-windows.[ch]`, never an `#ifdef _WIN32` in a submodule, and no path on Windows may be a fixed `/etc` or `/usr` (any user can make `C:\etc`). `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
 
 ```sh
 git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib, deps/htmx-glib, deps/luajit (Android only)
@@ -171,6 +171,7 @@ make DEBUG=1 ASAN=1 UBSAN=1 tests        # debug + AddressSanitizer + UBSan (GIR
 make gir                                 # build/release/Lattice-1.0.gir and .typelib
 make gi-check                            # exercise the typelib from python3-gobject (scratch HOME, no display)
 make ANDROID=1 [ANDROID_ARCH=x86_64] LIBREDROID_DIR=/path all  # the GTK frontend as an APK, build/release-android-aarch64/
+make WINDOWS=1 all | windows-package     # lattice.exe (build/release-win-x86_64/), + zip and installer; docs/development/windows.org
 make deps                                # build the vendored yaml-glib, matrix-glib and (SUET=1) tallow
 make config-files                        # regenerate data/default-config.yaml and docs/configuration/options.org
 make layering-check                      # library-first rules (see above)
@@ -211,8 +212,8 @@ make help
 src/lattice.h                umbrella header (the only one consumers include)
 src/core/                    LatticeApp (composition root), lattice-error, lattice-version, lattice-types, lattice-log
                              (logging.level, logging.file)
-src/compat/                  lattice-darwin.h, lattice-android.h: libc calls macOS and Android lack, force-included by
-                             config.mk there only
+src/compat/                  lattice-darwin.h, lattice-android.h, lattice-windows.[ch] (and windows/): libc calls macOS, Android
+                             and Windows lack, force-included by config.mk there only
 src/config/                  lattice-config-schema.c (every option: the single source of truth), LatticeConfig
 src/theme/                   LatticeTheme: palettes shared by the frontends; LatticeScene: scene files of the libregnum frontend
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
@@ -291,6 +292,7 @@ tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless 
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
 android.mk, data/android/    make ANDROID=1: libredroid's configuration and the APK (docs/development/android.org)
+ci/windows/, data/windows/   make WINDOWS=1: the toolchain image; icon, manifest, installer (docs/development/windows.org)
 Formula/lattice.rb           the Homebrew formula: this repository is its own tap (docs/development/macos.org)
 ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every GitLab CI job); ci/android/: the image and release step of the Android job
 .forgejo/workflows/android.yml  Forgejo Actions: the APK of a version tag;  .gitlab-ci.yml: GitLab CI (the test jobs)

@@ -31,6 +31,7 @@
  */
 
 #include "lattice.h"
+#include "util/lattice-file-private.h"
 #include "plugin/lattice-plugin-private.h"
 #include "plugin/lattice-media-picker-private.h"
 #include "matrix-glib.h"
@@ -990,13 +991,7 @@ gchar *
 lattice_plugin_data_dir_internal(
 	const gchar *name
 ){
-#ifdef __ANDROID__
-	const gchar * const *dirs = g_get_system_data_dirs();
-
-	if (dirs != NULL && dirs[0] != NULL)
-		return g_build_filename(dirs[0], "lattice", name, NULL);
-#endif
-	return g_build_filename(LATTICE_DATADIR, name, NULL);
+	return lattice_file_installed_dir_internal(name);
 }
 
 /**
@@ -1051,12 +1046,16 @@ lattice_plugin_manager_get_search_path(
 	}
 	add_dir(builder, seen, g_build_filename(g_get_user_config_dir(), "lattice", "plugins", NULL));
 	add_dir(builder, seen, g_build_filename(g_get_user_data_dir(), "lattice", "plugins", NULL));
+#ifndef G_OS_WIN32
 	add_dir(builder, seen, g_strdup("/etc/lattice/plugins"));
 	add_dir(builder, seen, g_build_filename(LATTICE_SYSCONFDIR, "lattice", "plugins", NULL));
+#endif
 	/* where `make install` put them ($(DATADIR), /usr/local/share by
 	 * default), then the distribution's */
 	add_dir(builder, seen, lattice_plugin_data_dir_internal("plugins"));
+#ifndef G_OS_WIN32
 	add_dir(builder, seen, g_strdup("/usr/share/lattice/plugins"));
+#endif
 	result = g_strv_builder_end(builder);
 	g_strv_builder_unref(builder);
 	g_ptr_array_unref(seen);

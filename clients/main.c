@@ -14,7 +14,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#ifdef G_OS_WIN32
+#include <stdio.h>
+#include <windows.h>
+#else
 #include <termios.h>
+#endif
 #include <unistd.h>
 
 #include "clients.h"
@@ -303,6 +308,52 @@ lattice_cli_prompt_init(
 }
 
 /* Reads one line from the terminal without echo; NULL without a terminal. */
+#ifdef G_OS_WIN32
+static gchar *
+read_tty_secret(
+	const gchar *title
+){
+	HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+	                        OPEN_EXISTING, 0, NULL);
+	wchar_t buffer[1024];
+	DWORD mode = 0;
+	DWORD len = 0;
+	gchar *secret = NULL;
+
+	if (in == INVALID_HANDLE_VALUE)
+		return NULL;
+	if (GetConsoleMode(in, &mode) && SetConsoleMode(in, ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT))
+	{
+		g_printerr("%s: ", title);
+		if (ReadConsoleW(in, buffer, G_N_ELEMENTS(buffer) - 1, &len, NULL))
+		{
+			while (len > 0 && (buffer[len - 1] == L'\n' || buffer[len - 1] == L'\r'))
+				len--;
+			secret = g_utf16_to_utf8(buffer, (glong)len, NULL, NULL, NULL);
+		}
+		/* the stack copy goes at once */
+		SecureZeroMemory(buffer, sizeof(buffer));
+		SetConsoleMode(in, mode);
+		g_printerr("\n");
+	}
+	CloseHandle(in);
+	return secret;
+}
+
+/* lattice.exe is a program with a window, so a terminal it is started in
+ * does not give it its output: ask for it (--version, --list-themes). */
+static void
+use_parent_console(void)
+{
+	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+
+	if ((out != NULL && out != INVALID_HANDLE_VALUE) || !AttachConsole(ATTACH_PARENT_PROCESS))
+		return;
+	SetConsoleOutputCP(CP_UTF8);
+	(void)!freopen("CONOUT$", "w", stdout);
+	(void)!freopen("CONOUT$", "w", stderr);
+}
+#else
 static gchar *
 read_tty_secret(
 	const gchar *title
@@ -341,6 +392,7 @@ read_tty_secret(
 		return secret;
 	}
 }
+#endif
 
 static void
 prompt_ask_async(
@@ -448,8 +500,9 @@ attach(
 	g_auto(GStrv) command = NULL;
 	g_autoptr(GError) error = NULL;
 
-#ifdef __ANDROID__
-	/* an app cannot start a program that outlives it */
+#if defined(__ANDROID__) || defined(G_OS_WIN32)
+	/* Android: an app cannot start a program that outlives it.  Windows:
+	 * there is no daemon (lattice-daemon-main.c) */
 	opt_standalone = TRUE;
 #endif
 	/* the smoke test signs in by itself, with secrets in memory only */
@@ -668,6 +721,9 @@ main(
 	/* macOS: this process may be there for one image (sandboxed) */
 	if (lattice_media_run_loader(argc, argv, &status))
 		return status;
+#ifdef G_OS_WIN32
+	use_parent_console();
+#endif
 	setlocale(LC_ALL, "");
 #ifdef __ANDROID__
 	if (!android_init())

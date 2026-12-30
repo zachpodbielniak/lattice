@@ -286,7 +286,12 @@ test_shipped(void)
 
 			listed = listed || g_strcmp0(lattice_theme_get_nick(t), lattice_theme_get_nick(theme)) == 0;
 		}
+#ifndef G_OS_WIN32
 		g_assert_true(listed);
+#else
+		/* they are beside lattice.exe, not beside a test program */
+		(void)listed;
+#endif
 		shipped++;
 	}
 	g_assert_cmpuint(shipped, >=, 6);
@@ -402,7 +407,7 @@ test_json(void)
 	g_assert_true(g_file_set_contents(path, "{\"name\": \"Night\", \"variant\": \"dark\", \"author\": [{\"a\": 1}], "
 	                                        "\"css\": \"* { opacity: 0; }\", "
 	                                        "\"colors\": {\"view_bg_color\": \"#1b1030\"}}", -1, NULL));
-	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme */night.json: ignoring unknown keys: author, css");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme *night.json: ignoring unknown keys: author, css");
 	night = lattice_theme_lookup("night", dir);
 	g_test_assert_expected_messages();
 	g_assert_nonnull(night);
@@ -518,7 +523,7 @@ test_json_bad(void)
 
 	/* in the theme folder: skipped, the warning names the file */
 	g_assert_true(g_file_set_contents(path, JSON_COLORS("{\"a\": \"#fff; } * { opacity: 0; \"}"), -1, NULL));
-	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme: */hostile.json: *");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme: *hostile.json: *");
 	{
 		g_autoptr(GListModel) all = lattice_theme_list(dir);
 
@@ -599,7 +604,7 @@ test_css_guard(void)
 		g_assert_cmpstr(lattice_theme_get_label(theme), ==, "By Hand");
 		g_assert_cmpint(lattice_theme_get_variant(theme), ==, LATTICE_THEME_VARIANT_LIGHT);
 		/* still listed, and the log says why it looks plain */
-		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme */by-hand.css: only its colours are used. *");
+		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme *by-hand.css: only its colours are used. *");
 		listed = lattice_theme_lookup("by-hand", dir);
 		g_test_assert_expected_messages();
 		g_assert_nonnull(listed);

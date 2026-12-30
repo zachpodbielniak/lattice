@@ -3337,6 +3337,8 @@ delete_tree(
 		else
 			g_unlink(path);
 	}
+	/* Windows removes no folder that is still being read */
+	g_clear_pointer(&handle, g_dir_close);
 	g_rmdir(dir);
 }
 
@@ -3353,7 +3355,24 @@ delete_local_thread(
 	(void)source;
 	(void)cancellable;
 	for (i = 0; dirs[i] != NULL; i++)
+	{
 		delete_tree(dirs[i]);
+#ifdef G_OS_WIN32
+		/* a file somebody has open stays there, and the store closes its
+		 * own on a thread of its own: again until it has */
+		{
+			guint tries;
+
+			for (tries = 0; tries < 100 && g_file_test(dirs[i], G_FILE_TEST_EXISTS); tries++)
+			{
+				g_usleep(50 * 1000);
+				delete_tree(dirs[i]);
+			}
+			if (g_file_test(dirs[i], G_FILE_TEST_EXISTS))
+				g_warning("some files of the account that signed out are in use and were not deleted");
+		}
+#endif
+	}
 	g_task_return_boolean(task, TRUE);
 }
 

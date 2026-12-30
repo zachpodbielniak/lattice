@@ -3878,7 +3878,7 @@ gtk_backend_is_available(
 	if (SessionGetInfo(callerSecuritySession, &session, &attributes) == errSessionSuccess &&
 	    (attributes & sessionHasGraphicAccess) != 0)
 		return TRUE;
-#elif defined(GDK_WINDOWING_ANDROID)
+#elif defined(GDK_WINDOWING_ANDROID) || defined(G_OS_WIN32)
 	(void)backend;
 	(void)error;
 	return TRUE;
@@ -3892,7 +3892,7 @@ gtk_backend_is_available(
 	if ((wayland != NULL && *wayland != '\0') || (x11 != NULL && *x11 != '\0'))
 		return TRUE;
 #endif
-#ifndef GDK_WINDOWING_ANDROID
+#if !defined(GDK_WINDOWING_ANDROID) && !defined(G_OS_WIN32)
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND, "no graphical display");
 	return FALSE;
 #endif
@@ -3944,6 +3944,9 @@ gtk_backend_run(
 		lattice_instance_release(self->instance);
 	lattice_gtk_touch_stop(self);
 	lattice_gtk_tray_stop(self);
+#ifdef G_OS_WIN32
+	lattice_gtk_windows_stop();
+#endif
 	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);
 	if (self->security != NULL)

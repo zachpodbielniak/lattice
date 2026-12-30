@@ -20,6 +20,7 @@
  */
 
 #include "lattice.h"
+#include "util/lattice-file-private.h"
 #include "theme/lattice-theme-private.h"
 #include "render/lattice-rich-text-private.h"
 
@@ -1085,14 +1086,17 @@ gchar **
 lattice_theme_get_shipped_dirs(void)
 {
 	GPtrArray *dirs = g_ptr_array_new();
+#ifndef G_OS_WIN32
 	const gchar * const *system = g_get_system_data_dirs();
 	guint i;
-
-#ifdef LATTICE_DATADIR
-	g_ptr_array_add(dirs, g_build_filename(LATTICE_DATADIR, "themes", NULL));
 #endif
+
+	g_ptr_array_add(dirs, lattice_file_installed_dir_internal("themes"));
+#ifndef G_OS_WIN32
+	/* C:\\ProgramData, the first of them on Windows, is open to every user */
 	for (i = 0; system != NULL && system[i] != NULL; i++)
 		g_ptr_array_add(dirs, g_build_filename(system[i], "lattice", "themes", NULL));
+#endif
 #ifdef LATTICE_DEV_THEMES_DIR
 	g_ptr_array_add(dirs, g_strdup(LATTICE_DEV_THEMES_DIR));
 #endif

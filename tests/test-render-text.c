@@ -29,6 +29,13 @@ static void
 set_tz(
 	const gchar *tz
 ){
+#ifdef G_OS_WIN32
+	/* no zone files there: the rule itself */
+	if (strcmp(tz, "America/New_York") == 0)
+		tz = "EST5EDT4,M3.2.0,M11.1.0";
+	else if (strcmp(tz, "Asia/Tokyo") == 0)
+		tz = "JST-9";
+#endif
 	g_setenv("TZ", tz, TRUE);
 }
 
