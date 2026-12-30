@@ -47,6 +47,8 @@
 /* the composer grows to this and scrolls from there */
 #define TEXT_MAX_PX (200)
 #define COMPLETION_ROWS (8)
+/* a custom emoji's picture in the completion list */
+#define COMPLETION_IMAGE_SIZE (20)
 
 /* Kept with a conversation's controller: what was being written when an edit
  * began, the edit itself while its room is not open, and text that is no
@@ -248,6 +250,7 @@ on_completion_activated(
 
 static GtkWidget *
 completion_row(
+	LatticeGtkChat        *chat,
 	LatticeCompletionItem *item
 ){
 	GtkWidget *box;
@@ -255,6 +258,11 @@ completion_row(
 	GtkWidget *detail;
 
 	box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	/* a custom emoji has no glyph to write: its picture, where theirs is */
+	if (lattice_completion_item_get_image(item) != NULL)
+		gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend,
+		                                                           lattice_completion_item_get_image(item),
+		                                                           COMPLETION_IMAGE_SIZE));
 	label = gtk_label_new(lattice_completion_item_get_label(item));
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_box_append(GTK_BOX(box), label);
@@ -302,7 +310,7 @@ completion_update(
 	{
 		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(chat->completion_items, i);
 
-		gtk_list_box_append(chat->completion_list, completion_row(item));
+		gtk_list_box_append(chat->completion_list, completion_row(chat, item));
 	}
 	chat->completion_active = -1;
 	completion_set_active(chat, 0);
