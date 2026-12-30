@@ -2445,7 +2445,7 @@ lattice_gtk_composer_new(
 	gtk_revealer_set_child(GTK_REVEALER(chat->banner_revealer), banner);
 	gtk_box_append(GTK_BOX(outer), chat->banner_revealer);
 
-	/* completion, above the text */
+	/* completion, right above the composer */
 	chat->completion_list = GTK_LIST_BOX(gtk_list_box_new());
 	gtk_list_box_set_selection_mode(chat->completion_list, GTK_SELECTION_NONE);
 	gtk_list_box_set_activate_on_single_click(chat->completion_list, TRUE);
@@ -2460,7 +2460,12 @@ lattice_gtk_composer_new(
 	gtk_revealer_set_transition_type(GTK_REVEALER(chat->completion_revealer),
 	                                 GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
 	gtk_revealer_set_child(GTK_REVEALER(chat->completion_revealer), scroller);
-	gtk_box_append(GTK_BOX(outer), chat->completion_revealer);
+	/* over the end of the messages, not between them and the text: a phone
+	 * on its side has no height left for it, and nothing moves as it opens */
+	gtk_widget_set_valign(chat->completion_revealer, GTK_ALIGN_END);
+	gtk_widget_set_margin_start(chat->completion_revealer, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_end(chat->completion_revealer, LATTICE_GTK_ROW_MARGIN);
+	gtk_overlay_add_overlay(GTK_OVERLAY(chat->overlay), chat->completion_revealer);
 
 	/* attachment chips */
 	chat->chips = gtk_flow_box_new();

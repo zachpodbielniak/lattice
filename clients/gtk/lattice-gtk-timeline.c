@@ -1095,7 +1095,10 @@ reactions_bar(
 	reactions = lattice_timeline_item_get_reactions(item);
 	if (g_list_model_get_n_items(reactions) == 0)
 		return NULL;
-	bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	/* on a phone three of them can be wider than the message */
+	bar = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(bar), 4);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(bar), 4);
 	gtk_widget_set_halign(bar, own ? GTK_ALIGN_END : GTK_ALIGN_START);
 	gtk_widget_set_margin_top(bar, 4);
 	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
@@ -1134,7 +1137,7 @@ reactions_bar(
 		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);
 		g_signal_connect(chip, "clicked", G_CALLBACK(on_reaction_clicked), chat);
-		gtk_box_append(GTK_BOX(bar), chip);
+		adw_wrap_box_append(ADW_WRAP_BOX(bar), chip);
 	}
 	add = gtk_button_new_from_icon_name("face-smile-symbolic");
 	gtk_widget_add_css_class(add, "lattice-reaction");
@@ -1142,7 +1145,7 @@ reactions_bar(
 	gtk_widget_set_tooltip_text(add, "Add a reaction");
 	g_object_set_data_full(G_OBJECT(add), "lattice-event", g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 	g_signal_connect(add, "clicked", G_CALLBACK(on_add_reaction_clicked), chat);
-	gtk_box_append(GTK_BOX(bar), add);
+	adw_wrap_box_append(ADW_WRAP_BOX(bar), add);
 	return bar;
 }
 
