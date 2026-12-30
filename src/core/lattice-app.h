@@ -230,6 +230,29 @@ lattice_app_get_people(
 	LatticeApp *self
 );
 
+void
+lattice_app_list_share_rooms_async(
+	LatticeApp          *self,
+	guint                max,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+GListModel *
+lattice_app_list_share_rooms_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+);
+
+gchar *
+lattice_app_merge_shared_text(
+	const gchar *draft,
+	const gchar *subject,
+	const gchar *text
+);
+
 GListModel *
 lattice_app_get_members(
 	LatticeApp  *self,

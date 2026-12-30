@@ -16,5 +16,7 @@ build:
 assets: [@ASSETS@/share]
 # (microphone, camera and notifications are asked for when a call needs them)
 permissions: [network, fingerprint, microphone, camera, notifications, calls]
+# what other apps can share with lattice (clients/gtk/lattice-gtk-share.c): text, links, any file
+share: [text/plain, '*/*']
 adapters:
   toolchain: @TOOLCHAIN@

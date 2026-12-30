@@ -102,6 +102,35 @@ lattice_gtk_composer_set_text(
 	chat->suppress_completion = FALSE;
 }
 
+/*
+ * lattice_gtk_composer_add_shared:
+ *
+ * Puts what another app shared after what is being written, and the
+ * keyboard there: a word may be missing, and it is not sent by itself.
+ */
+void
+lattice_gtk_composer_add_shared(
+	LatticeGtkChat *chat,
+	const gchar    *subject,
+	const gchar    *text
+){
+	g_autofree gchar *draft = buffer_text(chat);
+	g_autofree gchar *merged = lattice_app_merge_shared_text(draft, subject, text);
+
+	if (strcmp(draft, merged) != 0)
+		lattice_gtk_composer_set_text(chat, merged);
+	lattice_gtk_composer_type(chat);
+}
+
+/* The text, for make gui-smoke; valid until the next call. */
+const gchar *
+lattice_gtk_composer_peek_text(
+	LatticeGtkChat *chat
+){
+	g_object_set_data_full(G_OBJECT(chat->text), "lattice-peek", buffer_text(chat), g_free);
+	return g_object_get_data(G_OBJECT(chat->text), "lattice-peek");
+}
+
 /**
  * lattice_gtk_composer_type:
  * @chat: a pane
@@ -390,6 +419,7 @@ typedef struct
 {
 	GPtrArray  *files;    /* gchar*: local paths */
 	GHashTable *sizes;    /* path -> guint64*, found off the UI thread */
+	GHashTable *orders;   /* path -> guint: the order they were chosen in */
 	gboolean    sending;  /* some are on their way out */
 } Strip;
 
@@ -401,6 +431,7 @@ strip_free(
 
 	g_ptr_array_unref(strip->files);
 	g_hash_table_unref(strip->sizes);
+	g_hash_table_unref(strip->orders);
 	g_free(strip);
 }
 
@@ -415,6 +446,7 @@ strip_of(
 		strip = g_new0(Strip, 1);
 		strip->files = g_ptr_array_new_with_free_func(g_free);
 		strip->sizes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+		strip->orders = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 		g_object_set_data_full(G_OBJECT(controller), STRIP, strip, strip_free);
 	}
 	return strip;
@@ -613,6 +645,32 @@ typedef struct
 	gchar            *path;
 } AttachCheck;
 
+/* Several files are copied and looked at all at once, and a small one is
+ * ready first: each has a number from when it was chosen. */
+static guint
+next_order(void)
+{
+	static guint order;
+
+	return ++order;
+}
+
+/* Puts @path among the files that wait, where it was chosen. */
+static void
+strip_add(
+	Strip *strip,
+	gchar *path,
+	guint  order
+){
+	guint at = strip->files->len;
+
+	while (at > 0 &&
+	       GPOINTER_TO_UINT(g_hash_table_lookup(strip->orders, g_ptr_array_index(strip->files, at - 1))) > order)
+		at--;
+	g_hash_table_replace(strip->orders, g_strdup(path), GUINT_TO_POINTER(order));
+	g_ptr_array_insert(strip->files, (gint)at, path);
+}
+
 static void
 attach_check_free(
 	AttachCheck *check
@@ -649,7 +707,7 @@ on_attach_checked(
 	*size = (guint64)g_file_info_get_size(info);
 	strip = strip_of(check->target->controller);
 	g_hash_table_replace(strip->sizes, g_strdup(check->path), size);
-	g_ptr_array_add(strip->files, g_steal_pointer(&check->path));
+	strip_add(strip, g_steal_pointer(&check->path), check->target->order);
 	chat = lattice_gtk_target_get_pane(check->target);
 	if (chat != NULL)
 		chips_rebuild(chat);
@@ -673,6 +731,7 @@ attach_checked(
 	file = g_file_new_for_path(path);
 	check = g_new0(AttachCheck, 1);
 	check->target = lattice_gtk_target_copy(target);
+	check->target->order = target->order != 0 ? target->order : next_order();
 	check->path = g_strdup(path);
 	g_file_query_info_async(file, G_FILE_ATTRIBUTE_STANDARD_TYPE "," G_FILE_ATTRIBUTE_STANDARD_SIZE,
 	                        G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, NULL, on_attach_checked, check);
@@ -704,6 +763,7 @@ attach_file(
 	GFile            *file
 ){
 	g_autofree gchar *path = NULL;
+	LatticeGtkTarget *to;
 
 	if (!g_file_has_uri_scheme(file, "content"))
 	{
@@ -711,7 +771,9 @@ attach_file(
 		if (path == NULL)
 			return FALSE;
 	}
-	lattice_gtk_file_fetch_async(file, on_attach_fetched, lattice_gtk_target_copy(target));
+	to = lattice_gtk_target_copy(target);
+	to->order = next_order();
+	lattice_gtk_file_fetch_async(file, on_attach_fetched, to);
 	return TRUE;
 }
 

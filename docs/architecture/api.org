@@ -730,6 +730,15 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_TIMELINE_ITEM
 | =_complete(text, cursor, max_results)= | transfer full =GListModel= of =LatticeCompletionItem= |
 | =LATTICE_COMPLETION_EMOJI_MIN= / =LATTICE_COMPLETION_MAX_RESULTS= | 2 / 50 |
 
+* Sharing to lattice (lattice-app.h)
+
+What another app shares goes to a room and into its composer; docs/development/android.org has the Android side.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_app_list_share_rooms_async(max, cancellable)= / =_finish()= | transfer full =GListModel= of =LatticeRoomListItem=: the rooms the user wrote in, the latest first (from the event index, off the UI thread), then the others by last activity; no spaces, invitations or smart folders; 0 is all |
+| =lattice_app_merge_shared_text(draft, subject, text)= | transfer full: the composer's text; the draft stays, the subject counts without a text only, and a leading =/= is escaped so that nothing shared is a command |
+
 * lattice-people.h — people for a field that names one
 
 The people come from =lattice_app_get_people()=, or for one account from =lattice_account_list_people_async(cancellable)= / =_finish()= (=lattice-account.h=). Cursors are characters, -1 the end.

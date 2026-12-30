@@ -188,6 +188,7 @@ after_unlock(
 		lattice_gtk_recovery_key_show(self, g_steal_pointer(&locked->key), locked->warning);
 	}
 	lattice_gtk_mark_all_seen(self);
+	lattice_gtk_share_follow(self);
 }
 
 /*
