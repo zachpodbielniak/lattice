@@ -1394,42 +1394,59 @@ lattice_theme_get_structure_css(void)
 
 /* ── fonts (ui.font, ui.monospace_font) ──────────────────────────────── */
 
-/*
- * split_font:
+/**
+ * lattice_theme_split_font:
+ * @font: (nullable): a value of ui.font or ui.monospace_font
+ * @family: (out) (optional) (nullable) (transfer full): the family, or %NULL
+ * @size: (out) (optional): the size in points, or 0
  *
- * "Inter 11" -> family "Inter", size 11; "JetBrains Mono" -> no size.
- * The family may hold letters, digits, spaces and - _ . ' + & only, so
- * it can be quoted into CSS as it is; anything else is no family.
+ * "Inter 11" is the family "Inter" at 11, "JetBrains Mono" has no size and
+ * "11" no family.  All but the size is the family: "Arial Black" and "Segoe
+ * UI Semibold" are families of their own on Windows, where Pango's parser
+ * reads "Black" as a weight of "Arial".  The family may hold letters,
+ * digits, spaces and - _ . ' + & only, so it can be quoted into CSS as it
+ * is; anything else is no family.
+ *
+ * Returns: whether @font names a family or a size
  */
-static gboolean
-split_font(
+gboolean
+lattice_theme_split_font(
 	const gchar  *font,
 	gchar       **family,
 	gdouble      *size
 ){
 	g_autofree gchar *clean = NULL;
-	gchar *space;
+	gchar *last;
 	gchar *end;
 	const gchar *p;
 	gdouble value;
+	gdouble points;
 
-	*family = NULL;
-	*size = 0.0;
+	points = 0.0;
+	if (family != NULL)
+		*family = NULL;
+	if (size != NULL)
+		*size = 0.0;
 	if (font == NULL || !g_utf8_validate(font, -1, NULL) || strlen(font) > 128)
 		return FALSE;
 	clean = g_strstrip(g_strdup(font));
 	if (*clean == '\0')
 		return FALSE;
-	space = strrchr(clean, ' ');
-	if (space != NULL)
+	/* the last word is the size, also when it is the only one ("14": the
+	 * desktop's font, larger); the 3 of "Source Sans 3" is none */
+	last = strrchr(clean, ' ');
+	last = last != NULL ? last + 1 : clean;
+	value = g_ascii_strtod(last, &end);
+	if (*end == '\0' && end != last)
 	{
-		value = g_ascii_strtod(space + 1, &end);
-		if (*end == '\0' && end != space + 1 && value >= 4.0 && value <= 96.0)
+		if (value >= 4.0 && value <= 96.0)
 		{
-			*size = value;
-			*space = '\0';
+			points = value;
+			*last = '\0';
 			g_strchomp(clean);
 		}
+		else if (last == clean)
+			return FALSE;
 	}
 	for (p = clean; *p != '\0'; p = g_utf8_next_char(p))
 	{
@@ -1438,9 +1455,10 @@ split_font(
 		if (!g_unichar_isalnum(c) && strchr(" -_.'+&", (gchar)c) == NULL)
 			return FALSE;
 	}
-	if (*clean == '\0' && *size == 0.0)
-		return FALSE;
-	*family = (*clean != '\0') ? g_steal_pointer(&clean) : NULL;
+	if (size != NULL)
+		*size = points;
+	if (family != NULL && *clean != '\0')
+		*family = g_steal_pointer(&clean);
 	return TRUE;
 }
 
@@ -1471,7 +1489,7 @@ lattice_theme_get_font_css(
 	gchar number[G_ASCII_DTOSTR_BUF_SIZE];
 
 	css = g_string_new(NULL);
-	if (split_font(font, &family, &size))
+	if (lattice_theme_split_font(font, &family, &size))
 	{
 		g_string_append(css, "window {");
 		if (family != NULL)
@@ -1480,7 +1498,7 @@ lattice_theme_get_font_css(
 			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", size));
 		g_string_append(css, " }\n");
 	}
-	if (split_font(monospace_font, &mono, &mono_size) && (mono != NULL || mono_size > 0.0))
+	if (lattice_theme_split_font(monospace_font, &mono, &mono_size) && (mono != NULL || mono_size > 0.0))
 	{
 		g_string_append(css, ".monospace, .lattice-recovery-key, .lattice-code {");
 		if (mono != NULL)
@@ -1719,7 +1737,7 @@ lattice_theme_get_web_css(
 	}
 
 	/* the fonts, only when set to a plain family name */
-	if (split_font(font, &family, &size))
+	if (lattice_theme_split_font(font, &family, &size))
 	{
 		g_string_append(css, "body {");
 		if (family != NULL)
@@ -1728,7 +1746,7 @@ lattice_theme_get_web_css(
 			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", size));
 		g_string_append(css, " }\n");
 	}
-	if (split_font(monospace_font, &mono, &mono_size) && (mono != NULL || mono_size > 0.0))
+	if (lattice_theme_split_font(monospace_font, &mono, &mono_size) && (mono != NULL || mono_size > 0.0))
 	{
 		g_string_append(css, "code, pre, kbd {");
 		if (mono != NULL)

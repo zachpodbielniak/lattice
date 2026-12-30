@@ -1126,18 +1126,10 @@ font_parts(
 	gint         *size
 ){
 	g_autofree gchar *value = lattice_config_get_string(prefs_config(prefs), key);
-	PangoFontDescription *desc = NULL;
+	gdouble points = 0.0;
 
-	*family = NULL;
-	*size = 0;
-	if (value == NULL || *value == '\0')
-		return;
-	desc = pango_font_description_from_string(value);
-	if (pango_font_description_get_family(desc) != NULL)
-		*family = g_strdup(pango_font_description_get_family(desc));
-	if (pango_font_description_get_set_fields(desc) & PANGO_FONT_MASK_SIZE)
-		*size = pango_font_description_get_size(desc) / PANGO_SCALE;
-	pango_font_description_free(desc);
+	(void)lattice_theme_split_font(value, family, &points);
+	*size = (gint)points;
 }
 
 /* The subtitle: the family, or what follows the desktop. */

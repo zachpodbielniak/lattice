@@ -176,6 +176,13 @@ test_font_css(void)
 		{ "Cantarell", NULL, "window { font-family: \"Cantarell\"; }\n" },
 		{ NULL, "JetBrains Mono 10",
 		  ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"JetBrains Mono\"; font-size: 10pt; }\n" },
+		/* a size alone: the desktop's font, larger */
+		{ "14", "9", "window { font-size: 14pt; }\n"
+		             ".monospace, .lattice-recovery-key, .lattice-code { font-size: 9pt; }\n" },
+		{ "2", NULL, "" },
+		/* the last word of a family is no style */
+		{ "Arial Black 12", NULL, "window { font-family: \"Arial Black\"; font-size: 12pt; }\n" },
+		{ "Source Sans 3", NULL, "window { font-family: \"Source Sans 3\"; }\n" },
 		/* hostile values never reach the CSS */
 		{ "Evil\"; } * { color: red; /*", NULL, "" },
 		{ "x{}", "mono;", "" },
@@ -189,6 +196,23 @@ test_font_css(void)
 		g_autofree gchar *css = lattice_theme_get_font_css(cases[i].font, cases[i].mono);
 
 		g_assert_cmpstr(css, ==, cases[i].css);
+	}
+	/* what Preferences shows is what is applied */
+	{
+		g_autofree gchar *family = NULL;
+		gdouble size = 1.0;
+
+		g_assert_true(lattice_theme_split_font("Segoe UI Semibold 11", &family, &size));
+		g_assert_cmpstr(family, ==, "Segoe UI Semibold");
+		g_assert_cmpfloat(size, ==, 11.0);
+		g_clear_pointer(&family, g_free);
+		g_assert_true(lattice_theme_split_font("14", &family, &size));
+		g_assert_null(family);
+		g_assert_cmpfloat(size, ==, 14.0);
+		g_assert_false(lattice_theme_split_font("a;b 12", &family, &size));
+		g_assert_null(family);
+		g_assert_cmpfloat(size, ==, 0.0);
+		g_assert_true(lattice_theme_split_font("Inter", NULL, NULL));
 	}
 }
 

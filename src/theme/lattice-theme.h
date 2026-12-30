@@ -154,6 +154,13 @@ lattice_theme_get_required_colors(void);
 gchar **
 lattice_theme_get_shipped_dirs(void);
 
+gboolean
+lattice_theme_split_font(
+	const gchar  *font,
+	gchar       **family,
+	gdouble      *size
+);
+
 gchar *
 lattice_theme_get_font_css(
 	const gchar *font,
