@@ -33,7 +33,7 @@ A click opens a picture as large as the window: the original, not the server's s
 
 [[file:../../screenshots/lrg-picker.png]]
 
-The buttons beside the entry open a grid with a search. Emoji go into what you write, with the custom ones of the room's packs first; a sticker is sent at once, and what you were writing stays. The heart in a message's toolbar opens the same grid for a reaction; it offers only emoji every client can show.
+The buttons beside the entry open a grid with a search. Emoji go into what you write, with the custom ones of the room's packs first; a sticker is sent at once, and what you were writing stays. The heart in a message's toolbar opens the same grid for a reaction, custom emoji included; under a message one of those is shown by its name (=:party: 1=).
 
 =/sticker= opens the stickers, =/sticker NAME= sends one. =M-x sticker-packs= has every pack that is offered here: one from this computer can be published to your account (then it is on every device) or, where you may, to the open room; a room's pack can be offered in every room, or taken from its room for everybody, which asks first. More on packs: [[file:../../stickers/index.org][stickers]].
 

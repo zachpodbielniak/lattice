@@ -1077,6 +1077,9 @@ on_add_reaction_clicked(
 	                              gtk_widget_get_height(GTK_WIDGET(button)) / 2.0);
 }
 
+/* a custom emoji's picture in a chip, as high as an emoji there */
+#define REACTION_IMAGE_SIZE (18)
+
 /* One chip per key, the own ones highlighted; a click toggles the own one. */
 static GtkWidget *
 reactions_bar(
@@ -1092,27 +1095,49 @@ reactions_bar(
 	reactions = lattice_timeline_item_get_reactions(item);
 	if (g_list_model_get_n_items(reactions) == 0)
 		return NULL;
-	bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	/* on a phone three of them can be wider than the message */
+	bar = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(bar), 4);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(bar), 4);
 	gtk_widget_set_halign(bar, own ? GTK_ALIGN_END : GTK_ALIGN_START);
 	gtk_widget_set_margin_top(bar, 4);
 	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
 	{
 		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
-		g_autofree gchar *text = g_strdup_printf("%s %u", lattice_reaction_get_key(r), lattice_reaction_get_count(r));
+		const gchar *what = lattice_reaction_get_mine(r) ? "Click to take yours back" : "Click to add yours";
+		g_autofree gchar *name = chat->controller != NULL
+			? lattice_chat_controller_describe_reaction(chat->controller, lattice_reaction_get_key(r))
+			: g_strdup(lattice_reaction_get_key(r));
+		g_autofree gchar *text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(r));
+		g_autofree gchar *tip = NULL;
 		GtkWidget *chip;
 
-		chip = gtk_button_new_with_label(text);
+		if (lattice_reaction_get_image(r) != NULL)
+		{
+			/* a custom emoji: its picture beside the count, its name on hovering */
+			g_autofree gchar *count = g_strdup_printf("%u", lattice_reaction_get_count(r));
+			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+
+			gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend, lattice_reaction_get_image(r),
+			                                                           REACTION_IMAGE_SIZE));
+			gtk_box_append(GTK_BOX(box), gtk_label_new(count));
+			chip = gtk_button_new();
+			gtk_button_set_child(GTK_BUTTON(chip), box);
+			gtk_accessible_update_property(GTK_ACCESSIBLE(chip), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+			tip = g_strdup_printf("%s\n%s", name, what);
+		}
+		else
+			chip = gtk_button_new_with_label(text);
 		gtk_widget_add_css_class(chip, "lattice-reaction");
 		gtk_widget_add_css_class(chip, "flat");
 		if (lattice_reaction_get_mine(r))
 			gtk_widget_add_css_class(chip, "mine");
-		gtk_widget_set_tooltip_text(chip, lattice_reaction_get_mine(r) ? "Click to take yours back"
-		                                                               : "Click to add yours");
+		gtk_widget_set_tooltip_text(chip, tip != NULL ? tip : what);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-event",
 		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);
 		g_signal_connect(chip, "clicked", G_CALLBACK(on_reaction_clicked), chat);
-		gtk_box_append(GTK_BOX(bar), chip);
+		adw_wrap_box_append(ADW_WRAP_BOX(bar), chip);
 	}
 	add = gtk_button_new_from_icon_name("face-smile-symbolic");
 	gtk_widget_add_css_class(add, "lattice-reaction");
@@ -1120,7 +1145,7 @@ reactions_bar(
 	gtk_widget_set_tooltip_text(add, "Add a reaction");
 	g_object_set_data_full(G_OBJECT(add), "lattice-event", g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 	g_signal_connect(add, "clicked", G_CALLBACK(on_add_reaction_clicked), chat);
-	gtk_box_append(GTK_BOX(bar), add);
+	adw_wrap_box_append(ADW_WRAP_BOX(bar), add);
 	return bar;
 }
 
@@ -1511,6 +1536,30 @@ on_row_leave(
 /* ── layouts ─────────────────────────────────────────────────────────── */
 
 /*
+ * fit_margins:
+ *
+ * What stays free at both sides of @row, which shows @item: nothing beside
+ * a divider (it has its own), and the gutter before an own message.
+ */
+static void
+fit_margins(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
+	gint margin = lattice_gtk_timeline_margin(chat);
+	gint start = margin;
+
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER || kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER)
+		start = margin = 0;
+	else if (g_object_get_data(G_OBJECT(row), "lattice-own") != NULL)
+		start += lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER);
+	gtk_widget_set_margin_start(row, start);
+	gtk_widget_set_margin_end(row, margin);
+}
+
+/*
  * build_own:
  *
  * The own user's message: right-aligned, a time over the first bubble of
@@ -1527,7 +1576,8 @@ build_own(
 	gboolean run_start;
 
 	run_start = lattice_timeline_item_get_run_start(item);
-	gtk_widget_set_margin_start(row, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER) + lattice_gtk_timeline_margin(chat));
+	g_object_set_data(G_OBJECT(row), "lattice-own", GINT_TO_POINTER(TRUE));
+	fit_margins(chat, item, row);
 
 	if (run_start)
 	{
@@ -1817,6 +1867,24 @@ lattice_gtk_timeline_margin(
 	return chat->narrow ? LATTICE_GTK_ROW_MARGIN_NARROW : LATTICE_GTK_ROW_MARGIN;
 }
 
+/* every message row in @widget */
+static void
+fit_margins_below(
+	LatticeGtkChat *chat,
+	GtkWidget      *widget
+){
+	LatticeTimelineItem *item = g_object_get_data(G_OBJECT(widget), "lattice-item");
+	GtkWidget *child;
+
+	if (item != NULL)
+	{
+		fit_margins(chat, item, widget);
+		return;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		fit_margins_below(chat, child);
+}
+
 /*
  * lattice_gtk_timeline_narrow_changed:
  *
@@ -1827,6 +1895,7 @@ void
 lattice_gtk_timeline_narrow_changed(
 	LatticeGtkChat *chat
 ){
+	fit_margins_below(chat, GTK_WIDGET(chat->view));
 	if (chat->show_receipts)
 		fit_receipts_below(chat, GTK_WIDGET(chat->view));
 }
@@ -2228,8 +2297,8 @@ on_bind(
 	lattice_gtk_cursor_bind(chat, row, item);
 
 	/* margins reset: a recycled row may have been any kind */
-	gtk_widget_set_margin_start(row, lattice_gtk_timeline_margin(chat));
-	gtk_widget_set_margin_end(row, lattice_gtk_timeline_margin(chat));
+	g_object_set_data(G_OBJECT(row), "lattice-own", NULL);
+	fit_margins(chat, item, row);
 	gtk_widget_set_margin_top(row, 0);
 	gtk_widget_set_margin_bottom(row, 0);
 
@@ -2240,14 +2309,10 @@ on_bind(
 	switch (lattice_timeline_item_get_kind(item))
 	{
 	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
-		gtk_widget_set_margin_start(row, 0);
-		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
 		gtk_box_append(GTK_BOX(inner), divider(lattice_timeline_item_get_body(item), "lattice-day-divider"));
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
-		gtk_widget_set_margin_start(row, 0);
-		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
 		gtk_widget_set_margin_bottom(row, 2);
 		gtk_box_append(GTK_BOX(inner), divider("New messages", "lattice-unread-marker"));

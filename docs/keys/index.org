@@ -39,13 +39,14 @@ The keys of a desktop application, also while typing; everything else is text or
 
 | Key | Command | Where |
 |-----+---------+-------|
-| =C-f= (Ctrl+F) | search-room | GTK, terminal |
+| =C-f= (Ctrl+F) | search-room; with no room open, search-all | GTK, terminal |
 | =C-F= (Ctrl+Shift+F) | search-all | GTK |
 | =C-P= (Ctrl+Shift+P), =C-p= (Ctrl+P) | execute-command: the command palette (M-x) | GTK, terminal (Ctrl+P) |
 | =C-,= (Ctrl+,) | preferences | GTK |
 | =C-A= (Ctrl+Shift+A) | attach-file | GTK |
 | =C-I= (Ctrl+Shift+I) | room-info | GTK |
 | =C-T= (Ctrl+Shift+T) | threads | GTK |
+| =C-L= (Ctrl+Shift+L) | query: the query pane | GTK |
 | =F1= | describe-bindings: every key in force | GTK, terminal |
 
 GTK's own shortcuts work in every profile: Ctrl+K (find a room), Alt+Up / Alt+Down (previous / next room), Alt+End (the latest message), Ctrl+Q (quit), Ctrl+= / Ctrl+- / Ctrl+0 (zoom). =keys.bindings= goes over all of it, chords included (=C-c s = search-room= works in none too).

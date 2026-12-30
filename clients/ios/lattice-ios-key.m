@@ -243,6 +243,27 @@ open_item(
 		g_task_return_boolean(task, TRUE);
 }
 
+/* Drops every item but @name: iOS keeps those of a deleted app, too. */
+static void
+delete_others(
+	const gchar *name
+){
+	NSMutableDictionary *query = item_query(NULL);
+	CFTypeRef found = NULL;
+
+	query[(__bridge id)kSecReturnAttributes] = @YES;
+	query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+	if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &found) != errSecSuccess)
+		return;
+	for (NSDictionary *item in (NSArray *)CFBridgingRelease(found))
+	{
+		NSString *other = item[(__bridge id)kSecAttrAccount];
+
+		if (other != nil && ![other isEqual:@(name)])
+			(void)SecItemDelete((__bridge CFDictionaryRef)item_query(other.UTF8String));
+	}
+}
+
 static void
 seal_item(
 	GTask *task
@@ -257,14 +278,16 @@ seal_item(
 		g_task_return_error(task, keychain_error(errSecParam));
 		return;
 	}
-	/* one item at a time: iOS keeps those of a deleted app, too */
-	(void)SecItemDelete((__bridge CFDictionaryRef)item_query(NULL));
 	[item addEntriesFromDictionary:values];
 	status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
 	if (status != errSecSuccess)
+	{
 		g_task_return_error(task, keychain_error(status));
-	else
-		g_task_return_boolean(task, TRUE);
+		return;
+	}
+	/* only now: when adding fails, the old one still opens the store */
+	delete_others(job->name);
+	g_task_return_boolean(task, TRUE);
 }
 
 /* The same item under the other protection, once the user agreed: changed in

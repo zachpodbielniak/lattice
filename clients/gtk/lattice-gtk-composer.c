@@ -47,6 +47,8 @@
 /* the composer grows to this and scrolls from there */
 #define TEXT_MAX_PX (200)
 #define COMPLETION_ROWS (8)
+/* a custom emoji's picture in the completion list */
+#define COMPLETION_IMAGE_SIZE (20)
 
 /* Kept with a conversation's controller: what was being written when an edit
  * began, the edit itself while its room is not open, and text that is no
@@ -248,6 +250,7 @@ on_completion_activated(
 
 static GtkWidget *
 completion_row(
+	LatticeGtkChat        *chat,
 	LatticeCompletionItem *item
 ){
 	GtkWidget *box;
@@ -255,6 +258,11 @@ completion_row(
 	GtkWidget *detail;
 
 	box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	/* a custom emoji has no glyph to write: its picture, where theirs is */
+	if (lattice_completion_item_get_image(item) != NULL)
+		gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend,
+		                                                           lattice_completion_item_get_image(item),
+		                                                           COMPLETION_IMAGE_SIZE));
 	label = gtk_label_new(lattice_completion_item_get_label(item));
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_box_append(GTK_BOX(box), label);
@@ -302,7 +310,7 @@ completion_update(
 	{
 		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(chat->completion_items, i);
 
-		gtk_list_box_append(chat->completion_list, completion_row(item));
+		gtk_list_box_append(chat->completion_list, completion_row(chat, item));
 	}
 	chat->completion_active = -1;
 	completion_set_active(chat, 0);
@@ -1712,6 +1720,19 @@ on_emoji_insert(
 	lattice_gtk_composer_focus(chat);
 }
 
+static void
+on_custom_emoji_insert(
+	LatticeGtkChat *chat,
+	GtkWidget      *chooser,
+	LatticeSticker *emoji
+){
+	g_autofree gchar *text = g_strdup_printf(":%s: ", lattice_sticker_get_shortcode(emoji));
+
+	(void)chooser;
+	gtk_text_buffer_insert_at_cursor(chat->buffer, text, -1);
+	lattice_gtk_composer_focus(chat);
+}
+
 /* The emoji button's popover, made when it is first asked for: GTK fills
  * it with every emoji there is, which held up the window's start. */
 static void
@@ -1727,7 +1748,7 @@ create_emoji_chooser(
 	chooser = gtk_emoji_chooser_new();
 	lattice_gtk_touch_browse_first(chooser);
 	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_insert), chat);
-	lattice_gtk_emoji_extend_chooser(chat, chooser);
+	lattice_gtk_emoji_extend_chooser(chat, chooser, on_custom_emoji_insert);
 	gtk_menu_button_set_popover(button, chooser);
 }
 
@@ -2310,6 +2331,8 @@ frame_margins(
 		return;
 	gtk_widget_set_margin_start(outer, lattice_gtk_timeline_margin(chat));
 	gtk_widget_set_margin_end(outer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_start(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_end(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
 }
 
 /*
@@ -2335,10 +2358,10 @@ lattice_gtk_composer_set_narrow(
 
 	frame_margins(chat);
 	/* it keeps its line while nobody types, so that nothing jumps; a phone
-	 * has the header for it */
-	gtk_widget_set_visible(chat->typing_revealer, !narrow);
+	 * has the header for it.  A narrow pane of a wide window keeps it */
+	gtk_widget_set_visible(chat->typing_revealer, !chat->narrow);
 	/* that line was also what kept the newest message off the text */
-	gtk_widget_set_margin_top(gtk_widget_get_parent(chat->typing_revealer), narrow ? 14 : 6);
+	gtk_widget_set_margin_top(gtk_widget_get_parent(chat->typing_revealer), chat->narrow ? 14 : 6);
 	if (narrow == gtk_widget_get_visible(chat->composer_more))
 		return;
 	g_object_set_data(G_OBJECT(chat->scheduled_button), "lattice-narrow", GINT_TO_POINTER(narrow));
@@ -2468,7 +2491,7 @@ lattice_gtk_composer_new(
 	gtk_widget_set_visible(chat->banner_revealer, FALSE);
 	lattice_gtk_revealer_hide_closed(chat->banner_revealer);
 
-	/* completion, above the text */
+	/* completion, right above the composer */
 	chat->completion_list = GTK_LIST_BOX(gtk_list_box_new());
 	gtk_list_box_set_selection_mode(chat->completion_list, GTK_SELECTION_NONE);
 	gtk_list_box_set_activate_on_single_click(chat->completion_list, TRUE);
@@ -2483,9 +2506,12 @@ lattice_gtk_composer_new(
 	gtk_revealer_set_transition_type(GTK_REVEALER(chat->completion_revealer),
 	                                 GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
 	gtk_revealer_set_child(GTK_REVEALER(chat->completion_revealer), scroller);
-	gtk_box_append(GTK_BOX(outer), chat->completion_revealer);
-	gtk_widget_set_visible(chat->completion_revealer, FALSE);
-	lattice_gtk_revealer_hide_closed(chat->completion_revealer);
+	/* over the end of the messages, not between them and the text: a phone
+	 * on its side has no height left for it, and nothing moves as it opens */
+	gtk_widget_set_valign(chat->completion_revealer, GTK_ALIGN_END);
+	gtk_widget_set_margin_start(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_end(chat->completion_revealer, lattice_gtk_timeline_margin(chat));
+	gtk_overlay_add_overlay(GTK_OVERLAY(chat->overlay), chat->completion_revealer);
 
 	/* attachment chips */
 	chat->chips = gtk_flow_box_new();

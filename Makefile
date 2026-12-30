@@ -1387,6 +1387,28 @@ else
 	@echo "make app is for macOS; use make install-local here" >&2; exit 1
 endif
 
+# The app's version is config.mk's, so its description is written, never kept
+# in git.  libreios runs this Makefile again, in its own copy of the tree, and
+# hears nothing of this make's flags.
+LIBREIOS     ?= libreios
+IOS_COMMAND  ?= build
+IOS_TARGET   ?=
+IOS_ID       ?= org.lattice.Client
+IOS_PROFILE  ?=
+IOS_IDENTITY ?=
+IOS_YAML      = $(BUILDDIR)/ios/$(IOS_FRONTEND).yaml
+
+.PHONY: ios  ## macOS: the iOS app, with libreios (IOS_COMMAND=run, IOS_TARGET=iphoneos-arm64, IOS_FRONTEND=web)
+ios: $(IOS_YAML)
+	env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL $(LIBREIOS) $(IOS_COMMAND) \
+		$(if $(IOS_TARGET),-t $(IOS_TARGET)) -c $(IOS_YAML) .
+
+$(IOS_YAML): data/ios/$(IOS_FRONTEND).yaml.in config.mk FORCE
+	@mkdir -p $(@D)
+	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TOP@|$(CURDIR)|' -e 's|@ID@|$(IOS_ID)|' $< > $@
+	@$(if $(IOS_PROFILE)$(IOS_IDENTITY),printf '%s\n' 'signing:' $(if $(IOS_IDENTITY),'  identity: $(IOS_IDENTITY)') \
+		$(if $(IOS_PROFILE),'  profile: $(IOS_PROFILE)') >> $@,:)
+
 .PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry, icon and the built-in plugins, no libraries
 install-local: all install-plugins
 	install -d "$(LOCAL_BINDIR)"

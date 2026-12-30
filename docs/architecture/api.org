@@ -64,7 +64,7 @@
 | =lattice-media-picker.h= | =src/plugin/= | a plugin's media picker: =LatticeMediaPicker= (groups, =lattice_media_picker_get_items()=, status, =lattice_media_picker_load_more()=, =lattice_media_picker_load_preview_async()=, =lattice_media_picker_choose_async()=, =lattice_media_picker_close()=, =lattice_media_picker_new_demo()=), =LatticeMediaPickerItem=; the caps (=LATTICE_MEDIA_PICKER_MAX_*=); =lattice_app_open_demo_media_picker()= |
 | =lattice-sticker.h= | =src/sticker/= | =LatticeSticker=, =LatticeStickerUsage=, image and URI validation |
 | =lattice-sticker-pack.h= | =src/sticker/= | =LatticeStickerPack=, the MSC2545 event type names |
-| =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
+| =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_find_emoticon()=, =lattice_sticker_packs_find_image()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
 | =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT=, quote blocks (=lattice_rich_text_get_n_blocks()=, =_get_block_markup()=, =_get_block_quote_depth()=), code apart from the text (=_get_block_is_code()=, =_get_block_language()=, =_get_block_inline_code()=, =LATTICE_RICH_TEXT_MAX_INLINE_CODE=) |
 | =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
 | =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_render_mentions()= (pills), =lattice_markdown_next_mention()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
@@ -911,6 +911,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 |----------+-------|
 | =lattice_chat_controller_new(room_id, timeline, config, plugins)= | transfer full; =config= and =plugins= nullable |
 | =_send_text(text, feedback, error)= | =TRUE=: consumed (sent, edited or a command ran); =feedback= transfer full, nullable; errors: =INVALID= (empty, whitespace, invalid UTF-8, over =LATTICE_CHAT_MAX_MESSAGE_BYTES=), =NOT_FOUND= (unknown command), =DENIED= (plugin veto), a plugin command's error |
+| =_find_reaction_key(text)= / =_describe_reaction(key)= | a =:shortcode:= to a reaction's key, and a key to what is shown where its picture is not |
 | =_edit(event_id, text, error)= / =_toggle_reaction(event_id, key, error)= / =_redact(event_id, reason, error)= / =_retry(txn_id, error)= | intents through =outgoing= |
 | =_can_forward(item)= / =_forward(item, from_room_id, confirmed, error)= | a forward into this room through =outgoing= (=LatticeEventData:forward_room_id= / =forward_event_id=; the backend sends the original content); =NEEDS_CONFIRMATION= for an encrypted message into a room that is not encrypted |
 | =_discard(txn_id, error)= | removes an unsent (failed or queued) message and emits =discard=; =NOT_FOUND= for anything the server has |

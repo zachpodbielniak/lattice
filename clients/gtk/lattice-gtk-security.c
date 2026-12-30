@@ -1865,6 +1865,21 @@ unref_data(
 	g_object_unref(data);
 }
 
+#ifdef LATTICE_GTK_IOS
+/* The request was answered or withdrawn: nothing to open lattice for. */
+static void
+on_request_state(
+	LatticeVerificationSession *session,
+	GParamSpec                 *pspec,
+	gpointer                    user_data
+){
+	(void)pspec;
+	(void)user_data;
+	if (lattice_verification_session_get_state(session) != LATTICE_VERIFICATION_STATE_REQUESTED)
+		lattice_ios_notify_remove("verification");
+}
+#endif
+
 static void
 on_verification_requested(
 	LatticeSecurityCenter      *security,
@@ -1890,6 +1905,7 @@ on_verification_requested(
 #ifdef LATTICE_GTK_IOS
 	/* only while the app is not on the screen; no name, for the lock screen */
 	lattice_ios_notify_show("verification", "Verification request", "Open lattice to answer it.");
+	g_signal_connect(session, "notify::state", G_CALLBACK(on_request_state), NULL);
 #endif
 }
 
@@ -1971,6 +1987,13 @@ lattice_gtk_security_follow(
 		g_signal_connect(security, "notify::cross-signing", G_CALLBACK(on_center_notify), self);
 		g_signal_connect(security, "notify::crypto-state", G_CALLBACK(on_center_notify), self);
 	}
+#ifdef LATTICE_GTK_IOS
+	/* what waited was for the other account; iOS asks for the permission
+	 * once, when somebody is signed in and a request can come */
+	lattice_ios_notify_remove("verification");
+	if (security != NULL && !lattice_app_get_demo(self->app))
+		lattice_ios_notify_prepare();
+#endif
 	lattice_gtk_security_banner_update(self);
 }
 

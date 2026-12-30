@@ -1537,6 +1537,7 @@ lattice_gtk_show_home(
 #define SPACES_SMOKE_ROOM   "!lobby:mock.test"
 #define SPACES_SMOKE_SPACE  "!space0:mock.test"
 #define SPACES_SMOKE_WAIT_US (8 * G_USEC_PER_SEC)
+#define SPACES_SMOKE_DRAG_US (25 * G_USEC_PER_SEC)
 
 typedef struct
 {
@@ -1698,18 +1699,20 @@ spaces_smoke_step(
 	switch (s->step)
 	{
 	case 0:
+		/* the real pointer begins at this line (tests/gi/real-drag.py) */
+		if (dragged)
+		{
+			g_print("gui-smoke: spaces: ready to drag\n");
+			s->until = g_get_monotonic_time() + SPACES_SMOKE_DRAG_US;
+			s->step = 4;
+			return G_SOURCE_CONTINUE;
+		}
 		/* somebody invited the user to a room */
 		{
 			g_autoptr(LatticeRoomData) data = lattice_room_data_new("!invited:mock.test", "Invited");
 
 			lattice_room_data_set_flags(data, LATTICE_ROOM_FLAGS_INVITE);
 			lattice_room_list_model_update_room(s->self->rooms, data);
-		}
-		/* a room dropped by the real pointer is in the space already */
-		if (dragged)
-		{
-			g_print("gui-smoke: spaces: dragged: %u in the space\n", spaces_smoke_rooms(s));
-			break;
 		}
 		(void)spaces_smoke_open(s, SPACES_SMOKE_ROOM);
 		s->step++;
@@ -1740,6 +1743,9 @@ spaces_smoke_step(
 		spaces_smoke_close(s);
 		break;
 	default:
+		if (spaces_smoke_rooms(s) == 0 && g_get_monotonic_time() < s->until)
+			return G_SOURCE_CONTINUE;
+		g_print("gui-smoke: spaces: dragged: %u in the space\n", spaces_smoke_rooms(s));
 		break;
 	}
 	g_timeout_add(300, s->next, s->self);
@@ -1753,8 +1759,8 @@ spaces_smoke_step(
  * make gui-smoke (LATTICE_GUI_SMOKE_SPACES=1, signed in to a mock with
  * spaces): a room's menu puts it into a space and takes it out, offers only
  * the spaces the user may change, keeps its entries off its edge and fits
- * the screen; an invitation's offers none.  With "drag" a real pointer
- * dropped the room on the space before.
+ * the screen; an invitation's offers none.  With "drag" it
+ * says when it is ready, and a real pointer drops the room on the space.
  */
 void
 lattice_gtk_sidebar_smoke_spaces(

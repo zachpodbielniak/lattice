@@ -12,7 +12,7 @@
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
 VERSION_MINOR = 67
-VERSION_MICRO = 10
+VERSION_MICRO = 11
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -667,7 +667,7 @@ ifeq ($(IOS),1)
         CLIENT_CFLAGS   += $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libreios-push 2>/dev/null))
         BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-push 2>/dev/null)
     endif
-    # the Keychain, Face ID and notifications (clients/web/lattice-web-*.m)
+    # the Keychain, Face ID and notifications (clients/ios/)
     BIN_SYSTEM_LIBS += -framework Foundation -framework LocalAuthentication -framework Security -framework UIKit \
                        -framework UserNotifications
 endif

@@ -207,6 +207,46 @@ class Drive(object):
         self.check("Lattice Dev selected to look for the poll", open_room(self.app, "Lattice Dev"))
         self.check("the poll is in the room it was begun in", shows(self.app, texts["Question"], 8.0))
 
+    def custom_reaction(self) -> None:
+        """/react :party: reacts with the room's own emoji; "Add a reaction" offers them, its search narrows
+        them, and a click reacts."""
+        composer: Optional[Atspi.Accessible] = find(self.app, "text", lambda s: True)
+        send: Optional[Atspi.Accessible] = find(self.app, "button",
+                                                lambda s: s.startswith("Send") and not s.startswith("Send later"))
+        if not self.check("composer and send found for /react", composer is not None and send is not None):
+            return
+        Atspi.EditableText.set_text_contents(composer, "/react :party:")
+        press(send)
+        self.check("/react :party: shows on the message",
+                   find(self.app, "button", lambda s: s == ":party: 1") is not None)
+        add: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Add a reaction")
+        if not self.check("add a reaction found", add is not None):
+            return
+        press(add)
+        ship: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == ":ship:")
+        if not self.check("the reaction picker offers :ship:", ship is not None):
+            return
+        chooser: Atspi.Accessible = ship
+        search: Optional[Atspi.Accessible] = None
+        while search is None and chooser.get_parent() is not None:
+            chooser = chooser.get_parent()
+            search = next((n for r, _, n in nodes(chooser) if r in ("text", "entry", "search box")), None)
+        if not self.check("the reaction picker has a search", search is not None):
+            return
+        Atspi.EditableText.set_text_contents(search, "shi")
+        self.check("the search leaves out :lattice:", self.wait_gone(
+            lambda: find(self.app, "button", lambda s: s == ":lattice:", 0.3) is not None))
+        ship = find(self.app, "button", lambda s: s == ":ship:")
+        if not self.check("the search keeps :ship:", ship is not None):
+            return
+        press(ship)
+        chip: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == ":ship: 1")
+        if not self.check("the message has the :ship: reaction", chip is not None):
+            return
+        press(chip)
+        self.check("a click on it takes it back", self.wait_gone(
+            lambda: find(self.app, "button", lambda s: s == ":ship: 1", 0.3) is not None))
+
     def threads_command(self) -> None:
         """/threads in the composer opens the threads pane, like the header's button."""
         self.check("Lattice Dev selected for /threads", open_room(self.app, "Lattice Dev"))
@@ -440,6 +480,7 @@ def main() -> int:
     drive.open_showcase()
     drive.send_message()
     drive.vote()
+    drive.custom_reaction()
     drive.stickers()
     drive.threads()
     drive.room_info()

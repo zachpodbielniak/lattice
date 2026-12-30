@@ -724,6 +724,7 @@ test_picks(void)
 	g_autoptr(GPtrArray) some = NULL;
 	g_autoptr(GPtrArray) react = NULL;
 	g_autoptr(GPtrArray) none = NULL;
+	guint custom = 0;
 	guint i;
 
 	lattice_app_activate_demo(app);
@@ -734,10 +735,17 @@ test_picks(void)
 	g_assert_cmpuint(some->len, <, 10);
 	g_assert_nonnull(strstr(((LatticeLrgPick *)g_ptr_array_index(some, some->len - 1))->name, "rocket"));
 
-	/* a reaction is an emoji every client can show */
+	/* a reaction can be a custom emoji, which the server must have */
 	react = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_REACTION, "");
+	g_assert_cmpuint(react->len, ==, all->len);
 	for (i = 0; i < react->len; i++)
-		g_assert_null(((LatticeLrgPick *)g_ptr_array_index(react, i))->sticker);
+	{
+		const LatticeLrgPick *pick = g_ptr_array_index(react, i);
+
+		custom += pick->sticker != NULL ? 1 : 0;
+		g_assert_true(pick->sticker == NULL || lattice_reaction_key_is_valid(lattice_sticker_get_url(pick->sticker)));
+	}
+	g_assert_cmpuint(custom, ==, 3);
 	none = lattice_lrg_picks(app, "!lattice-dev:lattice.demo", LATTICE_LRG_PICK_STICKER, "no such thing at all");
 	g_assert_cmpuint(none->len, ==, 0);
 }

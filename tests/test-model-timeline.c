@@ -410,8 +410,16 @@ redact(
 }
 
 static void
+count_up(
+	guint *n
+){
+	(*n)++;
+}
+
+static void
 test_reactions(void)
 {
+	guint notified = 0;
 	g_autoptr(LatticeTimelineModel) m = lattice_timeline_model_new(ME);
 	LatticeTimelineItem *item;
 	GListModel *reactions;
@@ -423,8 +431,11 @@ test_reactions(void)
 	reactions = lattice_timeline_item_get_reactions(item);
 	spy_init(&spy, G_LIST_MODEL(m));
 
+	/* a row that is on screen draws again on notify */
+	g_signal_connect_swapped(item, "notify::reactions", G_CALLBACK(count_up), &notified);
 	react(m, "$r1", BOB, "$1", "\xf0\x9f\x91\x8d");
 	spy_expect(&spy, 1, 1, 1);
+	g_assert_cmpuint(notified, ==, 1);
 	react(m, "$r2", ALICE, "$1", "\xf0\x9f\x91\x8d");
 	react(m, "$r3", ME, "$1", "\xf0\x9f\x91\x8d");
 	react(m, "$r4", BOB, "$1", "\xf0\x9f\x8e\x89");
@@ -443,8 +454,10 @@ test_reactions(void)
 	g_assert_cmpuint(lattice_reaction_get_count(reaction_at(item, 0)), ==, 3);
 
 	/* redacting my reaction takes it back */
+	notified = 0;
 	redact(m, "$r3");
 	spy_expect(&spy, 1, 1, 1);
+	g_assert_cmpuint(notified, ==, 1);
 	g_assert_cmpuint(lattice_reaction_get_count(reaction_at(item, 0)), ==, 2);
 	g_assert_false(lattice_reaction_get_mine(reaction_at(item, 0)));
 	redact(m, "$r4");
@@ -463,6 +476,41 @@ test_reactions(void)
 	/* control characters never reach a key */
 	react(m, "$r7", BOB, "$2", "\x1b[31mred");
 	g_assert_cmpstr(lattice_reaction_get_key(reaction_at(item_at(m, 2), 1)), ==, "[31mred");
+
+	/* a custom emoji's key is its picture, whole however long it is ... */
+	{
+		g_autofree gchar *id = g_strnfill(120, 'a');
+		g_autofree gchar *mxc = g_strconcat("mxc://mock.test/", id, NULL);
+		g_autofree gchar *bad = g_strconcat("mxc://mock.test/../", id, NULL);
+		LatticeReaction *r;
+
+		react(m, "$r10", BOB, "$2", mxc);
+		react(m, "$r11", ALICE, "$2", mxc);
+		r = reaction_at(item_at(m, 2), 2);
+		g_assert_cmpstr(lattice_reaction_get_key(r), ==, mxc);
+		g_assert_cmpstr(lattice_reaction_get_image(r), ==, mxc);
+		g_assert_cmpuint(lattice_reaction_get_count(r), ==, 2);
+		/* ... and nothing else is a picture: text, cut as text is */
+		react(m, "$r12", BOB, "$2", bad);
+		react(m, "$r13", BOB, "$2", "https://evil.example/x.png");
+		r = reaction_at(item_at(m, 2), 3);
+		g_assert_null(lattice_reaction_get_image(r));
+		g_assert_cmpuint(strlen(lattice_reaction_get_key(r)), ==, LATTICE_REACTION_MAX_TEXT);
+		g_assert_null(lattice_reaction_get_image(reaction_at(item_at(m, 2), 4)));
+		g_assert_null(lattice_reaction_get_image(reaction_at(item_at(m, 2), 0)));
+
+		/* what is sent is held to the same */
+		g_assert_true(lattice_reaction_key_is_valid(mxc));
+		g_assert_true(lattice_reaction_key_is_valid("\xf0\x9f\x91\x8d"));
+		g_assert_false(lattice_reaction_key_is_valid(NULL));
+		g_assert_false(lattice_reaction_key_is_valid(""));
+		g_assert_false(lattice_reaction_key_is_valid(bad));
+		g_assert_false(lattice_reaction_key_is_valid("mxc://x"));
+		g_assert_false(lattice_reaction_key_is_valid("MXC://mock.test/abc"));
+		g_assert_false(lattice_reaction_key_is_valid("a\nb"));
+		g_assert_false(lattice_reaction_key_is_valid("\xff"));
+		g_assert_false(lattice_reaction_key_is_valid(id));
+	}
 
 	/* a redacted message loses its reactions */
 	redact(m, "$1");
