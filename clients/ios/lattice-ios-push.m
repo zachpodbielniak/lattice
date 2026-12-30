@@ -11,7 +11,9 @@
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
+#include <lattice.h>
 #include <libreios-push.h>
+#include <string.h>
 
 #include "lattice-ios.h"
 
@@ -88,6 +90,70 @@ gchar *
 lattice_ios_push_dup_device_name(void)
 {
 	return g_strdup(UIDevice.currentDevice.name.UTF8String);
+}
+
+/* ── previews ────────────────────────────────────────────────────────── */
+
+/* The one file that the app and its helper (libreios_push_helper()) share. */
+static NSURL *
+previews_file(void)
+{
+	g_autofree gchar *dir = libreios_push_get_group_dir();
+
+	return dir != NULL ? [[NSURL fileURLWithPath:@(dir)] URLByAppendingPathComponent:@"previews.json"] : nil;
+}
+
+/* lattice_ios_previews_read: what was written last, or NULL.  @supported is
+ * whether this build has a helper at all. */
+gchar *
+lattice_ios_previews_read(
+	gboolean *supported
+){
+	NSURL *file = previews_file();
+	NSData *data = file != nil ? [NSData dataWithContentsOfURL:file] : nil;
+
+	*supported = file != nil;
+	return data != nil ? g_strndup(data.bytes, data.length) : NULL;
+}
+
+/* lattice_ios_previews_write: @text, or no file with NULL.  The helper reads
+ * it while the phone is locked: closed only from a restart to the first
+ * unlock, and in no backup. */
+gboolean
+lattice_ios_previews_write(
+	const gchar *text
+){
+	NSURL *file = previews_file();
+	NSData *data;
+
+	if (file == nil)
+		return FALSE;
+	if (text == NULL)
+		return [NSFileManager.defaultManager removeItemAtURL:file error:NULL] ||
+		       ![NSFileManager.defaultManager fileExistsAtPath:file.path];
+	data = [NSData dataWithBytesNoCopy:(void *)text length:strlen(text) freeWhenDone:NO];
+	return [data writeToURL:file options:NSDataWritingAtomic |
+	        NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:NULL] &&
+	       [file setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
+}
+
+/* libreios_push_helper: in the helper's process, which iOS starts before it
+ * shows a notification; none of lattice runs there but this. */
+gchar *
+libreios_push_helper(
+	const gchar *message,
+	const gchar *group_dir
+){
+	g_autofree gchar *path = g_build_filename(group_dir, "previews.json", NULL);
+	g_autofree gchar *keys = NULL;
+	gsize length = 0;
+	gchar *answer;
+
+	if (!g_file_get_contents(path, &keys, &length, NULL))
+		return NULL;
+	answer = lattice_preview_open(message, keys);
+	explicit_bzero(keys, length);
+	return answer;
 }
 
 /* lattice_ios_push_withdraw: @room_id was read */

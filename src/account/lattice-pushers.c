@@ -547,17 +547,24 @@ apple_payload(
  * @sound: whether a notification plays a sound
  * @muted_rooms: (nullable) (array zero-terminated=1): the rooms this device
  *   is not told of
+ * @preview_key: (nullable): this device's key, of lattice_preview_key_new()
  * @cancellable: (nullable): a #GCancellable
  * @callback: completed with lattice_account_pusher_finish()
  * @user_data: data for @callback
  *
- * Registers this device for notifications through Apple.  The pusher asks
- * the homeserver for ids alone (`event_id_only`), so no text and no name
- * goes to the gateway or to Apple; the notification says "New message".
+ * Registers this device for notifications through Apple.  Without
+ * @preview_key the pusher asks the homeserver for ids alone
+ * (`event_id_only`), so no text and no name goes to the gateway or to Apple;
+ * the notification says "New message".
  *
  * A homeserver mutes a room for the whole account or not at all, so
  * @muted_rooms goes along as the pusher's `org.lattice.muted_rooms`, for a
  * gateway that knows it (data/push/lattice_push.py); others ignore it.
+ *
+ * With @preview_key the homeserver sends the gateway whole events, and the
+ * gateway encrypts them to that key before they go to Apple.  One that does
+ * not know that would pass them on as they are: @app_id must then be a name
+ * that only a gateway that does knows.
  *
  * %LATTICE_ERROR_NOT_SUPPORTED when there is no gateway at @url, and with a
  * daemon (no app has one).
@@ -571,6 +578,7 @@ lattice_account_add_apple_pusher_async(
 	const gchar         *device_display_name,
 	gboolean             sound,
 	const gchar * const *muted_rooms,
+	const gchar         *preview_key,
 	GCancellable        *cancellable,
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
@@ -590,7 +598,7 @@ lattice_account_add_apple_pusher_async(
 	if (task == NULL)
 		return;
 	pusher = matrix_pusher_new_http(token != NULL ? token : "", app_id != NULL ? app_id : "", "lattice", device, NULL,
-	                                url != NULL ? url : "", "event_id_only", &error);
+	                                url != NULL ? url : "", preview_key != NULL ? NULL : "event_id_only", &error);
 	if (pusher == NULL)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid pusher: %s", error->message);
@@ -601,6 +609,8 @@ lattice_account_add_apple_pusher_async(
 	body = matrix_pusher_to_json(pusher);
 	data = json_object_get_object_member(body, "data");
 	json_object_set_object_member(data, "default_payload", apple_payload(sound));
+	if (preview_key != NULL)
+		json_object_set_string_member(data, "org.lattice.preview_key", preview_key);
 	if (muted_rooms != NULL && muted_rooms[0] != NULL)
 	{
 		muted = json_array_new();

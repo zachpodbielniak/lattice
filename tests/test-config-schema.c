@@ -37,7 +37,7 @@ test_other_systems(void)
 {
 	g_autofree gchar *all = lattice_config_schema_render_yaml();
 	g_autofree gchar *here = lattice_config_schema_render_system_yaml();
-	const gchar * const ios[] = { "notifications.push", "notifications.push_gateway" };
+	const gchar * const ios[] = { "notifications.push", "notifications.push_previews", "notifications.push_gateway" };
 	const gchar * const macos[] = { "media.macos", "media.macos.animate_unencrypted", "media.macos.animate_encrypted" };
 #ifdef __APPLE__
 	gboolean shown = TRUE;

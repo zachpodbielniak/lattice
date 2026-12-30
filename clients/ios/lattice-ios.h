@@ -80,6 +80,16 @@ lattice_ios_push_dup_app_id(void);
 gchar *
 lattice_ios_push_dup_device_name(void);
 
+gchar *
+lattice_ios_previews_read(
+	gboolean *supported
+);
+
+gboolean
+lattice_ios_previews_write(
+	const gchar *text
+);
+
 void
 lattice_ios_push_withdraw(
 	const gchar *room_id

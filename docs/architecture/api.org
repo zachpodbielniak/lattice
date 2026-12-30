@@ -73,6 +73,7 @@
 | =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search, =lattice_emoji_list()= (all of them, for a picker) |
 | =lattice-voice.h= | =src/media/= | =LatticeWaveformBuilder=, =lattice_voice_waveform_resample()=, =lattice_voice_format_duration()=, =lattice_voice_describe()=, =lattice_voice_pipeline_description()=, recording paths |
 | =lattice-url-preview.h= | =src/model/= | =LatticeUrlPreview= (security.url_previews), =lattice_url_preview_find_link()= |
+| =lattice-previews.h= | =src/account/= | =lattice_preview_key_new()=, =lattice_previews_export()=, =lattice_preview_open()=: what a push notification says, read by a helper process |
 | =lattice-pushers.h= | =src/account/= | =LatticePusher=, =lattice_account_{get,add,remove}_pusher_async()=, =lattice_pusher_check()= |
 | =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
 | =lattice-org.h= | =src/render/= | =LatticeComposerSyntax=, =lattice_composer_syntax_from_string()= / =_to_string()=, =lattice_org_render()=, =lattice_org_render_mentions()= (pills), =lattice_org_to_html()=, =LATTICE_ORG_MAX_DEPTH= |
@@ -464,7 +465,7 @@ Sending: =lattice_chat_controller_send_voice(path, duration_ms, waveform, n)= (a
 | =lattice_pusher_check(url, pushkey, app_id, error)= | matrix-glib's rules (=matrix_pusher_new_http()=): https ending in =/_matrix/push/v1/notify= (http only to loopback), no credentials, a key |
 | =lattice_account_get_pushers_async()= / =_finish()= | a =GListModel= of =LatticePusher= |
 | =lattice_account_add_pusher_async(url, pushkey, app_id, device)= / =_remove_pusher_async(app_id, pushkey)= | complete with =lattice_account_pusher_finish()=; =INVALID= before anything is sent |
-| =lattice_account_add_apple_pusher_async(url, token, app_id, device, sound, muted_rooms)= | this device through Apple: ids alone (=event_id_only=); =NOT_SUPPORTED= where no gateway answers; the same =_finish()= |
+| =lattice_account_add_apple_pusher_async(url, token, app_id, device, sound, muted_rooms, preview_key)= | this device through Apple: ids alone (=event_id_only=), or whole events with a =preview_key=; =NOT_SUPPORTED= where no gateway answers; the same =_finish()= |
 
 * lattice-plugin.h — LatticePlugin
 

@@ -583,7 +583,7 @@ test_apple_pusher(void)
 
 	/* no gateway there: the homeserver is not asked */
 	mock_homeserver_add_response(f.th->mock, "GET", path, 404, "{\"errcode\":\"M_UNRECOGNIZED\"}", NULL, NULL);
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL, NULL,
 	                                       mock_store_result, &result);
 	g_assert_false(pusher_await(&f, &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
@@ -592,11 +592,11 @@ test_apple_pusher(void)
 
 	/* nor for an address or a token that cannot be */
 	lattice_account_add_apple_pusher_async(f.account, "http://gateway.example/_matrix/push/v1/notify", "00ff",
-	                                       "org.example.app", NULL, TRUE, NULL, NULL, mock_store_result, &result);
+	                                       "org.example.app", NULL, TRUE, NULL, NULL, NULL, mock_store_result, &result);
 	g_assert_false(pusher_await(&f, &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
-	lattice_account_add_apple_pusher_async(f.account, gateway, "", "org.example.app", NULL, TRUE, NULL, NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "", "org.example.app", NULL, TRUE, NULL, NULL, NULL,
 	                                       mock_store_result, &result);
 	g_assert_false(pusher_await(&f, &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
@@ -609,7 +609,7 @@ test_apple_pusher(void)
 	gateway = g_strconcat(lattice_account_get_homeserver(f.account), path, NULL);
 	mock_homeserver_add_response(f.th->mock, "POST", "/_matrix/client/v3/pushers/set", 200, "{}", NULL, NULL);
 	mock_homeserver_add_response(f.th->mock, "GET", path, 405, "", NULL, NULL);
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL, NULL,
 	                                       mock_store_result, &result);
 	g_assert_true(pusher_await(&f, &result, &error));
 	g_assert_no_error(error);
@@ -626,16 +626,20 @@ test_apple_pusher(void)
 	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(aps, "alert"), "body"), ==,
 	                "New message");
 	g_assert_false(json_object_has_member(data, "org.lattice.muted_rooms"));
+	g_assert_false(json_object_has_member(data, "org.lattice.preview_key"));
 	g_clear_pointer(&body, json_object_unref);
 
 	/* silent, and two rooms muted on this device */
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, muted, NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, muted, "a key", NULL,
 	                                       mock_store_result, &result);
 	g_assert_true(pusher_await(&f, &result, &error));
 	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
 	data = json_object_get_object_member(body, "data");
 	aps = json_object_get_object_member(json_object_get_object_member(data, "default_payload"), "aps");
 	g_assert_false(json_object_has_member(aps, "sound"));
+	/* whole events only with a key to encrypt them to */
+	g_assert_false(json_object_has_member(data, "format"));
+	g_assert_cmpstr(json_object_get_string_member(data, "org.lattice.preview_key"), ==, "a key");
 	g_assert_cmpuint(json_array_get_length(json_object_get_array_member(data, "org.lattice.muted_rooms")), ==, 2);
 	g_assert_cmpstr(json_array_get_string_element(json_object_get_array_member(data, "org.lattice.muted_rooms"), 1), ==,
 	                "!two:mock.test");

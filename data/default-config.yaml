@@ -222,6 +222,10 @@ notifications:
   # type: boolean, default: false
   push: false
 
+  # iOS only: a push notification says who wrote and what, as far as this device can read it. The homeserver then gives the push gateway the names and the message as it has it; the gateway encrypts them for this device, so Apple reads neither. For encrypted rooms, copies of the room keys in use are kept outside the encrypted store, readable while the phone is locked; they open only messages newer than those lattice has read. Needs a gateway with lattice's filter.
+  # type: boolean, default: false
+  push_previews: false
+
   # iOS only: the push gateway that passes notifications to Apple. It needs the app's own key for Apple. Empty: the one at your homeserver's address.
   # type: string, default: ""
   # push_gateway: "https://matrix.example.org/_matrix/push/v1/notify"

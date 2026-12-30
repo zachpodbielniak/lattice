@@ -106,6 +106,7 @@ lattice_account_add_apple_pusher_async(
 	const gchar         *device_display_name,
 	gboolean             sound,
 	const gchar * const *muted_rooms,
+	const gchar         *preview_key,
 	GCancellable        *cancellable,
 	GAsyncReadyCallback  callback,
 	gpointer             user_data

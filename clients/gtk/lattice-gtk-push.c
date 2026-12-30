@@ -14,6 +14,11 @@
  * `.muted_spaces`) goes along with the pusher, so that the gateway drops its
  * messages for this device alone: the account's push rules stay as they are.
  *
+ * With `notifications.push_previews` a notification says who wrote and what:
+ * the gateway encrypts it to a key of this device, and a helper opens it with
+ * the file this writes (src/account/lattice-previews.c).  These pushers have
+ * an app id of their own, which only a gateway that encrypts knows.
+ *
  * The token lets whoever has it and the app's key write to this device: it
  * is never logged, shown or stored.
  */
@@ -30,6 +35,10 @@
 #define REGISTERED "lattice-push"
 /* and the muted rooms it was given, each on a line */
 #define MUTED "lattice-push-muted"
+/* what the app id of a pusher with previews ends in */
+#define PREVIEW ".preview"
+/* seconds from a change to the helper's next file */
+#define PREVIEWS_DELAY (2)
 
 struct _LatticeGtkPush
 {
@@ -41,6 +50,10 @@ struct _LatticeGtkPush
 	gboolean           asking;     /* for the token */
 	gboolean           told;       /* the user changed the option: say what fails */
 	guint              mute_id;    /* a look at the mutes, soon */
+	guint              previews_id; /* the helper's file, soon */
+	gchar             *preview_key; /* the secret half, while previews are on */
+	gchar             *preview_public;
+	gchar             *previews;   /* the file as it is */
 };
 
 static void
@@ -53,6 +66,13 @@ push_clear(
 	g_free(push->token);
 	g_free(push->app_id);
 	g_free(push->room_id);
+	if (push->preview_key != NULL)
+		explicit_bzero(push->preview_key, strlen(push->preview_key));
+	if (push->previews != NULL)
+		explicit_bzero(push->previews, strlen(push->previews));
+	g_free(push->preview_key);
+	g_free(push->previews);
+	g_free(push->preview_public);
 }
 
 static void
@@ -180,6 +200,78 @@ muted_rooms(
 	return found;
 }
 
+/* ── previews ────────────────────────────────────────────────────────── */
+
+static void
+wipe(
+	gchar **secret
+){
+	if (*secret != NULL)
+		explicit_bzero(*secret, strlen(*secret));
+	g_clear_pointer(secret, g_free);
+}
+
+/* The device's key, kept in the helper's file; or no file when previews are
+ * off.  Called before the pushers are registered. */
+static void
+follow_previews(
+	LatticeGtkPush *push
+){
+	gboolean on = push_wanted(push) && lattice_config_get_boolean(push_config(push), "notifications.push_previews");
+	g_autoptr(GError) error = NULL;
+	gboolean supported = FALSE;
+
+	if (!on)
+	{
+		wipe(&push->preview_key);
+		wipe(&push->previews);
+		g_clear_pointer(&push->preview_public, g_free);
+		(void)lattice_ios_previews_write(NULL);
+		return;
+	}
+	if (push->preview_key != NULL)
+		return;
+	push->previews = lattice_ios_previews_read(&supported);
+	if (!supported)
+	{
+		g_message("push: this build has no helper for previews");
+		return;
+	}
+	push->preview_key = lattice_previews_get_key(push->previews);
+	if (push->preview_key != NULL)
+		push->preview_public = lattice_preview_key_get_public(push->preview_key, NULL);
+	else if ((push->preview_key = lattice_preview_key_new(&push->preview_public, &error)) == NULL)
+		g_warning("push: no key for previews: %s", error->message);
+}
+
+static gboolean
+on_previews_time(
+	gpointer user_data
+){
+	LatticeGtkPush *push = user_data;
+	gchar *text;
+
+	push->previews_id = 0;
+	if (push->preview_key == NULL)
+		return G_SOURCE_REMOVE;
+	text = lattice_previews_export(lattice_account_manager_get_accounts(lattice_app_get_accounts(push->backend->app)),
+	                               push->preview_key);
+	if (g_strcmp0(text, push->previews) != 0 && !lattice_ios_previews_write(text))
+		g_warning("push: could not write what the helper needs for previews");
+	wipe(&push->previews);
+	push->previews = text;
+	return G_SOURCE_REMOVE;
+}
+
+/* The app id of the pushers: with previews another one. */
+static gchar *
+pusher_app_id(
+	LatticeGtkPush *push,
+	gboolean        previews
+){
+	return g_strconcat(push->app_id, previews ? PREVIEW : NULL, NULL);
+}
+
 static void register_account(LatticeGtkPush *push, LatticeAccount *account);
 static void for_each_account(LatticeGtkPush *push, void (*func)(LatticeGtkPush *push, LatticeAccount *account));
 
@@ -224,6 +316,9 @@ on_mutes_changed(
 
 	if (self->push != NULL && self->push->mute_id == 0 && push_wanted(self->push))
 		self->push->mute_id = g_timeout_add(500, on_mute_time, self->push);
+	/* a message came, perhaps with a new room key */
+	if (self->push != NULL && self->push->previews_id == 0 && self->push->preview_key != NULL)
+		self->push->previews_id = g_timeout_add_seconds(PREVIEWS_DELAY, on_previews_time, self->push);
 }
 
 /* ── the pushers ─────────────────────────────────────────────────────── */
@@ -232,6 +327,7 @@ typedef struct
 {
 	LatticeGtkPush *push;    /* ref */
 	gchar          *token;
+	gchar          *other;   /* the app id with or without previews, that it replaces */
 } Registering;
 
 static void
@@ -258,10 +354,16 @@ on_registered(
 			lattice_gtk_toast(push->backend, "Notifications come while lattice is closed");
 		push->told = FALSE;
 		if (ok)
+		{
+			/* or each message would come twice */
+			lattice_account_remove_pusher_async(LATTICE_ACCOUNT(source), registering->other, registering->token, NULL,
+			                                    NULL, NULL);
 			on_mutes_changed(push->backend);
+		}
 	}
 	push_unref(push);
 	g_free(registering->token);
+	g_free(registering->other);
 	g_free(registering);
 }
 
@@ -293,6 +395,7 @@ register_account(
 	g_auto(GStrv) muted = NULL;
 	g_autofree gchar *gateway = NULL;
 	g_autofree gchar *device = NULL;
+	g_autofree gchar *app_id = NULL;
 
 	if (push->token == NULL || push->app_id == NULL || !push_wanted(push) || !lattice_account_get_signed_in(account) ||
 	    lattice_account_get_sync_state(account) != LATTICE_SYNC_STATE_ONLINE ||
@@ -313,9 +416,11 @@ register_account(
 	registering = g_new0(Registering, 1);
 	registering->push = g_rc_box_acquire(push);
 	registering->token = g_strdup(push->token);
-	lattice_account_add_apple_pusher_async(account, gateway, push->token, push->app_id, device,
+	registering->other = pusher_app_id(push, push->preview_public == NULL);
+	app_id = pusher_app_id(push, push->preview_public != NULL);
+	lattice_account_add_apple_pusher_async(account, gateway, push->token, app_id, device,
 	                                       lattice_config_get_boolean(push_config(push), "notifications.sound"),
-	                                       (const gchar * const *)muted, push->cancellable, on_registered, registering);
+	                                       (const gchar * const *)muted, push->preview_public, push->cancellable, on_registered, registering);
 }
 
 static void
@@ -398,8 +503,13 @@ unregister_account(
 		return;
 	g_object_set_data(G_OBJECT(account), REGISTERED, NULL);
 	if (push->token != NULL && push->app_id != NULL)
-		lattice_account_remove_pusher_async(account, push->app_id, push->token, NULL, on_removed,
-		                                    g_rc_box_acquire(push));
+	{
+		g_autofree gchar *plain = pusher_app_id(push, FALSE);
+		g_autofree gchar *previews = pusher_app_id(push, TRUE);
+
+		lattice_account_remove_pusher_async(account, plain, push->token, NULL, on_removed, g_rc_box_acquire(push));
+		lattice_account_remove_pusher_async(account, previews, push->token, NULL, on_removed, g_rc_box_acquire(push));
+	}
 }
 
 static void
@@ -506,6 +616,7 @@ on_option(
 	g_cancellable_cancel(push->cancellable);
 	g_object_unref(push->cancellable);
 	push->cancellable = g_cancellable_new();
+	follow_previews(push);
 	if (!push_wanted(push))
 	{
 		push->told = FALSE;
@@ -548,7 +659,7 @@ lattice_gtk_push_start(
 ){
 	static const gchar *const options[] = {
 		"changed::notifications.push", "changed::notifications.push_gateway", "changed::notifications.enabled",
-		"changed::notifications.sound"
+		"changed::notifications.sound", "changed::notifications.push_previews"
 	};
 	LatticeConfig *config = lattice_app_get_config(self->app);
 	GListModel *accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(self->app));
@@ -569,6 +680,7 @@ lattice_gtk_push_start(
 	g_signal_connect_object(lattice_app_get_app_lock(self->app), "notify::locked", G_CALLBACK(on_locked), self,
 	                        G_CONNECT_AFTER);
 	lattice_ios_push_set_handler(on_touched, self->push);
+	follow_previews(self->push);
 	/* the token can be another one at each start */
 	if (push_wanted(self->push))
 		ask_token(self->push);
@@ -585,6 +697,7 @@ lattice_gtk_push_stop(
 	lattice_ios_push_set_handler(NULL, NULL);
 	g_cancellable_cancel(push->cancellable);
 	g_clear_handle_id(&push->mute_id, g_source_remove);
+	g_clear_handle_id(&push->previews_id, g_source_remove);
 	push->backend = NULL;
 	push_unref(push);
 }

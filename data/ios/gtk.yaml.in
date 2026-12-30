@@ -8,6 +8,8 @@ app:
   icon: @TOP@/data/ios/icon.png
   face_id: Unlock lattice with your face instead of a passphrase.
 @PUSH@
+@GROUP@
+@HELPER@
 kind: gtk
 assets: ["@TOP@/data/ios/share"]
 build:
