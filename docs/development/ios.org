@@ -9,12 +9,13 @@ On a Mac with Xcode 26, after building libreios and its libraries, and with Rust
 
 #+begin_src sh
 git submodule update --init --recursive
-libreios run .                          # the booted simulator
-libreios build . -t iphoneos-arm64      # an iPhone; signing is set in libreios.yaml
-libreios run . -c libreios.web.yaml     # the web frontend
+make ios IOS_COMMAND=run                      # the booted simulator
+make ios IOS_COMMAND=run IOS_FRONTEND=web     # the web frontend
+make ios IOS_TARGET=iphoneos-arm64 \
+    IOS_ID=org.example.lattice IOS_IDENTITY=... IOS_PROFILE=/path/to/file.mobileprovision   # an iPhone
 #+end_src
 
-=libreios.yaml= describes the app. libreios runs =make IOS=1= in its own copy of the files git tracks; =IOS=1= is not for calling by hand.
+=data/ios/gtk.yaml.in= and =web.yaml.in= describe the app; =make ios= writes them with the version of =config.mk= into =build/ios/= and starts =libreios= (=LIBREIOS== names another one). An iPhone needs a signing identity and a profile for the app's id. libreios runs =make IOS=1= in its own copy of the files git tracks; =IOS=1= is not for calling by hand.
 
 * How it differs from macOS
 

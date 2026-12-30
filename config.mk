@@ -662,7 +662,7 @@ ifeq ($(IOS),1)
     # GIO's TLS backend, which an app cannot load as a module (ios_init())
     CLIENT_CFLAGS   += $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libreios-tls 2>/dev/null))
     BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-tls 2>/dev/null)
-    # the Keychain, Face ID and notifications (clients/web/lattice-web-*.m)
+    # the Keychain, Face ID and notifications (clients/ios/)
     BIN_SYSTEM_LIBS += -framework Foundation -framework LocalAuthentication -framework Security -framework UIKit \
                        -framework UserNotifications
 endif
