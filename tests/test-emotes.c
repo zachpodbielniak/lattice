@@ -1022,7 +1022,10 @@ test_suggest_shortcode(void)
 		{ "blob-cat.png", "blob-cat" },
 		{ "\xd0\xbf\xd1\x80\xd0\xb8.png", "emoji" },
 		{ ".png", "png" },
+#ifndef G_OS_WIN32
+		/* there "a:" is a drive */
 		{ "a:b<c>.webp", "a_b_c" },
+#endif
 		{ "", "emoji" },
 	};
 	guint i;

@@ -1,0 +1,56 @@
+# .forgejo/workflows/windows.yml - the Windows installer, as a build artifact
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Runs for a version tag (v*) and by hand: ci/lattice-ci.sh windows, as in
+# .gitlab-ci.yml, in the Fedora that ci/windows/Containerfile starts from.
+# The installer and the zip are artifacts of the run.  Details:
+# docs/development/ci.org.
+#
+# Variable: LATTICE_WINDOWS_CI_IMAGE, to use an image that has the toolchain
+# (and git and nodejs, which the actions need).
+
+name: windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  installer:
+    name: Windows installer (x86_64)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_WINDOWS_CI_IMAGE || 'registry.fedoraproject.org/fedora:45' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: What the actions need
+        run: (command -v git && command -v node) > /dev/null || dnf -y install --setopt=install_weak_deps=False git-core nodejs
+
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: ci/lattice-ci.sh windows-deps
+
+      # .gitmodules names SSH addresses, which need a key even for a public
+      # repository
+      - name: Submodules over HTTPS
+        run: |
+          git config --global --add url.https://git.podbielniak.com/.insteadOf git@git-ssh.podbielniak.com:
+          git config --global --add url.https://gitlab.com/.insteadOf git@gitlab.com:
+          ci/lattice-ci.sh submodules
+
+      - name: Build, package, and test under Wine
+        run: ci/lattice-ci.sh windows
+
+      - name: The installer and the zip as an artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: lattice-windows-x86_64
+          path: build/release-win-x86_64/dist/
+          if-no-files-found: error

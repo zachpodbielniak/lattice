@@ -1153,7 +1153,7 @@ lattice_draft_store_forget_internal(
 	{
 		g_auto(GStrv) known = lattice_draft_store_list_rooms(self);
 
-		for (i = 0; known[i] != NULL; i++)
+		for (i = 0; known != NULL && known[i] != NULL; i++)
 			g_hash_table_add(self->forgotten, g_strdup(known[i]));
 		g_hash_table_remove_all(self->drafts);
 		g_hash_table_remove_all(self->changed);

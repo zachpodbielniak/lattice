@@ -104,6 +104,14 @@ lattice_ipc_link_check_peer(
 	GSocketConnection  *connection,
 	GError            **error
 ){
+#ifdef G_OS_WIN32
+	/* a unix socket there does not say who is at the other end, and what
+	 * cannot be checked is refused */
+	(void)connection;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+	                    "Windows does not say whose program the other end is");
+	return FALSE;
+#else
 	g_autoptr(GCredentials) peer = NULL;
 	uid_t uid;
 
@@ -117,6 +125,7 @@ lattice_ipc_link_check_peer(
 		return TRUE;
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "the other end is another user's program");
 	return FALSE;
+#endif
 }
 
 /* ── GObject ─────────────────────────────────────────────────────────── */

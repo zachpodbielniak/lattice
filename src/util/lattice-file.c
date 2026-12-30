@@ -277,6 +277,11 @@ has_bad_component(
 		return TRUE;
 	if (strchr(relative, '\\') != NULL)
 		return TRUE;
+#ifdef G_OS_WIN32
+	/* a drive ("C:file") or a stream hidden behind a file */
+	if (strchr(relative, ':') != NULL)
+		return TRUE;
+#endif
 	parts = g_strsplit(relative, "/", -1);
 	for (i = 0; parts[i] != NULL; i++)
 	{
@@ -346,7 +351,8 @@ lattice_path_resolve_inside(
 	}
 
 	/* below the base, never the base itself */
-	prefix = g_strconcat(real_base, strcmp(real_base, "/") == 0 ? "" : "/", NULL);
+	/* a root ("/", "C:\\") ends with its separator already */
+	prefix = g_strconcat(real_base, G_IS_DIR_SEPARATOR(real_base[strlen(real_base) - 1]) ? "" : G_DIR_SEPARATOR_S, NULL);
 	free(real_base);
 	if (!g_str_has_prefix(real_target, prefix) || real_target[strlen(prefix)] == '\0')
 	{
@@ -466,6 +472,8 @@ lattice_file_wipe_dir(
 			wipe_file(path);
 		}
 	}
+	/* Windows removes no folder that is still being read */
+	g_clear_pointer(&handle, g_dir_close);
 	(void)rmdir(dir);
 }
 
@@ -508,6 +516,61 @@ lattice_file_wipe_private_dirs(
 
 /* ── files that are not on this system's disk ────────────────────────── */
 
+gchar *
+lattice_file_installed_dir_internal(
+	const gchar *name
+){
+#if defined(G_OS_WIN32)
+	g_autofree gchar *root = g_win32_get_package_installation_directory_of_module(NULL);
+
+	return g_build_filename(root, "share", "lattice", name, NULL);
+#else
+#ifdef __ANDROID__
+	const gchar * const *dirs = g_get_system_data_dirs();
+
+	if (dirs != NULL && dirs[0] != NULL)
+		return g_build_filename(dirs[0], "lattice", name, NULL);
+#endif
+	return g_build_filename(LATTICE_DATADIR, name, NULL);
+#endif
+}
+
+gchar *
+lattice_file_portable_name_internal(
+	const gchar *name
+){
+#ifdef G_OS_WIN32
+	static const gchar * const devices[] = { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
+	g_autofree gchar *out = g_strdup(name);
+	gsize stem;
+	gsize length;
+	gsize i;
+	gboolean device = FALSE;
+	gchar *p;
+
+	for (p = out; *p != '\0'; p++)
+		if (strchr("<>:\"/\\|?*", *p) != NULL || (guchar)*p < 0x20)
+			*p = '_';
+	/* Windows drops these by itself, and "x.exe." is x.exe */
+	for (length = strlen(out); length > 0 && (out[length - 1] == '.' || out[length - 1] == ' '); length--)
+		out[length - 1] = '\0';
+	if (*out == '\0')
+		return g_strdup("file");
+	/* a device keeps its meaning with an ending: NUL.txt */
+	stem = strcspn(out, ".");
+	while (stem > 0 && out[stem - 1] == ' ')
+		stem--;
+	for (i = 0; i < G_N_ELEMENTS(devices) && !device; i++)
+		device = strlen(devices[i]) == stem && g_ascii_strncasecmp(out, devices[i], stem) == 0;
+	/* COM1 to LPT9, the superscript digits too (two bytes each) */
+	if (!device && stem >= 4 && (g_ascii_strncasecmp(out, "COM", 3) == 0 || g_ascii_strncasecmp(out, "LPT", 3) == 0))
+		device = (stem == 4 && g_ascii_isdigit(out[3])) || (stem == 5 && (guchar)out[3] == 0xc2);
+	return device ? g_strconcat("_", out, NULL) : g_steal_pointer(&out);
+#else
+	return g_strdup(name);
+#endif
+}
+
 /* @name as the name of a file in a directory of ours: one component, no
  * control characters, not hidden away, short enough for any file system. */
 static gchar *
@@ -524,6 +587,9 @@ safe_name(
 	g_strstrip(valid);
 	if (*valid == '\0' || strcmp(valid, ".") == 0 || strcmp(valid, "..") == 0)
 		return g_strdup("file");
+	p = lattice_file_portable_name_internal(valid);
+	g_free(valid);
+	valid = p;
 	if (strlen(valid) <= 200)
 		return g_steal_pointer(&valid);
 	/* the end goes, but for the extension: it says what the file is */

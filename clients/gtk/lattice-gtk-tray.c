@@ -34,7 +34,11 @@ withdraw_call(
 	LatticeGtkBackend *self
 ){
 	if (self->call_noted)
+#ifdef G_OS_WIN32
+		lattice_gtk_windows_withdraw(CALL_NOTIFICATION);
+#else
 		g_application_withdraw_notification(G_APPLICATION(self->adw_app), CALL_NOTIFICATION);
+#endif
 	self->call_noted = FALSE;
 }
 
@@ -87,6 +91,9 @@ lattice_gtk_window_show(
 	if (token != NULL)
 		gtk_window_set_startup_id(GTK_WINDOW(self->window), token);
 	gtk_window_present(GTK_WINDOW(self->window));
+#ifdef G_OS_WIN32
+	lattice_gtk_windows_raise(self->window);
+#endif
 	withdraw_call(self);
 	/* the keyboard goes where it would after a start */
 	if (!was_hidden)
@@ -106,6 +113,12 @@ notify_call(
 	const gchar       *body,
 	gboolean           urgent
 ){
+#ifdef G_OS_WIN32
+	(void)urgent;
+	if (!lattice_config_get_boolean(lattice_app_get_config(self->app), "notifications.enabled"))
+		return;
+	lattice_gtk_windows_notify(self, CALL_NOTIFICATION, title, body, "show-window", NULL);
+#else
 	g_autoptr(GNotification) n = NULL;
 
 	if (!lattice_config_get_boolean(lattice_app_get_config(self->app), "notifications.enabled"))
@@ -117,6 +130,7 @@ notify_call(
 		/* not URGENT: that one is shown through Do Not Disturb */
 		g_notification_set_priority(n, G_NOTIFICATION_PRIORITY_HIGH);
 	g_application_send_notification(G_APPLICATION(self->adw_app), CALL_NOTIFICATION, n);
+#endif
 	self->call_noted = TRUE;
 }
 

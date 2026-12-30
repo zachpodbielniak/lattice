@@ -28,7 +28,7 @@ test_default_path(void)
 	g_autofree gchar *path = lattice_draft_store_get_default_path();
 	g_autoptr(LatticeDraftStore) store = lattice_draft_store_new(NULL);
 
-	g_assert_true(g_str_has_suffix(path, "/lattice/drafts.yaml"));
+	g_assert_true(g_str_has_suffix(path, G_DIR_SEPARATOR_S "lattice" G_DIR_SEPARATOR_S "drafts.yaml"));
 	g_assert_true(g_str_has_prefix(path, g_get_user_state_dir()));
 	g_assert_cmpstr(lattice_draft_store_get_path(store), ==, path);
 }

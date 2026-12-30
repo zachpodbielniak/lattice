@@ -17,6 +17,7 @@
 
 variables:
   LATTICE_CI_IMAGE: registry.fedoraproject.org/fedora:latest
+  LATTICE_WINDOWS_CI_IMAGE: registry.fedoraproject.org/fedora:45
   GIT_SUBMODULE_STRATEGY: none
 
 default:
@@ -104,6 +105,30 @@ lrg:
   stage: gui
   script:
     - ci/lattice-ci.sh lrg
+
+# Cross-compiled in the image of ci/windows/Containerfile (LATTICE_WINDOWS_CI_IMAGE)
+# or in the Fedora it starts from, where windows-deps installs the same.
+windows:
+  extends: .lattice
+  stage: build
+  image: $LATTICE_WINDOWS_CI_IMAGE
+  before_script:
+    - ci/lattice-ci.sh windows-deps
+    - ci/lattice-ci.sh submodules
+  script:
+    - ci/lattice-ci.sh windows
+  # MSYS2's packages; each is checked against the signed index again
+  cache:
+    key: windows-sysroot
+    paths:
+      - build/windows-sysroot/cache/
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - ci-logs/
+      - build/release-win-x86_64/dist/
+      - build/release-win-x86_64/wine/logs/
 
 integration:
   extends: .lattice

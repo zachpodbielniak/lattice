@@ -2575,6 +2575,37 @@ lattice_gtk_fit_smoke(
 	LatticeGtkBackend *self
 );
 
+/* ── lattice-gtk-windows.c: the notification area, on Windows ─────────── */
+
+#ifdef G_OS_WIN32
+/* @title and @body beside the icon in the notification area; a click
+ * activates @action of the application with @target (floating, or NULL). */
+void
+lattice_gtk_windows_notify(
+	LatticeGtkBackend *self,
+	const gchar       *id,
+	const gchar       *title,
+	const gchar       *body,
+	const gchar       *action,
+	GVariant          *target
+);
+
+/* Takes the notification away if it is still @id's. */
+void
+lattice_gtk_windows_withdraw(
+	const gchar *id
+);
+
+/* @window, just presented, in front of other programs' windows too. */
+void
+lattice_gtk_windows_raise(
+	GtkWidget *window
+);
+
+void
+lattice_gtk_windows_stop(void);
+#endif
+
 G_END_DECLS
 
 

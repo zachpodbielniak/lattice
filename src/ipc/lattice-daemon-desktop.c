@@ -140,13 +140,13 @@ LatticeDaemonNotifier *
 lattice_daemon_notifier_new(
 	GDBusConnection        *bus,
 	LatticeDaemonShowsRoom  shows,
-	LatticeDaemonOpenRoom   open,
+	LatticeDaemonOpenRoom   open_room,
 	gpointer                user_data
 ){
 	LatticeDaemonNotifier *self = g_object_new(LATTICE_TYPE_DAEMON_NOTIFIER, NULL);
 
 	self->shows = shows;
-	self->open = open;
+	self->open = open_room;
 	self->user_data = user_data;
 	if (bus != NULL)
 	{
