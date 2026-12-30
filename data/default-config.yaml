@@ -120,6 +120,10 @@ ui:
   # one of: always|hover|click|never, default: always
   gif_autoplay: always
 
+  # How large an emoji is shown while the pointer is over a reaction, or over a custom emoji in a message, in pixels at 100 % text size (GTK). 0 shows only its name.
+  # type: integer 0..256, default: 96
+  emoji_preview_size: 96
+
   # What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or `first-room` (the first room of the list).
   # one of: dashboard|first-room, default: dashboard
   start_page: dashboard

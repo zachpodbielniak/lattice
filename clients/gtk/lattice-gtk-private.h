@@ -2362,6 +2362,15 @@ lattice_gtk_emote_text(
 	LatticeTimelineItem *item
 );
 
+void
+lattice_gtk_emote_set_preview(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	const gchar       *image,
+	const gchar       *emoji,
+	const gchar       *name
+);
+
 GtkWidget *
 lattice_gtk_emote_pack_header(
 	LatticeGtkChat     *chat,

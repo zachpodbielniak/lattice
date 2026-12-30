@@ -1104,17 +1104,15 @@ reactions_bar(
 	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
 	{
 		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
-		const gchar *what = lattice_reaction_get_mine(r) ? "Click to take yours back" : "Click to add yours";
 		g_autofree gchar *name = chat->controller != NULL
 			? lattice_chat_controller_describe_reaction(chat->controller, lattice_reaction_get_key(r))
 			: g_strdup(lattice_reaction_get_key(r));
 		g_autofree gchar *text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(r));
-		g_autofree gchar *tip = NULL;
 		GtkWidget *chip;
 
 		if (lattice_reaction_get_image(r) != NULL)
 		{
-			/* a custom emoji: its picture beside the count, its name on hovering */
+			/* a custom emoji: its picture beside the count, larger with its name on hovering */
 			g_autofree gchar *count = g_strdup_printf("%u", lattice_reaction_get_count(r));
 			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
 
@@ -1124,15 +1122,21 @@ reactions_bar(
 			chip = gtk_button_new();
 			gtk_button_set_child(GTK_BUTTON(chip), box);
 			gtk_accessible_update_property(GTK_ACCESSIBLE(chip), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
-			tip = g_strdup_printf("%s\n%s", name, what);
+			lattice_gtk_emote_set_preview(chat->backend, chip, lattice_reaction_get_image(r), NULL, name);
 		}
 		else
+		{
+			/* a key may be any text of a stranger: only an emoji has a name and is shown larger */
+			g_autofree gchar *code = lattice_emoji_describe(lattice_reaction_get_key(r));
+
 			chip = gtk_button_new_with_label(text);
+			if (code != NULL)
+				lattice_gtk_emote_set_preview(chat->backend, chip, NULL, lattice_reaction_get_key(r), code);
+		}
 		gtk_widget_add_css_class(chip, "lattice-reaction");
 		gtk_widget_add_css_class(chip, "flat");
 		if (lattice_reaction_get_mine(r))
 			gtk_widget_add_css_class(chip, "mine");
-		gtk_widget_set_tooltip_text(chip, tip != NULL ? tip : what);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-event",
 		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);

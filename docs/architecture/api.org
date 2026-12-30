@@ -650,6 +650,7 @@ The composer's org-mode syntax; what it understands is in [[file:../rendering/in
 |----------+-------|
 | =lattice_emoji_get_n_emoji()= | rows in the generated table |
 | =lattice_emoji_lookup(shortcode)= | transfer none, nullable glyph; colons optional |
+| =lattice_emoji_describe(emoji)= | transfer full, nullable: ":thumbs_up:" for that one emoji |
 | =lattice_emoji_expand_shortcodes(text)= | transfer full |
 | =lattice_emoji_search(query, max_results)= | transfer full =GListModel= of =LatticeCompletionItem= |
 

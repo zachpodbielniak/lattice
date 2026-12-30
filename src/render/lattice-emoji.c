@@ -125,6 +125,72 @@ lattice_emoji_lookup(
 	return lookup_len(shortcode, len);
 }
 
+/* The next character of @p that tells emoji apart: neither a variation
+ * selector nor a skin tone.  0 at the end; @p is after it. */
+static gunichar
+next_significant(
+	const gchar **p
+){
+	while (**p != '\0')
+	{
+		gunichar c = g_utf8_get_char(*p);
+
+		*p = g_utf8_next_char(*p);
+		if (c != 0xfe0f && (c < 0x1f3fb || c > 0x1f3ff))
+			return c;
+	}
+	return 0;
+}
+
+static gboolean
+same_emoji(
+	const gchar *a,
+	const gchar *b
+){
+	gunichar c;
+
+	do
+	{
+		c = next_significant(&a);
+		if (c != next_significant(&b))
+			return FALSE;
+	}
+	while (c != 0);
+	return TRUE;
+}
+
+/**
+ * lattice_emoji_describe:
+ * @emoji: (nullable): a text, for example a reaction's key
+ *
+ * What a single emoji is called.  One with a skin tone has the name of
+ * the one without, and a missing or extra variation selector (U+FE0F)
+ * does not matter.
+ *
+ * Returns: (transfer full) (nullable): its first shortcode with colons
+ *   (":thumbs_up:"), or %NULL when @emoji is not exactly one emoji
+ */
+gchar *
+lattice_emoji_describe(
+	const gchar *emoji
+){
+	const gchar *p = emoji;
+	guint i;
+
+	if (emoji == NULL || !g_utf8_validate(emoji, -1, NULL) || next_significant(&p) == 0)
+		return NULL;
+	for (i = 0; i < lattice_emoji_n_rows; i++)
+	{
+		if (same_emoji(lattice_emoji_rows[i].glyph, emoji))
+		{
+			g_autofree gchar *code = first_code(lattice_emoji_rows[i].codes);
+
+			return g_strdup_printf(":%s:", code);
+		}
+	}
+	return NULL;
+}
+
 static gboolean
 is_code_char(
 	gchar c

@@ -23,6 +23,125 @@
 /* How tall a custom emoji is drawn inline, in pixels (about text height). */
 #define EMOTE_INLINE_SIZE (20)
 
+/* ── the larger emoji on hovering ────────────────────────────────────── */
+
+/* what a widget's tooltip shows larger */
+typedef struct
+{
+	LatticeGtkBackend *backend;
+	gchar             *image;   /* a custom emoji's mxc://, or NULL */
+	gchar             *emoji;   /* else the emoji itself */
+	GtkWidget         *shown;   /* the tooltip's content once asked for, ref */
+	gint               size;    /* the size it was made for */
+} Preview;
+
+static void
+preview_free(
+	Preview *preview
+){
+	g_free(preview->image);
+	g_free(preview->emoji);
+	g_clear_object(&preview->shown);
+	g_free(preview);
+}
+
+/* The emoji @size high, over its name. */
+static GtkWidget *
+preview_content(
+	Preview     *preview,
+	const gchar *name,
+	gint         size
+){
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	GtkWidget *label = gtk_label_new(name);
+
+	if (preview->image != NULL)
+		gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(preview->backend, preview->image, size));
+	else
+	{
+		GtkWidget *glyph = gtk_label_new(preview->emoji);
+		PangoAttrList *attrs = pango_attr_list_new();
+
+		/* a glyph is higher than its font size: about as high as a picture */
+		pango_attr_list_insert(attrs, pango_attr_size_new_absolute(size * PANGO_SCALE * 4 / 5));
+		gtk_label_set_attributes(GTK_LABEL(glyph), attrs);
+		pango_attr_list_unref(attrs);
+		gtk_box_append(GTK_BOX(box), glyph);
+	}
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_max_width_chars(GTK_LABEL(label), 32);
+	gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+	gtk_box_append(GTK_BOX(box), label);
+	return box;
+}
+
+/* Asked at every move of the pointer: the content is made once, and only
+ * then is the picture fetched. */
+static gboolean
+on_preview_tooltip(
+	GtkWidget  *widget,
+	gint        x,
+	gint        y,
+	gboolean    keyboard,
+	GtkTooltip *tooltip,
+	gpointer    user_data
+){
+	Preview *preview = user_data;
+	gint size;
+
+	(void)x;
+	(void)y;
+	(void)keyboard;
+	if (preview->backend->app == NULL)
+		return FALSE;
+	size = (gint)lattice_config_get_int(lattice_app_get_config(preview->backend->app), "ui.emoji_preview_size");
+	/* 0: GTK shows the tooltip's text, the name */
+	if (size <= 0)
+		return FALSE;
+	size = lattice_gtk_zoom_px(preview->backend, size);
+	if (preview->shown == NULL || preview->size != size)
+	{
+		g_clear_object(&preview->shown);
+		preview->shown = g_object_ref_sink(preview_content(preview, gtk_widget_get_tooltip_text(widget), size));
+		preview->size = size;
+	}
+	gtk_tooltip_set_custom(tooltip, preview->shown);
+	return TRUE;
+}
+
+/*
+ * lattice_gtk_emote_set_preview:
+ * @self: the backend
+ * @widget: a small emoji, or the button with one
+ * @image: (nullable): a custom emoji's `mxc://` picture
+ * @emoji: (nullable): without @image, the emoji itself
+ * @name: its name, plain text
+ *
+ * Hovering over @widget shows the emoji ui.emoji_preview_size high with
+ * @name under it.  @name is the tooltip's text as well, which is what a
+ * finger held on it gets.
+ */
+void
+lattice_gtk_emote_set_preview(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	const gchar       *image,
+	const gchar       *emoji,
+	const gchar       *name
+){
+	Preview *preview;
+
+	g_return_if_fail(image != NULL || emoji != NULL);
+	gtk_widget_set_tooltip_text(widget, name);
+	preview = g_new0(Preview, 1);
+	preview->backend = self;
+	preview->image = g_strdup(image);
+	preview->emoji = g_strdup(emoji);
+	g_signal_connect_data(widget, "query-tooltip", G_CALLBACK(on_preview_tooltip), preview,
+	                      (GClosureNotify)(void (*)(void))preview_free, 0);
+}
+
 /* Whether @item's text has a custom emoji. */
 gboolean
 lattice_gtk_emote_present(
@@ -245,7 +364,7 @@ lattice_gtk_emote_text(
 		                 lattice_text_span_get_end(span) - lattice_text_span_get_start(span));
 		picture = gtk_picture_new();
 		gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
-		gtk_widget_set_tooltip_text(picture, code);
+		lattice_gtk_emote_set_preview(chat->backend, picture, lattice_text_span_get_link(span), NULL, code);
 		gtk_accessible_update_property(GTK_ACCESSIBLE(picture), GTK_ACCESSIBLE_PROPERTY_LABEL, code, -1);
 		gtk_widget_set_parent(picture, GTK_WIDGET(self));
 		g_ptr_array_add(self->pictures, picture);
