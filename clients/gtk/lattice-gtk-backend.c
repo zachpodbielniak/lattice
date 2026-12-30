@@ -2084,6 +2084,7 @@ rooms_report(
 		g_print("gui-smoke: zoom %d %%, text at %s times the desktop's, room avatars %d px\n", self->zoom,
 		        g_ascii_formatd(ratio, sizeof ratio, "%.2f", (gdouble)dpi / self->base_dpi),
 		        lattice_gtk_zoom_px(self, 40));
+		g_print("gui-smoke: zoom toast: %s\n", self->zoom_toast != NULL ? adw_toast_get_title(self->zoom_toast) : "none");
 	}
 	/* the headers the list draws, and what a room's menu offers */
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_GROUPS"), "1") == 0)
@@ -4117,6 +4118,7 @@ lattice_gtk_backend_finalize(
 	g_clear_object(&self->instance);
 	g_clear_object(&self->structure_css);
 	g_clear_object(&self->zoom_css);
+	g_clear_object(&self->zoom_toast);
 	g_clear_object(&self->palette_css);
 	g_clear_object(&self->user_css);
 	G_OBJECT_CLASS(lattice_gtk_backend_parent_class)->finalize(object);

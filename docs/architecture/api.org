@@ -330,6 +330,7 @@ Final =GObject=. Properties: =nick=, =label=, =variant=. =LatticeThemeVariant=: 
 | =lattice_theme_get_missing_colors(self)= | transfer full strv: required colours not defined |
 | =lattice_theme_get_required_colors()= | transfer none strv: the complete palette's names |
 | =lattice_theme_get_structure_css()= | transfer none: CSS for lattice's own widgets, named colours only |
+| =lattice_theme_split_font(font, &family, &size)= | a value of =ui.font= as a family and a size in points: "Arial Black 12" is the family "Arial Black", "14" a size alone |
 | =lattice_theme_get_web_css(self, font, monospace_font)= | transfer full: the palette for a browser, one CSS custom property per required colour (=--window-bg-color: #242424;=) on =:root= with =color-scheme=; =system= is the light palette plus the dark one under =@media (prefers-color-scheme: dark)=; colours a partial palette lacks come from the built-in palette of its variant; fonts as =lattice_theme_get_font_css()= checks them, on =body= and =code, pre, kbd=. The web frontend serves it as =/theme.css= |
 
 Details: [[file:../themes/index.org][themes]].

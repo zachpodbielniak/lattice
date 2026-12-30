@@ -249,6 +249,7 @@ struct _LatticeGtkBackend
 	gint                       zoom;            /* ui.zoom, percent (lattice-gtk-zoom.c) */
 	gint                       base_dpi;        /* the desktop's gtk-xft-dpi, before the zoom */
 	GtkCssProvider            *zoom_css;        /* icon sizes at the zoom */
+	AdwToast                  *zoom_toast;      /* "Zoom 120 %" while it shows (nullable) */
 	GtkWidget                 *sidebar_handle;  /* the room list's edge, to drag (lattice-gtk-sidebar-width.c) */
 	gint                       sidebar_drag_width; /* where the drag is, sp */
 	gboolean                   sidebar_dragged; /* the pointer moved: a drag, not a click */
