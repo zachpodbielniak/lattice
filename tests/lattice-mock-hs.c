@@ -10,7 +10,7 @@
  * until SIGINT or SIGTERM.  tools/lattice-gui-smoke.sh points a headless
  * lattice at it.  Nothing leaves 127.0.0.1.
  *
- * Usage: lattice-mock-hs [--long N]
+ * Usage: lattice-mock-hs [--long N | --spaces N]
  *
  * --long N adds "Old friends", a chat of N messages spread over the past
  * months (one every three hours), of which the first sync brings only the
@@ -18,6 +18,13 @@
  * "dentist" is in one recent message, in the one worth finding six weeks
  * back, and in the second; every 150th message is encrypted with a key
  * nobody has.
+ *
+ * --spaces N adds N spaces, "Space 0" and on.  Alice may change all but
+ * "Space 1".
+ *
+ * A room put into a space or taken out and a room's published addresses
+ * come back with the next sync, as from a real server; it keeps the local
+ * addresses and what its public directory lists.
  *
  * Profiles can be changed (a name, a picture), and every picture asked for
  * is a line "download <media id>" on stdout: the smoke test counts them.
@@ -40,6 +47,12 @@
 #define MOCK_LONG_STEP_MS (G_GINT64_CONSTANT(3) * 3600 * 1000)
 #define MOCK_LONG_FIND    (340)
 #define MOCK_LONG_MAX     (200000)
+
+#define MOCK_SPACES_MAX (100)
+#define MOCK_ROOMS_PATH "/_matrix/client/v3/rooms/"
+#define MOCK_CHILD_PATH "/state/m.space.child/"
+#define MOCK_ALIAS_PATH "/state/m.room.canonical_alias/"
+#define MOCK_DIRECTORY_PATH "/_matrix/client/v3/directory/"
 
 static gboolean
 on_signal(
@@ -227,6 +240,132 @@ on_media(
 	g_timeout_add_full(G_PRIORITY_DEFAULT, MOCK_PICTURE_MS, send_picture, g_object_ref(msg), g_object_unref);
 }
 
+/* A change of a space's rooms or of a room's addresses, kept and synced. */
+static void
+on_rooms_put(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	E2Server *server = user_data;
+	const gchar *type = "m.space.child";
+	const gchar *part = MOCK_CHILD_PATH;
+	const gchar *at = strstr(request->path, part);
+	g_autofree gchar *room = NULL;
+
+	if (at == NULL)
+	{
+		type = "m.room.canonical_alias";
+		part = MOCK_ALIAS_PATH;
+		at = strstr(request->path, part);
+	}
+	if (at == NULL)
+	{
+		h_rooms_put(mock, msg, request, server);
+		return;
+	}
+	room = g_strndup(request->path + strlen(MOCK_ROOMS_PATH), (gsize)(at - request->path) - strlen(MOCK_ROOMS_PATH));
+	th_rooms_put_handler(mock, msg, request, server->th);
+	add_event(server, room, type, at + strlen(part), TH_ALICE, request->body);
+	e2_kick(server);
+}
+
+/* Local addresses ("alias" -> room id) and the listed rooms ("room id"). */
+static GHashTable *aliases;
+
+static void
+on_directory(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	const gchar *what = request->path + strlen(MOCK_DIRECTORY_PATH);
+
+	(void)mock;
+	(void)user_data;
+	if (g_str_has_prefix(what, "list/room/"))
+	{
+		what += strlen("list/room/");
+		if (g_strcmp0(request->method, "GET") == 0)
+			th_respond(msg, 200, g_hash_table_contains(aliases, what) ? "{\"visibility\":\"public\"}"
+			                                                         : "{\"visibility\":\"private\"}");
+		else
+		{
+			if (strstr(request->body, "public") != NULL)
+				g_hash_table_replace(aliases, g_strdup(what), g_strdup(""));
+			else
+				g_hash_table_remove(aliases, what);
+			th_respond(msg, 200, "{}");
+		}
+		return;
+	}
+	what += strlen("room/");
+	if (g_strcmp0(request->method, "DELETE") == 0)
+		g_hash_table_remove(aliases, what);
+	else
+	{
+		g_autoptr(JsonObject) body = e2_parse(request->body);
+
+		g_hash_table_replace(aliases, g_strdup(what), g_strdup(json_object_get_string_member(body, "room_id")));
+	}
+	th_respond(msg, 200, "{}");
+}
+
+static void
+on_rooms_get(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	g_autoptr(GString) list = NULL;
+	g_autofree gchar *room = NULL;
+	GHashTableIter iter;
+	gpointer alias;
+	gpointer id;
+
+	if (!g_str_has_suffix(request->path, "/aliases"))
+	{
+		h_rooms_get(mock, msg, request, user_data);
+		return;
+	}
+	room = g_strndup(request->path + strlen(MOCK_ROOMS_PATH),
+	                 strlen(request->path) - strlen(MOCK_ROOMS_PATH) - strlen("/aliases"));
+	list = g_string_new("{\"aliases\":[");
+	g_hash_table_iter_init(&iter, aliases);
+	while (g_hash_table_iter_next(&iter, &alias, &id))
+		if (g_strcmp0(id, room) == 0)
+			g_string_append_printf(list, "%s\"%s\"", list->str[list->len - 1] == '[' ? "" : ",", (const gchar *)alias);
+	g_string_append(list, "]}");
+	th_respond(msg, 200, list->str);
+}
+
+static void
+add_spaces(
+	E2Server *server,
+	guint     n
+){
+	static const gchar *const alice[] = { TH_ALICE, NULL };
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("!space%u:mock.test", i);
+		g_autofree gchar *name = g_strdup_printf("{\"name\":\"Space %u\"}", i);
+		JsonArray *events;
+
+		e2_create_room(server, id, alice);
+		events = e2_array(e2_child(server->rooms, id), "events");
+		json_object_set_string_member(e2_child(json_array_get_object_element(events, 0), "content"), "type", "m.space");
+		if (i == 1)
+			add_event(server, id, "m.room.power_levels", "", TH_ALICE,
+			          "{\"users\":{\"" TH_ALICE "\":0},\"state_default\":50}");
+		add_event(server, id, "m.room.name", "", TH_ALICE, name);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -237,12 +376,16 @@ main(
 	g_autoptr(GMainLoop) loop = NULL;
 	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
 	guint64 n_long = 0;
+	guint64 n_spaces = 0;
 	guint i;
 
-	if (argc != 1 && (argc != 3 || g_strcmp0(argv[1], "--long") != 0 ||
-	                  !g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_LONG_MAX, &n_long, NULL)))
+	if (argc != 1 &&
+	    !(argc == 3 && g_strcmp0(argv[1], "--long") == 0 &&
+	      g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_LONG_MAX, &n_long, NULL)) &&
+	    !(argc == 3 && g_strcmp0(argv[1], "--spaces") == 0 &&
+	      g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_SPACES_MAX, &n_spaces, NULL)))
 	{
-		fprintf(stderr, "usage: lattice-mock-hs [--long N]\n");
+		fprintf(stderr, "usage: lattice-mock-hs [--long N | --spaces N]\n");
 		return 2;
 	}
 	server = e2_server_new();
@@ -251,6 +394,12 @@ main(
 	mock_homeserver_add_handler(server->th->mock, "DELETE", "/_matrix/client/v3/profile/*", on_profile, profiles);
 	mock_homeserver_add_handler(server->th->mock, "GET", "/_matrix/client/v1/media/download/*", on_media, server);
 	mock_homeserver_add_handler(server->th->mock, "GET", "/_matrix/client/v1/media/thumbnail/*", on_media, server);
+	aliases = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	mock_homeserver_add_handler(server->th->mock, "PUT", MOCK_ROOMS_PATH "*", on_rooms_put, server);
+	mock_homeserver_add_handler(server->th->mock, "GET", MOCK_ROOMS_PATH "*", on_rooms_get, server);
+	mock_homeserver_add_handler(server->th->mock, "GET", MOCK_DIRECTORY_PATH "*", on_directory, server);
+	mock_homeserver_add_handler(server->th->mock, "PUT", MOCK_DIRECTORY_PATH "*", on_directory, server);
+	mock_homeserver_add_handler(server->th->mock, "DELETE", MOCK_DIRECTORY_PATH "*", on_directory, server);
 	e2_create_room(server, "!lobby:mock.test", both);
 	add_event(server, "!lobby:mock.test", "m.room.name", "", TH_BOB, "{\"name\":\"Smoke test lobby\"}");
 	add_event(server, "!lobby:mock.test", "m.room.topic", "", TH_BOB,
@@ -261,6 +410,8 @@ main(
 	server->timeline_limit = MOCK_SYNC_LIMIT;
 	e2_create_room(server, "!design:mock.test", both);
 	add_event(server, "!design:mock.test", "m.room.name", "", TH_ALICE, "{\"name\":\"Design review\"}");
+	add_event(server, "!design:mock.test", "m.room.power_levels", "", TH_ALICE,
+	          "{\"users\":{\"" TH_ALICE "\":100},\"state_default\":50}");
 	/* the room the frontend opens first: history older than the first
 	 * sync's batch, which only /messages has */
 	for (i = 1; i <= MOCK_HISTORY; i++)
@@ -271,6 +422,8 @@ main(
 	}
 	if (n_long > 0)
 		add_long_room(server, (guint)n_long);
+	if (n_spaces > 0)
+		add_spaces(server, (guint)n_spaces);
 	printf("url %s\n", th_url(server->th));
 	fflush(stdout);
 
@@ -279,5 +432,6 @@ main(
 	g_unix_signal_add(SIGTERM, on_signal, loop);
 	g_main_loop_run(loop);
 	e2_server_free(server);
+	g_hash_table_unref(aliases);
 	return 0;
 }

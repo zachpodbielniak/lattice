@@ -232,6 +232,21 @@ lattice_account_get_members(
 	const gchar    *room_id
 );
 
+void
+lattice_account_list_people_async(
+	LatticeAccount      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+GListModel *
+lattice_account_list_people_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+);
+
 GListModel *
 lattice_account_get_live_locations(
 	LatticeAccount *self,

@@ -271,6 +271,9 @@ fixture_text(
 	return text;
 }
 
+/* the rooms and invitations in bridge-sync-initial.json */
+#define FIXTURE_ROOMS (5)
+
 /* alice, signed in at the daemon, with the fixture's rooms. */
 static LatticeAccount *
 side_alice(
@@ -280,7 +283,9 @@ side_alice(
 	LatticeAccount *account = th_login(side->th, manager_of(side->app), "alice", "correct horse", TH_ALICE_TOKEN);
 
 	th_push_sync(side->th, TH_ALICE_TOKEN, sync);
-	TH_WAIT_UNTIL(lattice_room_list_model_lookup(lattice_account_get_rooms(account), ROOM) != NULL);
+	/* every one of them: a test may count them */
+	TH_WAIT_UNTIL(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(account)) == FIXTURE_ROOMS &&
+	              lattice_room_list_model_lookup(lattice_account_get_rooms(account), ROOM) != NULL);
 	return account;
 }
 
@@ -2139,9 +2144,17 @@ test_host_settings(void)
 		g_assert_nonnull(lattice_plugin_manager_lookup(manager, "host-test"));
 	}
 
-	/* texts */
-	raw_says(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "\"modules\"");
-	raw_says(&raw, &id, "text.qr", "{\"payload\":\"TUFUUklYAgD/\"}", "\"modules\"");
+	/* texts; without libqrencode (QRENCODE=0) the QR code is refused */
+	if (lattice_qr_is_supported())
+	{
+		raw_says(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "\"modules\"");
+		raw_says(&raw, &id, "text.qr", "{\"payload\":\"TUFUUklYAgD/\"}", "\"modules\"");
+	}
+	else
+	{
+		raw_refuses(&raw, &id, "text.qr", "{\"text\":\"https://matrix.to/#/x\"}", "without libqrencode");
+		raw_refuses(&raw, &id, "text.qr", "{\"payload\":\"TUFUUklYAgD/\"}", "without libqrencode");
+	}
 	raw_refuses(&raw, &id, "text.scan", "{\"data\":\"bm90IGEgcGljdHVyZQ==\"}", NULL);
 	raw_says(&raw, &id, "text.copy", "{\"text\":\"a b\",\"html\":\"a <strong>b</strong>\",\"format\":\"markdown\"}",
 	         "a **b**");
@@ -2242,7 +2255,9 @@ passphrase_side_alice(
 	g_assert_no_error(error);
 	g_clear_object(&result);
 	th_push_sync(side->th, TH_ALICE_TOKEN, sync);
-	TH_WAIT_UNTIL(rooms_of(c) > 1 && lattice_room_list_model_lookup(lattice_app_get_rooms(c->app), ROOM) != NULL);
+	/* every room of the fixture: they can come a few at a time */
+	TH_WAIT_UNTIL(rooms_of(c) == FIXTURE_ROOMS &&
+	              lattice_room_list_model_lookup(lattice_app_get_rooms(c->app), ROOM) != NULL);
 }
 
 /* The daemon starts again and its store stays closed: what was on screen

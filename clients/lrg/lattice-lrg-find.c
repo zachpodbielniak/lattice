@@ -80,20 +80,6 @@ on_room(
 	lattice_lrg_form_unref(form);
 }
 
-static GStrv
-split_ids(
-	const gchar *text
-){
-	g_auto(GStrv) pieces = g_strsplit_set(text != NULL ? text : "", ", \t\r\n", -1);
-	g_autoptr(GStrvBuilder) ids = g_strv_builder_new();
-	guint i;
-
-	for (i = 0; pieces[i] != NULL; i++)
-		if (*pieces[i] != '\0')
-			g_strv_builder_add(ids, pieces[i]);
-	return g_strv_builder_end(ids);
-}
-
 /* ── what a room is, before joining it ────────────────────────────────── */
 
 typedef struct
@@ -700,7 +686,7 @@ new_act(
 	}
 	else if (n->kind == LATTICE_LRG_NEW_ROOM)
 	{
-		g_auto(GStrv) people = split_ids(n->people);
+		g_auto(GStrv) people = lattice_people_split(n->people);
 
 		n->busy = TRUE;
 		lattice_account_create_room_async(account, name, topic, n->everybody, n->encrypted, (const gchar * const *)people, NULL,

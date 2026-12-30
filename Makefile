@@ -126,6 +126,7 @@ LIB_SOURCES = \
 	src/model/lattice-timeline-cursor.c \
 	src/model/lattice-timeline-journal.c \
 	src/model/lattice-composer-completion.c \
+	src/model/lattice-people.c \
 	src/model/lattice-draft-store.c \
 	src/model/lattice-room-group.c \
 	src/render/lattice-code-highlight.c \
@@ -168,8 +169,10 @@ LIB_SOURCES = \
 	src/account/lattice-notification-settings.c \
 	src/account/lattice-homeserver.c \
 	src/account/lattice-room.c \
+	src/account/lattice-room-addresses.c \
 	src/account/lattice-loopback.c \
 	src/account/lattice-account.c \
+	src/account/lattice-route.c \
 	src/account/lattice-account-manager.c \
 	src/account/lattice-account-admin.c \
 	src/account/lattice-account-data.c \
@@ -178,6 +181,7 @@ LIB_SOURCES = \
 	src/account/lattice-qr-login.c \
 	src/account/lattice-account-emoji.c \
 	src/account/lattice-account-emotes.c \
+	src/account/lattice-account-people.c \
 	src/account/lattice-space.c \
 	src/account/lattice-room-preview.c \
 	src/account/lattice-moderation.c \
@@ -288,6 +292,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-timeline-model.h \
 	src/model/lattice-timeline-cursor.h \
 	src/model/lattice-composer-completion.h \
+	src/model/lattice-people.h \
 	src/model/lattice-draft-store.h \
 	src/model/lattice-room-group.h \
 	src/render/lattice-render-style.h \

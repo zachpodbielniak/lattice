@@ -667,6 +667,12 @@ lattice_gtk_room_wait(
 );
 
 void
+lattice_gtk_room_avatar_choose(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+void
 lattice_gtk_room_settings_show(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
@@ -1089,6 +1095,20 @@ lattice_gtk_moderation_page_new(
 GtkWidget *
 lattice_gtk_spaces_rail_new(
 	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_spaces_show_new(
+	LatticeGtkBackend *self,
+	const gchar       *space_id,
+	gboolean           filled
+);
+
+void
+lattice_gtk_spaces_fill_room_menu(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *room_id
 );
 
 GtkWidget *
@@ -2307,6 +2327,47 @@ lattice_gtk_emote_sticker_command(
 	const gchar    *argument
 );
 
+void
+lattice_gtk_sidebar_smoke_spaces(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
+/* lattice-gtk-room-addresses.c: a room's addresses in its settings */
+void
+lattice_gtk_room_addresses_add(
+	LatticeGtkBackend  *self,
+	LatticeRoom        *room,
+	AdwPreferencesPage *page
+);
+
+void
+lattice_gtk_room_addresses_smoke(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
+/* lattice-gtk-timeline.c, make gui-smoke */
+void
+lattice_gtk_timeline_smoke_media(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-people.c: people to choose from under a field that names one */
+GtkWidget *
+lattice_gtk_people_new(
+	LatticeGtkBackend *self,
+	GtkWidget         *field,
+	GListModel        *present,
+	gboolean           many
+);
+
+void
+lattice_gtk_people_smoke_start(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
 /* lattice-gtk-emoji.c: custom emoji beside the chooser; adding, removing */
 void
 lattice_gtk_emoji_dialog(
@@ -2763,6 +2824,12 @@ lattice_gtk_touch_menu_child(
 gboolean
 lattice_gtk_touch_keyboard_up(
 	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_touch_pretend_keyboard(
+	LatticeGtkBackend *self,
+	gint               height
 );
 
 gboolean

@@ -95,6 +95,154 @@ test_prompt_iface_init(
 	iface->ask_passphrase_finish = test_prompt_ask_finish;
 }
 
+/* ── a secret store that takes its time, as one on disk does ─────────── */
+
+#define TEST_SLOW_LOOKUP_MS (60)
+#define TEST_TYPE_SLOW_SECRETS (test_slow_secrets_get_type())
+G_DECLARE_FINAL_TYPE(TestSlowSecrets, test_slow_secrets, TEST, SLOW_SECRETS, GObject)
+
+struct _TestSlowSecrets
+{
+	GObject            parent_instance;
+	MatrixSecretStore *inner;
+};
+
+static void test_slow_secrets_iface_init(MatrixSecretStoreInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestSlowSecrets, test_slow_secrets, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(MATRIX_TYPE_SECRET_STORE, test_slow_secrets_iface_init))
+
+static void
+test_slow_secrets_finalize(
+	GObject *object
+){
+	g_clear_object(&TEST_SLOW_SECRETS(object)->inner);
+	G_OBJECT_CLASS(test_slow_secrets_parent_class)->finalize(object);
+}
+
+static void
+test_slow_secrets_class_init(
+	TestSlowSecretsClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = test_slow_secrets_finalize;
+}
+
+static void
+test_slow_secrets_init(
+	TestSlowSecrets *self
+){
+}
+
+static void
+slow_lookup_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	GError *error = NULL;
+	GBytes *value = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+
+	if (error != NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, value, (GDestroyNotify)g_bytes_unref);
+}
+
+static gboolean
+slow_lookup_go(
+	gpointer user_data
+){
+	GTask *task = user_data;
+	const gchar *const *names = g_task_get_task_data(task);
+
+	matrix_secret_store_lookup_async(TEST_SLOW_SECRETS(g_task_get_source_object(task))->inner, names[0], names[1],
+	                                 g_task_get_cancellable(task), slow_lookup_done, task);
+	return G_SOURCE_REMOVE;
+}
+
+/* The caller goes on with the source object it is given: this store. */
+static void
+slow_lookup_async(
+	MatrixSecretStore   *store,
+	const gchar         *account,
+	const gchar         *name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	const gchar *names[] = { account, name, NULL };
+	GTask *task = g_task_new(store, cancellable, callback, user_data);
+
+	g_task_set_task_data(task, g_strdupv((gchar **)names), (GDestroyNotify)g_strfreev);
+	g_timeout_add(TEST_SLOW_LOOKUP_MS, slow_lookup_go, task);
+}
+
+static GBytes *
+slow_lookup_finish(
+	MatrixSecretStore  *store,
+	GAsyncResult       *result,
+	GError            **error
+){
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+slow_store_async(
+	MatrixSecretStore   *store,
+	const gchar         *account,
+	const gchar         *name,
+	GBytes              *value,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	matrix_secret_store_store_async(TEST_SLOW_SECRETS(store)->inner, account, name, value, cancellable, callback,
+	                                user_data);
+}
+
+static gboolean
+slow_store_finish(
+	MatrixSecretStore  *store,
+	GAsyncResult       *result,
+	GError            **error
+){
+	return matrix_secret_store_store_finish(TEST_SLOW_SECRETS(store)->inner, result, error);
+}
+
+static void
+slow_clear_async(
+	MatrixSecretStore   *store,
+	const gchar         *account,
+	const gchar         *name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	matrix_secret_store_clear_async(TEST_SLOW_SECRETS(store)->inner, account, name, cancellable, callback, user_data);
+}
+
+static gboolean
+slow_clear_finish(
+	MatrixSecretStore  *store,
+	GAsyncResult       *result,
+	GError            **error
+){
+	return matrix_secret_store_clear_finish(TEST_SLOW_SECRETS(store)->inner, result, error);
+}
+
+static void
+test_slow_secrets_iface_init(
+	MatrixSecretStoreInterface *iface
+){
+	iface->lookup_async = slow_lookup_async;
+	iface->lookup_finish = slow_lookup_finish;
+	iface->store_async = slow_store_async;
+	iface->store_finish = slow_store_finish;
+	iface->clear_async = slow_clear_async;
+	iface->clear_finish = slow_clear_finish;
+}
+
 /* ── parties: one manager (process) and one account each ─────────────── */
 
 typedef struct
@@ -353,6 +501,90 @@ test_lifecycle(void)
 	/* signing out leaves the center unavailable */
 	lattice_account_manager_stop_all(again);
 	g_object_unref(again);
+	party_free(alice);
+	e2_server_free(server);
+}
+
+/*
+ * The user comes to the window while the encryption still starts (always so
+ * at a start by hand): sync waits for it all the same.  Before that, the
+ * stored messages were loaded with nothing there to decrypt them, and
+ * stayed "Unable to decrypt" until the next start.
+ */
+static void
+test_back_while_starting(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(TestSlowSecrets) slow = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+	Party *alice;
+	guint back = 0;
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, only_alice);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, "before the restart", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(find_body(alice, E2_ROOM, "before the restart") != NULL &&
+	              lattice_timeline_item_get_event_id(find_body(alice, E2_ROOM, "before the restart")) != NULL);
+	th_spin(100);
+	g_clear_object(&controller);
+
+	/* closed, and started again */
+	lattice_account_manager_stop_all(alice->manager);
+	g_clear_object(&alice->account);
+	g_clear_object(&alice->manager);
+	/* the daemon, when there is one, holds the store: this start is its */
+	if (alice->th->daemons != NULL)
+		g_ptr_array_set_size(alice->th->daemons, 0);
+	lattice_io_flush();
+	slow = g_object_new(TEST_TYPE_SLOW_SECRETS, NULL);
+	slow->inner = g_object_ref(MATRIX_SECRET_STORE(alice->secrets));
+	alice->manager = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(alice->manager, alice->dir);
+	g_assert_true(lattice_account_manager_set_secret_store(alice->manager, G_OBJECT(slow), &error));
+	lattice_account_manager_load_async(alice->manager, NULL, mock_store_result, &result);
+	{
+		gint64 until = g_get_monotonic_time() + TH_WAIT_US;
+
+		/* the window gets the focus while the encryption starts */
+		while (g_get_monotonic_time() < until)
+		{
+			LatticeAccount *account = lattice_account_manager_get_active(alice->manager);
+			LatticeCryptoState state = LATTICE_CRYPTO_STATE_UNAVAILABLE;
+
+			if (account != NULL)
+				state = lattice_security_center_get_crypto_state(lattice_account_get_security(account));
+			if (state == LATTICE_CRYPTO_STATE_READY)
+				break;
+			if (state == LATTICE_CRYPTO_STATE_STARTING)
+			{
+				lattice_account_set_user_active(account, FALSE);
+				lattice_account_set_user_active(account, TRUE);
+				back++;
+			}
+			if (!g_main_context_iteration(NULL, FALSE))
+				g_usleep(200);
+		}
+	}
+	g_assert_cmpuint(back, >, 0);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(alice->manager, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	alice->account = g_object_ref(lattice_account_manager_get_active(alice->manager));
+	alice->security = lattice_account_get_security(alice->account);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(alice->account) == LATTICE_SYNC_STATE_ONLINE);
+	TH_WAIT_UNTIL(find_body(alice, E2_ROOM, "before the restart") != NULL);
+
 	party_free(alice);
 	e2_server_free(server);
 }
@@ -908,9 +1140,10 @@ test_unencrypted_verification(void)
 	Party *alice;
 	Party *bob;
 	Party *second;
-	const gchar *mine;
-	const gchar *device;
-	const gchar *others;
+	/* copies: what the daemon says of an account replaces the strings */
+	g_autofree gchar *mine = NULL;
+	g_autofree gchar *device = NULL;
+	g_autofree gchar *others = NULL;
 	guint i;
 
 	server = e2_server_new();
@@ -924,9 +1157,9 @@ test_unencrypted_verification(void)
 	party_wait_ready(second, E2_ROOM);
 	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
 	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, NULL)) == 2);
-	mine = lattice_security_center_get_device_id(alice->security);
-	device = lattice_security_center_get_device_id(bob->security);
-	others = lattice_security_center_get_device_id(second->security);
+	mine = g_strdup(lattice_security_center_get_device_id(alice->security));
+	device = g_strdup(lattice_security_center_get_device_id(bob->security));
+	others = g_strdup(lattice_security_center_get_device_id(second->security));
 	g_signal_connect(alice->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
 
 	/* nobody is listed, then somebody else is: dropped, and said */
@@ -3420,6 +3653,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/e2ee/lifecycle", test_lifecycle);
+	g_test_add_func("/e2ee/back-while-starting", test_back_while_starting);
 	g_test_add_func("/e2ee/send-receive-policy", test_send_receive_policy);
 	g_test_add_func("/e2ee/send-anyway-remembered", test_send_anyway_remembered);
 	g_test_add_func("/e2ee/manual-trust", test_manual_trust);

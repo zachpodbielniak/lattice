@@ -231,6 +231,18 @@ th_on_pending_finished(
 	}
 }
 
+/* Whether the request's query has @name with exactly this value. */
+static gboolean
+th_query_is(
+	const MockRequest *request,
+	const gchar       *name,
+	const gchar       *value
+){
+	g_autoptr(GHashTable) query = request->query != NULL ? soup_form_decode(request->query) : NULL;
+
+	return query != NULL && g_strcmp0(g_hash_table_lookup(query, name), value) == 0;
+}
+
 /* /sync: the next scripted batch, an empty first batch, or a held poll. */
 static void
 th_sync_handler(
@@ -265,6 +277,15 @@ th_sync_handler(
 	body = g_queue_pop_head(&q->bodies);
 	if (body == NULL && q->served == 0)
 		body = g_strdup("{\"next_batch\":\"s0\"}");
+	/* asked for an answer at once (after a start, a failure, a wake): as
+	 * a server does, "nothing new since then" */
+	if (body == NULL && th_query_is(request, "timeout", "0"))
+	{
+		g_autoptr(GHashTable) query = soup_form_decode(request->query);
+
+		if (g_hash_table_lookup(query, "since") != NULL)
+			body = g_strdup_printf("{\"next_batch\":\"%s\"}", (const gchar *)g_hash_table_lookup(query, "since"));
+	}
 	if (body != NULL)
 	{
 		q->served++;

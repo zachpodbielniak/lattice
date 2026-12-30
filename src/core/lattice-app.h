@@ -226,6 +226,11 @@ lattice_app_get_timeline(
 );
 
 GListModel *
+lattice_app_get_people(
+	LatticeApp *self
+);
+
+GListModel *
 lattice_app_get_members(
 	LatticeApp  *self,
 	const gchar *room_id
@@ -300,6 +305,34 @@ LatticeRoom *
 lattice_app_get_room(
 	LatticeApp  *self,
 	const gchar *room_id
+);
+
+gboolean
+lattice_app_get_room_media_hidden(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+gboolean
+lattice_app_set_room_media_hidden(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	gboolean      hidden,
+	GError      **error
+);
+
+gboolean
+lattice_app_get_media_shown(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_app_show_media(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
 );
 
 gboolean

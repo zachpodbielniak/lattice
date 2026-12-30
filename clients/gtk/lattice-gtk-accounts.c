@@ -482,9 +482,17 @@ on_sync_state(
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
+	LatticeGtkBackend *self = user_data;
+
 	(void)object;
 	(void)pspec;
-	lattice_gtk_sidebar_update_status(user_data);
+	lattice_gtk_sidebar_update_status(self);
+	if (self->closing || self->window == NULL)
+		return;
+	/* on a phone the conversation covers that line, and has it as well */
+	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_update_subtitle);
+	if (lattice_gtk_threads_get_chat(self) != NULL)
+		lattice_gtk_chat_update_subtitle(lattice_gtk_threads_get_chat(self));
 }
 
 static void

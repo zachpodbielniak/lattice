@@ -261,6 +261,8 @@ static const LatticeConfigOption schema[] = {
 	  "Images, files and the media cache." },
 	{ "media.auto_download_max_mb", I, NF, "10", NULL, 0, 1024, NULL,
 	  "Download images and files up to this size automatically, in MiB. 0 downloads nothing until clicked." },
+	{ "media.hidden_rooms", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
+	  "Rooms, by room id, whose pictures, stickers and video previews stay hidden on this device, and are not downloaded, until you click them." },
 	{ "media.cache_max_mb", I, NF, "512", NULL, 16, 65536, NULL,
 	  "Maximum size of the (encrypted) media cache, in MiB." },
 	{ "media.strip_metadata", B, SC, "true", NULL, 0, 0, NULL,

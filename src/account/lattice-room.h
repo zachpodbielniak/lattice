@@ -87,6 +87,8 @@ lattice_history_visibility_get_type(void) G_GNUC_CONST;
  * @LATTICE_ROOM_PERMISSION_UPGRADE: upgrade the room (`m.room.tombstone`)
  * @LATTICE_ROOM_PERMISSION_SET_SERVER_ACL: change the server ACL
  * @LATTICE_ROOM_PERMISSION_PIN: pin and unpin messages
+ * @LATTICE_ROOM_PERMISSION_SET_ADDRESSES: publish addresses
+ *   (`m.room.canonical_alias`)
  *   (`m.room.pinned_events`)
  *
  * What the signed-in user may do in a room, per its power levels.  The
@@ -110,7 +112,8 @@ typedef enum
 	LATTICE_ROOM_PERMISSION_MANAGE_SPACE,
 	LATTICE_ROOM_PERMISSION_UPGRADE,
 	LATTICE_ROOM_PERMISSION_SET_SERVER_ACL,
-	LATTICE_ROOM_PERMISSION_PIN
+	LATTICE_ROOM_PERMISSION_PIN,
+	LATTICE_ROOM_PERMISSION_SET_ADDRESSES
 } LatticeRoomPermission;
 
 GType
@@ -212,6 +215,78 @@ lattice_room_can(
 GListModel *
 lattice_room_get_members(
 	LatticeRoom *self
+);
+
+/* ── addresses (lattice-room-addresses.c) ────────────────────────────── */
+
+gchar **
+lattice_room_get_other_addresses(
+	LatticeRoom *self
+);
+
+gchar *
+lattice_room_get_address_server(
+	LatticeRoom *self
+);
+
+gchar *
+lattice_room_normalize_address(
+	LatticeRoom  *self,
+	const gchar  *text,
+	GError      **error
+);
+
+void
+lattice_room_publish_addresses_async(
+	LatticeRoom         *self,
+	const gchar         *main_address,
+	const gchar * const *others,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_room_add_local_address_async(
+	LatticeRoom         *self,
+	const gchar         *address,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_room_remove_local_address_async(
+	LatticeRoom         *self,
+	const gchar         *address,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_room_set_listed_async(
+	LatticeRoom         *self,
+	gboolean             listed,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_room_load_local_addresses_async(
+	LatticeRoom         *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gchar **
+lattice_room_load_local_addresses_finish(
+	LatticeRoom   *self,
+	GAsyncResult  *result,
+	gboolean      *listed,
+	GError       **error
 );
 
 /* Actions: each completes through lattice_room_action_finish(). */

@@ -134,6 +134,12 @@ lattice_composer_completion_set_members(
 );
 
 void
+lattice_composer_completion_set_people(
+	LatticeComposerCompletion *self,
+	GListModel                *people
+);
+
+void
 lattice_composer_completion_set_rooms(
 	LatticeComposerCompletion *self,
 	GListModel                *rooms

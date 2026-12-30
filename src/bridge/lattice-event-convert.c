@@ -53,6 +53,8 @@
 
 #include <string.h>
 
+/* the most published addresses of one event that are compared */
+#define ADDRESSES_MAX (200)
 #define NAME_MAX_CHARS  (64)
 #define TOPIC_MAX_CHARS (160)
 
@@ -279,6 +281,82 @@ lattice_convert_call_summary(
 	                       g_strcmp0(json_string(content, "m.call.intent"), "video") == 0 ? "video " : "");
 }
 
+/* The addresses @content publishes beside the main one: strings only. */
+static GPtrArray *
+other_addresses(
+	JsonObject *content
+){
+	GPtrArray *found = g_ptr_array_new();
+	JsonNode *node = content != NULL ? json_object_get_member(content, "alt_aliases") : NULL;
+	JsonArray *list = node != NULL && JSON_NODE_HOLDS_ARRAY(node) ? json_node_get_array(node) : NULL;
+	guint i;
+
+	for (i = 0; list != NULL && i < json_array_get_length(list) && i < ADDRESSES_MAX; i++)
+	{
+		JsonNode *one = json_array_get_element(list, i);
+
+		if (JSON_NODE_HOLDS_VALUE(one) && json_node_get_value_type(one) == G_TYPE_STRING)
+			g_ptr_array_add(found, (gpointer)json_node_get_string(one));
+	}
+	return found;
+}
+
+/* The first address @content publishes beside the main one that @other
+ * does not publish at all, or NULL. */
+static const gchar *
+address_only_in(
+	JsonObject *content,
+	JsonObject *other
+){
+	g_autoptr(GPtrArray) mine = other_addresses(content);
+	g_autoptr(GPtrArray) theirs = other_addresses(other);
+	guint i;
+
+	for (i = 0; i < mine->len; i++)
+	{
+		const gchar *one = g_ptr_array_index(mine, i);
+
+		if (g_strcmp0(one, json_string(other, "alias")) != 0 &&
+		    !g_ptr_array_find_with_equal_func(theirs, one, g_str_equal, NULL))
+			return one;
+	}
+	return NULL;
+}
+
+/* m.room.canonical_alias: the main address when it changed, else the first
+ * of the others that came or went. */
+static gchar *
+address_summary(
+	MatrixEvent *event,
+	JsonObject  *content,
+	const gchar *sender
+){
+	JsonObject *prev = MATRIX_IS_STATE_EVENT(event) ? matrix_state_event_get_prev_content(MATRIX_STATE_EVENT(event)) : NULL;
+	const gchar *alias = json_string(content, "alias");
+	const gchar *before = json_string(prev, "alias");
+	const gchar *added = address_only_in(content, prev);
+	const gchar *removed = address_only_in(prev, content);
+	g_autofree gchar *clean = NULL;
+
+	if (alias != NULL && *alias == '\0')
+		alias = NULL;
+	if (before != NULL && *before == '\0')
+		before = NULL;
+	if (g_strcmp0(alias, before) != 0)
+	{
+		if (alias == NULL)
+			return g_strdup_printf("%s removed the main address", sender);
+		clean = lattice_convert_clean_line(alias, NAME_MAX_CHARS * 4);
+		return g_strdup_printf("%s set the main address to %s", sender, clean);
+	}
+	if (added != NULL || removed != NULL)
+	{
+		clean = lattice_convert_clean_line(added != NULL ? added : removed, NAME_MAX_CHARS * 4);
+		return g_strdup_printf(added != NULL ? "%s added the address %s" : "%s removed the address %s", sender, clean);
+	}
+	return g_strdup_printf("%s changed the room's addresses", sender);
+}
+
 /*
  * lattice_convert_state_summary:
  *
@@ -329,6 +407,8 @@ lattice_convert_state_summary(
 	}
 	if (g_strcmp0(type, "m.room.avatar") == 0)
 		return g_strdup_printf("%s changed the room avatar", sender);
+	if (g_strcmp0(type, "m.room.canonical_alias") == 0)
+		return address_summary(event, content, sender);
 	if (g_strcmp0(type, "m.room.encryption") == 0)
 		return g_strdup_printf("%s turned on end-to-end encryption", sender);
 	if (g_strcmp0(type, "m.room.create") == 0)
@@ -338,16 +418,6 @@ lattice_convert_state_summary(
 
 	if (!show_hidden)
 		return NULL;
-	if (g_strcmp0(type, "m.room.canonical_alias") == 0)
-	{
-		const gchar *alias = json_string(content, "alias");
-		g_autofree gchar *clean = NULL;
-
-		if (alias == NULL || *alias == '\0')
-			return g_strdup_printf("%s removed the main address", sender);
-		clean = lattice_convert_clean_line(alias, NAME_MAX_CHARS * 4);
-		return g_strdup_printf("%s set the main address to %s", sender, clean);
-	}
 	if (g_strcmp0(type, "m.room.join_rules") == 0)
 		return g_strdup_printf("%s changed who can join", sender);
 	if (g_strcmp0(type, "m.room.history_visibility") == 0)

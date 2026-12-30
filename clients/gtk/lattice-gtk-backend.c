@@ -1603,6 +1603,71 @@ smoke_start_locked_check(
 	return G_SOURCE_REMOVE;
 }
 
+/* The label of class @cls in the first room row that is unread, or read. */
+static GtkWidget *
+smoke_room_label(
+	GtkWidget   *widget,
+	gboolean     unread,
+	const gchar *cls
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (gtk_widget_has_css_class(widget, "lattice-room-row"))
+		return gtk_widget_get_mapped(widget) && !gtk_widget_has_css_class(widget, "invite") &&
+		       gtk_widget_has_css_class(widget, "unread") == unread ? smoke_find_class(widget, cls) : NULL;
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL; child = gtk_widget_get_next_sibling(child))
+		found = smoke_room_label(child, unread, cls);
+	return found;
+}
+
+/* How much @label's text stands out from the window: its lightness in a
+ * dark one, its darkness in a light one (0 to 1). */
+static gdouble
+smoke_contrast(
+	GtkWidget *label,
+	gboolean   dark
+){
+	GdkRGBA c;
+	gdouble light;
+
+	gtk_widget_get_color(label, &c);
+	light = 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
+	/* the window shows through what is not opaque */
+	return c.alpha * (dark ? light : 1.0 - light);
+}
+
+/* gui-smoke (LATTICE_GUI_SMOKE_UNREAD=1, --demo): the name and the last
+ * message of an unread room are heavier than a read one's, and stand out
+ * more, whether the theme is light or dark. */
+static gboolean
+smoke_unread_text(
+	gpointer user_data
+){
+	static const gchar *const parts[] = { "lattice-room-name", "lattice-room-preview" };
+	LatticeGtkBackend *self = user_data;
+	gboolean dark = adw_style_manager_get_dark(adw_style_manager_get_default());
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(parts); i++)
+	{
+		GtkWidget *unread = smoke_room_label(self->window, TRUE, parts[i]);
+		GtkWidget *read = smoke_room_label(self->window, FALSE, "lattice-room-name");
+
+		if (unread == NULL || read == NULL)
+			g_print("gui-smoke: unread text: no %s room to look at\n", unread == NULL ? "unread" : "read");
+		else
+			g_print("gui-smoke: unread text (%s, %s): weight %d of %d, stands out %s\n", dark ? "dark" : "light",
+			        i == 0 ? "name" : "last message",
+			        (gint)pango_font_description_get_weight(pango_context_get_font_description(
+			                gtk_widget_get_pango_context(unread))),
+			        (gint)pango_font_description_get_weight(pango_context_get_font_description(
+			                gtk_widget_get_pango_context(read))),
+			        smoke_contrast(unread, dark) > smoke_contrast(read, dark) ? "more" : "NOT MORE");
+	}
+	return G_SOURCE_REMOVE;
+}
+
 /* gui-smoke (presence run): a room with something unread that does not
  * notify gets a dot, which is round, and a bold name */
 static void
@@ -3152,6 +3217,21 @@ smoke_tick(
 				lattice_gtk_accounts_smoke_face(self);
 				return G_SOURCE_REMOVE;
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_ADDRESSES") != NULL)
+			{
+				lattice_gtk_room_addresses_smoke(self, screenshot_tick);
+				return G_SOURCE_REMOVE;
+			}
+			if (g_getenv("LATTICE_GUI_SMOKE_SPACES") != NULL)
+			{
+				lattice_gtk_sidebar_smoke_spaces(self, screenshot_tick);
+				return G_SOURCE_REMOVE;
+			}
+			if (g_getenv("LATTICE_GUI_SMOKE_PEOPLE") != NULL)
+			{
+				lattice_gtk_people_smoke_start(self, screenshot_tick);
+				return G_SOURCE_REMOVE;
+			}
 			/* the Send later menu and the "Scheduled (N)" button first */
 			if (self->chat != NULL && !smoke_send_later(self))
 				return G_SOURCE_CONTINUE;
@@ -3490,6 +3570,19 @@ on_window_active(
 }
 
 static void
+window_follow_dark(
+	AdwStyleManager *style,
+	GParamSpec      *pspec,
+	gpointer         user_data
+){
+	(void)pspec;
+	if (adw_style_manager_get_dark(style))
+		gtk_widget_add_css_class(GTK_WIDGET(user_data), "lattice-dark");
+	else
+		gtk_widget_remove_css_class(GTK_WIDGET(user_data), "lattice-dark");
+}
+
+static void
 on_activate(
 	GApplication *application,
 	gpointer      user_data
@@ -3541,6 +3634,10 @@ on_activate(
 		smoke_lock_before_window(self);
 
 	self->window = adw_application_window_new(GTK_APPLICATION(self->adw_app));
+	/* the structural CSS has rules for a dark window (.lattice-dark) */
+	g_signal_connect_object(adw_style_manager_get_default(), "notify::dark", G_CALLBACK(window_follow_dark),
+	                        self->window, G_CONNECT_DEFAULT);
+	window_follow_dark(adw_style_manager_get_default(), NULL, self->window);
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL)
 		g_signal_connect(self->window, "map", G_CALLBACK(on_smoke_first_map), self);
 	/* presence follows the window's focus (shared only with security.send_presence) */
@@ -3644,6 +3741,7 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.chat_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.chat_fill", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::media.hidden_rooms", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.tab_width", G_CALLBACK(on_appearance_changed), self, 0);
@@ -3756,6 +3854,8 @@ on_activate(
 			lattice_gtk_threads_screenshot(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_ROOM_INFO"), "1") == 0 && self->chat->room_id != NULL)
 			g_timeout_add(300, screenshot_room_info, self);
+		else if (g_getenv("LATTICE_GUI_SMOKE_PEOPLE") != NULL && self->chat->room_id != NULL)
+			lattice_gtk_people_smoke_start(self, screenshot_tick);
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "1") == 0 ||
@@ -3783,6 +3883,10 @@ on_activate(
 			g_timeout_add(300, smoke_viewer, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PRESENCE"), "1") == 0)
 			g_timeout_add(500, smoke_presence, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_MEDIA"), "1") == 0 && self->chat->room_id != NULL)
+			lattice_gtk_timeline_smoke_media(self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_UNREAD"), "1") == 0)
+			g_timeout_add(800, smoke_unread_text, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0)
 			g_timeout_add(500, smoke_start_locked_check, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_FOCUS"), "1") == 0)

@@ -58,6 +58,9 @@ typedef struct
 
 static WebServer server;
 
+/* web.max_upload_mb of the next server started */
+static guint server_upload_mb = 1;
+
 /* ── the client ──────────────────────────────────────────────────────── */
 
 typedef struct
@@ -177,6 +180,7 @@ start_server(
 ){
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *config = NULL;
+	g_autofree gchar *text = NULL;
 	g_autofree gchar *runtime = NULL;
 	g_autoptr(GDataInputStream) out = NULL;
 	g_autoptr(GSubprocessLauncher) launcher = NULL;
@@ -186,12 +190,12 @@ start_server(
 	/* AI on, every provider remote (Claude), summaries allowed in encrypted
 	 * rooms too: the confirmation steps; the echo backend answers (the
 	 * demo only), so nothing leaves the machine */
-	g_assert_true(g_file_set_contents(config,
-	                                  "web:\n  port: 0\n  max_request_kb: 16\n  max_upload_mb: 1\n"
-	                                  "ai:\n  enabled: true\n"
-	                                  "  unencrypted:\n    provider: claude\n"
-	                                  "  encrypted:\n    provider: claude\n"
-	                                  "  features:\n    summarize:\n      encrypted: true\n", -1, NULL));
+	text = g_strdup_printf("web:\n  port: 0\n  max_request_kb: 16\n  max_upload_mb: %u\n"
+	                       "ai:\n  enabled: true\n"
+	                       "  unencrypted:\n    provider: claude\n"
+	                       "  encrypted:\n    provider: claude\n"
+	                       "  features:\n    summarize:\n      encrypted: true\n", server_upload_mb);
+	g_assert_true(g_file_set_contents(config, text, -1, NULL));
 	if (extra != NULL)
 	{
 		g_autofree gchar *base = NULL;
@@ -2031,6 +2035,244 @@ test_upload(void)
 }
 
 /*
+ * raw_refused:
+ *
+ * POSTs to @path (a path, or a whole URI) by hand: the head (a length of
+ * @declared, sent as it is even when negative, or chunked when 0; with
+ * @cookie, if not NULL, and the CSRF token when that is the session's own)
+ * and 32 KiB of the body, which is then left unfinished.
+ * The refusal (@status) has to come all the same: a server that reads
+ * the whole body first says nothing yet.  With @flood the client goes on
+ * sending, and the server has to stop taking it; without, everything up to
+ * the close is read, and it has to be one answer.
+ */
+static void
+raw_refused(
+	const gchar *path,
+	gint64       declared,
+	const gchar *cookie,
+	gboolean     flood,
+	guint        status
+){
+	g_autoptr(GUri) uri = g_uri_parse(server.origin, G_URI_FLAGS_NONE, NULL);
+	g_autoptr(GSocketClient) client = g_socket_client_new();
+	g_autoptr(GSocketConnection) conn = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GString) head = g_string_new(NULL);
+	g_autofree gchar *block = g_strnfill(32 * 1024, 'a');
+	g_autofree gchar *line = g_strdup_printf("HTTP/1.1 %u ", status);
+	gchar answer[2048];
+	gsize got = 0;
+	gsize sent;
+	GOutputStream *out;
+	GInputStream *in;
+
+	g_test_message("%u: %s, %" G_GINT64_FORMAT " bytes declared (0: chunked), cookie: %.80s", status, path, declared,
+	               cookie != NULL ? cookie : "none");
+	g_socket_client_set_enable_proxy(client, FALSE);
+	g_socket_client_set_timeout(client, 10);
+	conn = g_socket_client_connect_to_host(client, "127.0.0.1", (guint16)g_uri_get_port(uri), NULL, &error);
+	g_assert_no_error(error);
+	out = g_io_stream_get_output_stream(G_IO_STREAM(conn));
+	in = g_io_stream_get_input_stream(G_IO_STREAM(conn));
+
+	g_string_append_printf(head, "POST %s HTTP/1.1\r\nHost: %s:%d\r\n", path, g_uri_get_host(uri),
+	                       g_uri_get_port(uri));
+	if (cookie != NULL)
+		g_string_append_printf(head, "Cookie: %s\r\n", cookie);
+	if (g_strcmp0(cookie, server.cookie) == 0 && cookie != NULL)
+		g_string_append_printf(head, "X-CSRF-Token: %s\r\n", server.csrf);
+	if (declared != 0)
+		g_string_append_printf(head, "Content-Length: %" G_GINT64_FORMAT "\r\n\r\n", declared);
+	else
+		g_string_append(head, "Transfer-Encoding: chunked\r\n\r\n8000\r\n");
+	g_string_append_len(head, block, 32 * 1024);
+	if (declared == 0)
+		g_string_append(head, "\r\n");
+	g_assert_true(g_output_stream_write_all(out, head->str, head->len, NULL, NULL, &error));
+	g_assert_no_error(error);
+
+	/* the whole answer, up to the text after the headers */
+	answer[0] = '\0';
+	while (got < sizeof answer - 1 && strstr(answer, "\r\n\r\nrequest too large") == NULL &&
+	       strstr(answer, "\r\n\r\nPayload too large") == NULL &&
+	       strstr(answer, "\r\n\r\nno session") == NULL)
+	{
+		gssize n = g_input_stream_read(in, answer + got, sizeof answer - 1 - got, NULL, &error);
+
+		g_assert_no_error(error);
+		if (n <= 0)
+			break;
+		got += (gsize)n;
+		answer[got] = '\0';
+	}
+	g_assert_true(g_str_has_prefix(answer, line));
+	if (status == 401)
+	{
+		g_assert_nonnull(strstr(answer, "\r\nContent-Length: 10\r\n"));
+		g_assert_nonnull(strstr(answer, "\r\nConnection: close\r\n"));
+		g_assert_nonnull(strstr(answer, "\r\n\r\nno session"));
+	}
+	/* lattice's own refusal carries the headers every answer does */
+	if (strstr(answer, "Payload too large") == NULL)
+		g_assert_nonnull(strstr(answer, "\r\nX-Frame-Options: DENY\r\n"));
+
+	if (!flood)
+	{
+		/* to the end of the connection (closed, or reset): no second answer */
+		while (got < sizeof answer - 1)
+		{
+			gssize n = g_input_stream_read(in, answer + got, sizeof answer - 1 - got, NULL, &error);
+
+			if (n <= 0)
+				break;
+			got += (gsize)n;
+			answer[got] = '\0';
+		}
+		g_assert_false(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT));
+		g_assert_null(strstr(answer + 1, "HTTP/1.1 "));
+		return;
+	}
+	/* 32 MiB more: the connection is closed long before that is taken */
+	for (sent = 0; sent < 1024; sent++)
+	{
+		if (declared == 0 && !g_output_stream_write_all(out, "8000\r\n", 6, NULL, NULL, NULL))
+			break;
+		if (!g_output_stream_write_all(out, block, 32 * 1024, NULL, NULL, NULL))
+			break;
+		if (declared == 0 && !g_output_stream_write_all(out, "\r\n", 2, NULL, NULL, NULL))
+			break;
+	}
+	g_assert_cmpuint(sent, <, 1024);
+}
+
+/*
+ * A body over its route's limit, or chunked, is refused and no longer
+ * read, signed in or not.  web.max_request_kb is 16 and /upload takes
+ * 1 MiB and its framing here: 768 KiB on /send is over the route's limit
+ * and under htmx-glib's cap (lattice refuses), 32 MiB is over both, so
+ * htmx-glib has taken the connection when lattice's handler runs.  A
+ * body /upload would take, but larger than web.max_request_kb, is not read
+ * without a session: 401.
+ */
+static void
+test_refused_bodies(void)
+{
+	g_autofree gchar *forged = NULL;
+	g_autofree gchar *malformed = NULL;
+	g_autofree gchar *huge = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *filler = NULL;
+	const gchar *cookies[6];
+	guint i;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	/* over a limit, or chunked: 413, signed in or not */
+	for (i = 0; i < 2; i++)
+	{
+		const gchar *cookie = i == 1 ? server.cookie : NULL;
+
+		raw_refused("/send", 768 * 1024, cookie, FALSE, 413);
+		raw_refused("/send", 32 * 1024 * 1024, cookie, FALSE, 413);
+		raw_refused("/upload", 32 * 1024 * 1024, cookie, FALSE, 413);
+		raw_refused("/send", 32 * 1024 * 1024, cookie, TRUE, 413);
+		raw_refused("/upload", 32 * 1024 * 1024, cookie, TRUE, 413);
+		raw_refused("/send", 0, cookie, TRUE, 413);
+		raw_refused("/upload", 0, cookie, TRUE, 413);
+	}
+
+	/* within /upload's limit, but nobody signed in: 401, body not read */
+	name = g_strndup(server.cookie, (gsize)(strchr(server.cookie, '=') - server.cookie));
+	filler = g_strnfill(64, 'f');
+	forged = g_strconcat(name, "=", filler, NULL);
+	malformed = g_strconcat(name, "=x", NULL);
+	/* the real session, in a header too long to be looked at */
+	g_clear_pointer(&filler, g_free);
+	filler = g_strnfill(4096, 'a');
+	huge = g_strconcat(server.cookie, "; a=", filler, NULL);
+	cookies[0] = NULL;
+	cookies[1] = forged;
+	cookies[2] = malformed;
+	cookies[3] = "nonsense";
+	cookies[4] = "";
+	cookies[5] = huge;
+	for (i = 0; i < G_N_ELEMENTS(cookies); i++)
+	{
+		raw_refused("/upload", 768 * 1024, cookies[i], FALSE, 401);
+		raw_refused("/upload", 1024 * 1024, cookies[i], TRUE, 401);
+	}
+	/*
+	 * The same whatever the request URI, and for a negative length; these
+	 * have a status before lattice or htmx-glib see them.  Signed out.
+	 */
+	{
+		static const gchar *const schemes[] = { "https", "ftp" };
+		static const gchar *const paths[] = { "/send", "/upload" };
+		const gchar *authority = strstr(server.origin, "://");
+		guint k;
+
+		g_assert_nonnull(authority);
+		for (i = 0; i < G_N_ELEMENTS(schemes); i++)
+		{
+			for (k = 0; k < G_N_ELEMENTS(paths); k++)
+			{
+				g_autofree gchar *target = g_strconcat(schemes[i], authority, paths[k], NULL);
+				/* between the two limits: /upload asks for a session */
+				guint status = k == 0 ? 413 : 401;
+
+				raw_refused(target, 32 * 1024 * 1024, NULL, FALSE, 413);
+				raw_refused(target, 32 * 1024 * 1024, NULL, TRUE, 413);
+				raw_refused(target, -1, NULL, FALSE, 413);
+				raw_refused(target, -1, NULL, TRUE, 413);
+				raw_refused(target, 768 * 1024, NULL, FALSE, status);
+				raw_refused(target, 1024 * 1024, NULL, TRUE, status);
+			}
+		}
+		for (k = 0; k < G_N_ELEMENTS(paths); k++)
+		{
+			raw_refused(paths[k], -1, NULL, FALSE, 413);
+			raw_refused(paths[k], -1, NULL, TRUE, 413);
+			raw_refused(paths[k], G_MININT64, NULL, FALSE, 413);
+		}
+	}
+	/* the server is still there */
+	{
+		g_autoptr(Reply) r = request("GET", "/", NULL, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 200);
+	}
+}
+
+/* web.max_upload_mb over 64 MiB is honoured, and still a limit. */
+static void
+test_upload_over_64_mib(void)
+{
+	g_autofree gchar *data = NULL;
+	g_autofree gchar *body = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	gsize size = 64 * 1024 * 1024 + 1;
+
+	REQUIRE_SERVER();
+	stop_server();
+	server_upload_mb = 66;
+	g_assert_true(start_server(NULL));
+	server_upload_mb = 1;
+	ensure_session();
+
+	/* over the configured limit */
+	raw_refused("/upload", 67 * 1024 * 1024, server.cookie, FALSE, 413);
+
+	data = g_malloc(size);
+	memset(data, 'u', size);
+	bytes = g_bytes_new_static(data, size);
+	g_assert_cmpuint(upload("large.bin", bytes, TRUE, NULL, &body), ==, 200);
+	g_assert_nonnull(strstr(body, "id=\"upload-notice\""));
+	g_free(wait_for("/timeline?room=%21weekend%3Alattice.demo", "large.bin"));
+	assert_file_sent("large.bin", bytes);
+}
+
+/*
  * test_upload_keeps_text:
  *
  * What comes back after a file holds the line under the form, the
@@ -3009,6 +3251,7 @@ main(
 	g_test_add_func("/web/message-actions", test_message_actions);
 	g_test_add_func("/web/upload", test_upload);
 	g_test_add_func("/web/upload-keeps-text", test_upload_keeps_text);
+	g_test_add_func("/web/refused-bodies", test_refused_bodies);
 	g_test_add_func("/web/send-anyway", test_send_anyway);
 	g_test_add_func("/web/send-anyway-agreed", test_send_anyway_agreed);
 	g_test_add_func("/web/identity", test_identity);
@@ -3022,6 +3265,7 @@ main(
 	g_test_add_func("/web/code-style", test_code_style);
 	g_test_add_func("/web/send-anyway-poll", test_send_anyway_poll);
 	g_test_add_func("/web/send-anyway-forward", test_send_anyway_forward);
+	g_test_add_func("/web/upload-over-64-mib", test_upload_over_64_mib);
 	status = g_test_run();
 	stop_server();
 	return status;

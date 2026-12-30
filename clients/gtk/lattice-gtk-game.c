@@ -756,7 +756,9 @@ playing_card(
 	else
 	{
 		name = lattice_card_name(card);
-		label = gtk_label_new(name);
+		/* the phone check (lattice-gtk-fit.c) measures the widest hand, not
+		 * the one that happened to be dealt */
+		label = gtk_label_new(g_getenv("LATTICE_GUI_SMOKE_FIT") != NULL ? "10\xe2\x99\xa5" : name);
 	}
 	gtk_widget_add_css_class(label, "lattice-playing-card");
 	if (v->large && !v->compact)
@@ -932,7 +934,8 @@ cards_view(
 		                      (gint)seat == lattice_game_get_own_seat(v->game)
 		                      && g_ascii_strcasecmp(seat_name(v, (gint)seat), "you") != 0 ? " (you)" : "");
 		name = plain_label(who, (gint)seat == turn ? "lattice-game-turn" : NULL);
-		gtk_widget_set_size_request(name, v->compact ? 80 : v->large ? 160 : 110, -1);
+		/* on a phone with larger text two tens leave no more than this */
+		gtk_widget_set_size_request(name, v->compact ? 64 : v->large ? 160 : 110, -1);
 		gtk_box_append(GTK_BOX(row), name);
 		n = lattice_game_cards_get_n_cards(v->game, seat);
 		for (i = 0; i < n; i++)
@@ -1300,17 +1303,7 @@ on_new_game_start(
 		return;
 	/* user ids, separated by spaces or commas; checked by the library */
 	text = gtk_editable_get_text(GTK_EDITABLE(ng->invitees));
-	{
-		g_auto(GStrv) words = g_strsplit_set(text != NULL ? text : "", " ,", -1);
-		GPtrArray *out = g_ptr_array_new();
-		guint i;
-
-		for (i = 0; words[i] != NULL; i++)
-			if (words[i][0] != '\0')
-				g_ptr_array_add(out, g_strdup(words[i]));
-		g_ptr_array_add(out, NULL);
-		invitees = (GStrv)g_ptr_array_free(out, FALSE);
-	}
+	invitees = lattice_people_split(text);
 	if (!lattice_chat_controller_start_game(ng->target->controller, kinds[pick], (const gchar * const *)invitees,
 	                                        &error))
 	{
@@ -1378,8 +1371,11 @@ lattice_gtk_game_dialog(
 	g_object_unref(kinds);
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), ng->kind);
 	ng->invitees = adw_entry_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(ng->invitees), "Invite (@user:server, ...; empty in a DM)");
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(ng->invitees), "Invite (a name or @user:server, ...; empty in a DM)");
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), ng->invitees);
+	/* whoever is in the room can play too: nobody is left out */
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group),
+	                          lattice_gtk_people_new(chat->backend, ng->invitees, NULL, TRUE));
 	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), page);
 	adw_dialog_set_child(ng->dialog, view);

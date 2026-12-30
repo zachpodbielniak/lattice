@@ -21,6 +21,7 @@
 #include "config/lattice-config-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "model/lattice-chat-actions-private.h"
+#include "model/lattice-people-private.h"
 #include "security/lattice-security-private.h"
 #include "call/lattice-call-private.h"
 #include "widget/lattice-widget-private.h"
@@ -35,6 +36,9 @@
  *
  * The client core.  Frontends read state from it and call it to act.
  */
+/* how long a list of the people the user knows is good for */
+#define PEOPLE_FRESH_US (10 * G_USEC_PER_SEC)
+
 struct _LatticeApp
 {
 	GObject                  parent_instance;
@@ -63,6 +67,10 @@ struct _LatticeApp
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
 	LatticeRoomListModel    *empty_rooms;
 	LatticeAppLock          *app_lock;
+	GListStore              *people;    /* LatticeMember: whom the active account knows; lazy */
+	GCancellable            *people_cancel; /* of the listing under way, or NULL */
+	gint64                   people_read; /* monotonic: when @people was last read, 0: never */
+	GHashTable              *media_shown; /* "room id\nevent id" of hidden pictures the user clicked; lazy */
 };
 
 static void on_app_lock_locked(GObject *object, GParamSpec *pspec, gpointer user_data);
@@ -306,6 +314,18 @@ on_theme_changed(
 	reload_theme(LATTICE_APP(user_data));
 }
 
+/* Whoever is listed belongs to another account now, or to none. */
+static void
+people_forget(
+	LatticeApp *self
+){
+	g_cancellable_cancel(self->people_cancel);
+	g_clear_object(&self->people_cancel);
+	self->people_read = 0;
+	if (self->people != NULL)
+		g_list_store_remove_all(self->people);
+}
+
 static void
 lattice_app_dispose(
 	GObject *object
@@ -320,6 +340,9 @@ lattice_app_dispose(
 	if (self->watched != NULL)
 		g_signal_handlers_disconnect_by_data(self->watched, self);
 	g_clear_object(&self->watched);
+	people_forget(self);
+	g_clear_object(&self->people);
+	g_clear_pointer(&self->media_shown, g_hash_table_unref);
 	if (self->accounts != NULL)
 	{
 		g_signal_handlers_disconnect_by_data(self->accounts, self);
@@ -1739,6 +1762,7 @@ lattice_app_activate_demo(
 	g_return_if_fail(LATTICE_IS_APP(self));
 	if (self->demo != NULL)
 		return;
+	people_forget(self);
 	self->demo = lattice_demo_source_new(0);
 	self->demo_security = lattice_security_center_new_demo_internal(lattice_demo_source_get_own_user_id(self->demo));
 	/* link previews follow security.url_previews, as an account's would */
@@ -1943,6 +1967,147 @@ lattice_app_get_timeline(
 	return timeline;
 }
 
+/* The new list takes the old one's place, unless it is the same: an open
+ * list of matches would start over for nothing. */
+static void
+people_take(
+	LatticeApp *self,
+	GListModel *fresh
+){
+	guint n = g_list_model_get_n_items(fresh);
+	guint old = g_list_model_get_n_items(G_LIST_MODEL(self->people));
+	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_object_unref);
+	gboolean same = n == old;
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		LatticeMember *member = g_list_model_get_item(fresh, i);
+
+		g_ptr_array_add(items, member);
+		if (same)
+		{
+			g_autoptr(LatticeMember) was = g_list_model_get_item(G_LIST_MODEL(self->people), i);
+
+			same = g_strcmp0(lattice_member_get_user_id(was), lattice_member_get_user_id(member)) == 0 &&
+			       g_strcmp0(lattice_member_get_display_name(was), lattice_member_get_display_name(member)) == 0 &&
+			       g_strcmp0(lattice_member_get_avatar_mxc(was), lattice_member_get_avatar_mxc(member)) == 0;
+		}
+	}
+	if (!same)
+		g_list_store_splice(self->people, 0, old, items->pdata, items->len);
+}
+
+static void
+on_people_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeApp) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GListModel) people = lattice_account_list_people_finish(LATTICE_ACCOUNT(source), result, &error);
+
+	/* another account is active, or the app is going */
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || self->people == NULL ||
+	    LATTICE_ACCOUNT(source) != lattice_account_manager_get_active(self->accounts))
+		return;
+	g_clear_object(&self->people_cancel);
+	if (people == NULL)
+	{
+		/* asked again the next time */
+		self->people_read = 0;
+		g_debug("Could not list the people in the account's rooms: %s", error->message);
+		return;
+	}
+	people_take(self, people);
+}
+
+/* the demo's rooms, read at once: there are a dozen */
+static void
+people_read_demo(
+	LatticeApp *self
+){
+	g_autoptr(LatticePeopleGatherer) gatherer = NULL;
+	g_autoptr(GListModel) people = NULL;
+	GListModel *rooms = G_LIST_MODEL(self->rooms);
+	const gchar *own = lattice_demo_source_get_own_user_id(self->demo);
+	guint i;
+	guint j;
+
+	gatherer = lattice_people_gatherer_new(own, NULL);
+	for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(rooms, i);
+		GListModel *members = lattice_demo_source_get_members(self->demo, lattice_room_list_item_get_room_id(item));
+		guint n = members != NULL ? g_list_model_get_n_items(members) : 0;
+
+		if (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE)
+			continue;
+		for (j = 0; j < n; j++)
+		{
+			g_autoptr(LatticeMember) member = g_list_model_get_item(members, j);
+			const gchar *user_id = lattice_member_get_user_id(member);
+
+			lattice_people_gatherer_add(gatherer, user_id, lattice_member_get_display_name(member),
+			                            lattice_member_get_avatar_mxc(member), n);
+			if (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_DM)
+				lattice_people_gatherer_add_direct(gatherer, user_id, lattice_room_list_item_get_last_activity(item));
+		}
+	}
+	people = lattice_people_gatherer_finish(gatherer);
+	people_take(self, people);
+}
+
+/**
+ * lattice_app_get_people:
+ * @self: a #LatticeApp
+ *
+ * The people the active account shares rooms with, the likeliest first
+ * (lattice_account_list_people_async()), for a field that names somebody:
+ * lattice_people_match() picks from it.  The first call starts reading
+ * them and the list fills shortly after; a later one reads them again
+ * when they are older than a few seconds.  Watch
+ * #GListModel::items-changed while the field is on show.
+ *
+ * Returns: (transfer none): a #GListModel of #LatticeMember, the same one
+ *   for the life of @self
+ */
+GListModel *
+lattice_app_get_people(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+	gint64 now = g_get_monotonic_time();
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->people == NULL)
+		self->people = g_list_store_new(LATTICE_TYPE_MEMBER);
+	if (self->people_read != 0 && now - self->people_read < PEOPLE_FRESH_US)
+		return G_LIST_MODEL(self->people);
+	if (self->demo != NULL)
+	{
+		self->people_read = now;
+		people_read_demo(self);
+		return G_LIST_MODEL(self->people);
+	}
+	account = self->accounts != NULL ? lattice_account_manager_get_active(self->accounts) : NULL;
+	if (account == NULL || !lattice_account_get_signed_in(account) || self->people_cancel != NULL)
+		return G_LIST_MODEL(self->people);
+	self->people_read = now;
+	self->people_cancel = g_cancellable_new();
+	lattice_account_list_people_async(account, self->people_cancel, on_people_listed, g_object_ref(self));
+	return G_LIST_MODEL(self->people);
+}
+
+/* LatticeChatPeopleFunc */
+static GListModel *
+people_for_controller(
+	gpointer data
+){
+	return lattice_app_get_people(LATTICE_APP(data));
+}
+
 /**
  * lattice_app_get_members:
  * @self: a #LatticeApp
@@ -2128,6 +2293,7 @@ lattice_app_get_chat_controller(
 		return NULL;
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
 	lattice_chat_controller_set_members(controller, lattice_app_get_members(self, room_id));
+	lattice_chat_controller_set_people_func_internal(controller, people_for_controller, self);
 	/* /group, /ungroup, /groups (lattice-app-groups.c) */
 	lattice_chat_controller_set_command_hook_internal(controller, lattice_app_run_group_command_internal, self, NULL);
 	if (self->demo != NULL)
@@ -2301,6 +2467,7 @@ lattice_app_get_thread_controller(
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
 	lattice_chat_controller_set_thread_root(controller, root_id);
 	lattice_chat_controller_set_members(controller, lattice_app_get_members(self, room_id));
+	lattice_chat_controller_set_people_func_internal(controller, people_for_controller, self);
 	if (self->demo != NULL)
 		lattice_demo_source_attach(self->demo, controller);
 	else if (account != NULL)
@@ -2580,7 +2747,8 @@ on_active_account_changed(
 	active = lattice_account_manager_get_active(self->accounts);
 	if (self->watched != NULL)
 		g_signal_handlers_disconnect_by_data(self->watched, self);
-	g_set_object(&self->watched, active);
+	if (g_set_object(&self->watched, active))
+		people_forget(self);
 	if (active != NULL)
 	{
 		g_signal_connect(active, "notify::sync-state", G_CALLBACK(on_account_sync_state), self);
@@ -2694,6 +2862,124 @@ lattice_app_get_room(
 		return lattice_demo_source_get_room(self->demo, room_id);
 	account = lattice_app_get_active_account(self);
 	return (account != NULL) ? lattice_account_get_room(account, room_id) : NULL;
+}
+
+/**
+ * lattice_app_get_room_media_hidden:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ *
+ * Whether @room_id is in `media.hidden_rooms`: its pictures, stickers and
+ * video previews are shown only once they are clicked.
+ *
+ * Returns: %TRUE if the room's media is hidden here
+ *
+ * Since: 0.67.7
+ */
+gboolean
+lattice_app_get_room_media_hidden(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	return muted_list_has(self, "media.hidden_rooms", room_id);
+}
+
+/**
+ * lattice_app_set_room_media_hidden:
+ * @self: a #LatticeApp
+ * @room_id: a room's id
+ * @hidden: %TRUE to hide its media, %FALSE to show it
+ * @error: return location for a #GError
+ *
+ * Adds @room_id to `media.hidden_rooms` or takes it out, and saves the
+ * configuration in the background.  It is this device's setting.  What was
+ * shown with lattice_app_show_media() is hidden again.
+ *
+ * Returns: %TRUE if the setting is in force
+ *
+ * Since: 0.67.7
+ */
+gboolean
+lattice_app_set_room_media_hidden(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	gboolean      hidden,
+	GError      **error
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(room_id != NULL, FALSE);
+	if (*room_id != '!')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a room's id");
+		return FALSE;
+	}
+	if (hidden && self->media_shown != NULL)
+		g_hash_table_remove_all(self->media_shown);
+	return muted_list_set(self, "media.hidden_rooms", room_id, hidden, error);
+}
+
+/**
+ * lattice_app_get_media_shown:
+ * @self: a #LatticeApp
+ * @room_id: (nullable): the room @item is in
+ * @item: a message
+ *
+ * What a frontend asks before it draws or downloads anything of a
+ * message's picture, sticker, video preview or link preview's picture, its
+ * BlurHash included.  An own message still being sent is always shown.
+ *
+ * Returns: %FALSE when only a stand-in may be drawn, for the user to click
+ *   (lattice_app_show_media())
+ *
+ * Since: 0.67.7
+ */
+gboolean
+lattice_app_get_media_shown(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+){
+	g_autofree gchar *key = NULL;
+	const gchar *event_id;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(item), FALSE);
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (room_id == NULL || event_id == NULL || !lattice_app_get_room_media_hidden(self, room_id))
+		return TRUE;
+	key = g_strdup_printf("%s\n%s", room_id, event_id);
+	return self->media_shown != NULL && g_hash_table_contains(self->media_shown, key);
+}
+
+/**
+ * lattice_app_show_media:
+ * @self: a #LatticeApp
+ * @room_id: (nullable): the room @item is in
+ * @item: a message whose media is hidden
+ *
+ * The user clicked it: lattice_app_get_media_shown() is %TRUE for this
+ * message until lattice ends or the room's media is hidden again.
+ *
+ * Since: 0.67.7
+ */
+void
+lattice_app_show_media(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+){
+	const gchar *event_id;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	g_return_if_fail(LATTICE_IS_TIMELINE_ITEM(item));
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (room_id == NULL || event_id == NULL)
+		return;
+	if (self->media_shown == NULL)
+		self->media_shown = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_hash_table_add(self->media_shown, g_strdup_printf("%s\n%s", room_id, event_id));
 }
 
 /**
