@@ -2016,9 +2016,10 @@ test_upload(void)
 /*
  * raw_refused:
  *
- * POSTs to @path by hand: the head (@declared bytes of body, or chunked
- * when 0; with @cookie, if not NULL, and the CSRF token when that is the
- * session's own) and 32 KiB of the body, which is then left unfinished.
+ * POSTs to @path (a path, or a whole URI) by hand: the head (a length of
+ * @declared, sent as it is even when negative, or chunked when 0; with
+ * @cookie, if not NULL, and the CSRF token when that is the session's own)
+ * and 32 KiB of the body, which is then left unfinished.
  * The refusal (@status) has to come all the same: a server that reads
  * the whole body first says nothing yet.  With @flood the client goes on
  * sending, and the server has to stop taking it; without, everything up to
@@ -2027,7 +2028,7 @@ test_upload(void)
 static void
 raw_refused(
 	const gchar *path,
-	guint64      declared,
+	gint64       declared,
 	const gchar *cookie,
 	gboolean     flood,
 	guint        status
@@ -2045,7 +2046,7 @@ raw_refused(
 	GOutputStream *out;
 	GInputStream *in;
 
-	g_test_message("%u: %s, %" G_GUINT64_FORMAT " bytes declared (0: chunked), cookie: %.80s", status, path, declared,
+	g_test_message("%u: %s, %" G_GINT64_FORMAT " bytes declared (0: chunked), cookie: %.80s", status, path, declared,
 	               cookie != NULL ? cookie : "none");
 	g_socket_client_set_enable_proxy(client, FALSE);
 	g_socket_client_set_timeout(client, 10);
@@ -2060,8 +2061,8 @@ raw_refused(
 		g_string_append_printf(head, "Cookie: %s\r\n", cookie);
 	if (g_strcmp0(cookie, server.cookie) == 0 && cookie != NULL)
 		g_string_append_printf(head, "X-CSRF-Token: %s\r\n", server.csrf);
-	if (declared > 0)
-		g_string_append_printf(head, "Content-Length: %" G_GUINT64_FORMAT "\r\n\r\n", declared);
+	if (declared != 0)
+		g_string_append_printf(head, "Content-Length: %" G_GINT64_FORMAT "\r\n\r\n", declared);
 	else
 		g_string_append(head, "Transfer-Encoding: chunked\r\n\r\n8000\r\n");
 	g_string_append_len(head, block, 32 * 1024);
@@ -2179,6 +2180,40 @@ test_refused_bodies(void)
 	{
 		raw_refused("/upload", 768 * 1024, cookies[i], FALSE, 401);
 		raw_refused("/upload", 1024 * 1024, cookies[i], TRUE, 401);
+	}
+	/*
+	 * The same whatever the request URI, and for a negative length; these
+	 * have a status before lattice or htmx-glib see them.  Signed out.
+	 */
+	{
+		static const gchar *const schemes[] = { "https", "ftp" };
+		static const gchar *const paths[] = { "/send", "/upload" };
+		const gchar *authority = strstr(server.origin, "://");
+		guint k;
+
+		g_assert_nonnull(authority);
+		for (i = 0; i < G_N_ELEMENTS(schemes); i++)
+		{
+			for (k = 0; k < G_N_ELEMENTS(paths); k++)
+			{
+				g_autofree gchar *target = g_strconcat(schemes[i], authority, paths[k], NULL);
+				/* between the two limits: /upload asks for a session */
+				guint status = k == 0 ? 413 : 401;
+
+				raw_refused(target, 32 * 1024 * 1024, NULL, FALSE, 413);
+				raw_refused(target, 32 * 1024 * 1024, NULL, TRUE, 413);
+				raw_refused(target, -1, NULL, FALSE, 413);
+				raw_refused(target, -1, NULL, TRUE, 413);
+				raw_refused(target, 768 * 1024, NULL, FALSE, status);
+				raw_refused(target, 1024 * 1024, NULL, TRUE, status);
+			}
+		}
+		for (k = 0; k < G_N_ELEMENTS(paths); k++)
+		{
+			raw_refused(paths[k], -1, NULL, FALSE, 413);
+			raw_refused(paths[k], -1, NULL, TRUE, 413);
+			raw_refused(paths[k], G_MININT64, NULL, FALSE, 413);
+		}
 	}
 	/* the server is still there */
 	{
