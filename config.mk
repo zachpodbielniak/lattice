@@ -666,6 +666,8 @@ ifeq ($(IOS),1)
         # notifications through Apple, for GTK apps alone
         CLIENT_CFLAGS   += $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libreios-push 2>/dev/null))
         BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-push 2>/dev/null)
+        # GtkMediaFile plays what iOS cannot with it: Matroska, WebM, Ogg
+        BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-media 2>/dev/null)
     endif
     # the Keychain, Face ID and notifications (clients/ios/)
     BIN_SYSTEM_LIBS += -framework Foundation -framework LocalAuthentication -framework Security -framework UIKit \
