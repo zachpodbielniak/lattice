@@ -825,7 +825,8 @@ static HtmxDiv *
 message_body(
 	const gchar         *room_id,
 	LatticeTimelineItem *item,
-	guint64              animate_max
+	guint64              animate_max,
+	gboolean             shown
 ){
 	HtmxDiv *body;
 	LatticeTimelineItemKind kind;
@@ -883,7 +884,15 @@ message_body(
 		htmx_a_set_rel(link, "noopener noreferrer");
 		/* images and stickers: an inline preview that opens the original;
 		 * everything else downloads (the route never renders it inline) */
-		if (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
+		if (!shown && (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER))
+		{
+			/* media.hidden_rooms: a link to it, nothing of it here */
+			g_autofree gchar *hidden = g_strdup_printf("Hidden %s: show", kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE
+			                                           ? "picture" : "sticker");
+
+			dress(link, "media hidden", hidden);
+		}
+		else if (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
 		{
 			/* ui.gif_autoplay always: an animated type under the
 			 * auto-download cap shows the original, which the browser
@@ -1053,7 +1062,10 @@ message_actions(
 		for (i = 0; i < g_list_model_get_n_items(reactions); i++)
 		{
 			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
-			g_autofree gchar *label = g_strdup_printf("%s %u", lattice_reaction_get_key(r),
+			g_autofree gchar *name = controller != NULL
+				? lattice_chat_controller_describe_reaction(controller, lattice_reaction_get_key(r))
+				: g_strdup(lattice_reaction_get_key(r));
+			g_autofree gchar *label = g_strdup_printf("%s %u", name,
 			                                          lattice_reaction_get_count(r));
 			g_autofree gchar *vals = vals_json(room_id, event_id, lattice_reaction_get_key(r));
 
@@ -1166,7 +1178,7 @@ timeline_row(
 
 		adopt(row, dress(htmx_blockquote_new(), "reply-quote", preview != NULL ? preview : "an earlier message"));
 	}
-	adopt(row, message_body(room_id, item, animate_max));
+	adopt(row, message_body(room_id, item, animate_max, lattice_app_get_media_shown(self->app, room_id, item)));
 	adopt(row, message_meta(item));
 	/* a thread started here: its summary, which opens it */
 	{

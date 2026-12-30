@@ -543,12 +543,16 @@ preview_height(
 /* The width of one reaction's pill, and what is in it. */
 static gfloat
 reaction_width(
-	LatticeLrgBackend  *self,
+	LatticeLrgView     *view,
 	LatticeReaction    *reaction,
 	gchar             **text
 ){
-	*text = g_strdup_printf("%s %u", lattice_reaction_get_key(reaction), lattice_reaction_get_count(reaction));
-	return MIN(160.0f, lattice_lrg_label_width(self, *text, 12.5f, LRG_FACE_REGULAR)) + 18.0f;
+	LatticeChatController *controller = view->pane != NULL ? view->pane->controller : NULL;
+	const gchar *key = lattice_reaction_get_key(reaction);
+	g_autofree gchar *name = controller != NULL ? lattice_chat_controller_describe_reaction(controller, key) : g_strdup(key);
+
+	*text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(reaction));
+	return MIN(160.0f, lattice_lrg_label_width(view->lattice, *text, 12.5f, LRG_FACE_REGULAR)) + 18.0f;
 }
 
 /* Where the lines under the bubble begin: those of an own one may be longer than it. */
@@ -566,8 +570,8 @@ foot_left(
 /* Breaks the reactions into lines, for the width the row was measured at. */
 static void
 break_reactions(
-	LatticeLrgBackend *self,
-	Row               *row
+	LatticeLrgView *view,
+	Row            *row
 ){
 	GListModel *reactions = lattice_timeline_item_get_reactions(row->item);
 	guint n = reactions != NULL ? g_list_model_get_n_items(reactions) : 0;
@@ -582,7 +586,7 @@ break_reactions(
 	{
 		g_autoptr(LatticeReaction) reaction = g_list_model_get_item(reactions, i);
 		g_autofree gchar *text = NULL;
-		gfloat w = reaction_width(self, reaction, &text);
+		gfloat w = reaction_width(view, reaction, &text);
 
 		if (line.n > 0 && line.width + 6.0f + w > space)
 		{
@@ -696,7 +700,7 @@ row_measure(
 		row->bubble_w = ceilf(inner + row->pad_x * 2.0f);
 		row->bubble_x = row->own ? row->column - SIDE_PADDING - row->bubble_w
 		                : SIDE_PADDING + (row->compact ? COMPACT_TIME : GUTTER);
-		break_reactions(self, row);
+		break_reactions(view, row);
 		row->laid_width = width;
 	}
 
@@ -889,7 +893,8 @@ paint_image(
 	LatticeLrgBackend *self = view->lattice;
 	const gchar *mxc = lattice_timeline_item_get_media_mxc(row->item);
 	guint64 size = lattice_timeline_item_get_media_size(row->item);
-	gboolean allowed = lattice_lrg_auto_load(self->config, size) || lattice_lrg_media_has(self, mxc, IMAGE_SIDE);
+	gboolean shown = lattice_app_get_media_shown(self->app, view->pane->room_id, row->item);
+	gboolean allowed = shown && (lattice_lrg_auto_load(self->config, size) || lattice_lrg_media_has(self, mxc, IMAGE_SIDE));
 	GrlTexture *texture = NULL;
 	gfloat w = (gfloat)row->image_w;
 	gfloat h = (gfloat)row->image_h;
@@ -920,7 +925,7 @@ paint_image(
 		if (texture != NULL)
 			return;
 	}
-	if (texture == NULL)
+	if (texture == NULL && shown)
 		texture = lattice_lrg_media_blurhash(self, lattice_timeline_item_get_media_blurhash(row->item));
 	if (texture != NULL)
 	{
@@ -940,7 +945,8 @@ paint_image(
 	if (!allowed)
 	{
 		g_autofree gchar *amount = size > 0 ? lattice_text_format_size(size) : NULL;
-		g_autofree gchar *label = amount != NULL ? g_strdup_printf("Load (%s)", amount) : g_strdup("Load");
+		g_autofree gchar *label = !shown ? g_strdup("Hidden: show") : amount != NULL ? g_strdup_printf("Load (%s)", amount)
+		                                                                      : g_strdup("Load");
 		gfloat bw = MIN(w - 8.0f, lattice_lrg_label_width(self, label, 13.0f, LRG_FACE_BOLD) + 28.0f);
 
 		lattice_lrg_paint_button(view, list, LRG_ICON_NONE, label, x + (w - bw) * 0.5f, y + h * 0.5f - 15.0f, bw, 30.0f,
@@ -981,7 +987,7 @@ paint_foot(
 			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
 			gboolean mine = lattice_reaction_get_mine(r);
 			g_autofree gchar *text = NULL;
-			gfloat w = reaction_width(self, r, &text);
+			gfloat w = reaction_width(view, r, &text);
 			GrlColor bg;
 			GrlColor line;
 			GrlColor fg = lattice_lrg_color(p->text, 1.0);
@@ -1310,7 +1316,8 @@ row_paint(
 		GrlColor soft = lattice_lrg_color(row->own ? p->on_accent : row->compact ? p->text : p->bubble_text, 0.80);
 
 		const gchar *site = lattice_url_preview_get_site_name(preview);
-		GrlTexture *picture = lattice_lrg_media_get(self, lattice_url_preview_get_image_mxc(preview), 160);
+		GrlTexture *picture = lattice_app_get_media_shown(self->app, view->pane->room_id, row->item)
+		                      ? lattice_lrg_media_get(self, lattice_url_preview_get_image_mxc(preview), 160) : NULL;
 		gfloat from = bx + row->pad_x + 12.0f;
 		gfloat space = inner - 12.0f;
 
@@ -1488,6 +1495,7 @@ act(
 		lattice_lrg_open_uri(self, hit->data);
 		break;
 	case HIT_IMAGE:
+		lattice_app_show_media(self->app, pane->room_id, row->item);
 		(void)lattice_lrg_media_get(self, lattice_timeline_item_get_media_mxc(row->item), IMAGE_SIDE);
 		break;
 	case HIT_SOUND:

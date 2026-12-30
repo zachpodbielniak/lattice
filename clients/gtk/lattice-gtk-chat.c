@@ -50,15 +50,29 @@ vadjustment(
 }
 
 /*
- * lattice_gtk_chat_scroll_to_bottom:
+ * stop_glide:
+ *
+ * The view is placed from here on: a glide after a finger ends, and the
+ * rows measured on the way are not taken for the reader's scrolling.
+ */
+static void
+stop_glide(
+	LatticeGtkChat *chat
+){
+	if (!chat->widgets_gone && lattice_gtk_touch_stop_glide(chat->scroller))
+		chat->user_scroll_until = 0;
+}
+
+/*
+ * keep_at_bottom:
  *
  * Shows the newest row: GtkListView first brings the last item into view
  * (rows are realised lazily, so the adjustment's upper is an estimate
  * until then), then the adjustment goes to its end.  Later layout passes
  * that grow upper are followed through notify::upper.
  */
-void
-lattice_gtk_chat_scroll_to_bottom(
+static void
+keep_at_bottom(
 	LatticeGtkChat *chat
 ){
 	GtkAdjustment *adj;
@@ -76,6 +90,20 @@ lattice_gtk_chat_scroll_to_bottom(
 	adj = vadjustment(chat);
 	gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
 	chat->programmatic = FALSE;
+}
+
+/*
+ * lattice_gtk_chat_scroll_to_bottom:
+ *
+ * The reader asked for the newest row (the pill, a key, a message sent, a
+ * room opened): it wins over a glide after a finger too.
+ */
+void
+lattice_gtk_chat_scroll_to_bottom(
+	LatticeGtkChat *chat
+){
+	stop_glide(chat);
+	keep_at_bottom(chat);
 }
 
 /* How long a jump takes to come to rest: a few frames of rows being
@@ -114,6 +142,7 @@ lattice_gtk_chat_scroll_to_message(
 ){
 	lattice_follow_leave_bottom(chat->follow);
 	lattice_gtk_wheel_stop(chat->scroller);
+	stop_glide(chat);
 	gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_FOCUS, NULL);
 	g_clear_handle_id(&chat->jump_id, g_source_remove);
 	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
@@ -241,7 +270,7 @@ on_layout_changed(
 	adj = GTK_ADJUSTMENT(object);
 	if (lattice_follow_layout_changed(chat->follow, gtk_adjustment_get_value(adj),
 	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)))
-		lattice_gtk_chat_scroll_to_bottom(chat);	/* still shorter than the view: older history until it is not */
+		keep_at_bottom(chat);	/* still shorter than the view: older history until it is not */
 	fill_history(chat);
 }
 
@@ -429,7 +458,11 @@ on_items_changed(
 		own = lattice_timeline_item_get_is_own(last);
 	}
 	if (lattice_follow_items_added(chat->follow, added - removed, own))
-		lattice_gtk_chat_scroll_to_bottom(chat);
+	{
+		if (own)
+			stop_glide(chat);
+		keep_at_bottom(chat);
+	}
 	lattice_gtk_chat_mark_seen(chat);
 }
 
@@ -473,12 +506,34 @@ lattice_gtk_mark_all_seen(
 }
 
 /*
+ * connection_line:
+ *
+ * What the room list's header says while the account is not up to date
+ * ("Connecting…", "Syncing…"), or NULL.  In a narrow window an open
+ * conversation covers the room list, and one that misses the newest
+ * messages looked complete.
+ */
+static const gchar *
+connection_line(
+	LatticeGtkChat *chat
+){
+	LatticeSyncState state = lattice_app_get_sync_state(chat->backend->app);
+	const gchar *status = lattice_app_get_sync_status(chat->backend->app);
+
+	if (!chat->narrow || chat->room_id == NULL || state == LATTICE_SYNC_STATE_ONLINE ||
+	    state == LATTICE_SYNC_STATE_SIGNED_OUT)
+		return NULL;
+	return status != NULL ? status : lattice_sync_state_get_label(state);
+}
+
+/*
  * lattice_gtk_chat_update_subtitle:
  *
- * The header's second line: who is typing (from the library) while
- * anyone is, otherwise the topic or address; and the same "Alice is
- * typing…" just above the composer, where the eye is while writing (as
- * other chat clients show it).  Plain text.
+ * The header's second line: on a phone that the account is not up to
+ * date, else who is typing (from the library) while anyone is, otherwise
+ * the topic or address; and the same "Alice is typing…" just above the
+ * composer, where the eye is while writing (as other chat clients show
+ * it).  Plain text.
  */
 void
 lattice_gtk_chat_update_subtitle(
@@ -487,21 +542,25 @@ lattice_gtk_chat_update_subtitle(
 	g_autofree gchar *typing = NULL;
 	LatticeConfig *config;
 
+	if (chat->widgets_gone)
+		return;
 	config = lattice_app_get_config(chat->backend->app);
 	if (chat->room_id != NULL && lattice_config_get_boolean(config, "ui.show_typing"))
 		typing = lattice_app_get_typing_label(chat->backend->app, chat->room_id);
 	/* a direct chat: the other person's presence and status, else the topic */
 	{
 		g_autofree gchar *presence_line = NULL;
+		const gchar *connection = connection_line(chat);
 
 		if (chat->presence_item != NULL)
 			presence_line = lattice_presence_describe(lattice_room_list_item_get_presence(chat->presence_item),
 			                                          lattice_room_list_item_get_status_message(chat->presence_item));
-		adw_window_title_set_subtitle(chat->title, typing != NULL ? typing
+		adw_window_title_set_subtitle(chat->title, connection != NULL ? connection
+		                              : typing != NULL ? typing
 		                              : presence_line != NULL ? presence_line
 		                              : (chat->topic_line != NULL ? chat->topic_line : ""));
 	}
-	if (chat->typing_revealer != NULL && !chat->widgets_gone)
+	if (chat->typing_revealer != NULL)
 	{
 		/* keep the last text while it fades out */
 		if (typing != NULL)
@@ -715,29 +774,49 @@ lattice_gtk_chat_popover_at(
 	return popover;
 }
 
+/* Reacts with @key to the message the chooser was opened for. */
+static void
+react_with(
+	GtkWidget   *chooser,
+	const gchar *key
+){
+	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(chooser), "lattice-target");
+	g_autoptr(GError) error = NULL;
+	const gchar *event_id;
+
+	event_id = g_object_get_data(G_OBJECT(chooser), "lattice-event");
+	if (lattice_gtk_target_check(target) &&
+	    !lattice_chat_controller_toggle_reaction(target->controller, event_id, key, &error))
+		lattice_gtk_target_toast(target, error->message);
+}
+
 static void
 on_emoji_picked(
 	GtkEmojiChooser *chooser,
 	const gchar     *text,
 	gpointer         user_data
 ){
-	LatticeGtkTarget *target = g_object_get_data(G_OBJECT(chooser), "lattice-target");
-	g_autoptr(GError) error = NULL;
-	const gchar *event_id;
-
 	(void)user_data;
-	event_id = g_object_get_data(G_OBJECT(chooser), "lattice-event");
-	if (lattice_gtk_target_check(target) &&
-	    !lattice_chat_controller_toggle_reaction(target->controller, event_id, text, &error))
-		lattice_gtk_target_toast(target, error->message);
+	react_with(GTK_WIDGET(chooser), text);
+}
+
+static void
+on_custom_emoji_picked(
+	LatticeGtkChat *chat,
+	GtkWidget      *chooser,
+	LatticeSticker *emoji
+){
+	(void)chat;
+	react_with(chooser, lattice_sticker_get_url(emoji));
 }
 
 /*
  * lattice_gtk_chat_react_picker:
  *
- * An emoji chooser that reacts to @event_id with the chosen emoji.
+ * An emoji chooser that reacts to @event_id with the chosen emoji, one of
+ * GTK's or one of the room's own.  Returns it, or NULL without an event.
  */
-void
+GtkWidget *
 lattice_gtk_chat_react_picker(
 	LatticeGtkChat *chat,
 	const gchar    *event_id,
@@ -751,9 +830,10 @@ lattice_gtk_chat_react_picker(
 	GdkRectangle rect;
 
 	if (event_id == NULL)
-		return;
+		return NULL;
 	chooser = gtk_emoji_chooser_new();
 	lattice_gtk_touch_browse_first(chooser);
+	lattice_gtk_emoji_extend_chooser(chat, chooser, on_custom_emoji_picked);
 	g_object_set_data_full(G_OBJECT(chooser), "lattice-event", g_strdup(event_id), g_free);
 	gtk_widget_set_parent(chooser, chat->overlay);
 	in.x = (gfloat)x;
@@ -773,6 +853,7 @@ lattice_gtk_chat_react_picker(
 	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_picked), NULL);
 	g_signal_connect(chooser, "closed", G_CALLBACK(on_popover_closed), NULL);
 	gtk_popover_popup(GTK_POPOVER(chooser));
+	return chooser;
 }
 
 /* ── opening rooms ───────────────────────────────────────────────────── */
@@ -927,6 +1008,7 @@ lattice_gtk_chat_set_narrow(
 		return;
 	chat->narrow = narrow;
 	show_details_button(chat);
+	lattice_gtk_chat_update_subtitle(chat);
 	lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));
 	lattice_gtk_timeline_narrow_changed(chat);
 	lattice_gtk_call_update(chat);

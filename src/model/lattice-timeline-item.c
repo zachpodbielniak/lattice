@@ -14,6 +14,7 @@
 
 #include "lattice.h"
 #include "model/lattice-timeline-item-private.h"
+#include "sticker/lattice-sticker.h"
 #include "render/lattice-rich-text-private.h"
 
 #include <string.h>
@@ -139,6 +140,51 @@ lattice_reaction_get_key(
 ){
 	g_return_val_if_fail(LATTICE_IS_REACTION(self), NULL);
 	return self->key;
+}
+
+/**
+ * lattice_reaction_get_image:
+ * @self: a #LatticeReaction
+ *
+ * A reaction with a custom emoji has the emoji's picture as its key.
+ *
+ * Returns: (transfer none) (nullable): the picture's valid `mxc://` URI, or
+ *   %NULL for a reaction of text (an emoji)
+ */
+const gchar *
+lattice_reaction_get_image(
+	LatticeReaction *self
+){
+	g_return_val_if_fail(LATTICE_IS_REACTION(self), NULL);
+	return lattice_sticker_validate_mxc_uri(self->key, NULL) ? self->key : NULL;
+}
+
+/**
+ * lattice_reaction_key_is_valid:
+ * @key: (nullable): what to react with
+ *
+ * Whether lattice sends @key as a reaction: a short text without control
+ * characters (an emoji, at most %LATTICE_REACTION_MAX_TEXT bytes), or a
+ * custom emoji's valid `mxc://` URI.
+ *
+ * Returns: %TRUE if it is
+ */
+gboolean
+lattice_reaction_key_is_valid(
+	const gchar *key
+){
+	const gchar *p;
+
+	if (key == NULL || *key == '\0' || !g_utf8_validate(key, -1, NULL))
+		return FALSE;
+	if (g_ascii_strncasecmp(key, "mxc:", 4) == 0)
+		return lattice_sticker_validate_mxc_uri(key, NULL);
+	for (p = key; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		if (g_unichar_iscntrl(g_utf8_get_char(p)))
+			return FALSE;
+	}
+	return strlen(key) <= LATTICE_REACTION_MAX_TEXT;
 }
 
 /**
@@ -1064,6 +1110,15 @@ sync_reaction(
 	}
 }
 
+/* A reaction's key as it is kept.  A custom emoji's is a URI, which is
+ * longer than any text may be and worth nothing when it is cut. */
+static gchar *
+clean_key(
+	const gchar *key
+){
+	return lattice_sticker_validate_mxc_uri(key, NULL) ? g_strdup(key) : clean_short(key, LATTICE_REACTION_MAX_TEXT);
+}
+
 /*
  * lattice_timeline_item_add_reaction:
  *
@@ -1081,7 +1136,7 @@ lattice_timeline_item_add_reaction(
 
 	if (key == NULL || sender == NULL || self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
 		return FALSE;
-	clean = clean_short(key, 64);
+	clean = clean_key(key);
 	if (*clean == '\0')
 		return FALSE;
 	senders = g_hash_table_lookup(self->reaction_senders, clean);
@@ -1093,6 +1148,8 @@ lattice_timeline_item_add_reaction(
 	if (!g_hash_table_add(senders, g_strdup(sender)))
 		return FALSE;
 	sync_reaction(self, clean, mine, TRUE);
+	/* a row on screen follows notify, not the list in it */
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_REACTIONS]);
 	return TRUE;
 }
 
@@ -1108,11 +1165,13 @@ lattice_timeline_item_remove_reaction(
 
 	if (key == NULL || sender == NULL)
 		return FALSE;
-	clean = clean_short(key, 64);
+	clean = clean_key(key);
 	senders = g_hash_table_lookup(self->reaction_senders, clean);
 	if (senders == NULL || !g_hash_table_remove(senders, sender))
 		return FALSE;
 	sync_reaction(self, clean, mine, FALSE);
+	/* a row on screen follows notify, not the list in it */
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_REACTIONS]);
 	return TRUE;
 }
 

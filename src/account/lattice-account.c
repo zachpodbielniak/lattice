@@ -52,6 +52,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "account/lattice-route-private.h"
 #include "bridge/lattice-matrix-bridge-private.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
@@ -102,6 +103,11 @@ struct _LatticeAccount
 	guint                  resync_failures;
 	gulong                 network_id;    /* GNetworkMonitor::network-changed */
 	guint                  reconnect_id;  /* after a change of the network */
+	guint                  answer_id;     /* a second for the server's answer */
+	gboolean               catching_up;   /* it did not come yet */
+	guint                  route_id;      /* asks for the route while the user is there */
+	gchar                 *route;         /* the last answer; NULL: no network */
+	gboolean               route_known;   /* there was one since it began */
 	gint64                 away_at;       /* monotonic: the user left; 0 while there */
 	gint64                 away_suspended;  /* lattice_suspended_us_internal() then */
 
@@ -172,6 +178,20 @@ enum
 static guint signals[N_SIGNALS];
 
 /* ── small state setters ─────────────────────────────────────────────── */
+
+/* An answer came, or none is awaited any more (await_answer()). */
+static void
+stop_awaiting(
+	LatticeAccount *self
+){
+	g_clear_handle_id(&self->answer_id, g_source_remove);
+	self->catching_up = FALSE;
+}
+
+static void
+unwatch_route(
+	LatticeAccount *self
+);
 
 static void
 set_string_prop(
@@ -277,6 +297,7 @@ release_client(
 	self->sync_stopped = TRUE;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
 	g_clear_handle_id(&self->reconnect_id, g_source_remove);
+	unwatch_route(self);
 	if (self->network_id != 0)
 		g_clear_signal_handler(&self->network_id, g_network_monitor_get_default());
 	lattice_account_emotes_release_internal(self);
@@ -301,6 +322,7 @@ release_client(
 		g_cancellable_cancel(self->search_cancel);
 		g_clear_object(&self->search_cancel);
 	}
+	stop_awaiting(self);
 	if (self->client != NULL)
 	{
 		matrix_client_stop_sync(self->client);
@@ -1308,7 +1330,8 @@ map_sync_state(
  *
  * The provider's state, except that an account still loading its first
  * sync is "syncing" (catching up), not "online", even after the first
- * small batch of a growing room list arrived.
+ * small batch of a growing room list arrived; and so is one that asked
+ * again (a start, or the user is back) and has no answer yet.
  */
 static LatticeSyncState
 effective_sync_state(
@@ -1317,9 +1340,42 @@ effective_sync_state(
 	LatticeSyncState state;
 
 	state = map_sync_state(self->matrix_sync_state);
-	if (state == LATTICE_SYNC_STATE_ONLINE && self->sync_loading)
+	if (state == LATTICE_SYNC_STATE_ONLINE && (self->sync_loading || self->catching_up))
 		return LATTICE_SYNC_STATE_SYNCING;
 	return state;
+}
+
+/* How long the server's answer may take before the user is told. */
+#define ANSWER_MS (1000)
+
+/* A second without an answer: say so. */
+static gboolean
+on_still_no_answer(
+	gpointer user_data
+){
+	LatticeAccount *self = LATTICE_ACCOUNT(user_data);
+
+	self->answer_id = 0;
+	self->catching_up = TRUE;
+	if (self->signed_in)
+		set_sync_state(self, effective_sync_state(self));
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * await_answer:
+ *
+ * The server is asked for what is new, with an answer at once: until that
+ * is here, what is on the screen may be old, while the provider's state
+ * stays "syncing" (matrix-glib, "An answer at once").  An answer within a
+ * second changes nothing, so that the state does not flicker.
+ */
+static void
+await_answer(
+	LatticeAccount *self
+){
+	g_clear_handle_id(&self->answer_id, g_source_remove);
+	self->answer_id = g_timeout_add(ANSWER_MS, on_still_no_answer, self);
 }
 
 /*
@@ -1406,15 +1462,35 @@ on_sync_progress(
 		self->sync_status = g_steal_pointer(&status);
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATUS]);
 	}
+	/* idle: an answer was taken in, or the request failed (then the
+	 * provider's state says so, until there is an answer) */
+	if (matrix_sync_progress_get_stage(progress) == MATRIX_SYNC_STAGE_IDLE)
+		stop_awaiting(self);
 	/* only "online" depends on the load; every other state is the provider's */
 	if (self->signed_in && self->matrix_sync_state == MATRIX_SYNC_STATE_SYNCING)
 		set_sync_state(self, effective_sync_state(self));
 	g_object_thaw_notify(G_OBJECT(self));
 }
 
+/*
+ * crypto_is_starting:
+ *
+ * Whether the encryption is still on its way up.  Nothing may start the
+ * sync loop before it: that loads the stored messages, and those loaded
+ * with no crypto machine there are never decrypted.  on_crypto_started()
+ * starts sync, whether it came up or failed.
+ */
+static gboolean
+crypto_is_starting(
+	LatticeAccount *self
+){
+	return lattice_security_center_get_crypto_state(self->security) == LATTICE_CRYPTO_STATE_STARTING;
+}
+
 /* The most a stopped sync loop waits before it is started again. */
 #define RESYNC_MAX_S (60)
 #define NETWORK_SETTLE_MS (500)
+#define ROUTE_EVERY_MS (2000)
 /* Suspended for this long, a machine's connections are not trusted. */
 #define SLEPT_US (1 * G_USEC_PER_SEC)
 /* Android freezes an app that is not on the screen and takes its network
@@ -1429,13 +1505,15 @@ on_resync(
 	MatrixSyncState state;
 
 	self->resync_id = 0;
-	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
+	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken ||
+	    crypto_is_starting(self))
 		return G_SOURCE_REMOVE;
 	state = matrix_client_get_sync_state(self->client);
 	if (state != MATRIX_SYNC_STATE_STOPPED && state != MATRIX_SYNC_STATE_ERROR)
 		return G_SOURCE_REMOVE;
 	self->resync_failures++;
 	g_debug("lattice: restarting a sync loop that stopped by itself (attempt %u)", self->resync_failures);
+	self->catching_up = TRUE;   /* until its first answer */
 	matrix_client_start_sync(self->client);
 	return G_SOURCE_REMOVE;
 }
@@ -1477,11 +1555,13 @@ reconnect(
 ){
 	MatrixSyncState state;
 
-	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
+	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken ||
+	    crypto_is_starting(self))
 		return;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
 	self->resync_failures = 0;
 	g_debug("lattice: asking the server again on a new connection");
+	await_answer(self);
 	matrix_client_wake(self->client);
 	state = matrix_client_get_sync_state(self->client);
 	if (state == MATRIX_SYNC_STATE_STOPPED || state == MATRIX_SYNC_STATE_ERROR)
@@ -1519,6 +1599,72 @@ on_network_changed(
 }
 
 static void
+on_route(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccount *self = LATTICE_ACCOUNT(source);
+	g_autofree gchar *route = lattice_route_lookup_finish_internal(result);
+	gboolean changed;
+
+	(void)user_data;
+	if (self->route_id == 0)
+		return;   /* gone meanwhile */
+	changed = self->route_known && route != NULL && g_strcmp0(route, self->route) != 0;
+	g_free(self->route);
+	self->route = g_steal_pointer(&route);
+	self->route_known = TRUE;
+	if (changed)
+		on_network_changed(NULL, TRUE, self);
+}
+
+static gboolean
+on_route_due(
+	gpointer user_data
+){
+	LatticeAccount *self = LATTICE_ACCOUNT(user_data);
+
+	/* nobody looks (coming back asks the server anyway), or nothing to do */
+	if (self->away_at != 0 || !self->signed_in || self->sync_stopped)
+	{
+		self->route_id = 0;
+		return G_SOURCE_REMOVE;
+	}
+	lattice_route_lookup_async_internal(self, on_route, NULL);
+	return G_SOURCE_CONTINUE;
+}
+
+/*
+ * watch_route:
+ *
+ * On a system that does not tell when the network is back or is another
+ * one (Android, see lattice-route.c): look for that while the user is
+ * there, and ask the server at once.  The next try after a failure is up
+ * to a minute away, and a connection over the network that was left takes
+ * half a minute to end.
+ */
+static void
+watch_route(
+	LatticeAccount *self
+){
+	if (self->route_id != 0 || self->away_at != 0 || !self->signed_in || self->sync_stopped ||
+	    !lattice_route_needed_internal())
+		return;
+	self->route_known = FALSE;
+	self->route_id = g_timeout_add(ROUTE_EVERY_MS, on_route_due, self);
+	lattice_route_lookup_async_internal(self, on_route, NULL);
+}
+
+static void
+unwatch_route(
+	LatticeAccount *self
+){
+	g_clear_handle_id(&self->route_id, g_source_remove);
+	g_clear_pointer(&self->route, g_free);
+}
+
+static void
 on_sync_state_changed(
 	MatrixClient    *client,
 	MatrixSyncState  state,
@@ -1532,6 +1678,8 @@ on_sync_state_changed(
 		return;
 	self->matrix_sync_state = state;
 	set_sync_state(self, effective_sync_state(self));
+	if (state != MATRIX_SYNC_STATE_STOPPED)
+		watch_route(self);
 	provider = matrix_client_get_sync_provider(client);
 	/* why it is not online, from either sync API */
 	if (state == MATRIX_SYNC_STATE_BACKOFF || state == MATRIX_SYNC_STATE_ERROR)
@@ -3604,7 +3752,8 @@ on_rooms_restored(
  * lattice_account_start_sync:
  * @self: a signed-in #LatticeAccount
  *
- * Starts (or resumes) the sync loop.
+ * Starts (or resumes) the sync loop.  While the encryption still starts,
+ * the loop starts right after it.
  */
 void
 lattice_account_start_sync(
@@ -3617,9 +3766,15 @@ lattice_account_start_sync(
 	if (self->client == NULL || !self->signed_in || self->proxy_broken)
 		return;
 	self->sync_stopped = FALSE;
+	if (crypto_is_starting(self))
+		return;
 	if (self->network_id == 0)
 		self->network_id = g_signal_connect(g_network_monitor_get_default(), "network-changed",
 		                                    G_CALLBACK(on_network_changed), self);
+	/* until the first answer, unless it runs already */
+	if (matrix_client_get_sync_state(self->client) == MATRIX_SYNC_STATE_STOPPED ||
+	    matrix_client_get_sync_state(self->client) == MATRIX_SYNC_STATE_ERROR)
+		self->catching_up = TRUE;
 	matrix_client_start_sync(self->client);
 	/* that restores the rooms, on the store's thread: this joins it */
 	if (!self->rooms_known)
@@ -4379,6 +4534,7 @@ lattice_account_set_user_active(
 		stale = stale || g_get_monotonic_time() - self->away_at >= FROZEN_US;
 #endif
 		self->away_at = 0;
+		watch_route(self);
 		if (waiting || stale)
 			reconnect(self);
 	}

@@ -14,11 +14,13 @@
 #   X,Y:X,Y   press at the first point, move to the second, release
 #   X,Y*2     double click at the point
 #
-# Exits with COMMAND's status.
+# With REAL_DRAG_AFTER=TEXT it begins once COMMAND printed a line with TEXT,
+# else after four seconds.  Exits with COMMAND's status.
 
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import gi
@@ -65,6 +67,14 @@ def point(text: str) -> tuple[float, float]:
     return float(x), float(y)
 
 
+def pass_on(proc: subprocess.Popen, after: str, ready: threading.Event) -> None:
+    """Hands the program's output on, and looks for the line to wait for."""
+    for line in proc.stdout:
+        print(line, end='', flush=True)
+        if after in line:
+            ready.set()
+
+
 def main() -> int:
     # real input goes to whatever session bus this is: only the private
     # headless one (tools/lattice-headless.sh), never the developer's display
@@ -75,9 +85,19 @@ def main() -> int:
         print('usage: real-drag.py STEPS -- COMMAND [ARGS...]', file=sys.stderr)
         return 2
     steps: list[str] = sys.argv[1].split()
-    proc: subprocess.Popen = subprocess.Popen(sys.argv[3:])
-    # the window: up and laid out
-    time.sleep(4.0)
+    # the window: up and laid out.  COMMAND may say so itself: a loaded
+    # machine takes longer than any fixed time
+    after: str = os.environ.get('REAL_DRAG_AFTER', '')
+    proc: subprocess.Popen = subprocess.Popen(sys.argv[3:], stdout=subprocess.PIPE if after else None, text=True,
+                                              bufsize=1)
+    if after:
+        ready: threading.Event = threading.Event()
+        reader: threading.Thread = threading.Thread(target=pass_on, args=(proc, after, ready), daemon=True)
+        reader.start()
+        ready.wait(60.0)
+        time.sleep(0.5)
+    else:
+        time.sleep(4.0)
     pointer: Pointer = Pointer()
     for step in steps:
         if step.endswith('*2'):
@@ -95,7 +115,10 @@ def main() -> int:
             pointer.button(False)
         # longer than a double click, so two steps never make one
         time.sleep(1.0)
-    return proc.wait()
+    status: int = proc.wait()
+    if after:
+        reader.join(5.0)
+    return status
 
 
 if __name__ == '__main__':

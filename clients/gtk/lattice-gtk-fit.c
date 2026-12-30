@@ -386,6 +386,30 @@ open_message_menu(
 		fit.other = lattice_gtk_chat_show_menu(self->chat, g_object_get_data(G_OBJECT(row), "lattice-item"), row, 60, 10);
 }
 
+/* The list over the composer, on the demo's custom emoji: they come with
+ * their pictures. */
+static void
+open_completion(
+	LatticeGtkBackend *self
+){
+	if (self->chat->controller == NULL)
+		return;
+	gtk_text_buffer_set_text(self->chat->buffer, ":party", -1);
+	fit.other = self->chat->completion_revealer;
+}
+
+/* What to react with: the emoji chooser, with the room's custom emoji. */
+static void
+open_react(
+	LatticeGtkBackend *self
+){
+	GtkWidget *row = find_row(GTK_WIDGET(self->chat->view));
+
+	if (row != NULL)
+		fit.other = lattice_gtk_chat_react_picker(self->chat,
+			lattice_timeline_item_get_event_id(g_object_get_data(G_OBJECT(row), "lattice-item")), row, 60, 10);
+}
+
 /*
  * show_locked_out:
  *
@@ -471,6 +495,8 @@ static const FitStep STEPS[] =
 	{ "viewer", open_viewer },
 	{ "widget-settings", open_widget_settings },
 	{ "message-menu", open_message_menu },
+	{ "completion", open_completion },
+	{ "react", open_react },
 	{ "chess", open_chess },
 	{ "battleship", open_battleship },
 	{ "blackjack", open_blackjack },
@@ -932,6 +958,9 @@ fit_tick(
 		/* a large one (the preferences) takes longer to come up */
 		if (fit.waited++ < 8 && top_dialog() != NULL && !is_up(top_dialog()))
 			return G_SOURCE_CONTINUE;
+		/* and what is not a dialog may not be laid out yet */
+		if (fit.waited < 8 && fit.other != NULL && gtk_widget_get_height(fit.other) == 0)
+			return G_SOURCE_CONTINUE;
 		fit.opened = FALSE;
 		fit.step++;
 		if (fit.other != NULL)
@@ -940,6 +969,8 @@ fit_tick(
 			save_picture(step->name, fit.other);
 			if (GTK_IS_WINDOW(fit.other))
 				gtk_window_destroy(GTK_WINDOW(fit.other));
+			else if (!GTK_IS_POPOVER(fit.other))
+				gtk_text_buffer_set_text(fit.backend->chat->buffer, "", -1);
 			else
 				gtk_popover_popdown(GTK_POPOVER(fit.other));
 			return G_SOURCE_CONTINUE;

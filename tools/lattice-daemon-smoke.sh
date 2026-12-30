@@ -123,6 +123,7 @@ main () {
 	export XDG_RUNTIME_DIR="${home}/run"
 	unset LATTICE_CONFIG LATTICE_BACKEND LATTICE_DEMO
 
+	: > "${home}/mock.out"
 	"${build}/tests/lattice-mock-hs" > "${home}/mock.out" &
 	mock_pid=$!
 	for (( i = 0; i < 100; i++ ))

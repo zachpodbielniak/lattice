@@ -64,7 +64,7 @@
 | =lattice-media-picker.h= | =src/plugin/= | a plugin's media picker: =LatticeMediaPicker= (groups, =lattice_media_picker_get_items()=, status, =lattice_media_picker_load_more()=, =lattice_media_picker_load_preview_async()=, =lattice_media_picker_choose_async()=, =lattice_media_picker_close()=, =lattice_media_picker_new_demo()=), =LatticeMediaPickerItem=; the caps (=LATTICE_MEDIA_PICKER_MAX_*=); =lattice_app_open_demo_media_picker()= |
 | =lattice-sticker.h= | =src/sticker/= | =LatticeSticker=, =LatticeStickerUsage=, image and URI validation |
 | =lattice-sticker-pack.h= | =src/sticker/= | =LatticeStickerPack=, the MSC2545 event type names |
-| =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
+| =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_find_emoticon()=, =lattice_sticker_packs_find_image()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
 | =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT=, quote blocks (=lattice_rich_text_get_n_blocks()=, =_get_block_markup()=, =_get_block_quote_depth()=), code apart from the text (=_get_block_is_code()=, =_get_block_language()=, =_get_block_inline_code()=, =LATTICE_RICH_TEXT_MAX_INLINE_CODE=) |
 | =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
 | =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_render_mentions()= (pills), =lattice_markdown_next_mention()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
@@ -208,6 +208,8 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_open_room(self, room_id)= / =lattice_app_mark_read(self, room_id)= | | the =room_opened= hook and the read marker (the demo clears the room's counts) |
 | =lattice_app_get_room_muted(self, room_id)= | whether the room is muted | the room itself is in =notifications.muted_rooms=: its messages never notify on this device |
 | =lattice_app_set_room_muted(self, room_id, muted, error)= | =TRUE= when in force | adds the room to that list or takes it out, saved in the background |
+| =lattice_app_get_room_media_hidden(self, room_id)= / =_set_room_media_hidden(self, room_id, hidden, error)= | | the room is in =media.hidden_rooms=: this device's setting |
+| =lattice_app_get_media_shown(self, room_id, item)= / =lattice_app_show_media(self, room_id, item)= | | whether anything of a message's picture may be drawn or downloaded; the user clicked it |
 | =lattice_app_get_space_muted(self, space_id)= | whether the space is muted | the space itself is in =notifications.muted_spaces=: messages in its rooms never notify on this device |
 | =lattice_app_set_space_muted(self, space_id, muted, error)= | =TRUE= when in force | adds the space to that list or takes it out, saved in the background |
 | =lattice_app_mark_all_read(self, space_id)= | the number of rooms marked | "Mark all as read": every room with unread messages or mentions in a space (sub-spaces included), or every room for =NULL=; spaces and invitations are skipped |
@@ -770,7 +772,7 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITE
 | =_get_n_rooms()= / =_get_total_unread()= | filters ignored; the total is also the read-only property =total-unread=, notified when it changes |
 | =_set_group_order(ids)= / =_get_group_order()= | the order of the groups (normalized; transfer none) |
 | =_list_groups()= | transfer full: =GListModel= of =LatticeRoomGroup= (=id=, =name=, =kind=), invitations excluded |
-| =_get_group_id(room_id)= / =_get_section(position, &start, &end)= | a room's group; a row's group and its range as shown; =::groups-changed= |
+| =_get_group_id(room_id)= / =_get_section(position, &start, &end)= | a room's group; a row's group and its range as shown; =::groups-changed=; =::spaces-changed= for what draws the spaces |
 | =_set_collapsed_groups(ids)= / =_get_collapsed_groups()= / =_get_group_collapsed(id)= / =_get_group_folded(id)= | collapsing (folded: collapsed and no search typed) |
 | =_get_group_summary(id, &rooms, &unread, &highlights)= / =_list_present_groups()= | a collapsed group's row; the groups that have rooms (invitations included) |
 | =lattice_room_group_id_is_valid()=, =_kind_for_id()=, =_name_for_id()=, =_id_for_name(name, error)=, =_normalize_order(ids)= | the rules (=lattice-room-group.h=; =LATTICE_ROOM_GROUP_*= ids, =LATTICE_ROOM_GROUPS_EVENT=) |
@@ -908,6 +910,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 |----------+-------|
 | =lattice_chat_controller_new(room_id, timeline, config, plugins)= | transfer full; =config= and =plugins= nullable |
 | =_send_text(text, feedback, error)= | =TRUE=: consumed (sent, edited or a command ran); =feedback= transfer full, nullable; errors: =INVALID= (empty, whitespace, invalid UTF-8, over =LATTICE_CHAT_MAX_MESSAGE_BYTES=), =NOT_FOUND= (unknown command), =DENIED= (plugin veto), a plugin command's error |
+| =_find_reaction_key(text)= / =_describe_reaction(key)= | a =:shortcode:= to a reaction's key, and a key to what is shown where its picture is not |
 | =_edit(event_id, text, error)= / =_toggle_reaction(event_id, key, error)= / =_redact(event_id, reason, error)= / =_retry(txn_id, error)= | intents through =outgoing= |
 | =_can_forward(item)= / =_forward(item, from_room_id, confirmed, error)= | a forward into this room through =outgoing= (=LatticeEventData:forward_room_id= / =forward_event_id=; the backend sends the original content); =NEEDS_CONFIRMATION= for an encrypted message into a room that is not encrypted |
 | =_discard(txn_id, error)= | removes an unsent (failed or queued) message and emits =discard=; =NOT_FOUND= for anything the server has |
@@ -1017,6 +1020,9 @@ Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base
 | =_can(permission)= | =LatticeRoomPermission=: =SET_NAME=, =SET_TOPIC=, =SET_AVATAR=, =ENABLE_ENCRYPTION= (never in an encrypted room), =SET_JOIN_RULE=, =SET_HISTORY_VISIBILITY=, =SET_GUEST_ACCESS=, =SET_POWER_LEVELS=, =INVITE=, =KICK=, =BAN=, =REDACT_OTHERS=, =SEND_MESSAGE=, =MANAGE_SPACE= (=m.space.child=, spaces only), =UPGRADE= (=m.room.tombstone=), =SET_SERVER_ACL= (power levels; the server decides) |
 | =_set_name_async=, =_set_topic_async=, =_set_avatar_async(path)=, =_enable_encryption_async= (irreversible), =_set_join_rule_async= (public, invite, knock), =_set_history_visibility_async=, =_set_guest_access_async=, =_set_power_level_async(user, level)=, =_invite_async=, =_kick_async(user, reason)=, =_ban_async(user, reason)=, =_unban_async=, =_leave_async=, =_forget_async=, =_accept_invite_async=, =_decline_invite_async= | all complete with =lattice_room_action_finish()= (GI: =finish-func=); an offline (demo) room fails with =LATTICE_ERROR_NOT_SUPPORTED= |
 | =_get_pinned_events()= (transfer full) / =_is_pinned(event_id)= / =_set_pinned_async(event_id, pinned)= | =m.room.pinned_events=, oldest first; at most =LATTICE_ROOM_PINNED_MAX= (100: pinning one more unpins the oldest); =LATTICE_ROOM_PERMISSION_PIN=; an offline (demo) room keeps its pins itself and says so with =::changed= |
+| =_get_other_addresses()= (transfer full) / =_publish_addresses_async(main, others)= | the published addresses beside =_get_canonical_alias()=; both replaced (=LATTICE_ROOM_PERMISSION_SET_ADDRESSES=) |
+| =_load_local_addresses_async()= / =_finish(&listed)=, =_add_local_address_async(address)=, =_remove_local_address_async(address)=, =_set_listed_async(listed)= | the own homeserver's addresses for the room, and its public directory |
+| =_normalize_address(text, error)= / =_get_address_server()= (transfer full) | =my-room= is =#my-room:server= |
 
 =LatticePublicRoom= (final, read-only) is a directory entry: =_get_room_id()=, =_get_name()=, =_get_topic()= (one clean line each), =_get_canonical_alias()= and =_get_avatar_mxc()= (validated or =NULL=), =_get_member_count()=, =_get_world_readable()=.
 

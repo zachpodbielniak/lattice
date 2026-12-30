@@ -381,7 +381,7 @@ static const struct
 	{ "C-P", "execute-command" },    { "C-p", "execute-command" },
 	{ "C-,", "preferences" },        { "C-A", "attach-file" },
 	{ "C-I", "room-info" },          { "C-T", "threads" },
-	{ "F1", "describe-bindings" },
+	{ "C-L", "query" },              { "F1", "describe-bindings" },
 };
 
 /* The profile's own bindings and prefix labels. */

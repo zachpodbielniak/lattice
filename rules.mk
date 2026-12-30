@@ -66,8 +66,10 @@ $(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
 # a call's pictures: the library's objects, for what only GStreamer calls
 # (matrix-glib first: its SQLCipher has to be loaded before anything that
 # brings plain SQLite)
-# (and what the daemon says to the desktop: its notifier is internal)
-CALL_TESTS = $(OUTDIR)/tests/test-daemon-calls $(OUTDIR)/tests/test-calls $(OUTDIR)/tests/test-daemon-notify
+# (and what the daemon says to the desktop: its notifier is internal; and
+# how an account looks for the network: lattice-route-private.h)
+CALL_TESTS = $(OUTDIR)/tests/test-daemon-calls $(OUTDIR)/tests/test-calls $(OUTDIR)/tests/test-daemon-notify \
+             $(OUTDIR)/tests/test-account
 $(CALL_TESTS): $(LIB_STATIC)
 $(CALL_TESTS): TEST_EXTRA_CFLAGS = -DLATTICE_COMPILATION -Isrc $(OPT_CFLAGS)
 $(CALL_TESTS): LINK_LATTICE = $(LIB_STATIC) $(LIB_PRIVATE_ARCHIVES) $(LINK_MATRIX) $(call link_libs,$(LIB_LDFLAGS))

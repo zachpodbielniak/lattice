@@ -157,6 +157,9 @@ static const gchar structure_css[] =
 	/* the normal state's message cursor (j / k): the accent, so it reads in every theme */
 	".lattice-row-cursor { background-color: alpha(@accent_bg_color, 0.14); border-radius: 10px;"
 	" box-shadow: inset 3px 0 0 0 @accent_bg_color; }\n"
+	/* a menu made of buttons: without room the focus ring lies on its edge
+	 * (a menu with pages is a stack, whose boxes libadwaita pads) */
+	"popover.menu box.lattice-menu-box { padding: 6px; }\n"
 	".lattice-message-menu .lattice-menu-item { padding: 6px 10px; }\n"
 	".lattice-message-menu .lattice-menu-destructive { color: @error_color; }\n"
 	".lattice-message-menu .lattice-menu-back { font-weight: bold; }\n"
@@ -377,8 +380,13 @@ static const gchar structure_css[] =
 	".lattice-room-row { padding: 6px 4px; border-radius: 8px; }\n"
 	".lattice-room-row .lattice-room-preview, .lattice-room-row .lattice-room-time"
 	" { color: @lattice_dim_fg; font-size: smaller; }\n"
-	".lattice-room-row.unread .lattice-room-name { font-weight: bold; }\n"
-	".lattice-room-row.unread .lattice-room-preview { color: inherit; }\n"
+	/* an unread room's text stands out from the text colour of the others:
+	 * towards white in a dark window (.lattice-dark), else towards black */
+	".lattice-room-row.unread .lattice-room-name, .lattice-room-row.unread .lattice-room-preview"
+	" { font-weight: 800; color: mix(@window_fg_color, black, 0.85); }\n"
+	".lattice-dark .lattice-room-row.unread .lattice-room-name,"
+	" .lattice-dark .lattice-room-row.unread .lattice-room-preview"
+	" { color: mix(@window_fg_color, white, 0.85); }\n"
 	".lattice-room-row.invite .lattice-room-preview { font-style: italic; }\n"
 	".lattice-room-icon { color: @lattice_dim_fg; }\n"
 
@@ -386,6 +394,7 @@ static const gchar structure_css[] =
 	".lattice-space-rail { padding: 6px 4px; border-right: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-space-button { padding: 3px; border-radius: 12px; min-width: 0; min-height: 0; }\n"
 	".lattice-space-button:checked { background-color: alpha(@accent_bg_color, 0.30); }\n"
+	".lattice-space-button:drop(active) { background-color: alpha(@accent_bg_color, 0.45); box-shadow: none; }\n"
 	".lattice-space-badge { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 999px;"
 	" padding: 0 5px; font-size: x-small; font-weight: bold; }\n"
 	".lattice-space-badge.highlight { background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"

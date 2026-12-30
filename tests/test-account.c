@@ -13,6 +13,7 @@
 
 #define _GNU_SOURCE
 #include "lattice-test-homeserver.h"
+#include "account/lattice-route-private.h"
 
 #include <glib/gstdio.h>
 #include <sys/stat.h>
@@ -381,6 +382,138 @@ test_back_reconnects(void)
 	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
 	g_assert_cmpint(g_get_monotonic_time() - back, <, 3 * G_USEC_PER_SEC);
 	fixture_clear(&f);
+}
+
+/*
+ * The network comes back on a system that does not tell (Android): the
+ * account looks for a way itself while it waits for its next try, and
+ * asks at once when there is one.
+ */
+static void
+test_route_reconnects(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeAccount) account = NULL;
+	gint64 back;
+	guint before;
+	guint refused = 0;
+
+	fixture_init(&f, FALSE);
+	lattice_route_set_test_internal(TRUE, NULL);
+	account = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+
+	/* three failures: the next try is 4 s away */
+	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, refuse_sync, &refused);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"route1\"}");
+	TH_WAIT_UNTIL(refused == 3);
+	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, th_sync_handler, f.th);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"route2\"}");
+	th_spin(20);
+	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_CONNECTING);
+	back = g_get_monotonic_time();
+	lattice_route_set_test_internal(TRUE, "10.0.0.2 -");
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	/* it looks every 2 s and lets the network settle for half a second */
+	g_assert_cmpint(g_get_monotonic_time() - back, <, 3 * G_USEC_PER_SEC);
+
+	/* online, and the network is another one: its long-poll waits on a
+	 * connection that may lead nowhere, so it is made anew */
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	before = th_count_prefix(f.th, "GET", TH_SYNC_PATH);
+	lattice_route_set_test_internal(TRUE, "10.0.0.3 -");
+	/* one that is answered at once, and the long-poll after it */
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "GET", TH_SYNC_PATH) == before + 2);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	/* nobody looks: nor does it */
+	lattice_account_set_user_active(account, FALSE);
+	lattice_route_set_test_internal(TRUE, "10.0.0.4 -");
+	back = g_get_monotonic_time();
+	while (g_get_monotonic_time() - back < 5 * G_USEC_PER_SEC / 2)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", TH_SYNC_PATH), ==, before + 2);
+	lattice_route_set_test_internal(FALSE, NULL);
+	fixture_clear(&f);
+}
+
+/* The real lookup answers, with or without a network, and sends nothing. */
+static void
+on_looked_up(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)source;
+	*(GAsyncResult **)user_data = g_object_ref(result);
+}
+
+/* A server that takes its time: keeps the request. */
+static void
+hold_sync(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	SoupServerMessage **held = user_data;
+
+	(void)mock;
+	(void)request;
+	if (*held != NULL)
+		return;
+	soup_server_message_pause(msg);
+	*held = g_object_ref(msg);
+}
+
+/*
+ * The user is back and the server does not answer: what is on the screen
+ * may be old, so after a second the account is "syncing" and not "online",
+ * until the answer is there, news or none.
+ */
+static void
+test_catching_up(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeAccount) account = NULL;
+	SoupServerMessage *held = NULL;
+	const gchar *nothing = "{\"next_batch\":\"s0\"}";
+
+	fixture_init(&f, FALSE);
+	lattice_route_set_test_internal(TRUE, "10.0.0.2 -");
+	account = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	/* the first look at the routes is only what there is */
+	th_spin(100);
+	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, hold_sync, &held);
+	lattice_route_set_test_internal(TRUE, "10.0.0.3 -");
+	TH_WAIT_UNTIL(held != NULL);
+	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_ONLINE);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_SYNCING);
+	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, th_sync_handler, f.th);
+	th_respond(held, 200, nothing);
+	soup_server_message_unpause(held);
+	g_clear_object(&held);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	lattice_route_set_test_internal(FALSE, NULL);
+	fixture_clear(&f);
+}
+
+static void
+test_route_lookup(void)
+{
+	g_autoptr(GObject) source = g_object_new(G_TYPE_OBJECT, NULL);
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autofree gchar *route = NULL;
+
+	lattice_route_lookup_async_internal(source, on_looked_up, &result);
+	TH_WAIT_UNTIL(result != NULL);
+	route = lattice_route_lookup_finish_internal(result);
+	if (route == NULL)
+		g_test_message("no network here");
+	else
+		g_assert_nonnull(strchr(route, ' '));
 }
 
 static void
@@ -1651,6 +1784,9 @@ main(
 	g_test_add_func("/account/sync-progress", test_sync_progress);
 	g_test_add_func("/account/sync-stop-stays", test_sync_stop_stays);
 	g_test_add_func("/account/back-reconnects", test_back_reconnects);
+	g_test_add_func("/account/route-reconnects", test_route_reconnects);
+	g_test_add_func("/account/catching-up", test_catching_up);
+	g_test_add_func("/account/route-lookup", test_route_lookup);
 	g_test_add_func("/account/wrong-password", test_wrong_password);
 	g_test_add_func("/account/first-login-unlocks", test_first_login_unlocks);
 	g_test_add_func("/account/restore", test_restore);

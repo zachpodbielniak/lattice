@@ -125,6 +125,7 @@ struct _LatticeWebBackend
 	gchar           *origin;           /* http://NAME.localhost:PORT (or the address, off loopback) */
 	guint            port;             /* the bound port */
 	gsize            max_body;         /* web.max_request_kb, bytes */
+	gsize            body_cap;         /* htmx-glib's cap: the largest of any route */
 	gint64           session_seconds;  /* web.session_hours */
 
 	LatticeRoomListModel *rooms;       /* the active account's list */

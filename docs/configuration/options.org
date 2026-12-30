@@ -271,6 +271,10 @@ Images, files and the media cache.
 - =media.auto_download_max_mb= :: Download images and files up to this size automatically, in MiB. 0 downloads nothing until clicked.
   - Type: integer 0..1024; default =10=
 
+- =media.hidden_rooms= :: Rooms, by room id, whose pictures, stickers and video previews stay hidden on this device, and are not downloaded, until you click them.
+  - Type: list of strings; default empty
+  - Optional; example =!abcdefg:example.org=
+
 - =media.cache_max_mb= :: Maximum size of the (encrypted) media cache, in MiB.
   - Type: integer 16..65536; default =512=
 

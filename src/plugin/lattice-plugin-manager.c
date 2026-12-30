@@ -1511,6 +1511,40 @@ storage_give(
 }
 
 static void
+storage_reread(
+	LatticePluginManager *self,
+	const gchar          *path
+){
+	StorageJob *job = g_new0(StorageJob, 1);
+
+	job->kind = STORAGE_JOB_READ;
+	job->path = g_strdup(path);
+	g_mutex_lock(&self->storage->lock);
+	storage_push(self->storage, job);
+	g_mutex_unlock(&self->storage->lock);
+}
+
+/* The directory itself has appeared: GIO looks for a missing one every few
+ * seconds only, and says nothing of the files that were in it by then. */
+static void
+storage_reread_all(
+	LatticePluginManager *self,
+	const gchar          *dir
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->plugins)); i++)
+	{
+		g_autoptr(LatticePlugin) plugin = g_list_model_get_item(G_LIST_MODEL(self->plugins), i);
+		g_autofree gchar *own = lattice_plugin_host_storage_path(plugin);
+		g_autofree gchar *parent = g_path_get_dirname(own);
+
+		if (strcmp(parent, dir) == 0 && lattice_plugin_get_state(plugin) == LATTICE_PLUGIN_STATE_LOADED)
+			storage_reread(self, own);
+	}
+}
+
+static void
 on_storage_dir(
 	GFileMonitor      *monitor,
 	GFile             *file,
@@ -1520,19 +1554,15 @@ on_storage_dir(
 ){
 	LatticePluginManager *self = user_data;
 	g_autofree gchar *path = g_file_get_path(event == G_FILE_MONITOR_EVENT_RENAMED && other != NULL ? other : file);
-	StorageJob *job;
 
 	(void)monitor;
+	if (path != NULL && event == G_FILE_MONITOR_EVENT_CREATED)
+		storage_reread_all(self, path);
 	if (path == NULL || !g_str_has_suffix(path, ".json") ||
 	    (event != G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT && event != G_FILE_MONITOR_EVENT_RENAMED &&
 	     event != G_FILE_MONITOR_EVENT_CREATED && event != G_FILE_MONITOR_EVENT_MOVED_IN))
 		return;
-	job = g_new0(StorageJob, 1);
-	job->kind = STORAGE_JOB_READ;
-	job->path = g_steal_pointer(&path);
-	g_mutex_lock(&self->storage->lock);
-	storage_push(self->storage, job);
-	g_mutex_unlock(&self->storage->lock);
+	storage_reread(self, path);
 }
 
 /* From now on the writes of the other lattice processes are read. */

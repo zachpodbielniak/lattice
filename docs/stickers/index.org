@@ -138,7 +138,7 @@ What others see: the emoji goes into a message as =<img data-mx-emoticon src="mx
 |------+--------+------|
 | =LatticeSticker= | =lattice-sticker.h= | one image: shortcode, body, local path and/or =mxc://= URL, mimetype, width, height, size, usage, pack id; shortcode, URI and image validation |
 | =LatticeStickerPack= | =lattice-sticker-pack.h= | a pack: id, display name, avatar, attribution, usage, =GListModel= of stickers; local and MSC2545 parsing, JSON and YAML output |
-| =LatticeStickerStore= | =lattice-sticker-store.h= | local packs: loading, import, search; =lattice_sticker_packs_search()= and =lattice_sticker_packs_render_emoticons()= over any list of packs |
+| =LatticeStickerStore= | =lattice-sticker-store.h= | local packs: loading, import, search; =lattice_sticker_packs_search()=, =lattice_sticker_packs_find_emoticon()=, =lattice_sticker_packs_find_image()= and =lattice_sticker_packs_render_emoticons()= over any list of packs |
 | account functions | =lattice-account-emotes.h= | the account's packs from the server, publishing, enabling room packs, the upload limit |
 
 =LatticeSticker= is a final =GObject= (not a boxed type) so collections of stickers can be =GListModel=s, which bindings handle safely. Details: [[file:../architecture/api.org][api.org]].

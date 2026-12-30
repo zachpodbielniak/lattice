@@ -526,6 +526,31 @@ lattice_daemon_account_run(
 	return TRUE;
 }
 
+/* The addresses the own server has for a room, and whether it lists it. */
+static void
+on_addresses(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeIpcCall *call = user_data;
+	GError *error = NULL;
+	g_auto(GStrv) addresses = NULL;
+	JsonObject *object;
+	gboolean listed = FALSE;
+
+	addresses = lattice_room_load_local_addresses_finish(LATTICE_ROOM(source), result, &listed, &error);
+	if (addresses == NULL)
+	{
+		lattice_ipc_call_fail(call, error);
+		return;
+	}
+	object = json_object_new();
+	lattice_ipc_set_strv(object, "addresses", (const gchar * const *)addresses);
+	json_object_set_boolean_member(object, "listed", listed);
+	lattice_ipc_call_return(call, object);
+}
+
 gboolean
 lattice_daemon_account_run_room(
 	LatticeRoom    *room,
@@ -534,7 +559,8 @@ lattice_daemon_account_run_room(
 	JsonObject     *params
 ){
 	static const gchar *const known[] = { "report", "report_event", "set_server_acl", "set_restricted_join", "upgrade",
-	                                      "add_child", "remove_child", NULL };
+	                                      "add_child", "remove_child", "publish_addresses", "add_address",
+	                                      "remove_address", "set_listed", "load_addresses", NULL };
 	GCancellable *c = lattice_ipc_call_get_cancellable(call);
 	const gchar *text = lattice_ipc_get_string(params, "text");
 	gboolean on = lattice_ipc_get_bool(params, "on");
@@ -550,8 +576,25 @@ lattice_daemon_account_run_room(
 		lattice_room_upgrade_async(room, text, c, on_done, pending_room(call, (RoomFinish)lattice_room_upgrade_finish));
 		return TRUE;
 	}
+	if (strcmp(action, "load_addresses") == 0)
+	{
+		lattice_room_load_local_addresses_async(room, c, on_addresses, call);
+		return TRUE;
+	}
 	p = pending_ok(call, (BoolFinish)lattice_room_action_finish);
-	if (strcmp(action, "report") == 0)
+	if (strcmp(action, "publish_addresses") == 0)
+	{
+		g_auto(GStrv) others = lattice_ipc_get_strv(params, "others");
+
+		lattice_room_publish_addresses_async(room, text, (const gchar * const *)others, c, on_done, p);
+	}
+	else if (strcmp(action, "add_address") == 0)
+		lattice_room_add_local_address_async(room, text, c, on_done, p);
+	else if (strcmp(action, "remove_address") == 0)
+		lattice_room_remove_local_address_async(room, text, c, on_done, p);
+	else if (strcmp(action, "set_listed") == 0)
+		lattice_room_set_listed_async(room, on, c, on_done, p);
+	else if (strcmp(action, "report") == 0)
 		lattice_room_report_async(room, text, c, on_done, p);
 	else if (strcmp(action, "report_event") == 0)
 		lattice_room_report_event_async(room, lattice_ipc_get_string(params, "event_id"), text, c, on_done, p);

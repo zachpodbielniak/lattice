@@ -9,8 +9,13 @@
  * in the order a request meets it:
  *
  *   1. request size (soup's got-headers, before the body is read):
- *      a declared body over web.max_request_kb, or a chunked one, is
- *      answered 413 and never read;
+ *      a declared body over the route's limit (POST /upload:
+ *      lattice_web_upload_bound(), else web.max_request_kb), or a chunked
+ *      one, is answered 413; a body within /upload's limit but over
+ *      web.max_request_kb, without a session, 401.  Both on a connection
+ *      taken from libsoup, which then stops reading (refuse_request()).
+ *      htmx-glib's own cap, the largest body any route takes, is the
+ *      second net;
  *   2. security headers on every answer, streams included: a strict
  *      Content-Security-Policy (no inline script or style, nothing from
  *      another origin), nosniff, no referrer, no framing, no caching;
@@ -53,11 +58,27 @@
 /* How long changes are gathered before one push goes out, in ms. */
 #define PUSH_DELAY_MS (60)
 
-/* The strict policy every answer carries: same-origin script, style,
- * images and connections; no inline code, no plugins, no framing. */
-static const gchar csp_policy[] =
-	"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
-	"connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+/* How long, and how much, a refused client may go on before the close. */
+#define REFUSAL_LINGER_SECONDS (2)
+#define REFUSAL_LINGER_BYTES   ((gsize)1024 * 1024)
+
+/*
+ * The headers every answer carries, name and value.  The policy is strict:
+ * same-origin script, style, images and connections; no inline code, no
+ * plugins, no framing.
+ */
+static const gchar *const security_headers[][2] = {
+	{ "Content-Security-Policy",
+	  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+	  "connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" },
+	{ "X-Content-Type-Options", "nosniff" },
+	{ "Referrer-Policy", "no-referrer" },
+	{ "X-Frame-Options", "DENY" },
+	{ "Cross-Origin-Opener-Policy", "same-origin" },
+	{ "Cross-Origin-Resource-Policy", "same-origin" },
+	{ "Permissions-Policy", "camera=(), microphone=(), geolocation=()" },
+	{ "Cache-Control", "no-store" },
+};
 
 G_DEFINE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE_TYPE_BACKEND)
 
@@ -602,21 +623,20 @@ on_active_account(
 
 /* ── sessions ────────────────────────────────────────────────────────── */
 
-/* The session id in the request's cookie, if it names a live session. */
+/*
+ * The session id in @msg's Cookie header, if it names a live session.
+ * Needs the headers only, so it works before a body is read.
+ */
 static gchar *
-request_session(
+message_session(
 	LatticeWebBackend *self,
-	HtmxRequest       *request
+	SoupServerMessage *msg
 ){
-	SoupServerMessage *msg;
 	const gchar *header;
 	g_autoptr(GHashTable) cookies = NULL;
 	const gchar *sid;
 	gint64 *expires;
 
-	msg = htmx_request_get_message(request);
-	if (msg == NULL)
-		return NULL;
 	header = soup_message_headers_get_one(soup_server_message_get_request_headers(msg), "Cookie");
 	if (header == NULL || strlen(header) > 4096)
 		return NULL;
@@ -635,6 +655,17 @@ request_session(
 		return NULL;
 	}
 	return g_strdup(sid);
+}
+
+/* The session id of @request, if it names a live session. */
+static gchar *
+request_session(
+	LatticeWebBackend *self,
+	HtmxRequest       *request
+){
+	SoupServerMessage *msg = htmx_request_get_message(request);
+
+	return msg != NULL ? message_session(self, msg) : NULL;
 }
 
 /* The Set-Cookie value for @sid (or, with %NULL, one that clears it). */
@@ -925,16 +956,11 @@ add_security_headers(
 	SoupServerMessage *msg
 ){
 	SoupMessageHeaders *headers;
+	guint i;
 
 	headers = soup_server_message_get_response_headers(msg);
-	soup_message_headers_replace(headers, "Content-Security-Policy", csp_policy);
-	soup_message_headers_replace(headers, "X-Content-Type-Options", "nosniff");
-	soup_message_headers_replace(headers, "Referrer-Policy", "no-referrer");
-	soup_message_headers_replace(headers, "X-Frame-Options", "DENY");
-	soup_message_headers_replace(headers, "Cross-Origin-Opener-Policy", "same-origin");
-	soup_message_headers_replace(headers, "Cross-Origin-Resource-Policy", "same-origin");
-	soup_message_headers_replace(headers, "Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-	soup_message_headers_replace(headers, "Cache-Control", "no-store");
+	for (i = 0; i < G_N_ELEMENTS(security_headers); i++)
+		soup_message_headers_replace(headers, security_headers[i][0], security_headers[i][1]);
 }
 
 /* Routes a browser may reach without a session. */
@@ -1128,12 +1154,190 @@ guard_middleware(
 }
 
 /*
+ * A refused connection, taken from libsoup: the answer is written, then what
+ * the client still sends is read into @buffer and thrown away for a short
+ * time, because closing with unread data resets the connection and the
+ * client would lose the answer.  Everything is asynchronous, and @timer
+ * bounds the whole of it.  It holds nothing of the backend.
+ */
+typedef struct
+{
+	GIOStream    *stream;
+	GSocket      *socket;
+	GCancellable *cancellable;
+	GSource      *timer;
+	gchar        *answer;
+	gsize         discarded;
+	guint8        buffer[4096];
+} Refusal;
+
+static void
+refusal_finish(
+	Refusal *refusal
+){
+	g_source_destroy(refusal->timer);
+	g_source_unref(refusal->timer);
+	/* the stream is held by the operation until it is closed */
+	g_io_stream_close_async(refusal->stream, G_PRIORITY_DEFAULT, NULL, NULL, NULL);
+	g_object_unref(refusal->stream);
+	g_object_unref(refusal->socket);
+	g_object_unref(refusal->cancellable);
+	g_free(refusal->answer);
+	g_free(refusal);
+}
+
+/* Out of time: the pending write or read ends with CANCELLED. */
+static gboolean
+refusal_timed_out(
+	gpointer user_data
+){
+	Refusal *refusal = user_data;
+
+	g_cancellable_cancel(refusal->cancellable);
+	return G_SOURCE_REMOVE;
+}
+
+static void refusal_discarded(GObject *source, GAsyncResult *result, gpointer user_data);
+
+static void
+refusal_drain(
+	Refusal *refusal
+){
+	g_input_stream_read_async(g_io_stream_get_input_stream(refusal->stream), refusal->buffer,
+	                          sizeof refusal->buffer, G_PRIORITY_DEFAULT, refusal->cancellable,
+	                          refusal_discarded, refusal);
+}
+
+static void
+refusal_discarded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Refusal *refusal = user_data;
+	gssize got;
+
+	got = g_input_stream_read_finish(G_INPUT_STREAM(source), result, NULL);
+	refusal->discarded += got > 0 ? (gsize)got : 0;
+	/* end of stream, an error, the time limit or enough */
+	if (got <= 0 || refusal->discarded >= REFUSAL_LINGER_BYTES)
+		refusal_finish(refusal);
+	else
+		refusal_drain(refusal);
+}
+
+static void
+refusal_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Refusal *refusal = user_data;
+
+	if (!g_output_stream_write_all_finish(G_OUTPUT_STREAM(source), result, NULL, NULL))
+	{
+		refusal_finish(refusal);
+		return;
+	}
+	/* the answer is out: say so, then drain what is in flight */
+	g_socket_shutdown(refusal->socket, FALSE, TRUE, NULL);
+	refusal_drain(refusal);
+}
+
+/*
+ * refuse_request:
+ *
+ * Answers @msg with @status (@reason its phrase, @text, a literal, its
+ * body) and stops its body being read.  A status alone does not
+ * do that: libsoup still reads and keeps the whole body and only skips the
+ * handler.  Called from got-headers or got-chunk, where libsoup allows the
+ * connection to be taken (its I/O touches nothing of the message after
+ * either signal).
+ */
+static void
+refuse_request(
+	SoupServerMessage *msg,
+	guint              status,
+	const gchar       *reason,
+	const gchar       *text
+){
+	SoupMessageBody *body;
+	g_autoptr(GSocket) socket = NULL;
+	GIOStream *stream = NULL;
+	Refusal *refusal;
+	GString *answer;
+	guint i;
+
+	/* nothing more is kept, and what was read may hold a secret */
+	body = soup_server_message_get_request_body(msg);
+	soup_message_body_set_accumulate(body, FALSE);
+	htmx_secret_wipe_message_body(body);
+
+	/* lattice listens for HTTP/1 only (no TLS); a multiplexed connection
+	 * could not be taken for one stream */
+	if (soup_server_message_get_http_version(msg) < SOUP_HTTP_2_0)
+	{
+		socket = soup_server_message_get_socket(msg);
+		if (socket != NULL)
+			g_object_ref(socket);
+		if (socket != NULL)
+			stream = soup_server_message_steal_connection(msg);
+	}
+	if (stream == NULL)
+	{
+		add_security_headers(msg);
+		soup_message_headers_replace(soup_server_message_get_response_headers(msg), "Connection", "close");
+		soup_server_message_set_status(msg, status, NULL);
+		soup_server_message_set_response(msg, "text/plain; charset=utf-8", SOUP_MEMORY_STATIC,
+		                                 text, strlen(text));
+		return;
+	}
+
+	answer = g_string_new(NULL);
+	g_string_printf(answer, "HTTP/1.1 %u %s\r\n"
+	                "Content-Type: text/plain; charset=utf-8\r\n"
+	                "Content-Length: %" G_GSIZE_FORMAT "\r\n"
+	                "Connection: close\r\n",
+	                status, reason, strlen(text));
+	for (i = 0; i < G_N_ELEMENTS(security_headers); i++)
+		g_string_append_printf(answer, "%s: %s\r\n", security_headers[i][0], security_headers[i][1]);
+	g_string_append_printf(answer, "\r\n%s", text);
+
+	refusal = g_new0(Refusal, 1);
+	refusal->stream = stream;
+	refusal->socket = g_steal_pointer(&socket);
+	refusal->cancellable = g_cancellable_new();
+	refusal->answer = g_string_free(answer, FALSE);
+	refusal->timer = g_timeout_source_new_seconds(REFUSAL_LINGER_SECONDS);
+	g_source_set_callback(refusal->timer, refusal_timed_out, refusal, NULL);
+	g_source_attach(refusal->timer, g_main_context_get_thread_default());
+	g_output_stream_write_all_async(g_io_stream_get_output_stream(refusal->stream), refusal->answer,
+	                                strlen(refusal->answer), G_PRIORITY_DEFAULT, refusal->cancellable,
+	                                refusal_written, refusal);
+}
+
+/* The body limit of @msg's route. */
+static gsize
+message_limit(
+	LatticeWebBackend *self,
+	SoupServerMessage *msg
+){
+	GUri *uri = soup_server_message_get_uri(msg);
+
+	return body_limit(self, uri != NULL ? g_uri_get_path(uri) : NULL);
+}
+
+/*
  * on_got_headers:
  *
- * Before a body is read: a declared length over the limit (POST /upload:
+ * Before a body is read, and before anybody is asked who they are: a
+ * declared length over the route's limit (POST /upload:
  * lattice_web_upload_bound(); everything else: web.max_request_kb), or a
- * chunked body (no browser form uses one), is answered 413 and closed, so
- * a huge upload is never buffered.
+ * chunked body (no browser form uses one), is refused (413) and not read.
+ * A body within that but over web.max_request_kb, which only /upload
+ * takes, is read only for a session (else 401).  The CSRF token is not
+ * looked at here: an upload without script carries it in the body, so
+ * the guard checks it.
  */
 static void
 on_got_headers(
@@ -1142,23 +1346,52 @@ on_got_headers(
 ){
 	LatticeWebBackend *self;
 	SoupMessageHeaders *headers;
-	GUri *uri;
 	goffset length;
 
 	self = LATTICE_WEB_BACKEND(user_data);
 	headers = soup_server_message_get_request_headers(msg);
-	length = soup_message_headers_get_content_length(headers);
-	/* only /upload may be larger, and only up to its own bound */
-	uri = soup_server_message_get_uri(msg);
+	length = soup_message_headers_get_encoding(headers) == SOUP_ENCODING_CONTENT_LENGTH
+		? soup_message_headers_get_content_length(headers) : 0;
+	/*
+	 * Over htmx-glib's cap, which a negative length is as unsigned: its
+	 * handler ran first and has the connection, whatever status the message
+	 * already had (htmx-glib 1.3.0 or later).  Taking it again would drop
+	 * its reference twice.
+	 */
+	if ((guint64)length > self->body_cap)
+		return;
 	if (soup_message_headers_get_encoding(headers) == SOUP_ENCODING_CHUNKED ||
-	    (length > 0 && (guint64)length > body_limit(self, uri != NULL ? g_uri_get_path(uri) : NULL)))
+	    (length > 0 && (guint64)length > message_limit(self, msg)))
+		refuse_request(msg, 413, "Content Too Large", "request too large");
+	else if (length > 0 && (guint64)length > self->max_body)
 	{
-		add_security_headers(msg);
-		soup_message_headers_replace(soup_server_message_get_response_headers(msg), "Connection", "close");
-		soup_server_message_set_status(msg, 413, NULL);
-		soup_server_message_set_response(msg, "text/plain; charset=utf-8", SOUP_MEMORY_STATIC,
-		                                 "request too large", strlen("request too large"));
+		g_autofree gchar *sid = message_session(self, msg);
+
+		if (sid == NULL)
+			refuse_request(msg, 401, "Unauthorized", "no session");
 	}
+}
+
+/*
+ * on_got_chunk:
+ *
+ * No more than the route's limit is ever kept.  HTTP/1 framing already
+ * holds a body to its declared length, so this is for a body whose length
+ * is not what was declared.
+ */
+static void
+on_got_chunk(
+	SoupServerMessage *msg,
+	GBytes            *chunk,
+	gpointer           user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	SoupMessageBody *body = soup_server_message_get_request_body(msg);
+
+	(void)chunk;
+	if (soup_server_message_get_status(msg) == 0 && body->length > 0 &&
+	    (guint64)body->length > message_limit(self, msg) && (guint64)body->length <= self->body_cap)
+		refuse_request(msg, 413, "Content Too Large", "request too large");
 }
 
 static void
@@ -1169,6 +1402,7 @@ on_request_started(
 ){
 	(void)server;
 	g_signal_connect(msg, "got-headers", G_CALLBACK(on_got_headers), user_data);
+	g_signal_connect(msg, "got-chunk", G_CALLBACK(on_got_chunk), user_data);
 }
 
 /* ── the app lock's idle clock ───────────────────────────────────────── */
@@ -1394,6 +1628,7 @@ web_run(
 	LatticeConfig *config;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *bind = NULL;
+	g_autoptr(HtmxConfig) server_config = NULL;
 	gint64 port;
 	guint int_id;
 	guint term_id;
@@ -1431,8 +1666,15 @@ web_run(
 	self->csrf = htmx_csrf_new(self->sessions);
 	self->loop = g_main_loop_new(NULL, FALSE);
 
-	/* the server: the guard in front of every route, the size check before every body */
-	self->server = htmx_server_new();
+	/*
+	 * The server: the guard in front of every route, the size check before
+	 * every body.  htmx-glib's cap is the second net: the largest body any
+	 * route takes.  The settings it comes from are read here only.
+	 */
+	self->body_cap = MAX(self->max_upload + LATTICE_WEB_UPLOAD_SLACK, self->max_body);
+	server_config = htmx_config_new();
+	htmx_config_set_max_body_size(server_config, self->body_cap);
+	self->server = htmx_server_new_with_config(server_config);
 	htmx_server_use(self->server, guard_middleware, self, NULL);
 	register_routes(self, htmx_server_get_router(self->server));
 	g_signal_connect(htmx_server_get_soup_server(self->server), "request-started",

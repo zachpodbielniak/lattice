@@ -22,6 +22,9 @@
  *   add-emoji          a custom emoji from a picture: the file, its name, for whom
  *   remove-emoji       take a custom emoji out of your pack or the room's
  *   mute-room          a room never notifies on this device, or does again
+ *   room-address       the open room's addresses: add NAME, remove NAME, main
+ *                      NAME (or none), publish NAME, unpublish NAME
+ *   toggle-room-media  the open room's pictures stay hidden until clicked, or not
  *   mute-space         a space's rooms never notify on this device, or do again
  *   reply-last         reply to the newest message from someone else
  *   edit-last          edit your newest editable message
@@ -2681,18 +2684,18 @@ on_react_chosen(
 	LatticeChatController *c;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *key = NULL;
-	const gchar *emoji;
+	g_autofree gchar *emoji = NULL;
 
 	(void)candidate;
-	if (value == NULL || msg_item(a) == NULL)
+	if (value == NULL || msg_item(a) == NULL || (c = lattice_app_get_chat_controller(a->self->app, a->room_id)) == NULL)
 		return;
 	key = g_strstrip(g_strdup(value));
-	if (*key == '\0' || strlen(key) > 64 || strchr(key, ' ') != NULL)
+	if (*key == '\0' || strlen(key) > 512 || strchr(key, ' ') != NULL)
 	{
 		say(a->self, "One emoji, or a :shortcode:");
 		return;
 	}
-	emoji = key[0] == ':' ? lattice_emoji_lookup(key) : key;
+	emoji = lattice_chat_controller_find_reaction_key(c, key);
 	if (emoji == NULL)
 	{
 		g_autofree gchar *text = g_strdup_printf("No emoji called %s", key);
@@ -2700,14 +2703,14 @@ on_react_chosen(
 		say(a->self, text);
 		return;
 	}
-	c = lattice_app_get_chat_controller(a->self->app, a->room_id);
-	if (c == NULL || !lattice_chat_controller_toggle_reaction(c, a->event_id, emoji, &error))
+	if (!lattice_chat_controller_toggle_reaction(c, a->event_id, emoji, &error))
 	{
 		say(a->self, error != NULL ? error->message : "Could not react here");
 		return;
 	}
 	{
-		g_autofree gchar *text = g_strdup_printf("Reacted with %s", emoji);
+		g_autofree gchar *name = lattice_chat_controller_describe_reaction(c, emoji);
+		g_autofree gchar *text = g_strdup_printf("Reacted with %s", name);
 
 		say(a->self, text);
 	}
@@ -2725,10 +2728,24 @@ ask_react(
 		{ "\xe2\x9c\x85", "done" },              { "\xf0\x9f\x9a\x80", "ship it" },
 	};
 	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autoptr(GListModel) packs = NULL;
+	g_autoptr(GListModel) custom = NULL;
 	guint i;
 
 	for (i = 0; i < G_N_ELEMENTS(quick); i++)
 		g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, quick[i][0], quick[i][1], quick[i][0]));
+	/* the room's custom emoji, by name */
+	packs = lattice_app_get_sticker_packs(a->self->app, a->room_id, LATTICE_STICKER_USAGE_EMOTICON);
+	if (packs != NULL)
+		custom = lattice_sticker_packs_search(packs, "", LATTICE_STICKER_USAGE_EMOTICON, 500);
+	for (i = 0; custom != NULL && i < g_list_model_get_n_items(custom); i++)
+	{
+		g_autoptr(LatticeSticker) sticker = g_list_model_get_item(custom, i);
+		g_autofree gchar *code = g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker));
+
+		if (lattice_sticker_get_url(sticker) != NULL)
+			g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, code, "custom emoji", code));
+	}
 	lattice_minibuffer_read(a->self->minibuffer, "React with (an emoji or :shortcode:):", NULL, choices, NULL, NULL,
 	                        NULL, FALSE, on_react_chosen, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
 	                        msg_ask_free);
@@ -3755,6 +3772,16 @@ search_prompt(
 }
 
 static void
+cmd_search_all(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	search_prompt(self, "Search all rooms:", NULL, argument);
+}
+
+static void
 cmd_search_room(
 	LatticeCommands *self,
 	const gchar     *argument,
@@ -3763,22 +3790,15 @@ cmd_search_room(
 	LatticeRoom *room;
 	g_autofree gchar *prompt = NULL;
 
-	(void)user_data;
-	room = current_room(self, "search it");
+	room = (self->app != NULL && self->room_id != NULL) ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	/* no room to search: every room, rather than nothing */
 	if (room == NULL)
+	{
+		cmd_search_all(self, argument, user_data);
 		return;
+	}
 	prompt = g_strdup_printf("Search %s:", lattice_room_get_display_name(room));
 	search_prompt(self, prompt, self->room_id, argument);
-}
-
-static void
-cmd_search_all(
-	LatticeCommands *self,
-	const gchar     *argument,
-	gpointer         user_data
-){
-	(void)user_data;
-	search_prompt(self, "Search all rooms:", NULL, argument);
 }
 
 static void
@@ -4477,6 +4497,132 @@ cmd_smart_folder_watch(
 	pick_folder(self, "Watch smart folder:", argument, watch_folder_next);
 }
 
+static void
+on_address_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeCommands) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
+		say(self, "The room's addresses are changed");
+	else
+		say(self, error->message);
+}
+
+/* What was asked for: a word for what to do, and the address. */
+static void
+run_room_address(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	LatticeRoom *room = self->app != NULL && self->room_id != NULL ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	g_auto(GStrv) words = NULL;
+	g_autofree gchar *address = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *what;
+
+	(void)candidate;
+	if (value == NULL || room == NULL)
+		return;
+	words = g_strsplit_set(value, " \t", 2);
+	what = words[0] != NULL ? words[0] : "";
+	if (words[0] != NULL && words[1] != NULL)
+		g_strstrip(words[1]);
+	if (strcmp(what, "main") == 0 && words[1] != NULL && strcmp(words[1], "none") == 0)
+		address = NULL;
+	else if (words[0] == NULL || words[1] == NULL)
+	{
+		say(self, "add NAME, remove NAME, main NAME (or none), publish NAME, unpublish NAME");
+		return;
+	}
+	else if ((address = lattice_room_normalize_address(room, words[1], &error)) == NULL)
+	{
+		say(self, error->message);
+		return;
+	}
+	if (strcmp(what, "add") == 0)
+		lattice_room_add_local_address_async(room, address, NULL, on_address_done, g_object_ref(self));
+	else if (strcmp(what, "remove") == 0)
+		lattice_room_remove_local_address_async(room, address, NULL, on_address_done, g_object_ref(self));
+	else if (strcmp(what, "main") == 0 || strcmp(what, "publish") == 0 || strcmp(what, "unpublish") == 0)
+	{
+		g_auto(GStrv) others = lattice_room_get_other_addresses(room);
+		g_autoptr(GPtrArray) next = g_ptr_array_new();
+		gboolean first = strcmp(what, "main") == 0;
+		guint i;
+
+		for (i = 0; others[i] != NULL; i++)
+			if (strcmp(what, "unpublish") != 0 || g_strcmp0(others[i], address) != 0)
+				g_ptr_array_add(next, others[i]);
+		if (strcmp(what, "publish") == 0)
+			g_ptr_array_add(next, address);
+		g_ptr_array_add(next, NULL);
+		lattice_room_publish_addresses_async(room, first ? address : lattice_room_get_canonical_alias(room),
+		                                     (const gchar * const *)next->pdata, NULL, on_address_done,
+		                                     g_object_ref(self));
+	}
+	else
+		say(self, "add NAME, remove NAME, main NAME (or none), publish NAME, unpublish NAME");
+}
+
+/* room-address [WHAT NAME]: the open room's addresses */
+static void
+cmd_room_address(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeRoom *room = self->app != NULL && self->room_id != NULL ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	g_autofree gchar *prompt = NULL;
+	const gchar *now;
+
+	(void)user_data;
+	if (room == NULL)
+	{
+		say(self, "Open a room first");
+		return;
+	}
+	if (argument != NULL && *argument != '\0')
+	{
+		run_room_address(argument, NULL, self);
+		return;
+	}
+	now = lattice_room_get_canonical_alias(room);
+	prompt = g_strdup_printf("Address (now %s; add, remove, main, publish, unpublish NAME):", now != NULL ? now : "none");
+	lattice_minibuffer_read(self->minibuffer, prompt, NULL, NULL, NULL, NULL, NULL, FALSE, run_room_address, self, NULL);
+}
+
+/* toggle-room-media: whether the open room's pictures wait for a click */
+static void
+cmd_toggle_room_media(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GError) error = NULL;
+	const gchar *room_id = lattice_commands_get_room_id(self);
+	gboolean hidden;
+
+	(void)argument;
+	(void)user_data;
+	if (self->app == NULL || room_id == NULL)
+	{
+		say(self, "Open a room first");
+		return;
+	}
+	hidden = !lattice_app_get_room_media_hidden(self->app, room_id);
+	if (!lattice_app_set_room_media_hidden(self->app, room_id, hidden, &error))
+		say(self, error->message);
+	else
+		say(self, hidden ? "This room's pictures and video previews are hidden on this device"
+		                 : "This room's pictures and video previews are shown");
+}
+
 /* mute-room [NAME]: this device's notifications of a room, off or on again */
 static void
 on_mute_room_picked(
@@ -4742,6 +4888,10 @@ lattice_commands_new(
 	                          cmd_remove_emoji, NULL, NULL);
 	lattice_commands_register(self, "mute-room", "Mute a room's notifications on this device, or let them through",
 	                          cmd_mute_room, NULL, NULL);
+	lattice_commands_register(self, "room-address", "Add, remove or publish an address of this room",
+	                          cmd_room_address, NULL, NULL);
+	lattice_commands_register(self, "toggle-room-media", "Hide this room's pictures until clicked, or show them",
+	                          cmd_toggle_room_media, NULL, NULL);
 	lattice_commands_register(self, "mute-space", "Mute a space's notifications on this device, or let them through",
 	                          cmd_mute_space, NULL, NULL);
 	lattice_commands_register(self, "reply-last", "Reply to the newest message from someone else", cmd_reply_last,
@@ -4760,7 +4910,7 @@ lattice_commands_new(
 	lattice_commands_register(self, "sticker-picker", "Send a sticker: choose one of the room's by name",
 	                          cmd_sticker_picker, NULL, NULL);
 	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
-	lattice_commands_register(self, "search-room", "Search the open room's messages", cmd_search_room, NULL, NULL);
+	lattice_commands_register(self, "search-room", "Search the open room's messages (every room's with none open)", cmd_search_room, NULL, NULL);
 	lattice_commands_register(self, "search-all", "Search the messages of every room", cmd_search_all, NULL, NULL);
 	lattice_commands_register(self, "find-attachments", "Find images, files, audio and video", cmd_find_attachments,
 	                          NULL, NULL);

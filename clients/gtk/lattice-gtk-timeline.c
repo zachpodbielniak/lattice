@@ -495,6 +495,62 @@ caption_label(
 	return label;
 }
 
+static GtkWidget *media_block(LatticeGtkChat *chat, LatticeTimelineItem *item, gboolean sticker);
+
+/* "Show": the real block takes the stand-in's place. */
+static void
+on_hidden_media_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	GtkWidget *stand_in = g_object_get_data(G_OBJECT(button), "lattice-stand-in");
+	LatticeTimelineItem *item = g_object_get_data(G_OBJECT(button), "lattice-item");
+	GtkWidget *parent = gtk_widget_get_parent(stand_in);
+	GtkWidget *block;
+
+	lattice_app_show_media(chat->backend->app, chat->room_id, item);
+	if (!GTK_IS_BOX(parent))
+		return;
+	block = media_block(chat, item, lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_STICKER);
+	gtk_box_insert_child_after(GTK_BOX(parent), block, stand_in);
+	gtk_box_remove(GTK_BOX(parent), stand_in);
+}
+
+/* What stands for a picture of a room whose media is hidden
+ * (media.hidden_rooms): what it is and "Show"; nothing of it is drawn or
+ * downloaded.  Its caption is text and stays. */
+static GtkWidget *
+hidden_media_block(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	gboolean             sticker
+){
+	gboolean video = lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO;
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	GtkWidget *card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	GtkWidget *button = gtk_button_new_with_label("Show");
+	GtkWidget *label = gtk_label_new(sticker ? "Hidden sticker" : video ? "Hidden video" : "Hidden picture");
+	GtkWidget *text;
+
+	gtk_widget_add_css_class(card, "lattice-file-card");
+	gtk_widget_add_css_class(card, "lattice-media-hidden");
+	gtk_widget_set_halign(card, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(card), gtk_image_new_from_icon_name("view-conceal-symbolic"));
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+	gtk_box_append(GTK_BOX(card), label);
+	g_object_set_data(G_OBJECT(button), "lattice-stand-in", box);
+	g_object_set_data_full(G_OBJECT(button), "lattice-item", g_object_ref(item), g_object_unref);
+	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_hidden_media_clicked), chat);
+	gtk_box_append(GTK_BOX(card), button);
+	gtk_box_append(GTK_BOX(box), card);
+	text = sticker ? NULL : caption_label(item);
+	if (text != NULL)
+		gtk_box_append(GTK_BOX(box), text);
+	return box;
+}
+
 /*
  * media_block:
  *
@@ -527,6 +583,8 @@ media_block(
 	gint w;
 	gint h;
 
+	if (!lattice_app_get_media_shown(chat->backend->app, chat->room_id, item))
+		return hidden_media_block(chat, item, sticker);
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
 	max_w = sticker ? 160 : LATTICE_GTK_MEDIA_MAX_W;
 	max_h = sticker ? 160 : LATTICE_GTK_MEDIA_MAX_H;
@@ -813,8 +871,9 @@ text_block(
  */
 static GtkWidget *
 url_preview_card(
-	LatticeGtkChat    *chat,
-	LatticeUrlPreview *preview
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	LatticeUrlPreview   *preview
 ){
 	GtkWidget *card;
 	GtkWidget *text;
@@ -825,7 +884,8 @@ url_preview_card(
 	gtk_widget_add_css_class(card, "lattice-url-preview");
 	gtk_widget_set_halign(card, GTK_ALIGN_START);
 	gtk_widget_set_margin_top(card, 6);
-	if (lattice_url_preview_get_image_mxc(preview) != NULL)
+	if (lattice_url_preview_get_image_mxc(preview) != NULL &&
+	    lattice_app_get_media_shown(chat->backend->app, chat->room_id, item))
 	{
 		GtkWidget *picture = gtk_picture_new();
 		GtkWidget *square;
@@ -901,7 +961,7 @@ content_block(
 	if (video != NULL)
 		gtk_box_append(GTK_BOX(box), video);
 	else
-		gtk_box_append(GTK_BOX(box), url_preview_card(chat, preview));
+		gtk_box_append(GTK_BOX(box), url_preview_card(chat, item, preview));
 	return box;
 }
 
@@ -1017,6 +1077,9 @@ on_add_reaction_clicked(
 	                              gtk_widget_get_height(GTK_WIDGET(button)) / 2.0);
 }
 
+/* a custom emoji's picture in a chip, as high as an emoji there */
+#define REACTION_IMAGE_SIZE (18)
+
 /* One chip per key, the own ones highlighted; a click toggles the own one. */
 static GtkWidget *
 reactions_bar(
@@ -1032,27 +1095,49 @@ reactions_bar(
 	reactions = lattice_timeline_item_get_reactions(item);
 	if (g_list_model_get_n_items(reactions) == 0)
 		return NULL;
-	bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	/* on a phone three of them can be wider than the message */
+	bar = adw_wrap_box_new();
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(bar), 4);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(bar), 4);
 	gtk_widget_set_halign(bar, own ? GTK_ALIGN_END : GTK_ALIGN_START);
 	gtk_widget_set_margin_top(bar, 4);
 	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
 	{
 		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
-		g_autofree gchar *text = g_strdup_printf("%s %u", lattice_reaction_get_key(r), lattice_reaction_get_count(r));
+		const gchar *what = lattice_reaction_get_mine(r) ? "Click to take yours back" : "Click to add yours";
+		g_autofree gchar *name = chat->controller != NULL
+			? lattice_chat_controller_describe_reaction(chat->controller, lattice_reaction_get_key(r))
+			: g_strdup(lattice_reaction_get_key(r));
+		g_autofree gchar *text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(r));
+		g_autofree gchar *tip = NULL;
 		GtkWidget *chip;
 
-		chip = gtk_button_new_with_label(text);
+		if (lattice_reaction_get_image(r) != NULL)
+		{
+			/* a custom emoji: its picture beside the count, its name on hovering */
+			g_autofree gchar *count = g_strdup_printf("%u", lattice_reaction_get_count(r));
+			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
+
+			gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend, lattice_reaction_get_image(r),
+			                                                           REACTION_IMAGE_SIZE));
+			gtk_box_append(GTK_BOX(box), gtk_label_new(count));
+			chip = gtk_button_new();
+			gtk_button_set_child(GTK_BUTTON(chip), box);
+			gtk_accessible_update_property(GTK_ACCESSIBLE(chip), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
+			tip = g_strdup_printf("%s\n%s", name, what);
+		}
+		else
+			chip = gtk_button_new_with_label(text);
 		gtk_widget_add_css_class(chip, "lattice-reaction");
 		gtk_widget_add_css_class(chip, "flat");
 		if (lattice_reaction_get_mine(r))
 			gtk_widget_add_css_class(chip, "mine");
-		gtk_widget_set_tooltip_text(chip, lattice_reaction_get_mine(r) ? "Click to take yours back"
-		                                                               : "Click to add yours");
+		gtk_widget_set_tooltip_text(chip, tip != NULL ? tip : what);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-event",
 		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);
 		g_signal_connect(chip, "clicked", G_CALLBACK(on_reaction_clicked), chat);
-		gtk_box_append(GTK_BOX(bar), chip);
+		adw_wrap_box_append(ADW_WRAP_BOX(bar), chip);
 	}
 	add = gtk_button_new_from_icon_name("face-smile-symbolic");
 	gtk_widget_add_css_class(add, "lattice-reaction");
@@ -1060,7 +1145,7 @@ reactions_bar(
 	gtk_widget_set_tooltip_text(add, "Add a reaction");
 	g_object_set_data_full(G_OBJECT(add), "lattice-event", g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 	g_signal_connect(add, "clicked", G_CALLBACK(on_add_reaction_clicked), chat);
-	gtk_box_append(GTK_BOX(bar), add);
+	adw_wrap_box_append(ADW_WRAP_BOX(bar), add);
 	return bar;
 }
 
@@ -2243,4 +2328,66 @@ lattice_gtk_timeline_factory_new(
 	g_signal_connect(factory, "bind", G_CALLBACK(on_bind), chat);
 	g_signal_connect(factory, "unbind", G_CALLBACK(on_unbind), chat);
 	return factory;
+}
+
+/* ── make gui-smoke: a room whose media is hidden ────────────────────── */
+
+/* How many widgets of class @cls are under @widget; the first in @first. */
+static guint
+count_class(
+	GtkWidget    *widget,
+	const gchar  *cls,
+	GtkWidget   **first
+){
+	GtkWidget *child;
+	guint n = gtk_widget_has_css_class(widget, cls) ? 1 : 0;
+
+	if (n > 0 && first != NULL && *first == NULL)
+		*first = widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_class(child, cls, first);
+	return n;
+}
+
+static gboolean
+media_smoke_step(
+	gpointer user_data
+){
+	static guint step;
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *view = GTK_WIDGET(self->chat->view);
+	GtkWidget *card = NULL;
+	guint shown = count_class(view, "lattice-media", NULL);
+	guint hidden = count_class(view, "lattice-media-hidden", &card);
+
+	g_print("gui-smoke: media %s: %s shown, %s hidden\n", step == 0 ? "at first" : step == 1 ? "hidden" : step == 2
+	        ? "after Show" : "shown again", shown == 0 ? "none" : "some", hidden == 0 ? "none" : "some");
+	switch (step++)
+	{
+	case 0:
+		(void)lattice_app_set_room_media_hidden(self->app, self->chat->room_id, TRUE, NULL);
+		return G_SOURCE_CONTINUE;
+	case 1:
+		if (card != NULL)
+			g_signal_emit_by_name(gtk_widget_get_last_child(card), "clicked");
+		return G_SOURCE_CONTINUE;
+	case 2:
+		(void)lattice_app_set_room_media_hidden(self->app, self->chat->room_id, FALSE, NULL);
+		return G_SOURCE_CONTINUE;
+	default:
+		return G_SOURCE_REMOVE;
+	}
+}
+
+/*
+ * lattice_gtk_timeline_smoke_media:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_MEDIA=1, --demo): hides the open
+ * room's media, shows one picture with its button, and shows all again.
+ */
+void
+lattice_gtk_timeline_smoke_media(
+	LatticeGtkBackend *self
+){
+	g_timeout_add(900, media_smoke_step, self);
 }

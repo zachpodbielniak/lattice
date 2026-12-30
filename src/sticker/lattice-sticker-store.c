@@ -1220,6 +1220,61 @@ find_emoticon(
 	return NULL;
 }
 
+/**
+ * lattice_sticker_packs_find_emoticon:
+ * @packs: a #GListModel of #LatticeStickerPack
+ * @shortcode: a shortcode, without colons
+ *
+ * The custom emoji a message or a reaction can name: usable as one, with an
+ * `mxc://` image.  The first pack that has it wins.
+ *
+ * Returns: (transfer full) (nullable): it, or %NULL
+ */
+LatticeSticker *
+lattice_sticker_packs_find_emoticon(
+	GListModel  *packs,
+	const gchar *shortcode
+){
+	LatticeSticker *sticker;
+
+	g_return_val_if_fail(G_IS_LIST_MODEL(packs), NULL);
+	sticker = find_emoticon(packs, shortcode);
+	return sticker != NULL ? g_object_ref(sticker) : NULL;
+}
+
+/**
+ * lattice_sticker_packs_find_image:
+ * @packs: a #GListModel of #LatticeStickerPack
+ * @url: an `mxc://` URI
+ *
+ * Returns: (transfer full) (nullable): the first sticker or emoji whose
+ *   image is @url, or %NULL
+ */
+LatticeSticker *
+lattice_sticker_packs_find_image(
+	GListModel  *packs,
+	const gchar *url
+){
+	guint i;
+	guint k;
+
+	g_return_val_if_fail(G_IS_LIST_MODEL(packs), NULL);
+	for (i = 0; url != NULL && i < g_list_model_get_n_items(packs); i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
+		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
+
+		for (k = 0; k < g_list_model_get_n_items(stickers); k++)
+		{
+			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, k);
+
+			if (g_strcmp0(lattice_sticker_get_url(sticker), url) == 0)
+				return g_steal_pointer(&sticker);
+		}
+	}
+	return NULL;
+}
+
 /* A shortcode as it may appear in escaped HTML text: no markup characters. */
 static gboolean
 emoticon_code_char(

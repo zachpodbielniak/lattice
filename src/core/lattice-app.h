@@ -308,6 +308,34 @@ lattice_app_get_room(
 );
 
 gboolean
+lattice_app_get_room_media_hidden(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+gboolean
+lattice_app_set_room_media_hidden(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	gboolean      hidden,
+	GError      **error
+);
+
+gboolean
+lattice_app_get_media_shown(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_app_show_media(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+);
+
+gboolean
 lattice_app_can_animate_in_room(
 	LatticeApp  *self,
 	const gchar *room_id
