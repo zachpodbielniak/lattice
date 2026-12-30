@@ -50,15 +50,29 @@ vadjustment(
 }
 
 /*
- * lattice_gtk_chat_scroll_to_bottom:
+ * stop_glide:
+ *
+ * The view is placed from here on: a glide after a finger ends, and the
+ * rows measured on the way are not taken for the reader's scrolling.
+ */
+static void
+stop_glide(
+	LatticeGtkChat *chat
+){
+	if (!chat->widgets_gone && lattice_gtk_touch_stop_glide(chat->scroller))
+		chat->user_scroll_until = 0;
+}
+
+/*
+ * keep_at_bottom:
  *
  * Shows the newest row: GtkListView first brings the last item into view
  * (rows are realised lazily, so the adjustment's upper is an estimate
  * until then), then the adjustment goes to its end.  Later layout passes
  * that grow upper are followed through notify::upper.
  */
-void
-lattice_gtk_chat_scroll_to_bottom(
+static void
+keep_at_bottom(
 	LatticeGtkChat *chat
 ){
 	GtkAdjustment *adj;
@@ -76,6 +90,20 @@ lattice_gtk_chat_scroll_to_bottom(
 	adj = vadjustment(chat);
 	gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
 	chat->programmatic = FALSE;
+}
+
+/*
+ * lattice_gtk_chat_scroll_to_bottom:
+ *
+ * The reader asked for the newest row (the pill, a key, a message sent, a
+ * room opened): it wins over a glide after a finger too.
+ */
+void
+lattice_gtk_chat_scroll_to_bottom(
+	LatticeGtkChat *chat
+){
+	stop_glide(chat);
+	keep_at_bottom(chat);
 }
 
 /* How long a jump takes to come to rest: a few frames of rows being
@@ -114,6 +142,7 @@ lattice_gtk_chat_scroll_to_message(
 ){
 	lattice_follow_leave_bottom(chat->follow);
 	lattice_gtk_wheel_stop(chat->scroller);
+	stop_glide(chat);
 	gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_FOCUS, NULL);
 	g_clear_handle_id(&chat->jump_id, g_source_remove);
 	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
@@ -241,7 +270,7 @@ on_layout_changed(
 	adj = GTK_ADJUSTMENT(object);
 	if (lattice_follow_layout_changed(chat->follow, gtk_adjustment_get_value(adj),
 	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)))
-		lattice_gtk_chat_scroll_to_bottom(chat);	/* still shorter than the view: older history until it is not */
+		keep_at_bottom(chat);	/* still shorter than the view: older history until it is not */
 	fill_history(chat);
 }
 
@@ -429,7 +458,11 @@ on_items_changed(
 		own = lattice_timeline_item_get_is_own(last);
 	}
 	if (lattice_follow_items_added(chat->follow, added - removed, own))
-		lattice_gtk_chat_scroll_to_bottom(chat);
+	{
+		if (own)
+			stop_glide(chat);
+		keep_at_bottom(chat);
+	}
 	lattice_gtk_chat_mark_seen(chat);
 }
 

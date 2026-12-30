@@ -2328,11 +2328,46 @@ lattice_gtk_touch_follow_scroll(
 	f->func = func;
 	f->data = data;
 	g_object_set_data_full(G_OBJECT(events), "lattice-follow", f, g_free);
+	g_object_set_data(G_OBJECT(scroller), "lattice-touch-follow", f);   /* it lives as long as @events */
 	gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE);
 	g_signal_connect(events, "event", G_CALLBACK(on_follow_event), f);
 	g_signal_connect_object(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller)), "value-changed",
 	                        G_CALLBACK(on_follow_value), events, 0);
 	gtk_widget_add_controller(scroller, events);
+}
+
+/**
+ * lattice_gtk_touch_stop_glide:
+ * @scroller: a scrolled window given to lattice_gtk_touch_follow_scroll()
+ *
+ * Something else places the view now (jump to latest, a message that was
+ * searched for): GTK's own glide after a flick ends.  It sets the value at
+ * every frame, for two seconds and more, from where the finger left it: a
+ * jump meanwhile was undone at the next frame.  Not while a finger is on
+ * the view.
+ *
+ * Returns: whether the view was gliding after a finger
+ */
+gboolean
+lattice_gtk_touch_stop_glide(
+	GtkWidget *scroller
+){
+	Follow *f = g_object_get_data(G_OBJECT(scroller), "lattice-touch-follow");
+	GtkScrolledWindow *window = GTK_SCROLLED_WINDOW(scroller);
+	gboolean gliding;
+
+	if (f == NULL || f->down)
+		return FALSE;
+	gliding = f->fling_end != 0;
+	/* what comes next is not the reader's scrolling */
+	f->fling_end = 0;
+	if (gtk_scrolled_window_get_kinetic_scrolling(window))
+	{
+		/* GTK has no call for it: switched off, it lets go of the glide */
+		gtk_scrolled_window_set_kinetic_scrolling(window, FALSE);
+		gtk_scrolled_window_set_kinetic_scrolling(window, TRUE);
+	}
+	return gliding;
 }
 
 /* ── menus on a small screen ─────────────────────────────────────────── */
