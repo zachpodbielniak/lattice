@@ -369,6 +369,23 @@ breaks_runs(
 	       kind == LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING;
 }
 
+/* Whether @item is the newest event that came in view: by its id as well,
+ * as a timeline read anew has another item for the same event. */
+static gboolean
+is_seen(
+	LatticeTimelineModel *self,
+	LatticeTimelineItem  *item
+){
+	const gchar *event_id;
+
+	if (self->seen == NULL)
+		return FALSE;
+	if (item == self->seen)
+		return TRUE;
+	event_id = lattice_timeline_item_get_event_id(item);
+	return event_id != NULL && g_strcmp0(event_id, lattice_timeline_item_get_event_id(self->seen)) == 0;
+}
+
 /*
  * read_position:
  *
@@ -389,12 +406,35 @@ read_position(
 	{
 		LatticeTimelineItem *item = self->events->pdata[i - 1];
 
-		if (item == self->seen ||
+		if (is_seen(self, item) ||
 		    (self->fully_read != NULL &&
 		     g_strcmp0(lattice_timeline_item_get_event_id(item), self->fully_read) == 0))
 			return i - 1;
 	}
 	return G_MAXUINT;
+}
+
+/*
+ * drop_event:
+ *
+ * Takes @item out of the events.  When it is the newest one that came in
+ * view, the one before it is that now: what the reader has seen does not
+ * become new because a message went.
+ */
+static void
+drop_event(
+	LatticeTimelineModel *self,
+	LatticeTimelineItem  *item
+){
+	guint at;
+
+	if (is_seen(self, item) && g_ptr_array_find(self->events, item, &at))
+	{
+		LatticeTimelineItem *before = at > 0 ? self->events->pdata[at - 1] : NULL;
+
+		g_set_object(&self->seen, before);
+	}
+	g_ptr_array_remove(self->events, item);
 }
 
 /*
@@ -937,7 +977,7 @@ add_event(
 			unregister_reply(self, item);
 			g_hash_table_remove(self->dirty, item);
 			g_hash_table_remove(self->by_txn, data->txn_id);
-			g_ptr_array_remove(self->events, item);
+			drop_event(self, item);
 			lattice_timeline_model_replace_event(self, data);
 			rebuild(self);
 			return;
@@ -1190,7 +1230,7 @@ lattice_timeline_model_remove_local_echo(
 	journal(self, LATTICE_TIMELINE_OP_REMOVE_ECHO, NULL, txn_id, NULL, 0, NULL);
 	unregister_reply(self, item);
 	g_hash_table_remove(self->dirty, item);
-	g_ptr_array_remove(self->events, item);
+	drop_event(self, item);
 	g_hash_table_remove(self->by_txn, txn_id);
 	rebuild(self);
 	return TRUE;
@@ -1261,7 +1301,7 @@ lattice_timeline_model_remove_event(
 	g_hash_table_remove(self->by_id, event_id);
 	g_hash_table_remove(self->dirty, item);
 	refresh_replies(self, event_id);
-	g_ptr_array_remove(self->events, item);
+	drop_event(self, item);
 	rebuild(self);
 	return TRUE;
 }
@@ -1380,7 +1420,8 @@ lattice_timeline_model_get_n_events(
  * @self: a #LatticeTimelineModel
  *
  * Forgets every event, pending relation and receipt (for a timeline
- * reset or a gap that cannot be filled).
+ * reset or a gap that cannot be filled).  Where the reader is stays
+ * known, for when the events come again.
  */
 void
 lattice_timeline_model_clear(
@@ -1396,6 +1437,16 @@ lattice_timeline_model_clear(
 	g_hash_table_remove_all(self->replies);
 	g_hash_table_remove_all(self->receipts);
 	g_hash_table_remove_all(self->dirty);
+	/* the newest one seen is known by its id when the events come again; an
+	 * echo has none yet, so the one before it stands for it */
+	while (self->seen != NULL && lattice_timeline_item_get_event_id(self->seen) == NULL)
+	{
+		g_autoptr(LatticeTimelineItem) echo = g_object_ref(self->seen);
+
+		drop_event(self, echo);
+		if (self->seen == echo)
+			g_clear_object(&self->seen);
+	}
 	g_ptr_array_set_size(self->events, 0);
 	rebuild(self);
 }

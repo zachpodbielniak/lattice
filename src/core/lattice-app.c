@@ -3050,7 +3050,12 @@ lattice_app_mark_read(
 	g_return_if_fail(LATTICE_IS_APP(self));
 	if (lattice_app_get_app_lock(self) != NULL && lattice_app_lock_get_locked(lattice_app_get_app_lock(self)))
 		return;
-	timeline = lattice_app_get_timeline(self, room_id);
+	account = lattice_app_get_active_account(self);
+	/* only one that is there: "Mark all as read" comes by for every room */
+	if (self->demo != NULL)
+		timeline = lattice_demo_source_get_timeline(self->demo, room_id);
+	else
+		timeline = account != NULL ? lattice_account_peek_timeline_internal(account, room_id) : NULL;
 	if (timeline != NULL)
 		lattice_timeline_model_seen_internal(timeline);
 	if (self->demo != NULL)
@@ -3058,7 +3063,6 @@ lattice_app_mark_read(
 		lattice_demo_source_mark_read(self->demo, room_id);
 		return;
 	}
-	account = lattice_app_get_active_account(self);
 	if (account != NULL)
 		lattice_account_mark_read(account, room_id);
 }

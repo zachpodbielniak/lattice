@@ -430,6 +430,77 @@ test_marker_in_view(void)
 	g_signal_handler_disconnect(tl, handler);
 }
 
+/* What was read as it came stays read when the newest of it goes, and when
+ * the timeline is read anew before the server has answered. */
+static void
+test_marker_kept_away(void)
+{
+	g_autoptr(LatticeApp) app = lattice_app_new(NULL);
+	LatticeTimelineModel *tl;
+	gulong handler;
+	guint round;
+
+	lattice_app_activate_demo(app);
+	tl = lattice_app_get_timeline(app, LATTICE_DEMO_ROOM_ID);
+	say(tl, "$v1");
+	lattice_timeline_model_set_fully_read(tl, "$v1");
+	handler = g_signal_connect(tl, "items-changed", G_CALLBACK(on_rows_in_view), app);
+	say(tl, "$v2");
+	say(tl, "$v3");
+	g_signal_handler_disconnect(tl, handler);
+
+	/* the newest one goes: nothing is new, and what comes next is */
+	g_assert_true(lattice_timeline_model_remove_event(tl, "$v3"));
+	g_assert_null(read_up_to(tl));
+	say(tl, "$v4");
+	g_assert_cmpstr(read_up_to(tl), ==, "$v2");
+
+	/* the same events once more, as other items; the second time the one
+	 * that goes is known by its id alone */
+	for (round = 0; round < 2; round++)
+	{
+		lattice_timeline_model_clear(tl);
+		say(tl, "$v1");
+		say(tl, "$v2");
+		g_assert_null(read_up_to(tl));
+		say(tl, "$v4");
+		g_assert_cmpstr(read_up_to(tl), ==, "$v2");
+	}
+	g_assert_true(lattice_timeline_model_remove_event(tl, "$v2"));
+	g_assert_cmpstr(read_up_to(tl), ==, "$v1");
+}
+
+/* An own message that is still on its way has no id to be known by: when
+ * the timeline is read anew, the one before it stands for it. */
+static void
+test_marker_echo(void)
+{
+	g_autoptr(LatticeApp) app = lattice_app_new(NULL);
+	g_autoptr(LatticeEventData) echo = NULL;
+	LatticeTimelineModel *tl;
+	gulong handler;
+
+	lattice_app_activate_demo(app);
+	tl = lattice_app_get_timeline(app, LATTICE_DEMO_ROOM_ID);
+	say(tl, "$v1");
+	lattice_timeline_model_set_fully_read(tl, "$v1");
+	handler = g_signal_connect(tl, "items-changed", G_CALLBACK(on_rows_in_view), app);
+	say(tl, "$v2");
+	echo = lattice_event_data_new(NULL, LATTICE_DEMO_OWN_USER_ID, NOW_MS, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	echo->txn_id = g_strdup("t1");
+	lattice_event_data_set_body(echo, "mine", NULL);
+	lattice_timeline_model_add_local_echo(tl, echo);
+	g_signal_handler_disconnect(tl, handler);
+	g_assert_null(read_up_to(tl));
+
+	lattice_timeline_model_clear(tl);
+	say(tl, "$v1");
+	say(tl, "$v2");
+	g_assert_null(read_up_to(tl));
+	say(tl, "$v3");
+	g_assert_cmpstr(read_up_to(tl), ==, "$v2");
+}
+
 /* The app: --demo / LATTICE_DEMO, and the accessors frontends use. */
 static void
 test_app(void)
@@ -567,5 +638,7 @@ main(
 	g_test_add_func("/demo/pins", test_pins);
 	g_test_add_func("/demo/app", test_app);
 	g_test_add_func("/demo/marker-in-view", test_marker_in_view);
+	g_test_add_func("/demo/marker-kept-away", test_marker_kept_away);
+	g_test_add_func("/demo/marker-echo", test_marker_echo);
 	return g_test_run();
 }
