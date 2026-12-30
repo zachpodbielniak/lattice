@@ -197,7 +197,7 @@ Verification is not reciprocal by itself: each side records its own trust. When 
 
 ** Rooms and members
 
-The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet, or the room's full member list is not here yet: members are lazy-loaded), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
+The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet, or the room's full member list is not here yet: members are lazy-loaded), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header. The room list has the same mark: the lock (a dot in the terminal) is green when everybody in the room is verified and grey otherwise, not amber, because most rooms hold somebody unverified; a reset identity is a red warning sign there in GTK and libregnum. The web frontend's lock is an emoji and has no colour of its own.
 
 ** Identity resets
 
