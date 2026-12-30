@@ -382,7 +382,9 @@ on_locked_out_response(
  * @error: why the secret store is still closed
  *
  * "lattice is locked": another try, or, after Android destroyed the key
- * (%LATTICE_ERROR_NOT_FOUND), signing in again.
+ * (%LATTICE_ERROR_NOT_FOUND), signing in again.  When there is a key that
+ * does not open lattice's (%G_IO_ERROR_INVALID_DATA: damaged, or sealed with
+ * a key that is gone), both: nothing can tell whether it ever opens.
  */
 void
 lattice_gtk_locked_out_show(
@@ -390,6 +392,7 @@ lattice_gtk_locked_out_show(
 	const GError      *error
 ){
 	gboolean gone = g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	gboolean damaged = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA);
 	AdwDialog *dialog;
 
 	if (gone)
@@ -408,8 +411,15 @@ lattice_gtk_locked_out_show(
 		dialog = adw_alert_dialog_new("lattice is locked",
 		                              g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)
 		                              ? "Unlock it with " LATTICE_GTK_PHONE_KEY "."
+		                              : damaged
+		                              ? "Your phone's key does not open lattice's data. If it still does not after "
+		                                "another try, sign in again with your Matrix account. Your recovery key, or "
+		                                "another device, brings back your encrypted messages."
 		                              : error->message);
-		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "close", "Not now", "unlock", "Unlock", NULL);
+		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "close", "Not now", NULL);
+		if (damaged)
+			adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "reset", "Sign in again");
+		adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "unlock", "Unlock");
 		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "unlock", ADW_RESPONSE_SUGGESTED);
 		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "unlock");
 	}

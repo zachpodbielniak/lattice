@@ -78,6 +78,8 @@
 
 G_BEGIN_DECLS
 
+typedef struct _LatticeGtkShares LatticeGtkShares;
+
 /* Transcript geometry, in pixels. */
 #define LATTICE_GTK_AVATAR      (36)
 #define LATTICE_GTK_MAX_PANES   (6)
@@ -182,6 +184,7 @@ struct _LatticeGtkBackend
 	 * its upload (or a retry) still reads; wiped at teardown, and main()
 	 * flushes the I/O thread before exiting */
 	GPtrArray           *pasted_dirs;
+	LatticeGtkShares    *shares;           /* what other apps shared (lattice-gtk-share.c) */
 
 	LatticeApp          *app;          /* borrowed for the duration of run() */
 	AdwApplication      *adw_app;
@@ -559,6 +562,49 @@ lattice_gtk_accounts_start(
 void
 lattice_gtk_accounts_load(
 	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-share.c */
+void
+lattice_gtk_share_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_share_follow(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_share_take(
+	LatticeGtkBackend   *self,
+	const gchar         *target,
+	const gchar         *subject,
+	const gchar         *text,
+	const gchar         *directory,
+	const gchar * const *files
+);
+
+void
+lattice_gtk_share_teardown(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_share_smoke_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_composer_add_shared(
+	LatticeGtkChat *chat,
+	const gchar    *subject,
+	const gchar    *text
+);
+
+const gchar *
+lattice_gtk_composer_peek_text(
+	LatticeGtkChat *chat
 );
 
 /* lattice-gtk-system-key.c */
@@ -1367,6 +1413,7 @@ typedef struct
 	LatticeChatController *controller;  /* ref */
 	GWeakRef               account;     /* LatticeAccount: signed in when it was started */
 	gboolean               demo;        /* no account: the demo */
+	guint                  order;       /* a file on its way in: which one it is; 0 otherwise */
 } LatticeGtkTarget;
 
 LatticeGtkTarget *
