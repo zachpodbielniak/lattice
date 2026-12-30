@@ -88,6 +88,44 @@ on_zoom_changed(
 	apply_zoom(user_data);
 }
 
+static void
+on_zoom_toast_dismissed(
+	AdwToast *toast,
+	gpointer  user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->zoom_toast == toast)
+		g_clear_object(&self->zoom_toast);
+}
+
+/*
+ * show_zoom:
+ *
+ * One toast that follows the zoom.  A toast per step would queue, each for
+ * its five seconds, and keys pressed quickly would show zooms long gone.
+ */
+static void
+show_zoom(
+	LatticeGtkBackend *self,
+	gint               zoom
+){
+	g_autofree gchar *line = g_strdup_printf("Zoom %d %%", zoom);
+
+	if (self->zoom_toast == NULL)
+	{
+		self->zoom_toast = adw_toast_new(line);
+		adw_toast_set_timeout(self->zoom_toast, 2);
+		/* before what waits: it answers a key */
+		adw_toast_set_priority(self->zoom_toast, ADW_TOAST_PRIORITY_HIGH);
+		g_signal_connect_object(self->zoom_toast, "dismissed", G_CALLBACK(on_zoom_toast_dismissed), self, 0);
+	}
+	else
+		adw_toast_set_title(self->zoom_toast, line);
+	/* one that is up already starts its time again */
+	adw_toast_overlay_add_toast(self->toasts, g_object_ref(self->zoom_toast));
+}
+
 /* Saves a new zoom; ui.zoom's ::changed applies it. */
 static void
 set_zoom(
@@ -96,22 +134,24 @@ set_zoom(
 ){
 	g_autoptr(GError) error = NULL;
 	LatticeConfig *config = lattice_app_get_config(self->app);
-	g_autofree gchar *line = NULL;
 
 	zoom = CLAMP(zoom, ZOOM_MIN, ZOOM_MAX);
 	if (zoom == configured_zoom(self))
+	{
+		/* at the end of the range, or 100 % already: say so */
+		show_zoom(self, zoom);
 		return;
+	}
 	if (!lattice_config_set_int(config, "ui.zoom", zoom, &error))
 	{
 		lattice_gtk_toast(self, error->message);
 		return;
 	}
-	/* a configuration with no file yet (the demo, a first start) keeps
-	 * it in memory; an error saving is shown, the zoom still applies */
-	if (lattice_config_get_path(config) != NULL)
+	/* the demo makes no file; an error saving is shown, the zoom still
+	 * applies */
+	if (lattice_config_get_path(config) != NULL || !lattice_app_get_demo(self->app))
 		lattice_gtk_save_config(self, NULL);
-	line = g_strdup_printf("Zoom %d %%", zoom);
-	lattice_gtk_toast(self, line);
+	show_zoom(self, zoom);
 }
 
 static void
