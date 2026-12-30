@@ -18,16 +18,29 @@ On Linux, for 64-bit x86 (there is no 32-bit build):
 git submodule update --init --recursive
 make WINDOWS=1 -j8 all                # build/release-win-x86_64/lattice.exe
 make WINDOWS=1 -j8 windows-package    # the installer and the zip, in build/release-win-x86_64/dist
+make WINDOWS=1 -j8 windows-check      # the test programs, under Wine
 make WINDOWS=1 DEBUG=1 -j8 all        # build/debug-win-x86_64/lattice.exe
 #+end_src
 
 The first run fetches the libraries (about 230 MB) and, when =x86_64-w64-mingw32ucrt-gcc= is not installed, builds the toolchain container with rootless podman and runs inside it.
 
-- =ci/windows/Containerfile= is the toolchain: mingw-w64's gcc for the UCRT, Rust's Windows library for the vodozemac shim, NSIS. =lattice-windows-container.sh= builds the image the first time.
-- =lattice-windows-sysroot.sh= unpacks MSYS2's UCRT64 packages into =build/windows-sysroot=: GTK, libadwaita, libsoup, SQLCipher and what they need. Each download is checked against the SHA-256 in MSYS2's index; the index's own signature is not checked, only HTTPS stands behind it. MSYS2 has no fixed releases: a later run may get newer versions, and =packages.txt= (also in the package, under =share/licenses=) says which were used.
+- =ci/windows/Containerfile= is the toolchain: mingw-w64's gcc for the UCRT, Rust's Windows library for the vodozemac shim, NSIS, Wine. The packages are listed in =ci/windows/packages.txt=. =lattice-windows-container.sh= builds the image the first time and when that folder changes.
+- =lattice-windows-sysroot.sh= unpacks MSYS2's UCRT64 packages into =build/windows-sysroot=: GTK, libadwaita, libsoup, SQLCipher and what they need. The index has to carry a good signature by one of MSYS2's packagers, whose fingerprints are pinned in the script, and each download has to match the SHA-256 the index gives; otherwise the build stops ([[*The signing keys][The signing keys]]). MSYS2 has no fixed releases: a later run may get newer versions, and =packages.txt= (also in the package, under =share/licenses=) says which were used.
 - =WINDOWS=1= builds copies of the submodules in =build/windows-deps=, so a Linux build of the same tree is never mixed with it. Output is in =build/release-win-x86_64=.
 - =src/compat/lattice-windows.h= is force-included into our objects and those of =deps/= and stands in for the POSIX calls Windows lacks; no submodule is patched. The headers in =src/compat/windows/= are named as the POSIX ones that do not exist there.
 - =tools/lattice-windows-package.sh= reads the import tables to find every DLL, takes only the image loaders of =data/windows/loaders.cache=, and writes the zip and the installer (=data/windows/lattice.nsi=).
+
+** The signing keys
+
+=tools/lattice-windows-sysroot.sh= has the fingerprints of the two people who sign MSYS2's index, and =ci/windows/msys2-keys.gpg= their public keys, so nothing about trust is fetched. =gpgv= checks the signature. It says that MSYS2 made this index, not that it is the newest: a mirror could still hand out an old one that was signed then.
+
+MSYS2 changes its packagers rarely. When the check fails and [[https://www.msys2.org/dev/keyring/][MSYS2's keyring page]] names another key, compare the fingerprint there with the =packager-keyids= of [[https://github.com/msys2/MSYS2-keyring][MSYS2-keyring]], then change =signers= in the script and the file in the same commit:
+
+#+begin_src sh
+gpg --export-options export-minimal --export FINGERPRINT... > ci/windows/msys2-keys.gpg
+#+end_src
+
+A =build/windows-sysroot= from before the check is not looked at again: remove it to fetch it anew.
 
 * What differs from Linux
 
@@ -46,4 +59,18 @@ The first run fetches the libraries (about 230 MB) and, when =x86_64-w64-mingw32
 
 * Testing
 
-=make WINDOWS=1 windows-tests= builds the test programs as =.exe= files. They run on Windows, or under Wine with a =HOME= and =WINEPREFIX= of their own; a window only under =tools/lattice-headless.sh=, with =GDK_BACKEND= unset. Under Wine set =PANGOCAIRO_BACKEND=fc=: its DirectWrite gives Pango no fonts and every text is blank. Windows itself needs neither.
+=make WINDOWS=1 windows-check= builds the test programs as =.exe= files and runs them under Wine (=tools/lattice-windows-tests.sh=), with a home and a prefix in =build/release-win-x86_64/wine=, no display and no session bus. =windows-tests= only builds them. CI does both and keeps the installer and the zip ([[file:ci.org][ci.org]], =windows=). By hand, a window under Wine only under =tools/lattice-headless.sh=, with =GDK_BACKEND= unset. Under Wine set =PANGOCAIRO_BACKEND=fc=: its DirectWrite gives Pango no fonts and every text is blank. Windows itself needs neither.
+
+** What was tried where
+
+| | Wine | Windows 10 or 11 |
+|-+------+------------------|
+| The test programs (all but =WINDOWS_NO_TEST= in the =Makefile=) | every CI run | no |
+| Install, install over an older version, uninstall | by hand | installed on one laptop (0.67.5); the rest no |
+| Choose a passphrase, sign in | by hand, to =lattice-mock-hs= | on that laptop, reported by its user |
+| Read in an encrypted room | no | on that laptop, reported by its user |
+| Send in an encrypted room | no | not confirmed |
+| A notification, and a click on it | no | no |
+| Restart, sign out | sign-out in the test programs | no |
+
+The Windows version of that laptop is not known. Write down here what was tried, with the version of Windows and of lattice, when somebody goes through the list.

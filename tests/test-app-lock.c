@@ -743,6 +743,7 @@ check_passphrase(
 	LatticeAccountManager *manager;
 	LatticeAppLock *lock;
 	GAsyncResult *result = NULL;
+	gboolean opened;
 	gint64 deadline;
 
 	if (backend != NULL)
@@ -757,8 +758,9 @@ check_passphrase(
 	g_assert_cmpint(lattice_app_lock_get_method(lock), ==, LATTICE_APP_LOCK_METHOD_NONE);
 	lattice_account_manager_unlock_async(manager, NULL, store_result, &result);
 	await(&result);
-	(void)lattice_account_manager_unlock_finish(manager, result, &error);
-	g_assert_no_error(error);
+	opened = lattice_account_manager_unlock_finish(manager, result, &error);
+	g_assert_no_error(error); /* first: it says why */
+	g_assert_true(opened);
 	g_clear_object(&result);
 
 	/* the verifier is derived in the background */

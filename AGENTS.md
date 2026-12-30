@@ -172,6 +172,7 @@ make gir                                 # build/release/Lattice-1.0.gir and .ty
 make gi-check                            # exercise the typelib from python3-gobject (scratch HOME, no display)
 make ANDROID=1 [ANDROID_ARCH=x86_64] LIBREDROID_DIR=/path all  # the GTK frontend as an APK, build/release-android-aarch64/
 make WINDOWS=1 all | windows-package     # lattice.exe (build/release-win-x86_64/), + zip and installer; docs/development/windows.org
+make WINDOWS=1 windows-check             # its test programs under Wine, in a prefix of their own (no display, no session bus)
 make deps                                # build the vendored yaml-glib, matrix-glib and (SUET=1) tallow
 make config-files                        # regenerate data/default-config.yaml and docs/configuration/options.org
 make layering-check                      # library-first rules (see above)
@@ -292,10 +293,10 @@ tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless 
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
 android.mk, data/android/    make ANDROID=1: libredroid's configuration and the APK (docs/development/android.org)
-ci/windows/, data/windows/   make WINDOWS=1: the toolchain image; icon, manifest, installer (docs/development/windows.org)
+ci/windows/, data/windows/   make WINDOWS=1: the toolchain image, its packages, MSYS2's signing keys; icon, manifest, installer (docs/development/windows.org)
 Formula/lattice.rb           the Homebrew formula: this repository is its own tap (docs/development/macos.org)
 ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every GitLab CI job); ci/android/: the image and release step of the Android job
-.forgejo/workflows/android.yml  Forgejo Actions: the APK of a version tag;  .gitlab-ci.yml: GitLab CI (the test jobs)
+.forgejo/workflows/android.yml  Forgejo Actions: the APK of a version tag;  .forgejo/workflows/windows.yml: the Windows installer of one;  .gitlab-ci.yml: GitLab CI (the test jobs)
 data/default-config.yaml     GENERATED: the commented default config of every system (the library renders this system's)
 data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local); .lrg2d.desktop.in: "Lattice (lrg2d)", with LRG_BACKEND=1
 data/logo.png                the logo (1024x1024, transparent); data/logo-256x256.png is the desktop icon

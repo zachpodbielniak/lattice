@@ -5,21 +5,15 @@
 #
 # gcc for Windows against the UCRT (the C runtime of MSYS2's UCRT64
 # packages, which tools/lattice-windows-sysroot.sh fetches), Rust's Windows
-# standard library for the vodozemac shim, and NSIS for the installer.
+# standard library for the vodozemac shim, NSIS for the installer and Wine
+# for the test programs: packages.txt, which CI reads too.
 #
 #   podman build -f ci/windows/Containerfile -t lattice-windows ci/windows
 
 FROM registry.fedoraproject.org/fedora:45
 
-RUN dnf -y install --setopt=install_weak_deps=False \
-        make git-core diffutils findutils which python3 perl-interpreter pkgconf-pkg-config \
-        gcc glib2-devel zstd bsdtar curl ImageMagick librsvg2-tools \
-        ucrt64-gcc ucrt64-gcc-c++ ucrt64-binutils ucrt64-winpthreads-static \
-        cargo rust-std-static-x86_64-pc-windows-gnu \
-        mingw-nsis-base mingw32-nsis \
- && dnf clean all
-
-# what copies deps/ for the Windows build (config.mk, DEPS_DIR)
-RUN dnf -y install --setopt=install_weak_deps=False rsync && dnf clean all
+COPY packages.txt /tmp/packages.txt
+RUN grep -v '^#' /tmp/packages.txt | xargs dnf -y install --setopt=install_weak_deps=False \
+ && dnf clean all && rm /tmp/packages.txt
 
 WORKDIR /src

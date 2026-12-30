@@ -626,6 +626,10 @@ windows-tests: $(TEST_BINS)
 .PHONY: windows-package  ## The Windows installer and zip in build/release-win-x86_64/dist (WINDOWS=1)
 windows-package: $(BIN_TARGET)
 	tools/lattice-windows-package.sh $(OUTDIR) $(WINDOWS_SYSROOT) $(VERSION)
+
+.PHONY: windows-check  ## Run the Windows test programs under Wine, in a prefix of their own (WINDOWS=1)
+windows-check: windows-tests windows-package
+	tools/lattice-windows-tests.sh $(OUTDIR)
 endif
 
 $(BIN_TARGET): $(CLIENT_OBJECTS) $(WINDOWS_RES) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
