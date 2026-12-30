@@ -4104,6 +4104,16 @@ lattice_account_get_bridge_internal(
 	return self->bridge;
 }
 
+LatticeTimelineModel *
+lattice_account_peek_timeline_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	if (self->remote != NULL)
+		return lattice_remote_account_peek_timeline(self->remote, room_id);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_peek_timeline(self->bridge, room_id) : NULL;
+}
+
 /**
  * lattice_account_get_timeline:
  * @self: a #LatticeAccount

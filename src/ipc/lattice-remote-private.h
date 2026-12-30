@@ -117,6 +117,13 @@ lattice_remote_account_get_rooms(
 	LatticeRemoteAccount *self
 );
 
+/* The timeline of a room when this client has it, else NULL: opens nothing. */
+G_GNUC_INTERNAL LatticeTimelineModel *
+lattice_remote_account_peek_timeline(
+	LatticeRemoteAccount *self,
+	const gchar          *room_id
+);
+
 G_GNUC_INTERNAL LatticeTimelineModel *
 lattice_remote_account_get_timeline(
 	LatticeRemoteAccount *self,
