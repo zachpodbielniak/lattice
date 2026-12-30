@@ -67,7 +67,7 @@ A =build/windows-sysroot= from before the check is not looked at again: remove i
 |-+------+------------------|
 | The test programs (all but =WINDOWS_NO_TEST= in the =Makefile=) | every CI run | no |
 | Install, uninstall, install again | by hand | yes; nothing left in the Start menu |
-| Install over an older version | by hand | not confirmed |
+| Install over an older version | by hand | yes (a test build of 0.69.0 with this branch) |
 | "Run Lattice" at the end of the installer | no | started, but behind other windows; changed since, not tried again |
 | Choose a passphrase, sign in | by hand, to =lattice-mock-hs= | yes (0.67.5) |
 | Read and send in an encrypted room | no | yes |
