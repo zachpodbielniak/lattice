@@ -12,6 +12,8 @@
 # nothing), GTK's data, lattice's themes.  OUTDIR/dist gets the zip and,
 # where makensis is, the installer.
 set -euo pipefail
+# with one set, cd prints the folder it chose, and the paths below hold two lines
+unset CDPATH
 
 out="${1:?usage: $0 OUTDIR SYSROOT VERSION}"
 root="$(cd "${2:?}" && pwd -P)/ucrt64"
@@ -78,7 +80,7 @@ find "$stage" -name '*.dll.a' -delete
 
 name="lattice-$version-windows-x86_64"
 rm -f "$out/dist/$name".*
-rm -rf "$out/$name"
+rm -rf "${out:?}/${name:?}"
 cp -r "$stage" "$out/$name"
 (cd "$out" && bsdtar -a -cf "dist/$name.zip" "$name")
 rm -rf "${out:?}/$name"

@@ -22,7 +22,7 @@ make WINDOWS=1 -j8 windows-check      # the test programs, under Wine
 make WINDOWS=1 DEBUG=1 -j8 all        # build/debug-win-x86_64/lattice.exe
 #+end_src
 
-The first run fetches the libraries (about 230 MB) and, when =x86_64-w64-mingw32ucrt-gcc= is not installed, builds the toolchain container with rootless podman and runs inside it.
+The first run fetches the libraries (about 230 MB) and, when =x86_64-w64-mingw32ucrt-gcc= is not installed, builds the toolchain container with rootless podman and does all of it in there, the unpacking too: the computer itself needs only make, git and podman. When a mirror of MSYS2 does not answer, =LATTICE_MSYS2_MIRROR=https://repo.msys2.org/mingw/ucrt64= asks its main server; the signature of the index is checked all the same.
 
 - =ci/windows/Containerfile= is the toolchain: mingw-w64's gcc for the UCRT, Rust's Windows library for the vodozemac shim, NSIS, Wine. The packages are listed in =ci/windows/packages.txt=. =lattice-windows-container.sh= builds the image the first time and when that folder changes.
 - =lattice-windows-sysroot.sh= unpacks MSYS2's UCRT64 packages into =build/windows-sysroot=: GTK, libadwaita, libsoup, SQLCipher and what they need. The index has to carry a good signature by one of MSYS2's packagers, whose fingerprints are pinned in the script, and each download has to match the SHA-256 the index gives; otherwise the build stops ([[*The signing keys][The signing keys]]). MSYS2 has no fixed releases: a later run may get newer versions, and =packages.txt= (also in the package, under =share/licenses=) says which were used.

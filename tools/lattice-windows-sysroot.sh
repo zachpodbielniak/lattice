@@ -14,6 +14,8 @@
 # against that.  A package that is already there is not fetched again.
 # DIR/packages.txt names the versions, for the notes of a build.
 set -euo pipefail
+# with one set, cd prints the folder it chose, and the paths below hold two lines
+unset CDPATH
 
 mirror="${LATTICE_MSYS2_MIRROR:-https://mirror.msys2.org/mingw/ucrt64}"
 dir="${1:?usage: $0 DIR}"

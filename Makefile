@@ -46,14 +46,14 @@ include android.mk
 else ifeq ($(WINDOWS)$(LATTICE_WINDOWS_READY),1)
 # ── Windows: the libraries first, then this Makefile again ─────────────
 #
-# In the toolchain container when this computer lacks the cross compiler,
-# otherwise right here.  The first goal runs it once with all of them.
+# Both in the toolchain container when this computer lacks the cross
+# compiler, otherwise right here.  The first goal runs it once with all of them.
 LATTICE_GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
 LATTICE_WINDOWS_IN := $(if $(shell command -v x86_64-w64-mingw32ucrt-gcc 2>/dev/null),,tools/lattice-windows-container.sh)
 .PHONY: $(LATTICE_GOALS)
 $(firstword $(LATTICE_GOALS)):
 	@test -f build/windows-sysroot/packages.txt || test -n "$(WINDOWS_SYSROOT)" || \
-		tools/lattice-windows-sysroot.sh build/windows-sysroot
+		$(LATTICE_WINDOWS_IN) tools/lattice-windows-sysroot.sh build/windows-sysroot
 	+@$(LATTICE_WINDOWS_IN) $(if $(LATTICE_WINDOWS_IN),make,$(MAKE)) --no-print-directory \
 		$(if $(LATTICE_WINDOWS_IN),$(filter -j%,$(MAKEFLAGS))) LATTICE_WINDOWS_READY=1 $(MAKEOVERRIDES) $(MAKECMDGOALS)
 $(filter-out $(firstword $(LATTICE_GOALS)),$(LATTICE_GOALS)):

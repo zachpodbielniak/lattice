@@ -13,6 +13,8 @@
 # Each program has its own folders.  Wine is not Windows: what only Windows
 # shows is in docs/development/windows.org.
 set -euo pipefail
+# with one set, cd prints the folder it chose, and the paths below hold two lines
+unset CDPATH
 
 out="$(cd "${1:?usage: $0 OUTDIR [TEST...]}" && pwd -P)"
 shift

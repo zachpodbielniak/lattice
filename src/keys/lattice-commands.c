@@ -5208,7 +5208,7 @@ compare_key_hits(
  * beside those.
  *
  * Returns: (transfer full) (element-type LatticeCandidate): per command its
- *   name as the value, its description as the label and a key as the detail
+ *   description as the label, its name as the detail and a key as the value
  */
 GPtrArray *
 lattice_commands_search_keys(
