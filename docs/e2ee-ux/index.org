@@ -197,7 +197,7 @@ Verification is not reciprocal by itself: each side records its own trust. When 
 
 ** Rooms and members
 
-The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet, or the room's full member list is not here yet: members are lazy-loaded), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
+The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet, or the room's full member list is not here yet: members are lazy-loaded), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. A change is told by the room list item's =notify::flags=, which the header of an open room follows (=/room-list/flags-notify=). GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
 
 ** Identity resets
 
