@@ -1352,8 +1352,13 @@ on_got_headers(
 	headers = soup_server_message_get_request_headers(msg);
 	length = soup_message_headers_get_encoding(headers) == SOUP_ENCODING_CONTENT_LENGTH
 		? soup_message_headers_get_content_length(headers) : 0;
-	/* over htmx-glib's cap: its handler ran first and has the connection */
-	if (length > 0 && (guint64)length > self->body_cap)
+	/*
+	 * Over htmx-glib's cap, which a negative length is as unsigned: its
+	 * handler ran first and has the connection, whatever status the message
+	 * already had (htmx-glib 1.3.0 or later).  Taking it again would drop
+	 * its reference twice.
+	 */
+	if ((guint64)length > self->body_cap)
 		return;
 	if (soup_message_headers_get_encoding(headers) == SOUP_ENCODING_CHUNKED ||
 	    (length > 0 && (guint64)length > message_limit(self, msg)))

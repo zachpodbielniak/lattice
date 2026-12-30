@@ -80,7 +80,7 @@ Bump =config.mk= in the change's own commit (or the last commit of a run), run t
 | =deps/libre-query-language= | =v0.40.0= |
 | =deps/ai-glib= | =v0.31.0= |
 | =deps/yaml-glib= | =v1.0.6= |
-| =deps/htmx-glib= | =v1.2.0= |
+| =deps/htmx-glib= | =v1.3.0= |
 | =deps/luajit= | commit =b82d612= of =v2.1= (upstream tags no releases); built for Android only |
 
 Rules:
