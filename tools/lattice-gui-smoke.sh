@@ -511,7 +511,7 @@ space_menus () {
 			XDG_CACHE_HOME="${shome}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
 			LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
 			LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_GUI_SMOKE_SPACES="${run}" \
-			LATTICE_GUI_SMOKE_HOLD_S="$([[ "${run}" == drag ]] && echo 12 || echo 2)" \
+			LATTICE_GUI_SMOKE_HOLD_S=2 REAL_DRAG_AFTER='gui-smoke: spaces: ready to drag' \
 			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-spaces-${run}.png")" \
 			"${command[@]}" > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
 		while IFS= read -r -d '|' line
