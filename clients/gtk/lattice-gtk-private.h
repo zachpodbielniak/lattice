@@ -2763,6 +2763,11 @@ lattice_gtk_touch_follow_scroll(
 	gpointer                   data
 );
 
+gboolean
+lattice_gtk_touch_stop_glide(
+	GtkWidget *scroller
+);
+
 gchar *
 lattice_gtk_touch_link_at(
 	GtkWidget *widget,

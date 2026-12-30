@@ -159,7 +159,8 @@ look_at(
 	if (GTK_IS_POPOVER(widget) && gtk_widget_has_css_class(widget, "touch-selection"))
 		g_string_append(look->menu, "[GTK's own]");
 	/* their buttons are places too, and what they say is no state */
-	if (widget == look->backend->mb_buttons || gtk_widget_has_css_class(widget, "lattice-video-card"))
+	if (widget == look->backend->mb_buttons || widget == look->backend->chat->pill ||
+	    gtk_widget_has_css_class(widget, "lattice-video-card"))
 		labels = look->other;
 	if (GTK_IS_LABEL(widget))
 	{
