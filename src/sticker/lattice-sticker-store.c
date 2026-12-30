@@ -1123,6 +1123,36 @@ lattice_sticker_store_search(
 	return lattice_sticker_packs_search(G_LIST_MODEL(self->packs), query, usage, limit);
 }
 
+/* The emoticon each name stands for: the first with an mxc:// image, as
+ * find_emoticon() has it, or else the first.  The packs own what is in it. */
+static GHashTable *
+emoticons_by_name(
+	GListModel *packs
+){
+	GHashTable *named = g_hash_table_new(g_str_hash, g_str_equal);
+	guint p;
+	guint i;
+
+	for (p = 0; p < g_list_model_get_n_items(packs); p++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, p);
+		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
+
+		for (i = 0; i < g_list_model_get_n_items(stickers); i++)
+		{
+			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, i);
+			const gchar *name = lattice_sticker_get_shortcode(sticker);
+			LatticeSticker *had = g_hash_table_lookup(named, name);
+
+			if ((lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_EMOTICON) == 0)
+				continue;
+			if (had == NULL || (lattice_sticker_get_url(had) == NULL && lattice_sticker_get_url(sticker) != NULL))
+				g_hash_table_replace(named, (gpointer)name, sticker);
+		}
+	}
+	return named;
+}
+
 /**
  * lattice_sticker_packs_search:
  * @packs: a #GListModel of #LatticeStickerPack (local, account or room
@@ -1136,6 +1166,11 @@ lattice_sticker_store_search(
  * case-insensitive, prefix matches first (in pack order), then
  * substring matches.
  *
+ * With %LATTICE_STICKER_USAGE_EMOTICON every name is there once: the emoji
+ * `:name:` stands for in a message
+ * (lattice_sticker_packs_find_emoticon()), not those of later packs that
+ * are called the same.  Stickers are sent as they are, so all are listed.
+ *
  * Returns: (transfer full): a #GListModel of #LatticeSticker
  */
 GListModel *
@@ -1145,6 +1180,7 @@ lattice_sticker_packs_search(
 	LatticeStickerUsage  usage,
 	guint                limit
 ){
+	g_autoptr(GHashTable) named = NULL;
 	g_autofree gchar *needle = NULL;
 	GListStore *results;
 	guint pass;
@@ -1164,6 +1200,8 @@ lattice_sticker_packs_search(
 	results = g_list_store_new(LATTICE_TYPE_STICKER);
 	found = 0;
 	n_packs = g_list_model_get_n_items(packs);
+	if (usage == LATTICE_STICKER_USAGE_EMOTICON)
+		named = emoticons_by_name(packs);
 	/* pass 0: prefix matches; pass 1: substring matches that are not prefixes */
 	for (pass = 0; pass < 2 && found < limit; pass++)
 	{
@@ -1187,6 +1225,13 @@ lattice_sticker_packs_search(
 				hit = strstr(code, needle);
 				if (hit == NULL || (pass == 0 && hit != code) || (pass == 1 && hit == code))
 					continue;
+				/* taken out as it is listed: a pack may be there twice */
+				if (named != NULL)
+				{
+					if (g_hash_table_lookup(named, lattice_sticker_get_shortcode(sticker)) != sticker)
+						continue;
+					g_hash_table_remove(named, lattice_sticker_get_shortcode(sticker));
+				}
 				g_list_store_append(results, sticker);
 				found++;
 			}

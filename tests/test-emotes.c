@@ -903,6 +903,18 @@ add_emojis(
 	return change_done(f, &result, error);
 }
 
+/* "0/3 1/3 ": what emoji-progress told */
+static void
+on_emoji_progress(
+	LatticeAccount *account,
+	guint           done,
+	guint           total,
+	gpointer        user_data
+){
+	(void)account;
+	g_string_append_printf(user_data, "%u/%u ", done, total);
+}
+
 /* several pictures are one change: all of them, or nothing */
 static void
 test_add_emojis(void)
@@ -923,6 +935,7 @@ test_add_emojis(void)
 	const gchar *paths[] = { logo, logo, logo, NULL };
 	const gchar *two_paths[] = { logo, logo, NULL };
 	const gchar *bad_paths[] = { logo, logo, text, NULL };
+	g_autoptr(GString) progress = g_string_new(NULL);
 	JsonObject *images;
 	guint uploads;
 	guint puts;
@@ -932,10 +945,13 @@ test_add_emojis(void)
 	TH_WAIT_UNTIL(lattice_account_get_sync_state(f.account) == LATTICE_SYNC_STATE_ONLINE);
 
 	f.th->number_uploads = TRUE;
+	g_signal_connect(f.account, "emoji-progress", G_CALLBACK(on_emoji_progress), progress);
 	/* one write, with what was there */
 	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
 	g_assert_true(add_emojis(&f, NULL, three, paths, &error));
 	g_assert_no_error(error);
+	/* told as they went, before the answer */
+	g_assert_cmpstr(progress->str, ==, "0/3 1/3 2/3 3/3 ");
 	g_assert_cmpuint(f.th->uploads, ==, 3);
 	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts + 1);
 	images = images_put(&f, parser, USER_PACK_PUT);
@@ -956,6 +972,7 @@ test_add_emojis(void)
 
 	/* one that cannot be added: nothing is uploaded or written, and the
 	 * reason names it */
+	g_string_truncate(progress, 0);
 	uploads = f.th->uploads;
 	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
 	g_assert_true(g_file_set_contents(text, "no picture", -1, NULL));
@@ -996,6 +1013,7 @@ test_add_emojis(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
 	g_assert_cmpuint(f.th->uploads, ==, uploads);
+	g_assert_cmpstr(progress->str, ==, "");
 	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts);
 
 	/* the server takes none of them: nothing is written */
@@ -1012,6 +1030,64 @@ test_add_emojis(void)
 
 	g_unlink(text);
 	fixture_clear(&f);
+}
+
+static LatticeStickerPack *
+pack_of(
+	const gchar         *id,
+	LatticeStickerUsage  usage,
+	const gchar         *name,
+	const gchar         *url
+){
+	g_autoptr(GError) error = NULL;
+	LatticeStickerPack *pack = lattice_sticker_pack_new(id, id, &error);
+	g_autoptr(LatticeSticker) sticker = lattice_sticker_new(name, &error);
+
+	g_assert_no_error(error);
+	lattice_sticker_pack_set_usage(pack, usage);
+	if (url != NULL)
+		g_assert_true(lattice_sticker_set_url(sticker, url, &error));
+	g_assert_true(lattice_sticker_pack_add_sticker(pack, sticker, &error));
+	return pack;
+}
+
+/* a name in several packs is one emoji, the one a message gets */
+static void
+test_search_same_name(void)
+{
+	const LatticeStickerUsage both = LATTICE_STICKER_USAGE_STICKER | LATTICE_STICKER_USAGE_EMOTICON;
+	g_autoptr(GListStore) packs = g_list_store_new(LATTICE_TYPE_STICKER_PACK);
+	g_autoptr(LatticeStickerPack) local = pack_of("local", both, "trend", NULL);
+	g_autoptr(LatticeStickerPack) stickers = pack_of("stickers", LATTICE_STICKER_USAGE_STICKER, "trend",
+	                                                 "mxc://mock.test/sticker");
+	g_autoptr(LatticeStickerPack) mine = pack_of("mine", both, "trend", "mxc://mock.test/mine");
+	g_autoptr(LatticeStickerPack) room = pack_of("room", both, "trend", "mxc://mock.test/room");
+	g_autoptr(LatticeStickerPack) other = pack_of("other", both, "trend2", NULL);
+	g_autoptr(GListModel) emoji = NULL;
+	g_autoptr(GListModel) all = NULL;
+	g_autoptr(LatticeSticker) first = NULL;
+	g_autoptr(LatticeSticker) second = NULL;
+	g_autoptr(LatticeSticker) sent = NULL;
+
+	g_list_store_append(packs, local);
+	g_list_store_append(packs, stickers);
+	g_list_store_append(packs, mine);
+	g_list_store_append(packs, room);
+	g_list_store_append(packs, room);
+	g_list_store_append(packs, other);
+	emoji = lattice_sticker_packs_search(G_LIST_MODEL(packs), "tre", LATTICE_STICKER_USAGE_EMOTICON, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(emoji), ==, 2);
+	first = g_list_model_get_item(emoji, 0);
+	g_assert_cmpstr(lattice_sticker_get_url(first), ==, "mxc://mock.test/mine");
+	sent = lattice_sticker_packs_find_emoticon(G_LIST_MODEL(packs), "trend");
+	g_assert_true(sent == first);
+	/* one without a picture on the server is still found */
+	second = g_list_model_get_item(emoji, 1);
+	g_assert_cmpstr(lattice_sticker_get_shortcode(second), ==, "trend2");
+
+	/* stickers of one name are different ones */
+	all = lattice_sticker_packs_search(G_LIST_MODEL(packs), "trend", LATTICE_STICKER_USAGE_STICKER, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(all), ==, 6);
 }
 
 static void
@@ -1217,6 +1293,7 @@ main(
 	g_test_add_func("/emotes/publish", test_publish);
 	g_test_add_func("/emotes/add-emoji", test_add_emoji);
 	g_test_add_func("/emotes/add-emojis", test_add_emojis);
+	g_test_add_func("/emotes/search-same-name", test_search_same_name);
 	g_test_add_func("/emotes/suggest-shortcode", test_suggest_shortcode);
 	g_test_add_func("/emotes/emoji-commands", test_emoji_commands);
 	g_test_add_func("/emotes/demo", test_demo);

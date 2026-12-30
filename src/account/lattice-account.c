@@ -175,6 +175,7 @@ enum
 	SIGNAL_ROOMS_CHANGED,
 	SIGNAL_ROOM_JOINED,
 	SIGNAL_INCOMING_CALL,
+	SIGNAL_EMOJI_PROGRESS,
 	N_SIGNALS
 };
 
@@ -610,6 +611,20 @@ lattice_account_class_init(
 	 */
 	signals[SIGNAL_INCOMING_CALL] = g_signal_new("incoming-call", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                             NULL, NULL, NULL, G_TYPE_NONE, 1, LATTICE_TYPE_CALL);
+	/**
+	 * LatticeAccount::emoji-progress:
+	 * @self: the account
+	 * @done: how many of the pictures are on the server
+	 * @total: how many are added
+	 *
+	 * lattice_account_add_emojis_async() is at work: told when the first
+	 * picture is about to be uploaded (@done is 0) and after each.  With
+	 * the last one the emoji are not there yet: the pack is still written.
+	 *
+	 * Since: 0.70.1
+	 */
+	signals[SIGNAL_EMOJI_PROGRESS] = g_signal_new("emoji-progress", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                              NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_UINT, G_TYPE_UINT);
 }
 
 static void
@@ -740,6 +755,16 @@ lattice_account_report_internal(
 	const gchar    *message
 ){
 	g_signal_emit(self, signals[SIGNAL_ACTION_FAILED], 0, message);
+}
+
+/* So many of the emoji being added are uploaded. */
+void
+lattice_account_emit_emoji_progress_internal(
+	LatticeAccount *self,
+	guint           done,
+	guint           total
+){
+	g_signal_emit(self, signals[SIGNAL_EMOJI_PROGRESS], 0, done, total);
 }
 
 /* ── the transport and configuration ─────────────────────────────────── */

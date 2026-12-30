@@ -2292,9 +2292,9 @@ on_emoji_named(
 		return;
 	}
 	choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
-	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Only me", "in every room, on all my devices",
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Me", "in every room; everyone sees them",
 	                                               "me"));
-	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "This room", "everyone in it can use it",
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "This room", "everyone can use it, only here",
 	                                               "room"));
 	lattice_minibuffer_read(a->self->minibuffer, "Emoji for:", NULL, choices, NULL, NULL, NULL, TRUE,
 	                        on_emoji_for_whom, emoji_ask_copy(a, a->path, name), emoji_ask_free);

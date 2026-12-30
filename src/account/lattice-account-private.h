@@ -385,6 +385,13 @@ lattice_account_sync_mode_internal(
 );
 
 G_GNUC_INTERNAL void
+lattice_account_emit_emoji_progress_internal(
+	LatticeAccount *self,
+	guint           done,
+	guint           total
+);
+
+G_GNUC_INTERNAL void
 lattice_account_report_internal(
 	LatticeAccount *self,
 	const gchar    *message

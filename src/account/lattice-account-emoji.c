@@ -357,6 +357,7 @@ on_picture_uploaded(
 		return;
 	}
 	job->at++;
+	lattice_account_emit_emoji_progress_internal(g_task_get_source_object(task), job->at, job->pictures->len);
 	upload_next(task);
 }
 
@@ -372,6 +373,8 @@ upload_next(
 		add_pictures(task);
 		return;
 	}
+	if (job->at == 0)
+		lattice_account_emit_emoji_progress_internal(g_task_get_source_object(task), 0, job->pictures->len);
 	picture = g_ptr_array_index(job->pictures, job->at);
 	matrix_media_manager_upload_async(matrix_client_get_media_manager(job->client), picture->upload->data,
 	                                  picture->upload->mimetype, picture->upload->filename,
@@ -606,7 +609,8 @@ read_pictures(
  * what is there.
  *
  * It is one change: the pack gets all of them or none.  Every picture is
- * checked before the first is uploaded.  A name that is taken, or given
+ * checked before the first is uploaded; #LatticeAccount::emoji-progress
+ * tells how far the uploads are.  A name that is taken, or given
  * twice, and more than %LATTICE_ACCOUNT_MAX_NEW_EMOJI are refused with
  * %LATTICE_ERROR_INVALID, a room the user may not change with
  * %LATTICE_ERROR_DENIED, before anything is read or sent.

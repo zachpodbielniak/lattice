@@ -61,11 +61,16 @@ typedef struct
 	GPtrArray         *chosen;      /* Chosen */
 	gboolean           closed;
 	gboolean           busy;
+	gboolean           adding;      /* busy with lattice_account_add_emojis_async() */
+	GHashTable        *open;        /* the packs whose list was opened or closed by hand: id -> GINT */
 	AdwDialog         *dialog;
 	GtkWidget         *choose;
 	GtkWidget         *names;       /* AdwPreferencesGroup: the rows of @chosen */
 	GtkWidget         *whom;        /* AdwComboRow */
 	GtkWidget         *add;
+	GtkWidget         *taken;       /* a box: names that are taken, and a way out */
+	GtkWidget         *taken_text;
+	GtkWidget         *progress;
 	GtkWidget         *status;
 	GtkWidget         *lists;       /* a box of AdwPreferencesGroup */
 } EmojiView;
@@ -90,6 +95,7 @@ view_free(
 	g_object_unref(view->account);
 	g_free(view->room_id);
 	g_ptr_array_unref(view->chosen);
+	g_hash_table_unref(view->open);
 	g_free(view);
 }
 
@@ -138,20 +144,61 @@ name_chosen(
 	return FALSE;
 }
 
+/* Whether the emoji are for the room, not for the user. */
+static gboolean
+for_room(
+	EmojiView *view
+){
+	return gtk_widget_get_visible(view->whom) && adw_combo_row_get_selected(ADW_COMBO_ROW(view->whom)) == 1;
+}
+
+/* The pack the pictures go into, as far as it is known here, or NULL when
+ * there is none yet. */
+static LatticeStickerPack *
+target_pack(
+	EmojiView *view
+){
+	g_autoptr(GListModel) packs = lattice_account_list_own_emoji(view->account, view->room_id);
+	gboolean room = for_room(view);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(packs); i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
+
+		if (room ? lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_ROOM &&
+		           g_strcmp0(lattice_sticker_pack_get_state_key(pack), "") == 0
+		         : lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_USER)
+			return g_steal_pointer(&pack);
+	}
+	return NULL;
+}
+
 static void
 update_add(
 	EmojiView *view
 ){
+	g_autoptr(LatticeStickerPack) pack = NULL;
 	g_autofree gchar *label = NULL;
 	gboolean good = view->chosen->len > 0;
+	guint taken = 0;
 	guint i;
 
+	/* while they are added their names turn up in the pack: not taken */
+	if (view->chosen->len > 0 && !view->adding)
+		pack = target_pack(view);
 	for (i = 0; i < view->chosen->len; i++)
 	{
 		const Chosen *one = g_ptr_array_index(view->chosen, i);
 		const gchar *name = chosen_name(one);
 
-		if (lattice_sticker_validate_shortcode(name, NULL) && !name_chosen(view, name, one))
+		if (pack != NULL && lattice_sticker_pack_lookup(pack, name) != NULL)
+		{
+			gtk_widget_add_css_class(one->row, "error");
+			good = FALSE;
+			taken++;
+		}
+		else if (lattice_sticker_validate_shortcode(name, NULL) && !name_chosen(view, name, one))
 			gtk_widget_remove_css_class(one->row, "error");
 		else
 		{
@@ -166,6 +213,17 @@ update_add(
 	gtk_widget_set_sensitive(view->names, !view->busy);
 	gtk_widget_set_sensitive(view->whom, !view->busy);
 	gtk_widget_set_visible(view->names, view->chosen->len > 0);
+	if (taken > 0)
+	{
+		const gchar *where = for_room(view) ? "This room has" : "You have";
+		g_autofree gchar *text = taken == 1
+			? g_strdup_printf("%s an emoji of one of these names already.", where)
+			: g_strdup_printf("%s emoji of %u of these names already.", where, taken);
+
+		gtk_label_set_text(GTK_LABEL(view->taken_text), text);
+	}
+	gtk_widget_set_visible(view->taken, taken > 0);
+	gtk_widget_set_sensitive(view->taken, !view->busy);
 }
 
 /* ── the pictures chosen ─────────────────────────────────────────────── */
@@ -205,6 +263,33 @@ on_drop_clicked(
 			break;
 		}
 	}
+	update_add(view);
+}
+
+/* "Leave them out": the pictures whose names are taken. */
+static void
+on_leave_out_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	EmojiView *view = user_data;
+	g_autoptr(LatticeStickerPack) pack = target_pack(view);
+	guint i;
+
+	(void)button;
+	for (i = view->chosen->len; pack != NULL && i > 0; i--)
+		if (lattice_sticker_pack_lookup(pack, chosen_name(g_ptr_array_index(view->chosen, i - 1))) != NULL)
+			drop_chosen(view, i - 1);
+	update_add(view);
+}
+
+static void
+on_whom_changed(
+	EmojiView *view
+){
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(view->whom), for_room(view)
+	                            ? "Everyone here can use them, only in this room"
+	                            : "Everyone sees them when you send them");
 	update_add(view);
 }
 
@@ -382,6 +467,26 @@ on_choose_clicked(
 
 /* ── adding ──────────────────────────────────────────────────────────── */
 
+/* So many of the pictures are uploaded. */
+static void
+on_progress(
+	LatticeAccount *account,
+	guint           done,
+	guint           total,
+	gpointer        user_data
+){
+	EmojiView *view = view_of(user_data);
+	g_autofree gchar *text = NULL;
+
+	(void)account;
+	if (view == NULL || !view->adding || total == 0)
+		return;
+	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(view->progress), (gdouble)MIN(done, total) / total);
+	if (done < total)
+		text = g_strdup_printf("Uploading %u of %u\xe2\x80\xa6", done + 1, total);
+	say(view, text != NULL ? text : "Saving\xe2\x80\xa6");
+}
+
 static void
 on_added(
 	GObject      *source,
@@ -403,6 +508,8 @@ on_added(
 		return;
 	}
 	view->busy = FALSE;
+	view->adding = FALSE;
+	gtk_widget_set_visible(view->progress, FALSE);
 	if (ok)
 	{
 		const gchar *name = chosen_name(g_ptr_array_index(view->chosen, 0));
@@ -423,7 +530,7 @@ static void
 add(
 	EmojiView *view
 ){
-	gboolean room = gtk_widget_get_visible(view->whom) && adw_combo_row_get_selected(ADW_COMBO_ROW(view->whom)) == 1;
+	gboolean room = for_room(view);
 	g_autoptr(GPtrArray) names = NULL;
 	g_autoptr(GPtrArray) paths = NULL;
 	guint i;
@@ -442,8 +549,11 @@ add(
 	g_ptr_array_add(names, NULL);
 	g_ptr_array_add(paths, NULL);
 	view->busy = TRUE;
+	view->adding = TRUE;
 	update_add(view);
-	say(view, "Adding\xe2\x80\xa6");
+	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(view->progress), 0);
+	gtk_widget_set_visible(view->progress, TRUE);
+	say(view, view->chosen->len > 1 ? "Checking the pictures\xe2\x80\xa6" : "Checking the picture\xe2\x80\xa6");
 	lattice_account_add_emojis_async(view->account, room ? view->room_id : NULL,
 	                                 (const gchar * const *)names->pdata, (const gchar * const *)paths->pdata, NULL,
 	                                 on_added, g_object_ref(view->dialog));
@@ -508,13 +618,75 @@ on_remove_clicked(
 	adw_dialog_present(question, view->backend->window);
 }
 
+/* A list was opened or closed: it stays so when the lists are made again. */
+static void
+on_list_toggled(
+	GObject    *row,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	EmojiView *view = user_data;
+
+	(void)pspec;
+	g_hash_table_replace(view->open, g_strdup(g_object_get_data(row, "lattice-pack")),
+	                     GINT_TO_POINTER(adw_expander_row_get_expanded(ADW_EXPANDER_ROW(row))));
+}
+
+static guint
+count_emoji(
+	LatticeStickerPack *pack
+){
+	GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
+	guint n = 0;
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(stickers); i++)
+	{
+		g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, i);
+
+		if ((lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_EMOTICON) != 0)
+			n++;
+	}
+	return n;
+}
+
+/* The heading of a pack's emoji, which opens and closes their list. */
+static GtkWidget *
+list_new(
+	EmojiView          *view,
+	LatticeStickerPack *pack,
+	guint               n,
+	gboolean            only
+){
+	gboolean room = lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_ROOM;
+	GtkWidget *row = adw_expander_row_new();
+	g_autofree gchar *subtitle = g_strdup_printf("%u emoji, %s", n, room ? "for everyone in this room"
+	                                                                    : "for you in every room");
+	g_autofree gchar *id = room ? g_strconcat("room\n", lattice_sticker_pack_get_state_key(pack), NULL)
+	                            : g_strdup("user");
+	gpointer open;
+
+	/* a pack's name is a stranger's */
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), room ? lattice_sticker_pack_get_display_name(pack)
+	                                                             : "Your emoji");
+	adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(row), subtitle);
+	if (!g_hash_table_lookup_extended(view->open, id, NULL, &open))
+		open = GINT_TO_POINTER(only);
+	adw_expander_row_set_expanded(ADW_EXPANDER_ROW(row), GPOINTER_TO_INT(open));
+	g_object_set_data_full(G_OBJECT(row), "lattice-pack", g_steal_pointer(&id), g_free);
+	g_signal_connect(row, "notify::expanded", G_CALLBACK(on_list_toggled), view);
+	return row;
+}
+
 static void
 fill_lists(
 	EmojiView *view
 ){
 	g_autoptr(GListModel) packs = NULL;
+	GtkWidget *group;
 	GtkWidget *child;
-	guint shown = 0;
+	guint n_lists = 0;
 	guint i;
 	guint k;
 
@@ -526,10 +698,27 @@ fill_lists(
 	for (i = 0; i < g_list_model_get_n_items(packs); i++)
 	{
 		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
+
+		if (count_emoji(pack) > 0)
+			n_lists++;
+	}
+	if (n_lists == 0)
+		return;
+	group = adw_preferences_group_new();
+	gtk_box_append(GTK_BOX(view->lists), group);
+	for (i = 0; i < g_list_model_get_n_items(packs); i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
 		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
 		gboolean room = lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_ROOM;
-		GtkWidget *group = NULL;
+		guint n = count_emoji(pack);
+		guint shown = 0;
+		GtkWidget *list;
 
+		if (n == 0)
+			continue;
+		list = list_new(view, pack, n, n_lists == 1);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), list);
 		for (k = 0; k < g_list_model_get_n_items(stickers) && shown < ROWS_MAX; k++)
 		{
 			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, k);
@@ -540,17 +729,6 @@ fill_lists(
 
 			if ((lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_EMOTICON) == 0)
 				continue;
-			if (group == NULL)
-			{
-				/* a group's title is markup, and a pack's name is a stranger's */
-				g_autofree gchar *name = g_markup_escape_text(lattice_sticker_pack_get_display_name(pack), -1);
-
-				group = adw_preferences_group_new();
-				adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), room ? name : "Your emoji");
-				if (room)
-					adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group), "For everyone in this room");
-				gtk_box_append(GTK_BOX(view->lists), group);
-			}
 			title = g_strdup_printf(":%s:", shortcode);
 			row = adw_action_row_new();
 			adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
@@ -572,7 +750,7 @@ fill_lists(
 			}
 			g_signal_connect(remove, "clicked", G_CALLBACK(on_remove_clicked), view);
 			adw_action_row_add_suffix(ADW_ACTION_ROW(row), remove);
-			adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+			adw_expander_row_add_row(ADW_EXPANDER_ROW(list), row);
 			shown++;
 		}
 	}
@@ -586,8 +764,10 @@ on_packs_changed(
 ){
 	EmojiView *view = view_of(dialog);
 
-	if (view != NULL)
-		fill_lists(view);
+	if (view == NULL)
+		return;
+	fill_lists(view);
+	update_add(view);
 }
 
 static void
@@ -611,7 +791,7 @@ void
 lattice_gtk_emoji_dialog(
 	LatticeGtkChat *chat
 ){
-	static const gchar *const whom[] = { "Only me, in every room", "Everyone in this room", NULL };
+	static const gchar *const whom[] = { "Me, in every room", "Everyone in this room", NULL };
 	LatticeAccount *account = lattice_app_get_active_account(chat->backend->app);
 	g_autoptr(GtkStringList) choices = NULL;
 	EmojiView *view;
@@ -619,6 +799,7 @@ lattice_gtk_emoji_dialog(
 	GtkWidget *box;
 	GtkWidget *group;
 	GtkWidget *row;
+	GtkWidget *leave_out;
 
 	if (account == NULL || !lattice_account_get_signed_in(account))
 	{
@@ -630,6 +811,7 @@ lattice_gtk_emoji_dialog(
 	view->account = g_object_ref(account);
 	view->room_id = g_strdup(chat->room_id);
 	view->chosen = g_ptr_array_new_with_free_func(chosen_free);
+	view->open = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	view->dialog = adw_dialog_new();
 	adw_dialog_set_title(view->dialog, "Custom emoji");
 	adw_dialog_set_content_width(view->dialog, 460);
@@ -663,6 +845,18 @@ lattice_gtk_emoji_dialog(
 	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(view->names), "Names");
 	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(view->names), "Letters, digits, - _ + and .");
 	gtk_box_append(GTK_BOX(box), view->names);
+	view->taken = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	view->taken_text = gtk_label_new(NULL);
+	gtk_label_set_wrap(GTK_LABEL(view->taken_text), TRUE);
+	gtk_box_append(GTK_BOX(view->taken), view->taken_text);
+	leave_out = gtk_button_new_with_label("Leave them out");
+	gtk_widget_set_halign(leave_out, GTK_ALIGN_CENTER);
+	g_signal_connect(leave_out, "clicked", G_CALLBACK(on_leave_out_clicked), view);
+	gtk_box_append(GTK_BOX(view->taken), leave_out);
+	gtk_box_append(GTK_BOX(box), view->taken);
+	view->progress = gtk_progress_bar_new();
+	gtk_widget_set_visible(view->progress, FALSE);
+	gtk_box_append(GTK_BOX(box), view->progress);
 	view->status = gtk_label_new(NULL);
 	gtk_label_set_wrap(GTK_LABEL(view->status), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(view->status), PANGO_WRAP_WORD_CHAR);
@@ -683,8 +877,10 @@ lattice_gtk_emoji_dialog(
 	lattice_gtk_dialog_allow_narrow(view->dialog);
 
 	say(view, NULL);
-	update_add(view);
+	on_whom_changed(view);
+	g_signal_connect_swapped(view->whom, "notify::selected", G_CALLBACK(on_whom_changed), view);
 	fill_lists(view);
+	g_signal_connect_object(account, "emoji-progress", G_CALLBACK(on_progress), view->dialog, 0);
 	g_signal_connect_object(lattice_account_get_emote_packs(account, view->room_id), "items-changed",
 	                        G_CALLBACK(on_packs_changed), view->dialog, G_CONNECT_SWAPPED);
 	g_signal_connect(view->dialog, "closed", G_CALLBACK(on_closed), view);
