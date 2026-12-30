@@ -46,6 +46,6 @@ iOS stops an app that left the screen, so only Apple's push service can tell of 
 
 * What is missing
 
-- A notification that came through Apple says "New message" and no more: showing the text needs an extension that decrypts it. In the web frontend there are none; a verification request makes a local one while iOS lets the app run, about half a minute after it left the screen.
+- In the web frontend there are none; a verification request makes a local one while iOS lets the app run, about half a minute after it left the screen.
 - Recording voice messages, scanning a QR code with the camera, calls, and plugins.
 - In the web frontend, its gaps ([[file:../frontends/web.org][web.org]]), such as entering a recovery key.
