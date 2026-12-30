@@ -3216,6 +3216,133 @@ test_send_anyway_forward(void)
 	}
 }
 
+/* Whether the settings page shows the switch of @key as on. */
+static gboolean
+switch_on(
+	const gchar *key
+){
+	g_autoptr(Reply) r = get("/account?page=settings");
+	g_autofree gchar *field = g_strdup_printf("value=\"%s\"", key);
+	g_autofree gchar *form = NULL;
+	const gchar *at = strstr(r->body, field);
+	const gchar *end;
+
+	g_assert_cmpuint(r->status, ==, 200);
+	g_assert_nonnull(at);
+	end = strstr(at, "</form>");
+	g_assert_nonnull(end);
+	form = g_strndup(at, (gsize)(end - at));
+	return strstr(form, "checked=\"checked\"") != NULL;
+}
+
+/* POST /account/set: only the switches of its table, and a question before
+ * one that gives up a protection. */
+static void
+test_account_set(void)
+{
+	static const gchar question[] = "Give up this protection?";
+
+	REQUIRE_SERVER();
+	ensure_session();
+
+	/* not without the CSRF token */
+	{
+		g_autoptr(Reply) r = request("POST", "/account/set", "key=media.strip_metadata&sure=1", TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 403);
+	}
+	g_assert_true(switch_on("media.strip_metadata"));
+	/* off gives up a protection: asked, and not changed yet */
+	{
+		g_autoptr(Reply) r = post_csrf("/account/set", "key=media.strip_metadata");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, question));
+		g_assert_true(switch_on("media.strip_metadata"));
+	}
+	/* "Leave it" */
+	{
+		g_autoptr(Reply) r = post_csrf("/account/set", "x=1");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_null(strstr(r->body, question));
+		g_assert_true(switch_on("media.strip_metadata"));
+	}
+	/* "Change it"; on again is stricter and asks nothing */
+	{
+		g_autoptr(Reply) off = post_csrf("/account/set", "key=media.strip_metadata&sure=1");
+		g_autoptr(Reply) on = NULL;
+
+		g_assert_cmpuint(off->status, ==, 200);
+		g_assert_false(switch_on("media.strip_metadata"));
+		on = post_csrf("/account/set", "key=media.strip_metadata&on=1");
+		g_assert_cmpuint(on->status, ==, 200);
+		g_assert_null(strstr(on->body, question));
+		g_assert_true(switch_on("media.strip_metadata"));
+	}
+	/* an option that is not in the table, whatever comes with it */
+	{
+		static const gchar *const refused[] = {
+			"key=matrix.allow_insecure_loopback&on=1&sure=1",
+			"key=security.secret_backend&on=1&sure=1",
+			"key=web.port&on=1&sure=1",
+			"key=nowhere&on=1&sure=1",
+			"key=&on=1&sure=1",
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(refused); i++)
+		{
+			g_autoptr(Reply) r = post_csrf("/account/set", refused[i]);
+
+			g_assert_cmpuint(r->status, ==, 404);
+		}
+	}
+}
+
+/* GET /avatar and /account/avatar: a picture the library knows, by room and
+ * event; and the routes of the device's key, where there is none. */
+static void
+test_avatar(void)
+{
+	static const gchar *const refused[] = {
+		"/avatar",
+		"/avatar?room=%21nowhere%3Aevil.example",
+		"/avatar?room=%21lattice-dev%3Alattice.demo&event=%24nowhere",
+		"/avatar?room=%21lattice-dev%3Alattice.demo&event=%24dev-09%0A",
+		"/avatar?room=%21nowhere%3Aevil.example&event=%24dev-09",
+		"/avatar?mxc=mxc%3A%2F%2Flattice.demo%2Favatar-alice",
+	};
+	guint i;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	for (i = 0; i < G_N_ELEMENTS(refused); i++)
+	{
+		g_autoptr(Reply) r = get(refused[i]);
+
+		g_assert_cmpuint(r->status, ==, 404);
+	}
+	/* no session, no picture */
+	{
+		g_autoptr(Reply) r = request("GET", "/avatar?room=%21lattice-dev%3Alattice.demo", NULL, FALSE, NULL);
+		g_autoptr(Reply) own = request("GET", "/account/avatar", NULL, FALSE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 401);
+		g_assert_cmpuint(own->status, ==, 401);
+	}
+	/* only iOS has a key for lattice */
+	{
+		g_autoptr(Reply) forged = request("POST", "/device/ask", "key=off", TRUE, NULL);
+		g_autoptr(Reply) ask = post_csrf("/device/ask", "key=off");
+		g_autoptr(Reply) unlock = post_csrf("/device/unlock", "x=1");
+
+		g_assert_cmpuint(forged->status, ==, 403);
+		g_assert_cmpuint(ask->status, ==, 404);
+		g_assert_cmpuint(unlock->status, ==, 404);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -3238,6 +3365,8 @@ main(
 	g_test_add_func("/web/size-limit", test_size_limit);
 	g_test_add_func("/web/security-headers", test_security_headers);
 	g_test_add_func("/web/media", test_media);
+	g_test_add_func("/web/account-set", test_account_set);
+	g_test_add_func("/web/avatar", test_avatar);
 	g_test_add_func("/web/security", test_security);
 	g_test_add_func("/web/polls", test_polls);
 	g_test_add_func("/web/threads", test_threads);
