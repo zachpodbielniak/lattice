@@ -58,6 +58,21 @@
 #define LATTICE_GTK_PRIVATE_H
 
 #include <adwaita.h>
+
+/* an iOS app (IOS=1 in config.mk) */
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#define LATTICE_GTK_IOS (1)
+#endif
+#endif
+
+/* what the phone asks for when its key opens lattice */
+#ifdef LATTICE_GTK_IOS
+#define LATTICE_GTK_PHONE_KEY "Face ID, Touch ID or your passcode"
+#else
+#define LATTICE_GTK_PHONE_KEY "your fingerprint or your phone's screen lock"
+#endif
 #include <lattice.h>
 #include "lattice-gtk-markup.h"
 
@@ -72,14 +87,16 @@ G_BEGIN_DECLS
 #define LATTICE_GTK_RECEIPT_AVATAR  (16)
 #define LATTICE_GTK_RECEIPT_AVATARS (3)
 #define LATTICE_GTK_RECEIPT_COLUMN  (80)
-/* the same in a narrow window: two avatars, or one and a "+N" */
-#define LATTICE_GTK_RECEIPT_AVATARS_NARROW (2)
-#define LATTICE_GTK_RECEIPT_COLUMN_NARROW  (40)
+/* the same in a narrow window: one avatar, or how many they are */
+#define LATTICE_GTK_RECEIPT_AVATARS_NARROW (1)
+#define LATTICE_GTK_RECEIPT_COLUMN_NARROW  (18)
 /* the image viewer: the largest side an original is decoded at, and
  * how far it zooms in (times the image's own size) */
 #define LATTICE_GTK_VIEWER_MAX_PX   (4096)
 #define LATTICE_GTK_VIEWER_MAX_ZOOM (8.0)
 #define LATTICE_GTK_ROW_MARGIN  (16)
+/* a phone has no room to give away at the edges */
+#define LATTICE_GTK_ROW_MARGIN_NARROW (8)
 #define LATTICE_GTK_RUN_SPACING (14)
 #define LATTICE_GTK_MSG_SPACING (3)
 
@@ -208,7 +225,7 @@ struct _LatticeGtkBackend
 	GtkWidget           *account_popover;  /* weak */
 	GObject             *notifier;         /* LatticeNotifier */
 	GObject             *prompt;           /* LatticeSecretPrompt */
-	LatticeSystemKey    *system_key;       /* Android's; NULL elsewhere */
+	LatticeSystemKey    *system_key;       /* Android's or iOS's; NULL elsewhere */
 	gboolean             accounts_loading; /* the accounts are being read and unlocked */
 	gboolean             sign_in_again;    /* its key was lost: once the accounts are listed */
 	LatticeAccount      *watched;          /* the active account we follow */
@@ -787,6 +804,11 @@ lattice_gtk_lock_show_page(
 );
 
 void
+lattice_gtk_lock_ask_system(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_lock_settings_show(
 	LatticeGtkBackend *self
 );
@@ -1201,6 +1223,17 @@ lattice_gtk_poll_composer_buttons(
 	LatticeGtkChat *chat,
 	GtkWidget      *row
 );
+void
+lattice_gtk_file_dialog_photos(
+	GtkFileDialog *dialog,
+	gboolean       videos
+);
+
+gint
+lattice_gtk_timeline_margin(
+	LatticeGtkChat *chat
+);
+
 void
 lattice_gtk_timeline_narrow_changed(
 	LatticeGtkChat *chat

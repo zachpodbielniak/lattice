@@ -29,6 +29,9 @@
  */
 
 #include "lattice-gtk-private.h"
+#ifdef LATTICE_GTK_IOS
+#include "../ios/lattice-ios.h"
+#endif
 
 #include <string.h>
 
@@ -1884,6 +1887,10 @@ on_verification_requested(
 	g_object_set_data(G_OBJECT(toast), "lattice-backend", self);
 	g_signal_connect_data(toast, "button-clicked", G_CALLBACK(on_toast_verify), g_object_ref(session), unref_data, 0);
 	adw_toast_overlay_add_toast(self->toasts, toast);
+#ifdef LATTICE_GTK_IOS
+	/* only while the app is not on the screen; no name, for the lock screen */
+	lattice_ios_notify_show("verification", "Verification request", "Open lattice to answer it.");
+#endif
 }
 
 /**

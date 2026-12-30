@@ -4,14 +4,14 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * On iOS the Keychain has the passphrase of the secret store
- * (LatticeWebDeviceKey, lattice-web-device-key.m), so lattice opens
+ * (LatticeIosKey, lattice-ios-key.m), so lattice opens
  * without a question, or after Face ID when the user asked for that.  Then
  * the app lock closes, too, each time the app leaves the screen.  When it
  * is used is decided in liblattice (LatticeSystemKey); here are the calls
  * and the routes of the gate and of Security & Privacy.
  *
- * Elsewhere lattice_web_device_key_new() returns NULL, and nothing changes;
- * nor is there a notification (lattice-web-notify.m).
+ * Elsewhere lattice_ios_key_new() returns NULL, and nothing changes;
+ * nor is there a notification (lattice-ios-notify.m).
  */
 
 #include "lattice-web-private.h"
@@ -23,12 +23,12 @@
 #if !(defined(__APPLE__) && TARGET_OS_IPHONE)
 
 void
-lattice_web_notify_prepare(void)
+lattice_ios_notify_prepare(void)
 {
 }
 
 void
-lattice_web_notify_show(
+lattice_ios_notify_show(
 	const gchar *id,
 	const gchar *title,
 	const gchar *body
@@ -39,49 +39,49 @@ lattice_web_notify_show(
 }
 
 void
-lattice_web_notify_remove(
+lattice_ios_notify_remove(
 	const gchar *id
 ){
 	(void)id;
 }
 
-LatticeWebDeviceKey *
-lattice_web_device_key_new(void)
+LatticeIosKey *
+lattice_ios_key_new(void)
 {
 	return NULL;
 }
 
 gboolean
-lattice_web_device_key_get_asks(
-	LatticeWebDeviceKey *self
+lattice_ios_key_get_asks(
+	LatticeIosKey *self
 ){
 	(void)self;
 	return FALSE;
 }
 
 const gchar *
-lattice_web_device_key_get_method(
-	LatticeWebDeviceKey *self
+lattice_ios_key_get_method(
+	LatticeIosKey *self
 ){
 	(void)self;
 	return "";
 }
 
 void
-lattice_web_device_key_set_asks_async(
-	LatticeWebDeviceKey *self,
+lattice_ios_key_set_asks_async(
+	LatticeIosKey *self,
 	gboolean             asks,
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
 	(void)asks;
-	g_task_report_new_error(self, callback, user_data, lattice_web_device_key_set_asks_async,
+	g_task_report_new_error(self, callback, user_data, lattice_ios_key_set_asks_async,
 	                        LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "this system keeps no key for lattice");
 }
 
 gboolean
-lattice_web_device_key_set_asks_finish(
-	LatticeWebDeviceKey  *self,
+lattice_ios_key_set_asks_finish(
+	LatticeIosKey  *self,
 	GAsyncResult         *result,
 	GError              **error
 ){
@@ -137,7 +137,7 @@ unlock(
 /* The app left the screen: its rooms do not wait there for anybody. */
 static void
 on_left(
-	LatticeWebDeviceKey *key,
+	LatticeIosKey *key,
 	gpointer             user_data
 ){
 	LatticeWebBackend *self = user_data;
@@ -145,19 +145,19 @@ on_left(
 
 	/* nothing to hide while the store is still closed */
 	if (!self->loaded || self->locked_out != LATTICE_WEB_LOCKED_OUT_NO || lock == NULL ||
-	    !lattice_web_device_key_get_asks(key) || !lattice_app_lock_lock(lock, NULL))
+	    !lattice_ios_key_get_asks(key) || !lattice_app_lock_lock(lock, NULL))
 		return;
 	redraw(self);
 }
 
 static void
 on_returned(
-	LatticeWebDeviceKey *key,
+	LatticeIosKey *key,
 	gpointer             user_data
 ){
 	LatticeWebBackend *self = user_data;
 
-	if (!lattice_web_device_key_get_asks(key))
+	if (!lattice_ios_key_get_asks(key))
 		return;
 	if (self->locked_out == LATTICE_WEB_LOCKED_OUT_CLOSED)
 		lattice_web_accounts_load(self);
@@ -172,7 +172,7 @@ void
 lattice_web_device_start(
 	LatticeWebBackend *self
 ){
-	self->device_key = lattice_web_device_key_new();
+	self->device_key = lattice_ios_key_new();
 	if (self->device_key == NULL)
 		return;
 	g_signal_connect(self->device_key, "left", G_CALLBACK(on_left), self);
@@ -297,7 +297,7 @@ on_asks_set(
 	g_autoptr(GError) error = NULL;
 	gboolean set;
 
-	set = lattice_web_device_key_set_asks_finish((LatticeWebDeviceKey *)source, result, &error);
+	set = lattice_ios_key_set_asks_finish((LatticeIosKey *)source, result, &error);
 	self->device_busy = FALSE;
 	if (self->app != NULL)
 	{
@@ -327,7 +327,7 @@ handle_ask(
 	if (!self->device_busy)
 	{
 		self->device_busy = TRUE;
-		lattice_web_device_key_set_asks_async(self->device_key,
+		lattice_ios_key_set_asks_async(self->device_key,
 		                                      g_strcmp0(lattice_web_param(request, "key"), "on") == 0,
 		                                      on_asks_set, g_object_ref(self));
 	}

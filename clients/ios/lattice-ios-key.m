@@ -1,4 +1,4 @@
-/* lattice-web-device-key.m - the iOS Keychain and Face ID
+/* lattice-ios-key.m - the iOS Keychain and Face ID
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -21,7 +21,7 @@
 #import <Security/Security.h>
 #import <UIKit/UIKit.h>
 
-#include "lattice-web-private.h"
+#include "lattice-ios.h"
 
 #include <string.h>
 
@@ -36,7 +36,7 @@
  * hear a verification request; iOS stops an app after about 30 */
 #define LEAVE_SECONDS (25)
 
-struct _LatticeWebDeviceKey
+struct _LatticeIosKey
 {
 	GObject       parent_instance;
 	GMainContext *context;     /* lattice's, where the signals go out */
@@ -55,10 +55,10 @@ enum
 
 static guint signals[N_SIGNALS];
 
-static void lattice_web_device_key_iface_init(LatticeSystemKeyInterface *iface);
+static void lattice_ios_key_iface_init(LatticeSystemKeyInterface *iface);
 
-G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeWebDeviceKey, lattice_web_device_key, G_TYPE_OBJECT,
-                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SYSTEM_KEY, lattice_web_device_key_iface_init))
+G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeIosKey, lattice_ios_key, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SYSTEM_KEY, lattice_ios_key_iface_init))
 
 /* ── the Keychain ────────────────────────────────────────────────────── */
 
@@ -327,7 +327,7 @@ key_seal_async(
 	job->name = g_uuid_string_random();
 	job->secret = g_strdup(secret);
 	/* sealed again after a failure: what the user chose stays */
-	job->asks = LATTICE_WEB_DEVICE_KEY(key)->asks;
+	job->asks = LATTICE_IOS_KEY(key)->asks;
 	run_job(g_task_new(key, cancellable, callback, user_data), job, seal_item);
 }
 
@@ -337,7 +337,7 @@ key_seal_finish(
 	GAsyncResult      *result,
 	GError           **error
 ){
-	LatticeWebDeviceKey *self = LATTICE_WEB_DEVICE_KEY(key);
+	LatticeIosKey *self = LATTICE_IOS_KEY(key);
 	Job *job = g_task_get_task_data(G_TASK(result));
 	gchar *text;
 
@@ -379,7 +379,7 @@ key_open_finish(
 	gboolean          *outdated,
 	GError           **error
 ){
-	LatticeWebDeviceKey *self = LATTICE_WEB_DEVICE_KEY(key);
+	LatticeIosKey *self = LATTICE_IOS_KEY(key);
 	Job *job = g_task_get_task_data(G_TASK(result));
 
 	*outdated = FALSE;
@@ -394,7 +394,7 @@ key_open_finish(
 }
 
 static void
-lattice_web_device_key_iface_init(
+lattice_ios_key_iface_init(
 	LatticeSystemKeyInterface *iface
 ){
 	iface->seal_async = key_seal_async;
@@ -406,16 +406,16 @@ lattice_web_device_key_iface_init(
 /* ── asking for the user ─────────────────────────────────────────────── */
 
 gboolean
-lattice_web_device_key_get_asks(
-	LatticeWebDeviceKey *self
+lattice_ios_key_get_asks(
+	LatticeIosKey *self
 ){
 	return self->asks;
 }
 
 /* "Face ID", "Touch ID" or "passcode": what this device asks with. */
 const gchar *
-lattice_web_device_key_get_method(
-	LatticeWebDeviceKey *self
+lattice_ios_key_get_method(
+	LatticeIosKey *self
 ){
 	return g_atomic_pointer_get(&self->method);
 }
@@ -424,7 +424,7 @@ lattice_web_device_key_get_method(
  * shows a prompt, and lattice must go on meanwhile. */
 static void
 look_up_method(
-	LatticeWebDeviceKey *self
+	LatticeIosKey *self
 ){
 	g_object_ref(self);
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -442,8 +442,8 @@ look_up_method(
 
 /* Turns asking on or off; the user confirms either. */
 void
-lattice_web_device_key_set_asks_async(
-	LatticeWebDeviceKey *self,
+lattice_ios_key_set_asks_async(
+	LatticeIosKey *self,
 	gboolean             asks,
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
@@ -464,8 +464,8 @@ lattice_web_device_key_set_asks_async(
 }
 
 gboolean
-lattice_web_device_key_set_asks_finish(
-	LatticeWebDeviceKey  *self,
+lattice_ios_key_set_asks_finish(
+	LatticeIosKey  *self,
 	GAsyncResult         *result,
 	GError              **error
 ){
@@ -497,7 +497,7 @@ emit_returned(
 
 static void
 tell(
-	LatticeWebDeviceKey *self,
+	LatticeIosKey *self,
 	GSourceFunc          emit
 ){
 	g_main_context_invoke_full(self->context, G_PRIORITY_HIGH, emit, g_object_ref(self), g_object_unref);
@@ -522,10 +522,10 @@ stay_a_moment(void)
 }
 
 static void
-lattice_web_device_key_dispose(
+lattice_ios_key_dispose(
 	GObject *object
 ){
-	LatticeWebDeviceKey *self = LATTICE_WEB_DEVICE_KEY(object);
+	LatticeIosKey *self = LATTICE_IOS_KEY(object);
 
 	if (self->observers != NULL)
 	{
@@ -537,14 +537,14 @@ lattice_web_device_key_dispose(
 	}
 	g_clear_pointer(&self->context, g_main_context_unref);
 	g_clear_pointer(&self->name, g_free);
-	G_OBJECT_CLASS(lattice_web_device_key_parent_class)->dispose(object);
+	G_OBJECT_CLASS(lattice_ios_key_parent_class)->dispose(object);
 }
 
 static void
-lattice_web_device_key_class_init(
-	LatticeWebDeviceKeyClass *klass
+lattice_ios_key_class_init(
+	LatticeIosKeyClass *klass
 ){
-	G_OBJECT_CLASS(klass)->dispose = lattice_web_device_key_dispose;
+	G_OBJECT_CLASS(klass)->dispose = lattice_ios_key_dispose;
 	/* the app went to the background; it is about to be in front again */
 	signals[SIGNAL_LEFT] = g_signal_new("left", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 	                                    G_TYPE_NONE, 0);
@@ -553,8 +553,8 @@ lattice_web_device_key_class_init(
 }
 
 static void
-lattice_web_device_key_init(
-	LatticeWebDeviceKey *self
+lattice_ios_key_init(
+	LatticeIosKey *self
 ){
 	NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
 	id left;
@@ -579,8 +579,8 @@ lattice_web_device_key_init(
 	self->observers = (void *)CFBridgingRetain(@[left, returned]);
 }
 
-LatticeWebDeviceKey *
-lattice_web_device_key_new(void)
+LatticeIosKey *
+lattice_ios_key_new(void)
 {
-	return g_object_new(LATTICE_TYPE_WEB_DEVICE_KEY, NULL);
+	return g_object_new(LATTICE_TYPE_IOS_KEY, NULL);
 }

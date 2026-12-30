@@ -58,7 +58,7 @@
 static gboolean
 links_play_here(void)
 {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(LATTICE_GTK_IOS)
 	return FALSE;
 #else
 	return g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_LINKS_OUT"), "1") != 0;

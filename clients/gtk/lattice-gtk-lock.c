@@ -16,6 +16,9 @@
  */
 
 #include "lattice-gtk-private.h"
+#ifdef LATTICE_GTK_IOS
+#include "../ios/lattice-ios.h"
+#endif
 
 static void
 lock_status(
@@ -268,9 +271,8 @@ show_locked(
 		 * preview */
 		lattice_gtk_tiles_foreach(self, lattice_gtk_voice_stop_recording);
 		adw_status_page_set_description(ADW_STATUS_PAGE(self->lock_page),
-		                                !typed ? "Unlock with your fingerprint or your phone's screen lock."
-		                                : system_key ? "Use your fingerprint or your phone's screen lock, or enter "
-		                                               "your passphrase."
+		                                !typed ? "Unlock with " LATTICE_GTK_PHONE_KEY "."
+		                                : system_key ? "Use " LATTICE_GTK_PHONE_KEY ", or enter your passphrase."
 		                                : passphrase ? "Enter your passphrase to continue."
 		                                : "Enter your app-lock PIN or passphrase to continue.");
 		gtk_editable_set_text(GTK_EDITABLE(self->lock_entry), "");
@@ -333,20 +335,29 @@ on_unlocked(
 	}
 }
 
-/* "Use fingerprint or screen lock": the system asks, liblattice checks. */
-static void
-on_system_unlock_clicked(
-	GtkWidget *widget,
-	gpointer   user_data
+/* The system asks, liblattice checks: nothing when lattice is not locked, or
+ * when it asks already. */
+void
+lattice_gtk_lock_ask_system(
+	LatticeGtkBackend *self
 ){
-	LatticeGtkBackend *self = user_data;
-
-	(void)widget;
+	if (self->lock_system == NULL || !lattice_gtk_is_locked(self) || !gtk_widget_get_sensitive(self->lock_system))
+		return;
 	lock_status(self, NULL);
 	gtk_widget_set_sensitive(self->lock_system, FALSE);
 	gtk_widget_set_sensitive(self->lock_unlock, FALSE);
 	gtk_widget_set_sensitive(self->lock_entry, FALSE);
 	lattice_app_lock_unlock_with_system_key_async(lattice_app_get_app_lock(self->app), NULL, on_unlocked, self);
+}
+
+/* "Use fingerprint or screen lock" */
+static void
+on_system_unlock_clicked(
+	GtkWidget *widget,
+	gpointer   user_data
+){
+	(void)widget;
+	lattice_gtk_lock_ask_system(user_data);
 }
 
 static void
@@ -456,7 +467,13 @@ lattice_gtk_lock_wrap(
 	adw_status_page_set_icon_name(ADW_STATUS_PAGE(self->lock_page), "system-lock-screen-symbolic");
 	adw_status_page_set_title(ADW_STATUS_PAGE(self->lock_page), "lattice is locked");
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-	self->lock_system = gtk_button_new_with_label("Use fingerprint or screen lock");
+	self->lock_system = gtk_button_new_with_label(
+#ifdef LATTICE_GTK_IOS
+	                                              "Unlock"
+#else
+	                                              "Use fingerprint or screen lock"
+#endif
+	                                             );
 	gtk_widget_add_css_class(self->lock_system, "suggested-action");
 	gtk_widget_add_css_class(self->lock_system, "pill");
 	gtk_widget_set_halign(self->lock_system, GTK_ALIGN_CENTER);
@@ -626,6 +643,71 @@ on_system_lock_response(
 		lattice_gtk_lock_now(user_data);
 }
 
+#ifdef LATTICE_GTK_IOS
+/* What the switch asked for is done, or it goes back. */
+static void
+on_asks_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeIosKey *key = LATTICE_IOS_KEY(source);
+	AdwSwitchRow *row = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_ios_key_set_asks_finish(key, result, &error) &&
+	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), error->message);
+	gtk_widget_set_sensitive(GTK_WIDGET(row), TRUE);
+	adw_switch_row_set_active(row, lattice_ios_key_get_asks(key));
+	g_object_unref(row);
+}
+
+static void
+on_asks_switch(
+	GObject    *row,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeIosKey *key = user_data;
+	gboolean asks = adw_switch_row_get_active(ADW_SWITCH_ROW(row));
+
+	(void)pspec;
+	if (asks == lattice_ios_key_get_asks(key))
+		return;
+	gtk_widget_set_sensitive(GTK_WIDGET(row), FALSE);
+	lattice_ios_key_set_asks_async(key, asks, on_asks_set, g_object_ref(row));
+}
+
+/* The passphrase is in the Keychain; whether iOS asks before it gives it out
+ * is the user's choice, off at first (there is a passcode before it). */
+static void
+show_asks(
+	LatticeGtkBackend *self
+){
+	LatticeIosKey *key = LATTICE_IOS_KEY(self->system_key);
+	AdwDialog *dialog;
+	GtkWidget *list;
+	GtkWidget *row;
+	g_autofree gchar *title = g_strdup_printf("Ask for %s", lattice_ios_key_get_method(key));
+
+	dialog = adw_alert_dialog_new("App lock", "With this on, lattice is locked when you leave it, and opens with "
+	                              LATTICE_GTK_PHONE_KEY ".");
+	list = gtk_list_box_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+	gtk_widget_add_css_class(list, "boxed-list");
+	row = adw_switch_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+	adw_switch_row_set_active(ADW_SWITCH_ROW(row), lattice_ios_key_get_asks(key));
+	g_signal_connect_object(row, "notify::active", G_CALLBACK(on_asks_switch), key, 0);
+	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), list);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Done", NULL);
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_dialog_present(dialog, self->window);
+}
+#endif
+
 /*
  * lattice_gtk_lock_settings_show:
  *
@@ -644,12 +726,18 @@ lattice_gtk_lock_settings_show(
 	const gchar *body;
 
 	lock = lattice_app_get_app_lock(self->app);
+#ifdef LATTICE_GTK_IOS
+	if (self->system_key != NULL && lattice_account_manager_get_system_key_opens(lattice_app_get_accounts(self->app)))
+	{
+		show_asks(self);
+		return;
+	}
+#endif
 	/* no PIN beside it: the system's key is all that opens lattice */
 	if (!lattice_account_manager_get_passphrase_known(lattice_app_get_accounts(self->app)))
 	{
 		dialog = adw_alert_dialog_new("App lock", "After the idle time in Preferences (Security), lattice hides "
-		                              "everything until you unlock it with your fingerprint or your phone's "
-		                              "screen lock.");
+		                              "everything until you unlock it with " LATTICE_GTK_PHONE_KEY ".");
 		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "lock", "Lock now", NULL);
 		adw_alert_dialog_set_response_enabled(ADW_ALERT_DIALOG(dialog), "lock",
 		                                      lattice_app_lock_get_method(lock) != LATTICE_APP_LOCK_METHOD_NONE);

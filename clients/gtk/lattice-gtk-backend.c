@@ -3871,7 +3871,7 @@ gtk_backend_is_available(
 	if (SessionGetInfo(callerSecuritySession, &session, &attributes) == errSessionSuccess &&
 	    (attributes & sessionHasGraphicAccess) != 0)
 		return TRUE;
-#elif defined(GDK_WINDOWING_ANDROID)
+#elif defined(GDK_WINDOWING_ANDROID) || defined(LATTICE_GTK_IOS)
 	(void)backend;
 	(void)error;
 	return TRUE;

@@ -164,6 +164,9 @@ on_avatar_clicked(
 	pick->self = g_object_ref(s->self);
 	pick->room = g_object_ref(s->room);
 	gtk_file_dialog_set_title(chooser, "Choose a room avatar");
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_file_dialog_photos(chooser, FALSE);
+#endif
 	gtk_file_dialog_open(chooser, GTK_WINDOW(s->self->window), NULL, on_avatar_chosen, pick);
 }
 

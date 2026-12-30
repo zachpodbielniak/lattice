@@ -2478,8 +2478,8 @@ static HtmxSection *
 device_card(
 	LatticeWebBackend *self
 ){
-	const gchar *method = lattice_web_device_key_get_method(self->device_key);
-	gboolean asks = lattice_web_device_key_get_asks(self->device_key);
+	const gchar *method = lattice_ios_key_get_method(self->device_key);
+	gboolean asks = lattice_ios_key_get_asks(self->device_key);
 	HtmxSection *card = htmx_section_new();
 	g_autofree gchar *heading = g_strdup_printf("Unlock with %s", method);
 	g_autofree gchar *text = asks
@@ -2951,7 +2951,7 @@ device_form(
 	const gchar       *csrf
 ){
 	HtmxForm *form = gate_form("/device/unlock", csrf);
-	g_autofree gchar *label = g_strdup_printf("Unlock with %s", lattice_web_device_key_get_method(self->device_key));
+	g_autofree gchar *label = g_strdup_printf("Unlock with %s", lattice_ios_key_get_method(self->device_key));
 	HtmxButton *go = htmx_button_new_with_label(self->unlock_busy ? "Checking\xe2\x80\xa6" : label);
 
 	htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);

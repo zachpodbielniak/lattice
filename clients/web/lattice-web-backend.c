@@ -497,7 +497,7 @@ on_verification_state(
 	gpointer    user_data
 ){
 	if (!lattice_web_verification_waits(LATTICE_WEB_BACKEND(user_data)))
-		lattice_web_notify_remove("verification");
+		lattice_ios_notify_remove("verification");
 	on_security_changed(object, pspec, user_data);
 }
 
@@ -525,9 +525,9 @@ lattice_web_set_verification(
 	if (session != NULL)
 		g_signal_connect(session, "notify::state", G_CALLBACK(on_verification_state), self);
 	if (lattice_web_verification_waits(self))
-		lattice_web_notify_show("verification", "Verification request", "Open lattice to answer it.");
+		lattice_ios_notify_show("verification", "Verification request", "Open lattice to answer it.");
 	else
-		lattice_web_notify_remove("verification");
+		lattice_ios_notify_remove("verification");
 	self->security_dirty = TRUE;
 	self->rooms_dirty = TRUE;
 	lattice_web_queue_push(self, NULL);
@@ -644,7 +644,7 @@ follow_account(
 		g_signal_handlers_disconnect_by_func(self->account, on_picture_changed, self);
 	g_set_object(&self->account, account);
 	if (account != NULL && !lattice_app_get_demo(self->app))
-		lattice_web_notify_prepare();
+		lattice_ios_notify_prepare();
 	if (account != NULL)
 		g_signal_connect(account, "notify::avatar-mxc", G_CALLBACK(on_picture_changed), self);
 	self->me_dirty = TRUE;

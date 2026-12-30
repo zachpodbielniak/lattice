@@ -43,12 +43,17 @@ ifeq ($(ANDROID),1)
     endif
 endif
 
-# iOS (IOS=1; docs/development/ios.org): the web frontend as an app.  Never
+# iOS (IOS=1; docs/development/ios.org): one frontend as an app, GTK or with
+# IOS_FRONTEND=web the web one.  Never
 # detected: libreios runs this make in its own copy of the tree, with CC and
 # pkg-config set for iOS and CARGO_BUILD_TARGET in the environment.  iOS is a
 # Darwin, so everything below that says DARWIN holds for it too.
 IOS ?= 0
+IOS_FRONTEND ?= gtk
 ifeq ($(IOS),1)
+    ifeq ($(filter gtk web,$(IOS_FRONTEND)),)
+        $(error IOS_FRONTEND is gtk or web, not "$(IOS_FRONTEND)")
+    endif
     ifeq ($(CARGO_BUILD_TARGET),)
         $(error IOS=1 is for libreios, which sets CARGO_BUILD_TARGET: see docs/development/ios.org)
     endif
@@ -293,20 +298,20 @@ ifeq ($(ANDROID),1)
     LRG_BACKEND := 0
     GIR := 0
 endif
-# iOS has the web frontend alone, for the same reasons.
+# iOS has one frontend alone, for the same reasons.
 ifeq ($(IOS),1)
     LUA := 0
     SUET := 0
     ARCHIVE := 0
-    PIXBUF := 0
+    PIXBUF := $(if $(filter gtk,$(IOS_FRONTEND)),1,0)
     GLYCIN := 0
     ZBAR := 0
     SPELL := 0
     CALLS := 0
     AI := 0
-    GTK := 0
+    GTK := $(if $(filter gtk,$(IOS_FRONTEND)),1,0)
     TUI := 0
-    WEB := 1
+    WEB := $(if $(filter web,$(IOS_FRONTEND)),1,0)
     GST := 0
     LRG_BACKEND := 0
     GIR := 0

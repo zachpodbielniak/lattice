@@ -797,6 +797,9 @@ on_avatar_clicked(
 
 	(void)button;
 	gtk_file_dialog_set_title(chooser, "Choose an avatar");
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_file_dialog_photos(chooser, FALSE);
+#endif
 	gtk_file_dialog_open(chooser, GTK_WINDOW(LATTICE_GTK_BACKEND(user_data)->window), NULL, on_avatar_chosen,
 	                     user_data);
 }

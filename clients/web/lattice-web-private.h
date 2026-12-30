@@ -40,6 +40,7 @@
 #define LATTICE_WEB_PRIVATE_H
 
 #include <lattice.h>
+#include "../ios/lattice-ios.h"
 #include <htmx-glib.h>
 
 G_BEGIN_DECLS
@@ -94,10 +95,6 @@ G_BEGIN_DECLS
 
 #define LATTICE_TYPE_WEB_BACKEND (lattice_web_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE, WEB_BACKEND, LatticeBackend)
-
-/* The device's key store (iOS: the Keychain and Face ID); a LatticeSystemKey */
-#define LATTICE_TYPE_WEB_DEVICE_KEY (lattice_web_device_key_get_type ())
-G_DECLARE_FINAL_TYPE(LatticeWebDeviceKey, lattice_web_device_key, LATTICE, WEB_DEVICE_KEY, GObject)
 
 /* why the device's key did not open lattice at the start */
 typedef enum
@@ -184,7 +181,7 @@ struct _LatticeWebBackend
 	gchar           *unlock_error;
 
 	/* the device's key (iOS; else NULL) */
-	LatticeWebDeviceKey *device_key;
+	LatticeIosKey *device_key;
 	LatticeWebLockedOut locked_out;
 	gboolean         device_again;     /* the passphrase question ends: ask the key once more */
 	gboolean         device_busy;      /* asking for the user is being turned on or off */
@@ -726,22 +723,6 @@ lattice_web_passphrase_cancel(
 	LatticeWebBackend *self
 );
 
-/* lattice-web-notify.m (iOS), lattice-web-device.c */
-void
-lattice_web_notify_prepare(void);
-
-void
-lattice_web_notify_show(
-	const gchar *id,
-	const gchar *title,
-	const gchar *body
-);
-
-void
-lattice_web_notify_remove(
-	const gchar *id
-);
-
 gboolean
 lattice_web_verification_waits(
 	LatticeWebBackend *self
@@ -752,35 +733,7 @@ lattice_web_render_verify_ask(
 	LatticeWebBackend *self
 );
 
-/* lattice-web-device-key.m (iOS), lattice-web-device.c */
-LatticeWebDeviceKey *
-lattice_web_device_key_new(void);
-
-gboolean
-lattice_web_device_key_get_asks(
-	LatticeWebDeviceKey *self
-);
-
-const gchar *
-lattice_web_device_key_get_method(
-	LatticeWebDeviceKey *self
-);
-
-void
-lattice_web_device_key_set_asks_async(
-	LatticeWebDeviceKey *self,
-	gboolean             asks,
-	GAsyncReadyCallback  callback,
-	gpointer             user_data
-);
-
-gboolean
-lattice_web_device_key_set_asks_finish(
-	LatticeWebDeviceKey  *self,
-	GAsyncResult         *result,
-	GError              **error
-);
-
+/* lattice-web-device.c */
 void
 lattice_web_device_start(
 	LatticeWebBackend *self

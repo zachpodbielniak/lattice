@@ -1467,7 +1467,7 @@ build_own(
 	gboolean run_start;
 
 	run_start = lattice_timeline_item_get_run_start(item);
-	gtk_widget_set_margin_start(row, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER) + LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_start(row, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER) + lattice_gtk_timeline_margin(chat));
 
 	if (run_start)
 	{
@@ -1694,8 +1694,8 @@ seen_by_text(
  * fit_receipts:
  *
  * The width of a receipts column and how many of its avatars show: up to
- * LATTICE_GTK_RECEIPT_AVATARS, in a narrow window two, or one and the
- * "+N" (the last child, behind the avatars).
+ * LATTICE_GTK_RECEIPT_AVATARS, then "+N" (the last child, behind the
+ * avatars); in a narrow window one, or only how many they are.
  */
 static void
 fit_receipts(
@@ -1709,7 +1709,7 @@ fit_receipts(
 	guint i = 0;
 
 	if (chat->narrow)
-		most = (total > LATTICE_GTK_RECEIPT_AVATARS_NARROW) ? 1 : LATTICE_GTK_RECEIPT_AVATARS_NARROW;
+		most = (total > LATTICE_GTK_RECEIPT_AVATARS_NARROW) ? 0 : LATTICE_GTK_RECEIPT_AVATARS_NARROW;
 	gtk_widget_set_size_request(column, lattice_gtk_zoom_px(chat->backend, chat->narrow ? LATTICE_GTK_RECEIPT_COLUMN_NARROW
 	                                                                          : LATTICE_GTK_RECEIPT_COLUMN), -1);
 	if (avatars == NULL)
@@ -1718,7 +1718,7 @@ fit_receipts(
 	{
 		if (GTK_IS_LABEL(child))
 		{
-			g_autofree gchar *more = g_strdup_printf("+%u", total > most ? total - most : 0);
+			g_autofree gchar *more = g_strdup_printf(most == 0 ? "%u" : "+%u", total > most ? total - most : 0);
 
 			gtk_label_set_text(GTK_LABEL(child), more);
 			gtk_widget_set_visible(child, total > most);
@@ -1743,6 +1743,18 @@ fit_receipts_below(
 	}
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 		fit_receipts_below(chat, child);
+}
+
+/*
+ * lattice_gtk_timeline_margin:
+ *
+ * What stays free at both sides of the messages, and of the composer.
+ */
+gint
+lattice_gtk_timeline_margin(
+	LatticeGtkChat *chat
+){
+	return chat->narrow ? LATTICE_GTK_ROW_MARGIN_NARROW : LATTICE_GTK_ROW_MARGIN;
 }
 
 /*
@@ -2156,8 +2168,8 @@ on_bind(
 	lattice_gtk_cursor_bind(chat, row, item);
 
 	/* margins reset: a recycled row may have been any kind */
-	gtk_widget_set_margin_start(row, LATTICE_GTK_ROW_MARGIN);
-	gtk_widget_set_margin_end(row, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_start(row, lattice_gtk_timeline_margin(chat));
+	gtk_widget_set_margin_end(row, lattice_gtk_timeline_margin(chat));
 	gtk_widget_set_margin_top(row, 0);
 	gtk_widget_set_margin_bottom(row, 0);
 

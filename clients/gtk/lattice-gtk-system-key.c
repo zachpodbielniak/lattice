@@ -12,10 +12,17 @@
  * lattice-account-manager.c); here are the calls, and the dialog that
  * offers another try, or a new start when Android destroyed the key.
  *
+ * iOS has the same with its Keychain and Face ID, shared with the web
+ * frontend (clients/ios/lattice-ios-key.m).
+ *
  * Elsewhere lattice_gtk_system_key_new() returns NULL and nothing changes.
  */
 
 #include "lattice-gtk-private.h"
+
+#ifdef LATTICE_GTK_IOS
+#include "../ios/lattice-ios.h"
+#endif
 
 #ifdef __ANDROID__
 
@@ -267,6 +274,33 @@ lattice_gtk_system_key_init(
 
 #endif /* __ANDROID__ */
 
+#ifdef LATTICE_GTK_IOS
+/* The app left the screen: its rooms do not wait there for anybody. */
+static void
+on_left(
+	LatticeIosKey *key,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->window != NULL && !self->closing && !self->accounts_loading && lattice_ios_key_get_asks(key) &&
+	    lattice_account_manager_get_secret_store(lattice_app_get_accounts(self->app)) != NULL)
+		lattice_app_lock_lock(lattice_app_get_app_lock(self->app), NULL);
+}
+
+/* It is back: iOS asks at once, without a touch on the button. */
+static void
+on_returned(
+	LatticeIosKey *key,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->window != NULL && !self->closing && lattice_ios_key_get_asks(key))
+		lattice_gtk_lock_ask_system(self);
+}
+#endif
+
 /**
  * lattice_gtk_system_key_new:
  * @self: the backend, with its window
@@ -282,6 +316,12 @@ lattice_gtk_system_key_new(
 	LatticeGtkSystemKey *key = g_object_new(LATTICE_TYPE_GTK_SYSTEM_KEY, NULL);
 
 	g_set_weak_pointer(&key->window, self->window);
+	return LATTICE_SYSTEM_KEY(key);
+#elif defined(LATTICE_GTK_IOS)
+	LatticeIosKey *key = lattice_ios_key_new();
+
+	g_signal_connect_object(key, "left", G_CALLBACK(on_left), self, 0);
+	g_signal_connect_object(key, "returned", G_CALLBACK(on_returned), self, 0);
 	return LATTICE_SYSTEM_KEY(key);
 #else
 	(void)self;
@@ -367,7 +407,7 @@ lattice_gtk_locked_out_show(
 	{
 		dialog = adw_alert_dialog_new("lattice is locked",
 		                              g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)
-		                              ? "Unlock it with your fingerprint or your phone's screen lock."
+		                              ? "Unlock it with " LATTICE_GTK_PHONE_KEY "."
 		                              : error->message);
 		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "close", "Not now", "unlock", "Unlock", NULL);
 		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "unlock", ADW_RESPONSE_SUGGESTED);

@@ -112,7 +112,7 @@ lattice_gtk_is_touch(void)
 		decided = g_strcmp0(forced, "1") == 0 ? 1 : 0;
 		return decided > 0;
 	}
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(LATTICE_GTK_IOS)
 	decided = 1;
 #else
 	{

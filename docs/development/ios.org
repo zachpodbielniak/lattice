@@ -1,7 +1,7 @@
 #+title: The iOS app
-#+description: Building the web frontend as an iOS app with libreios, what the app has and lacks, and how the build works
+#+description: Building the GTK frontend as an iOS app with libreios, what the app has and lacks, and how the build works
 
-The iOS app is the web frontend (=--backend web=) in an app shell: [[https://github.com/averagenative/libreios][libreios]] starts lattice inside the app and shows its page. It has run in the simulator only; no real iPhone was tested.
+The iOS app is the GTK frontend, drawn by GTK itself: [[https://github.com/averagenative/libreios][libreios]] brings GTK 4 and libadwaita with a backend for iOS. It runs in the simulator and on an iPhone. The web frontend in an app shell is the other choice (=IOS_FRONTEND=web=); an app with the same id opens the sign-in that the other one left.
 
 * Build
 
@@ -11,22 +11,26 @@ On a Mac with Xcode 26, after building libreios and its libraries, and with Rust
 git submodule update --init --recursive
 libreios run .                          # the booted simulator
 libreios build . -t iphoneos-arm64      # an iPhone; signing is set in libreios.yaml
+libreios run . -c libreios.web.yaml     # the web frontend
 #+end_src
 
 =libreios.yaml= describes the app. libreios runs =make IOS=1= in its own copy of the files git tracks; =IOS=1= is not for calling by hand.
 
 * How it differs from macOS
 
-- Only the web frontend is built. Lua, Suet, calls, AI, GStreamer and archives are off.
+- One frontend is built (=IOS_FRONTEND=, =gtk= or =web=). Lua, Suet, calls, AI, GStreamer and archives are off.
 - No daemon: an iOS app cannot start another program, so lattice always runs as with =--standalone=.
 - TLS is linked in (=libreios-tls=), with the certificate authorities the app carries.
 - =src/compat/ios/sys/random.h= stands in for the header iOS lacks, through =CCRandomGenerateBytes()=.
-- Nobody types the passphrase of the secret store: it is in the Keychain, readable only while the device is unlocked and never in a backup or iCloud ([[file:../accounts/index.org][accounts]], "The system's key"; =clients/web/lattice-web-device-key.m=). An install that had a typed one asks for it once more.
-- Security & Privacy has a switch, off at first, to unlock with Face ID, Touch ID or the passcode. iOS then guards the Keychain item itself, and the app lock closes each time the app leaves the screen. Turning it on or off needs the user's face, too.
+- Nobody types the passphrase of the secret store: it is in the Keychain, readable only while the device is unlocked and never in a backup or iCloud ([[file:../accounts/index.org][accounts]], "The system's key"; =clients/ios/lattice-ios-key.m=). An install that had a typed one asks for it once more.
+- "App lock…" in the account menu (Security & Privacy in the web frontend) has a switch, off at first, to unlock with Face ID, Touch ID or the passcode. iOS then guards the Keychain item itself, and the app lock closes each time the app leaves the screen. Turning it on or off needs the user's face, too.
+- iOS stops an app that left the screen, so the account connects anew when it was away for more than a few seconds, as on Android.
+- The "+" of the composer offers the photos of the phone beside its files, and an avatar is chosen from them. There is no question for permission: iOS gives lattice only what was chosen.
 - The app carries the themes of =data/themes= in =assets/share= (=data/ios/share=, a link).
 - =ui.theme= is =catppuccin-mocha= unless set, the colours of the icon and the sign-in screen.
 
 * What is missing
 
 - Notifications: there is no push. A verification request makes a local one, but iOS stops the app about half a minute after it left the screen, and nothing is told until it is back.
-- The gaps of the web frontend ([[file:../frontends/web.org][web.org]]), such as entering a recovery key.
+- Recording voice messages, scanning a QR code with the camera, calls, and plugins.
+- In the web frontend, its gaps ([[file:../frontends/web.org][web.org]]), such as entering a recovery key.

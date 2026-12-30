@@ -1,4 +1,4 @@
-/* lattice-web-notify.m - iOS notifications for what waits for the user
+/* lattice-ios-notify.m - iOS notifications for what waits for the user
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -12,11 +12,11 @@
 #import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
-#include "lattice-web-private.h"
+#include "lattice-ios.h"
 
-/* lattice_web_notify_prepare: iOS asks the user once, and remembers. */
+/* lattice_ios_notify_prepare: iOS asks the user once, and remembers. */
 void
-lattice_web_notify_prepare(void)
+lattice_ios_notify_prepare(void)
 {
 	[UNUserNotificationCenter.currentNotificationCenter
 		requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
@@ -27,10 +27,10 @@ lattice_web_notify_prepare(void)
 		}];
 }
 
-/* lattice_web_notify_show: only while the app is off the screen; the page
+/* lattice_ios_notify_show: only while the app is off the screen; the page
  * itself tells whoever looks at it. */
 void
-lattice_web_notify_show(
+lattice_ios_notify_show(
 	const gchar *id,
 	const gchar *title,
 	const gchar *body
@@ -54,7 +54,7 @@ lattice_web_notify_show(
 }
 
 void
-lattice_web_notify_remove(
+lattice_ios_notify_remove(
 	const gchar *id
 ){
 	NSString *name = @(id);
