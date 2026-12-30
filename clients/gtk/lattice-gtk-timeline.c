@@ -1536,6 +1536,30 @@ on_row_leave(
 /* ── layouts ─────────────────────────────────────────────────────────── */
 
 /*
+ * fit_margins:
+ *
+ * What stays free at both sides of @row, which shows @item: nothing beside
+ * a divider (it has its own), and the gutter before an own message.
+ */
+static void
+fit_margins(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
+	gint margin = lattice_gtk_timeline_margin(chat);
+	gint start = margin;
+
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER || kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER)
+		start = margin = 0;
+	else if (g_object_get_data(G_OBJECT(row), "lattice-own") != NULL)
+		start += lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER);
+	gtk_widget_set_margin_start(row, start);
+	gtk_widget_set_margin_end(row, margin);
+}
+
+/*
  * build_own:
  *
  * The own user's message: right-aligned, a time over the first bubble of
@@ -1552,7 +1576,8 @@ build_own(
 	gboolean run_start;
 
 	run_start = lattice_timeline_item_get_run_start(item);
-	gtk_widget_set_margin_start(row, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER) + lattice_gtk_timeline_margin(chat));
+	g_object_set_data(G_OBJECT(row), "lattice-own", GINT_TO_POINTER(TRUE));
+	fit_margins(chat, item, row);
 
 	if (run_start)
 	{
@@ -1842,6 +1867,24 @@ lattice_gtk_timeline_margin(
 	return chat->narrow ? LATTICE_GTK_ROW_MARGIN_NARROW : LATTICE_GTK_ROW_MARGIN;
 }
 
+/* every message row in @widget */
+static void
+fit_margins_below(
+	LatticeGtkChat *chat,
+	GtkWidget      *widget
+){
+	LatticeTimelineItem *item = g_object_get_data(G_OBJECT(widget), "lattice-item");
+	GtkWidget *child;
+
+	if (item != NULL)
+	{
+		fit_margins(chat, item, widget);
+		return;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		fit_margins_below(chat, child);
+}
+
 /*
  * lattice_gtk_timeline_narrow_changed:
  *
@@ -1852,6 +1895,7 @@ void
 lattice_gtk_timeline_narrow_changed(
 	LatticeGtkChat *chat
 ){
+	fit_margins_below(chat, GTK_WIDGET(chat->view));
 	if (chat->show_receipts)
 		fit_receipts_below(chat, GTK_WIDGET(chat->view));
 }
@@ -2253,8 +2297,8 @@ on_bind(
 	lattice_gtk_cursor_bind(chat, row, item);
 
 	/* margins reset: a recycled row may have been any kind */
-	gtk_widget_set_margin_start(row, lattice_gtk_timeline_margin(chat));
-	gtk_widget_set_margin_end(row, lattice_gtk_timeline_margin(chat));
+	g_object_set_data(G_OBJECT(row), "lattice-own", NULL);
+	fit_margins(chat, item, row);
 	gtk_widget_set_margin_top(row, 0);
 	gtk_widget_set_margin_bottom(row, 0);
 
@@ -2265,14 +2309,10 @@ on_bind(
 	switch (lattice_timeline_item_get_kind(item))
 	{
 	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
-		gtk_widget_set_margin_start(row, 0);
-		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
 		gtk_box_append(GTK_BOX(inner), divider(lattice_timeline_item_get_body(item), "lattice-day-divider"));
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
-		gtk_widget_set_margin_start(row, 0);
-		gtk_widget_set_margin_end(row, 0);
 		gtk_widget_set_margin_top(row, 10);
 		gtk_widget_set_margin_bottom(row, 2);
 		gtk_box_append(GTK_BOX(inner), divider("New messages", "lattice-unread-marker"));
