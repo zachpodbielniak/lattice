@@ -551,6 +551,20 @@ hidden_media_block(
 	return box;
 }
 
+/* What a screen reader says for a picture, a video or a sticker. */
+static gchar *
+media_name(
+	LatticeTimelineItem *item,
+	gboolean             sticker
+){
+	const gchar *text = sticker ? lattice_timeline_item_get_body(item) : lattice_timeline_item_get_media_filename(item);
+	const gchar *what = sticker ? "Sticker"
+	                    : lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO ? "Play video"
+	                                                                                               : "Open picture";
+
+	return text != NULL && text[0] != '\0' ? g_strdup_printf("%s, %s", what, text) : g_strdup(what);
+}
+
 /*
  * media_block:
  *
@@ -575,6 +589,7 @@ media_block(
 	g_autoptr(GdkTexture) texture = NULL;
 	g_autofree gchar *size = NULL;
 	g_autofree gchar *tooltip = NULL;
+	g_autofree gchar *spoken = NULL;
 	GdkPaintable *stand_in;
 	const gchar *filename;
 	const gchar *hash;
@@ -591,7 +606,8 @@ media_block(
 	media_size(lattice_timeline_item_get_media_width(item), lattice_timeline_item_get_media_height(item),
 	           max_w, max_h, &w, &h);
 
-	frame = gtk_overlay_new();
+	/* a click opens it: a button for a screen reader, with a name */
+	frame = g_object_new(GTK_TYPE_OVERLAY, "accessible-role", GTK_ACCESSIBLE_ROLE_BUTTON, NULL);
 	gtk_widget_add_css_class(frame, "lattice-media");
 	gtk_widget_set_overflow(frame, GTK_OVERFLOW_HIDDEN);
 	/* w x h when there is room, narrower (the same shape) when the pane
@@ -696,6 +712,8 @@ media_block(
 		gtk_widget_set_tooltip_text(frame, lattice_timeline_item_get_body(item));
 	else
 		gtk_widget_set_tooltip_text(frame, tooltip != NULL ? tooltip : filename != NULL ? filename : size);
+	spoken = media_name(item, sticker);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(frame), GTK_ACCESSIBLE_PROPERTY_LABEL, spoken, -1);
 	return box;
 }
 

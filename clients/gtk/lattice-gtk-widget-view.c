@@ -197,6 +197,26 @@ badge_label(
 	return badge;
 }
 
+/* What a screen reader says for a row: its texts.  The tooltip says what a
+ * click does, with the id of a room, and would be read instead. */
+static void
+name_row(
+	GtkWidget             *row,
+	LatticeWidgetItem     *item,
+	LatticeWidgetDataKind  kind
+){
+	g_autoptr(GString) name = g_string_new(lattice_widget_item_get_title(item));
+	const gchar *more = kind == LATTICE_WIDGET_DATA_KEY_VALUE ? lattice_widget_item_get_value(item)
+	                                                           : lattice_widget_item_get_subtitle(item);
+	const gchar *badge = lattice_widget_item_get_badge(item);
+
+	if (more != NULL && more[0] != '\0')
+		g_string_append_printf(name, ", %s", more);
+	if (badge != NULL && badge[0] != '\0')
+		g_string_append_printf(name, ", %s", badge);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(row), GTK_ACCESSIBLE_PROPERTY_LABEL, name->str, -1);
+}
+
 /* a list box row for @item (activatable when it does something) */
 static GtkWidget *
 item_row(
@@ -239,6 +259,7 @@ item_row(
 			                                                                         : "go-next-symbolic"));
 		tip = lattice_widget_action_describe(action);
 		gtk_widget_set_tooltip_text(row, tip);
+		name_row(row, item, kind);
 		g_object_set_data_full(G_OBJECT(row), "lattice-action", lattice_widget_action_ref(action),
 		                       (GDestroyNotify)lattice_widget_action_unref);
 	}
