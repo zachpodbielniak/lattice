@@ -17,6 +17,7 @@
 
 #ifdef G_OS_WIN32
 
+#include <gdk/win32/gdkwin32.h>
 #include <windows.h>
 #include <shellapi.h>
 
@@ -188,6 +189,60 @@ lattice_gtk_windows_notify(
 	if (data.szInfo[0] == L'\0')
 		copy_text(data.szInfo, G_N_ELEMENTS(data.szInfo), "New message");
 	Shell_NotifyIconW(NIM_MODIFY, &data);
+}
+
+/**
+ * lattice_gtk_windows_raise:
+ * @window: a window that was just presented
+ *
+ * In front of other programs' windows.  GTK's gtk_window_present() gives a
+ * window that is already visible the keyboard with SetFocus(), which counts
+ * within one program only.  Only for what the user asked for (a click on our
+ * notification or icon, lattice started again): Windows can refuse the
+ * change all the same, because the click was on Explorer's window and not
+ * on ours.  Then the front window's thread joins our input queue for the
+ * length of the call, and the change is within one queue.  When that is
+ * refused as well (a program run as administrator is in front), the
+ * taskbar button blinks.
+ */
+void
+lattice_gtk_windows_raise(
+	GtkWidget *window
+){
+	GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
+	FLASHWINFO flash;
+	HWND handle;
+	HWND front;
+	DWORD own;
+	DWORD other;
+
+	if (surface == NULL || !GDK_IS_WIN32_SURFACE(surface))
+		return;
+	handle = gdk_win32_surface_get_handle(surface);
+	if (handle == NULL || GetForegroundWindow() == handle)
+		return;
+	SetForegroundWindow(handle);
+	/* its result does not tell: it can be TRUE for a button that blinks */
+	front = GetForegroundWindow();
+	if (front == handle)
+		return;
+	own = GetCurrentThreadId();
+	other = front != NULL ? GetWindowThreadProcessId(front, NULL) : 0;
+	/* never the queue of a program that hangs: we would wait with it */
+	if (other != 0 && other != own && !IsHungAppWindow(front) && AttachThreadInput(other, own, TRUE))
+	{
+		/* it joins us, not we it: whoever leaves gets a new queue, and
+		 * the focus stays with the one that did not */
+		SetForegroundWindow(handle);
+		AttachThreadInput(other, own, FALSE);
+	}
+	if (GetForegroundWindow() == handle)
+		return;
+	memset(&flash, 0, sizeof flash);
+	flash.cbSize = sizeof flash;
+	flash.hwnd = handle;
+	flash.dwFlags = FLASHW_TRAY | FLASHW_TIMERNOFG;
+	FlashWindowEx(&flash);
 }
 
 void

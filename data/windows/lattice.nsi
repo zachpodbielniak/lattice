@@ -29,7 +29,8 @@ VIAddVersionKey "LegalCopyright" "(C) 2026 Zach Podbielniak, AGPL-3.0-or-later"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\bin\lattice.exe"
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_FUNCTION RunLattice
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
@@ -37,6 +38,13 @@ VIAddVersionKey "LegalCopyright" "(C) 2026 Zach Podbielniak, AGPL-3.0-or-later"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+
+; "Run Lattice" on the last page.  The installer has the foreground and says
+; that it may be taken (ASFW_ANY): else lattice opens behind other windows.
+Function RunLattice
+	System::Call 'user32::AllowSetForegroundWindow(i -1)'
+	Exec '"$INSTDIR\bin\lattice.exe"'
+FunctionEnd
 
 ; The folder is always lattice's own (there is no page to choose one), so
 ; taking it away whole can never take anything else.

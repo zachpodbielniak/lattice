@@ -91,6 +91,9 @@ lattice_gtk_window_show(
 	if (token != NULL)
 		gtk_window_set_startup_id(GTK_WINDOW(self->window), token);
 	gtk_window_present(GTK_WINDOW(self->window));
+#ifdef G_OS_WIN32
+	lattice_gtk_windows_raise(self->window);
+#endif
 	withdraw_call(self);
 	/* the keyboard goes where it would after a start */
 	if (!was_hidden)

@@ -3787,6 +3787,10 @@ on_activate(
 		self->rooms_user_time = 0;
 	}
 	gtk_window_present(GTK_WINDOW(self->window));
+#ifdef G_OS_WIN32
+	/* started from the installer or a shortcut: not behind their windows */
+	lattice_gtk_windows_raise(self->window);
+#endif
 	/* Ctrl+Q, the tray icon (ui.tray) and what its menu does */
 	lattice_gtk_tray_start(self);
 	if (lattice_app_get_demo(self->app) && self->chat->room_id != NULL)

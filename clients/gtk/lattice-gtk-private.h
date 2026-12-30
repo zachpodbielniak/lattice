@@ -2548,6 +2548,12 @@ lattice_gtk_windows_withdraw(
 	const gchar *id
 );
 
+/* @window, just presented, in front of other programs' windows too. */
+void
+lattice_gtk_windows_raise(
+	GtkWidget *window
+);
+
 void
 lattice_gtk_windows_stop(void);
 #endif
