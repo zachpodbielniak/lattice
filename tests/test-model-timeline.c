@@ -629,6 +629,20 @@ test_unread_marker_and_receipts(void)
 	lattice_timeline_model_set_fully_read(m, NULL);
 	spy_expect(&spy, 2, 1, 0);
 
+	/* what the user sends is not new to them; what follows it is */
+	{
+		g_autoptr(LatticeTimelineModel) own = lattice_timeline_model_new(ME);
+
+		append(own, "$1", BOB, utc_ms(7, 10, 0), "a");
+		lattice_timeline_model_set_fully_read(own, "$1");
+		append(own, "$2", ME, utc_ms(7, 10, 1), "b");
+		append(own, "$3", ME, utc_ms(7, 10, 2), "c");
+		g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(own)), ==, 4);
+		append(own, "$4", BOB, utc_ms(7, 10, 3), "d");
+		g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(own)), ==, 6);
+		g_assert_cmpint(kind_at(own, 4), ==, LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER);
+	}
+
 	lattice_timeline_model_set_receipt(m, BOB, "$2");
 	spy_expect(&spy, 2, 1, 1);
 	lattice_timeline_model_set_receipt(m, ALICE, "$2");

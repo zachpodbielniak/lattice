@@ -10,7 +10,8 @@
  *
  *   - run grouping (run-start) by sender, gap and local day;
  *   - a DAY_DIVIDER row before the first event of each local day;
- *   - one UNREAD_MARKER row after the fully-read event;
+ *   - one UNREAD_MARKER row after the fully-read event and what the user
+ *     sent right after it, when somebody else's event follows;
  *   - edits (m.replace, only from the original sender, newest wins),
  *     redactions, reactions aggregated per key and sender;
  *   - local echoes replaced in place by their remote event (txn id);
@@ -383,6 +384,7 @@ rebuild(
 	LatticeTimelineItem *prev;
 	g_autoptr(GTimeZone) zone = NULL;
 	gint prev_day = 0;
+	gboolean unread = FALSE;
 	guint i;
 
 	if (self->frozen > 0)
@@ -404,6 +406,12 @@ rebuild(
 		gint day;
 
 		item = self->events->pdata[i];
+		/* what the user sent is not new to them */
+		if (unread && !lattice_timeline_item_get_is_own(item))
+		{
+			g_ptr_array_add(next, g_object_ref(self->marker));
+			unread = FALSE;
+		}
 		ts = lattice_timeline_item_get_timestamp(item);
 		day = day_number(zone, ts);
 		/* without a sender before it, a message starts a day as well */
@@ -435,9 +443,9 @@ rebuild(
 		if (lattice_timeline_item_set_run_start(item, run))
 			mark_dirty(self, item);
 		g_ptr_array_add(next, g_object_ref(item));
-		if (self->fully_read != NULL && i + 1 < self->events->len &&
+		if (self->fully_read != NULL &&
 		    g_strcmp0(lattice_timeline_item_get_event_id(item), self->fully_read) == 0)
-			g_ptr_array_add(next, g_object_ref(self->marker));
+			unread = TRUE;
 		prev = item;
 	}
 
