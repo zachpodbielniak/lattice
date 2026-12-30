@@ -27,10 +27,19 @@ lattice_preview_key_get_public(
 	GError      **error
 );
 
+void
+lattice_previews_export_async(
+	GListModel          *accounts,
+	const gchar         *key,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
 gchar *
-lattice_previews_export(
-	GListModel  *accounts,
-	const gchar *key
+lattice_previews_export_finish(
+	GAsyncResult  *result,
+	GError       **error
 );
 
 gchar *

@@ -9,7 +9,7 @@
  * the phone a helper process opens it, before the notification shows, also
  * while the phone is locked and lattice is not running.
  *
- * That helper gets one file, lattice_previews_export(): the device's key,
+ * That helper gets one file, lattice_previews_export_async(): the device's key,
  * and for the messages of encrypted rooms the room keys that were in use
  * last, each moved on past the newest message read
  * (matrix_crypto_machine_export_next_room_key()).  The file opens no older
@@ -32,6 +32,7 @@
 #define MAX_KEYS_PER_ROOM (12)
 #define MAX_EVENTS        (200)
 #define MAX_NAME          (80)
+#define SLICE_US          (4000)
 #define MAX_BODY          (300)
 #define MEGOLM            "m.megolm.v1.aes-sha2"
 
@@ -137,32 +138,100 @@ export_room(
 	}
 }
 
+typedef struct
+{
+	MatrixCryptoMachine *machine;
+	MatrixRoom          *room;
+} ExportRoom;
+
+typedef struct
+{
+	GArray     *rooms;     /* of ExportRoom, each a ref */
+	guint       next;
+	JsonObject *object;
+	JsonObject *sessions;  /* in @object */
+} Export;
+
+static void
+export_room_clear(
+	gpointer data
+){
+	ExportRoom *entry = data;
+
+	g_object_unref(entry->machine);
+	g_object_unref(entry->room);
+}
+
+static void
+export_free(
+	gpointer data
+){
+	Export *export = data;
+
+	g_array_unref(export->rooms);
+	json_object_unref(export->object);
+	g_free(export);
+}
+
+/* A few rooms at a time, and only when nothing else is to be done: moving a
+ * room key on takes a while, and there can be thousands. */
+static gboolean
+export_some(
+	gpointer user_data
+){
+	GTask *task = user_data;
+	Export *export = g_task_get_task_data(task);
+	gint64 until = g_get_monotonic_time() + SLICE_US;
+	JsonNode *node;
+
+	if (g_task_return_error_if_cancelled(task))
+		return G_SOURCE_REMOVE;
+	while (export->next < export->rooms->len)
+	{
+		ExportRoom *entry = &g_array_index(export->rooms, ExportRoom, export->next++);
+
+		export_room(entry->machine, entry->room, export->sessions);
+		if (g_get_monotonic_time() >= until)
+			return G_SOURCE_CONTINUE;
+	}
+	node = json_node_init_object(json_node_alloc(), export->object);
+	g_task_return_pointer(task, json_to_string(node, FALSE), g_free);
+	json_node_unref(node);
+	return G_SOURCE_REMOVE;
+}
+
 /**
- * lattice_previews_export:
+ * lattice_previews_export_async: (finish-func previews_export_finish)
  * @accounts: the #LatticeAccount of this device
  * @key: the device's key, of lattice_preview_key_new()
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_previews_export_finish()
+ * @user_data: data for @callback
  *
- * What the helper needs to read the messages that come from now on.  It is a
- * secret: write it where only the helper reads it.
- *
- * Returns: (transfer full): a JSON object
+ * Collects what the helper needs to read the messages that come from now on.
  */
-gchar *
-lattice_previews_export(
-	GListModel  *accounts,
-	const gchar *key
+void
+lattice_previews_export_async(
+	GListModel          *accounts,
+	const gchar         *key,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
 ){
-	g_autoptr(JsonObject) object = json_object_new();
-	JsonObject *sessions = json_object_new();
-	JsonNode *node;
-	gchar *text;
+	Export *export;
+	GTask *task;
 	guint i;
 	guint j;
 
-	g_return_val_if_fail(G_IS_LIST_MODEL(accounts), NULL);
-	g_return_val_if_fail(key != NULL, NULL);
-	json_object_set_string_member(object, "key", key);
-	json_object_set_object_member(object, "sessions", sessions);
+	g_return_if_fail(G_IS_LIST_MODEL(accounts));
+	g_return_if_fail(key != NULL);
+	export = g_new0(Export, 1);
+	export->rooms = g_array_new(FALSE, FALSE, sizeof(ExportRoom));
+	g_array_set_clear_func(export->rooms, export_room_clear);
+	export->object = json_object_new();
+	export->sessions = json_object_new();
+	json_object_set_string_member(export->object, "key", key);
+	json_object_set_object_member(export->object, "sessions", export->sessions);
 	for (i = 0; i < g_list_model_get_n_items(accounts); i++)
 	{
 		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
@@ -172,15 +241,32 @@ lattice_previews_export(
 
 		for (j = 0; rooms != NULL && j < g_list_model_get_n_items(rooms); j++)
 		{
-			g_autoptr(MatrixRoom) room = g_list_model_get_item(rooms, j);
+			ExportRoom entry = { g_object_ref(machine), g_list_model_get_item(rooms, j) };
 
-			export_room(machine, room, sessions);
+			g_array_append_val(export->rooms, entry);
 		}
 	}
-	node = json_node_init_object(json_node_alloc(), object);
-	text = json_to_string(node, FALSE);
-	json_node_unref(node);
-	return text;
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_previews_export_async);
+	g_task_set_task_data(task, export, export_free);
+	g_idle_add_full(G_PRIORITY_LOW, export_some, task, g_object_unref);
+}
+
+/**
+ * lattice_previews_export_finish:
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): a JSON object.  It is a secret: write
+ *   it where only the helper reads it.
+ */
+gchar *
+lattice_previews_export_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
 /* ── in the helper ───────────────────────────────────────────────────── */
@@ -304,7 +390,7 @@ say(
 
 /**
  * lattice_previews_get_key:
- * @keys: (nullable): the file of lattice_previews_export()
+ * @keys: (nullable): the file of lattice_previews_export_finish()
  *
  * Returns: (transfer full) (nullable): the device's key in it, or %NULL when
  *   there is none that can be used
@@ -323,7 +409,7 @@ lattice_previews_get_key(
 /**
  * lattice_preview_open:
  * @message: the notification, as the gateway sent it
- * @keys: the file of lattice_previews_export()
+ * @keys: the file of lattice_previews_export_finish()
  *
  * What the notification is to say: "title", who wrote; "subtitle", the room
  * when it has another name; "body", the message, left out when this device

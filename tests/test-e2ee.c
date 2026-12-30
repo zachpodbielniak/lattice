@@ -728,6 +728,7 @@ test_previews(void)
 	g_autofree gchar *public_key = NULL;
 	g_autofree gchar *key = lattice_preview_key_new(&public_key, NULL);
 	g_autofree gchar *keys = NULL;
+	GAsyncResult *result = NULL;
 	Party *alice;
 	Party *bob;
 
@@ -749,7 +750,11 @@ test_previews(void)
 	TH_WAIT_UNTIL(find_body(bob, E2_ROOM, "before") != NULL);
 
 	g_list_store_append(accounts, bob->account);
-	keys = lattice_previews_export(G_LIST_MODEL(accounts), key);
+	lattice_previews_export_async(G_LIST_MODEL(accounts), key, NULL, mock_store_result, &result);
+	TH_WAIT_UNTIL(result != NULL);
+	keys = lattice_previews_export_finish(result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
 	g_assert_nonnull(strstr(keys, E2_ROOM "|"));
 	before = preview_of_last(server, public_key, keys);
 	g_assert_cmpstr(json_object_get_string_member(before, "title"), ==, TH_ALICE);

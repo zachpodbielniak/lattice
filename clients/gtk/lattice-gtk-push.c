@@ -244,22 +244,39 @@ follow_previews(
 		g_warning("push: no key for previews: %s", error->message);
 }
 
+static void
+on_previews(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkPush *push = user_data;
+	gchar *text = lattice_previews_export_finish(result, NULL);
+
+	(void)source;
+	/* NULL when an option changed meanwhile, which starts it again */
+	if (text != NULL && push->backend != NULL && push->preview_key != NULL)
+	{
+		if (g_strcmp0(text, push->previews) != 0 && !lattice_ios_previews_write(text))
+			g_warning("push: could not write what the helper needs for previews");
+		wipe(&push->previews);
+		push->previews = g_steal_pointer(&text);
+	}
+	wipe(&text);
+	push_unref(push);
+}
+
 static gboolean
 on_previews_time(
 	gpointer user_data
 ){
 	LatticeGtkPush *push = user_data;
-	gchar *text;
 
 	push->previews_id = 0;
-	if (push->preview_key == NULL)
-		return G_SOURCE_REMOVE;
-	text = lattice_previews_export(lattice_account_manager_get_accounts(lattice_app_get_accounts(push->backend->app)),
-	                               push->preview_key);
-	if (g_strcmp0(text, push->previews) != 0 && !lattice_ios_previews_write(text))
-		g_warning("push: could not write what the helper needs for previews");
-	wipe(&push->previews);
-	push->previews = text;
+	if (push->preview_key != NULL)
+		lattice_previews_export_async(
+			lattice_account_manager_get_accounts(lattice_app_get_accounts(push->backend->app)), push->preview_key,
+			push->cancellable, on_previews, g_rc_box_acquire(push));
 	return G_SOURCE_REMOVE;
 }
 
@@ -449,9 +466,11 @@ on_accounts_changed(
 	LatticeGtkBackend *self = user_data;
 	guint i;
 
-	(void)removed;
 	if (self->push == NULL)
 		return;
+	/* the room keys of one that is gone go with it */
+	if (removed > 0)
+		on_mutes_changed(self);
 	for (i = position; i < position + added; i++)
 	{
 		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
