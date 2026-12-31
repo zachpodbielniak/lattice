@@ -767,6 +767,46 @@ th_oidc_token_handler(
 	                     "\"refresh_token\":\"oidc_refresh_TOKEN\",\"expires_in\":300}");
 }
 
+/* The servers of this program that are stopped. */
+static guint th_servers_gone = 0;
+
+/* An account can have a request under way when its test ends (its keys, the
+ * key backup), and on a slow computer the request comes after the server is
+ * gone: lattice warns, rightly, but in the middle of the next test, which
+ * would end for it.  A server that runs refuses no connection, so such a
+ * warning can only be about one that was stopped. */
+static gboolean
+th_warning_is_fatal(
+	const gchar    *domain,
+	GLogLevelFlags  level,
+	const gchar    *message,
+	gpointer        user_data
+){
+	(void)domain;
+	(void)user_data;
+	return th_servers_gone == 0 || (level & G_LOG_LEVEL_WARNING) == 0 || message == NULL ||
+	       strstr(message, "Request to the homeserver failed: ") == NULL ||
+	       (strstr(message, "Could not connect to 127.0.0.1") == NULL &&
+	        strstr(message, "Connection reset by peer") == NULL);
+}
+
+static GLogFunc th_previous_log = NULL;
+
+/* GLib's own handler writes "Bail out!" for a warning, before it asks
+ * whether that one is fatal. */
+static void
+th_log(
+	const gchar    *domain,
+	GLogLevelFlags  level,
+	const gchar    *message,
+	gpointer        user_data
+){
+	if (th_warning_is_fatal(domain, level, message, NULL))
+		th_previous_log(domain, level, message, user_data);
+	else
+		g_test_message("after its server was gone: %s", message);
+}
+
 /*
  * th_server_new:
  *
@@ -778,8 +818,14 @@ th_server_new(
 	gboolean oidc
 ){
 	ThServer *th;
+	GLogFunc previous;
 	const gchar *base;
 
+	/* GLib forgets both before each test */
+	g_test_log_set_fatal_handler(th_warning_is_fatal, NULL);
+	previous = g_log_set_default_handler(th_log, NULL);
+	if (previous != th_log)
+		th_previous_log = previous;
 	th = g_new0(ThServer, 1);
 	th->mock = mock_homeserver_new();
 	th->sync = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, th_sync_queue_free);
@@ -851,6 +897,8 @@ th_server_free(
 ){
 	GHashTableIter iter;
 	gpointer value;
+	gint64 end;
+	gint64 quiet;
 
 	g_clear_pointer(&th->daemons, g_ptr_array_unref);
 	/* answer held polls so their connections can close */
@@ -869,8 +917,18 @@ th_server_free(
 	}
 	th_release_send(th);
 	th_release_post(th);
-	th_spin(20);
+	/* what a client has under way still gets its answer */
+	end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	quiet = g_get_monotonic_time();
+	while (g_get_monotonic_time() - quiet < 50 * 1000 && g_get_monotonic_time() < end)
+	{
+		if (g_main_context_iteration(NULL, FALSE))
+			quiet = g_get_monotonic_time();
+		else
+			g_usleep(500);
+	}
 	mock_homeserver_free(th->mock);
+	th_servers_gone++;
 	g_hash_table_unref(th->sync);
 	g_free(th->oidc_device);
 	g_free(th->expired_token);

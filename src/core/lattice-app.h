@@ -414,6 +414,17 @@ lattice_app_set_user_active(
 	gboolean    active
 );
 
+void
+lattice_app_set_stays_connected(
+	LatticeApp *self,
+	gboolean    stays
+);
+
+void
+lattice_app_check_connection(
+	LatticeApp *self
+);
+
 GListModel *
 lattice_app_get_scheduled_messages(
 	LatticeApp *self

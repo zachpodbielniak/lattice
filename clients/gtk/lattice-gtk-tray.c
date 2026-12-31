@@ -36,6 +36,8 @@ withdraw_call(
 	if (self->call_noted)
 #ifdef G_OS_WIN32
 		lattice_gtk_windows_withdraw(CALL_NOTIFICATION);
+#elif defined(__ANDROID__)
+		lattice_gtk_background_withdraw(CALL_NOTIFICATION);
 #else
 		g_application_withdraw_notification(G_APPLICATION(self->adw_app), CALL_NOTIFICATION);
 #endif
@@ -118,6 +120,13 @@ notify_call(
 	if (!lattice_config_get_boolean(lattice_app_get_config(self->app), "notifications.enabled"))
 		return;
 	lattice_gtk_windows_notify(self, CALL_NOTIFICATION, title, body, "show-window", NULL);
+#elif defined(__ANDROID__)
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_config_get_boolean(lattice_app_get_config(self->app), "notifications.enabled"))
+		return;
+	if (!lattice_gtk_background_notify(CALL_NOTIFICATION, title, body, NULL, NULL, urgent, &error))
+		g_message("a call cannot be told: %s", error->message);
 #else
 	g_autoptr(GNotification) n = NULL;
 
@@ -164,7 +173,8 @@ lattice_gtk_window_hide(
 	call = lattice_app_get_active_call(self->app);
 	if (self->incoming_call != NULL)
 		lattice_gtk_tray_call_rings(self, TRUE);
-	else if (call != NULL)
+	/* Android has one for the call itself */
+	else if (call != NULL && !LATTICE_GTK_ANDROID)
 		notify_call(self, "Your call goes on", "lattice is in the tray. Open it to leave the call.", FALSE);
 }
 
@@ -221,7 +231,9 @@ lattice_gtk_tray_call_rings(
 ){
 	if (self->adw_app == NULL || self->app == NULL)
 		return;
-	if (rings && self->window != NULL && !lattice_gtk_window_is_shown(self))
+	/* on Android the window stays "shown" behind another app */
+	if (rings && self->window != NULL && (!lattice_gtk_window_is_shown(self) ||
+	    (LATTICE_GTK_ANDROID && !lattice_gtk_window_in_front(self->window))))
 		notify_call(self, "Incoming call", "Open lattice to answer.", TRUE);
 	else if (!rings)
 		withdraw_call(self);

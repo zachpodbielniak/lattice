@@ -2612,8 +2612,9 @@ lattice_gtk_composer_new(
 	gtk_text_view_set_bottom_margin(chat->text, 7);
 	gtk_text_view_set_left_margin(chat->text, 2);
 	gtk_text_view_set_accepts_tab(chat->text, FALSE);
-	/* a keyboard on the screen starts a sentence with a capital letter */
-	gtk_text_view_set_input_hints(chat->text, GTK_INPUT_HINT_UPPERCASE_SENTENCES);
+	/* a keyboard on the screen starts a sentence with a capital letter, and
+	 * corrects what is typed */
+	gtk_text_view_set_input_hints(chat->text, GTK_INPUT_HINT_UPPERCASE_SENTENCES | GTK_INPUT_HINT_SPELLCHECK);
 	gtk_widget_set_hexpand(GTK_WIDGET(chat->text), TRUE);
 	g_signal_connect(chat->buffer, "changed", G_CALLBACK(on_buffer_changed), chat);
 	/* Ctrl+V of files or an image attaches them (on_paste_clipboard) */

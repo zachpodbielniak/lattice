@@ -67,7 +67,7 @@ notifier_show(
 	GError              **error
 ){
 	LatticeGtkNotifier *self;
-#ifndef G_OS_WIN32
+#if !defined(G_OS_WIN32) && !defined(__ANDROID__)
 	g_autoptr(GNotification) n = NULL;
 #endif
 	g_autofree gchar *id = NULL;
@@ -95,6 +95,14 @@ notifier_show(
 	                           body != NULL ? body : "New message", "open-room",
 	                           g_variant_new("(ss)", account_id != NULL ? account_id : "",
 	                                         room_id != NULL ? room_id : ""));
+#elif defined(__ANDROID__)
+	id = notification_id(account_id, room_id);
+	return lattice_gtk_background_notify(id, lattice_notification_get_title(notification),
+	                                     body != NULL ? body : "New message", account_id, room_id,
+	                                     lattice_notification_get_reason(notification) ==
+	                                     LATTICE_NOTIFICATION_REASON_MENTION ||
+	                                     lattice_notification_get_reason(notification) ==
+	                                     LATTICE_NOTIFICATION_REASON_HIGHLIGHT, error);
 #else
 	n = g_notification_new(lattice_notification_get_title(notification));
 	g_notification_set_body(n, body != NULL ? body : "New message");
@@ -125,6 +133,8 @@ notifier_withdraw(
 	id = notification_id(account_id, room_id);
 #ifdef G_OS_WIN32
 	lattice_gtk_windows_withdraw(id);
+#elif defined(__ANDROID__)
+	lattice_gtk_background_withdraw(id);
 #else
 	g_application_withdraw_notification(G_APPLICATION(self->backend->adw_app), id);
 #endif
@@ -339,6 +349,63 @@ lattice_gtk_window_in_front(
 #endif
 }
 
+typedef struct
+{
+	gchar     *signal;
+	GCallback  callback;
+	gpointer   data;
+} SurfaceFollower;
+
+static void
+surface_follower_free(
+	gpointer  data,
+	GClosure *closure
+){
+	SurfaceFollower *f = data;
+
+	(void)closure;
+	g_free(f->signal);
+	g_free(f);
+}
+
+static void
+on_follow_realize(
+	GtkWidget *window,
+	gpointer   user_data
+){
+	SurfaceFollower *f = user_data;
+
+	g_signal_connect(gtk_native_get_surface(GTK_NATIVE(window)), f->signal, f->callback, f->data);
+}
+
+/**
+ * lattice_gtk_window_follow_surface:
+ * @window: a window
+ * @signal: a signal of its #GdkSurface
+ * @callback: the handler
+ * @user_data: data for @callback
+ *
+ * A window gets another surface when it was unrealized: on Android that
+ * happens when the user removes lattice from the recent apps and opens it
+ * again.  The handler is on every one of them, from now on.
+ */
+void
+lattice_gtk_window_follow_surface(
+	GtkWidget   *window,
+	const gchar *signal,
+	GCallback    callback,
+	gpointer     user_data
+){
+	SurfaceFollower *f = g_new0(SurfaceFollower, 1);
+
+	f->signal = g_strdup(signal);
+	f->callback = callback;
+	f->data = user_data;
+	g_signal_connect_data(window, "realize", G_CALLBACK(on_follow_realize), f, surface_follower_free, G_CONNECT_DEFAULT);
+	if (gtk_widget_get_realized(window))
+		on_follow_realize(window, f);
+}
+
 /**
  * lattice_gtk_window_follow_front:
  * @window: a window
@@ -355,7 +422,7 @@ lattice_gtk_window_follow_front(
 ){
 #ifdef __ANDROID__
 	gtk_widget_realize(window);
-	g_signal_connect(gtk_native_get_surface(GTK_NATIVE(window)), "notify::state", callback, user_data);
+	lattice_gtk_window_follow_surface(window, "notify::state", callback, user_data);
 #else
 	g_signal_connect(window, "notify::is-active", callback, user_data);
 #endif
@@ -478,6 +545,7 @@ on_rooms_changed(
 	lattice_gtk_accounts_refresh(self);
 	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_update_welcome);
 	lattice_gtk_share_follow(self);
+	lattice_gtk_background_follow(self);
 }
 
 static void
@@ -521,6 +589,7 @@ on_loaded(
 
 	self = user_data;
 	self->accounts_loading = FALSE;
+	lattice_gtk_background_follow(self);
 	if (self->window != NULL)
 		lattice_gtk_sidebar_update_empty(self);
 	if (!lattice_account_manager_load_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error) &&

@@ -1266,6 +1266,7 @@ on_device_fingerprint(
 	                              "device only.");
 	entry = gtk_entry_new();
 	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "abcd efgh ijkl …");
+	gtk_entry_set_input_hints(GTK_ENTRY(entry), GTK_INPUT_HINT_NO_SPELLCHECK);
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), entry);
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "verify", "Verify", NULL);
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "verify", ADW_RESPONSE_SUGGESTED);

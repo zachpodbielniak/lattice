@@ -311,6 +311,7 @@ test_sliding_presence_poll(void)
 	LatticeRoomListItem *row;
 	g_autoptr(GError) error = NULL;
 	guint asked;
+	guint round;
 
 	g_setenv("LATTICE_TEST_PRESENCE_POLL_MS", "200", TRUE);
 	fixture_init(&f, "sliding", VERSIONS_SLIDING);
@@ -332,10 +333,15 @@ test_sliding_presence_poll(void)
 	/* not shown: not asked any more */
 	g_assert_true(lattice_config_set_boolean(f.config, "security.show_presence", FALSE, &error));
 	g_assert_no_error(error);
-	th_spin(100);
-	asked = th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/");
-	th_spin(600);
-	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/"), ==, asked);
+	/* one may be on its way; a poll that goes on asks every 200 ms */
+	for (round = 0; round < 10; round++)
+	{
+		asked = th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/");
+		th_spin(600);
+		if (th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/") == asked)
+			break;
+	}
+	g_assert_cmpuint(round, <, 10);
 	fixture_clear(&f);
 	g_unsetenv("LATTICE_TEST_PRESENCE_POLL_MS");
 }

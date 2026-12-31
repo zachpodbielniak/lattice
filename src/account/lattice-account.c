@@ -112,6 +112,7 @@ struct _LatticeAccount
 	gchar                 *route;         /* the last answer; NULL: no network */
 	gboolean               route_known;   /* there was one since it began */
 	gint64                 away_at;       /* monotonic: the user left; 0 while there */
+	gboolean               stays;         /* connected while the user is away, too */
 	gint64                 away_suspended;  /* lattice_suspended_us_internal() then */
 
 	MatrixHttp            *http;
@@ -1494,6 +1495,9 @@ crypto_is_starting(
 #define RESYNC_MAX_S (60)
 #define NETWORK_SETTLE_MS (500)
 #define ROUTE_EVERY_MS (2000)
+/* the same while the user is away and the account stays connected: a battery
+ * pays for it */
+#define ROUTE_AWAY_MS (5000)
 /* Suspended for this long, a machine's connections are not trusted. */
 #define SLEPT_US (1 * G_USEC_PER_SEC)
 /* Android and iOS stop an app that is not on the screen and take its network
@@ -1629,7 +1633,7 @@ on_route_due(
 	LatticeAccount *self = LATTICE_ACCOUNT(user_data);
 
 	/* nobody looks (coming back asks the server anyway), or nothing to do */
-	if (self->away_at != 0 || !self->signed_in || self->sync_stopped)
+	if ((self->away_at != 0 && !self->stays) || !self->signed_in || self->sync_stopped)
 	{
 		self->route_id = 0;
 		return G_SOURCE_REMOVE;
@@ -1643,19 +1647,19 @@ on_route_due(
  *
  * On a system that does not tell when the network is back or is another
  * one (Android, see lattice-route.c): look for that while the user is
- * there, and ask the server at once.  The next try after a failure is up
- * to a minute away, and a connection over the network that was left takes
- * half a minute to end.
+ * there or the account stays connected, and ask the server at once.  The
+ * next try after a failure is up to a minute away, and a connection over
+ * the network that was left takes half a minute to end.
  */
 static void
 watch_route(
 	LatticeAccount *self
 ){
-	if (self->route_id != 0 || self->away_at != 0 || !self->signed_in || self->sync_stopped ||
+	if (self->route_id != 0 || (self->away_at != 0 && !self->stays) || !self->signed_in || self->sync_stopped ||
 	    !lattice_route_needed_internal())
 		return;
 	self->route_known = FALSE;
-	self->route_id = g_timeout_add(ROUTE_EVERY_MS, on_route_due, self);
+	self->route_id = g_timeout_add(self->away_at != 0 ? ROUTE_AWAY_MS : ROUTE_EVERY_MS, on_route_due, self);
 	lattice_route_lookup_async_internal(self, on_route, NULL);
 }
 
@@ -1665,6 +1669,15 @@ unwatch_route(
 ){
 	g_clear_handle_id(&self->route_id, g_source_remove);
 	g_clear_pointer(&self->route, g_free);
+}
+
+/* The user came or left: how often to look follows, or whether at all. */
+static void
+retime_route(
+	LatticeAccount *self
+){
+	unwatch_route(self);
+	watch_route(self);
 }
 
 static void
@@ -4535,6 +4548,7 @@ lattice_account_set_user_active(
 		{
 			self->away_at = g_get_monotonic_time();
 			self->away_suspended = lattice_suspended_us_internal();
+			retime_route(self);
 		}
 	}
 	else if (self->away_at != 0)
@@ -4547,10 +4561,51 @@ lattice_account_set_user_active(
 		stale = stale || g_get_monotonic_time() - self->away_at >= FROZEN_US;
 #endif
 		self->away_at = 0;
-		watch_route(self);
+		retime_route(self);
 		if (waiting || stale)
 			reconnect(self);
 	}
+}
+
+/**
+ * lattice_account_set_stays_connected:
+ * @self: a #LatticeAccount
+ * @stays: whether the program goes on while the user is away
+ *
+ * Android stops a program that is not on the screen unless it says that it
+ * goes on.  With @stays the account looks for another network then, too,
+ * and connects over it at once.  Other systems tell when the network
+ * changes: nothing differs there.
+ */
+void
+lattice_account_set_stays_connected(
+	LatticeAccount *self,
+	gboolean        stays
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	stays = stays != FALSE;
+	if (self->stays == stays || self->remote != NULL)
+		return;
+	self->stays = stays;
+	if (self->away_at != 0)
+		retime_route(self);
+}
+
+/**
+ * lattice_account_check_connection:
+ * @self: a #LatticeAccount
+ *
+ * Asks the server for news at once, on a new connection.  For a system that
+ * wakes the program now and then while the device sleeps: the connection
+ * may be dead, and no timer ran meanwhile that would have told.
+ */
+void
+lattice_account_check_connection(
+	LatticeAccount *self
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->remote == NULL)
+		reconnect(self);
 }
 
 /* The one with @id, or NULL. */

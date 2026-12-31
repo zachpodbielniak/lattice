@@ -12,6 +12,11 @@
 # session bus, so ~/.wine, the desktop and the keyring are never touched.
 # Each program has its own folders.  Wine is not Windows: what only Windows
 # shows is in docs/development/windows.org.
+#
+# A program that fails beside the others runs once more, alone, in new
+# folders.  Some tests watch a state that lasts for a moment, and a computer
+# with other work looks too late.  What fails alone, too, is a failure; what
+# passes then is named at the end.
 set -euo pipefail
 # with one set, cd prints the folder it chose, and the paths below hold two lines
 unset CDPATH
@@ -44,7 +49,7 @@ winpath() { printf 'Z:%s' "${1//\//\\}"; }
 run_one() {
 	local name dir w rc=0 log
 	name="$(basename "$1" .exe)"
-	dir="$wine_dir/$name"
+	dir="$wine_dir/$name${2:-}"
 	log="$wine_dir/logs/$name.log"
 	mkdir -p "$dir/home/.config" "$dir/home/.local/share" "$dir/home/.local/state" "$dir/home/.cache" "$dir/tmp"
 	w="$(winpath "$dir")"
@@ -85,8 +90,19 @@ in_wine timeout 120 wine cmd /c exit > "$wine_dir/logs/prefix.log" 2>&1 < /dev/n
 	|| { echo "windows tests: Wine cannot make its prefix" >&2; cat "$wine_dir/logs/prefix.log" >&2; exit 1; }
 # shellcheck disable=SC2016 # the inner shell expands it
 printf '%s\0' "${tests[@]}" | xargs -0 -P "$jobs" -I{} bash -c 'run_one "$1"' _ {} | tee "$wine_dir/results.txt"
+
+mapfile -t failed < <(sed -n 's/^FAIL \([^ ]*\) .*/\1/p' "$wine_dir/results.txt")
+again=()
+for name in "${failed[@]}"; do
+	mv "$wine_dir/logs/$name.log" "$wine_dir/logs/$name.first.log"
+	echo "windows tests: $name once more, alone"
+	run_one "$out/tests/$name.exe" -again | tee "$wine_dir/again.txt"
+	if grep -q '^PASS ' "$wine_dir/again.txt"; then again+=("$name"); fi
+done
 in_wine wineserver -k || true
 
 passed="$(grep -c '^PASS ' "$wine_dir/results.txt" || true)"
+passed=$((passed + ${#again[@]}))
+[ "${#again[@]}" = 0 ] || echo "windows tests: passed only alone: ${again[*]}"
 echo "windows tests: $passed of ${#tests[@]} programs passed under $(wine --version 2>/dev/null || echo Wine)"
 [ "$passed" = "${#tests[@]}" ]

@@ -189,6 +189,7 @@ after_unlock(
 	}
 	lattice_gtk_mark_all_seen(self);
 	lattice_gtk_share_follow(self);
+	lattice_gtk_background_follow(self);
 }
 
 /*

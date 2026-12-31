@@ -114,7 +114,7 @@ The job runs in =git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all        # makes the toolchain image, when there is none
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ci-image
 podman login git.podbielniak.com                             # a token with the write:package scope
-podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.12.0
+podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.13.0
 #+end_src
 
 - =ci-image= takes libredroid and yaml-glib as they are committed, and records libredroid's commit in the label =org.lattice.libredroid.commit=.
@@ -129,17 +129,17 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 | Feature | On Android |
 |---------+------------|
 | Chat, encryption, verification, rooms, threads, search, themes, QR codes to show | built in |
-| Messages while the app is not on the screen | no: there is no background service and no push, and Android stops an app it does not show. They come in as soon as you are back: lattice then asks the server at once, on a new connection. On the screen it does so too when the phone changes networks or has one again |
+| Messages while the app is not on the screen | yes ([[*Running in the background][below]]): lattice stays connected and notifies, until Android ends it or the phone restarts. There is no push. On the screen it asks the server at once when you come back, and when the phone changes networks or has one again |
 | Sharing from other apps | yes ([[*Sharing to lattice][below]]): text, links and files, with the rooms you wrote in last in the share sheet |
-| Notifications, tray | no: they need a session bus. Only "In a call" is shown |
-| Voice and video calls | yes ([[*Calls][below]]), without sharing the screen. A call rings only while the app is on the screen |
+| Notifications | yes, Android's own; a tap opens the room. There is no tray |
+| Voice and video calls | yes ([[*Calls][below]]), without sharing the screen. While lattice is not on the screen, a call comes as a notification |
 | Voice messages, sound and video files | no: =GST=0= |
 | Plugins (Lua, Tallow) | the built-in ones are in the APK, all off until you turn one on (Preferences, Plugins). A =files= scope means lattice's own folder there, as an app sees no other |
-| AI, spell checking, scanning a QR code, =.wasticker= archives | no |
+| AI, scanning a QR code, =.wasticker= archives | no |
 | Animated images | GIF and WebP, by Android's own decoder (=AImageDecoder=); an APNG shows its first frame. All images are decoded inside lattice's process, without glycin's sandbox |
 | Stickers, GIFs and pictures from the keyboard | yes, in the message field. A PNG, GIF or WebP of at most 512 pixels a side is sent at once as a sticker; anything larger, a JPEG, and all of them in a thread are attached, to be sent by hand |
-| The daemon | no: the window does the work itself (=--standalone=) |
-| Suggestions, autocorrect and swipe typing | no: GTK asks the keyboard for plain keys |
+| The daemon | no: the window does the work itself (=--standalone=), also in the background |
+| Spell checking, suggestions, autocorrect, swipe typing | the keyboard's own, in every text field but passwords, keys, user names and addresses. lattice's spell checker is not built in |
 | Screen readers | no: GTK has no accessibility on Android |
 
 * How it works
@@ -181,6 +181,26 @@ lattice is in Android's share sheet for text, links and any file (=share:= in =d
 Any app can start this and name any room, so the name is only a suggestion: it is looked up in your own list, and an unknown one leads to the question. The rooms offered are kept by Android, outside of lattice's encrypted store: their names, pictures and ids can be seen in the share sheet while lattice is locked. =ui.share_rooms: false= takes them back, and so does signing out of the last account.
 
 The order comes from =lattice_app_list_share_rooms_async()=: the newest messages the account itself sent, from the local event index.
+
+** Running in the background
+
+Android stops an app soon after it leaves the screen. lattice therefore runs a foreground service while an account is signed in (=clients/gtk/lattice-gtk-background.c=, =libredroid-background.h=), as Syncthing and Tailscale do. It is =ui.background=, on by default.
+
+It is not lattice's daemon. The daemon is a second process, and it could not open the store: the key is behind your fingerprint. The process that you unlocked goes on instead, with its sync loop.
+
+- *What you see:* a quiet notification, "Connected". Android asks once whether lattice may notify, and once whether it may use the battery without limits. Both can be refused. Without the second, Android takes the network away when the phone lies still for long, and messages then come late.
+- *Swiped away from the recent apps:* lattice goes on. GTK destroys the window then, so lattice hides it instead (=force-close=), and shows it again on a new surface. Handlers of the old =GdkSurface= are connected again by =lattice_gtk_window_follow_surface()=.
+- *Asleep:* what arrives on the connection wakes the phone. Every 15 minutes or so an alarm runs =lattice_app_check_connection()=, which starts the sync again if its connection is dead. Another network is noticed off the screen too, by a look every 5 s while the phone is awake instead of every 2 s (=lattice_app_set_stays_connected()=).
+- *After Android ended lattice, or a restart of the phone,* open lattice and unlock it once. Nothing can start it before that, as the key needs you.
+- *Locked:* the fingerprint opens the store when lattice starts. As lattice now goes on after you swiped it away, opening it again does not ask, until Android ended it. With =security.app_lock= on, it locks after =security.app_lock_timeout= idle minutes as on the desktop; a locked lattice still receives, and its notifications carry no sender and no text.
+- *What a notification says* is decided by =notifications.show_content=, as on the desktop.
+- *The end:* Quit, signing out of the last account, or turning the option off.
+
+Some phone makers end apps in the background in spite of all this; their settings for the battery have a list of exceptions.
+
+** Text from the keyboard
+
+libredroid's GTK gives the keyboard the text of the field (=keyboard-text.patch=), so that it can correct, suggest and swipe. The message field asks for corrections and for capitals at the start of a sentence (=GTK_INPUT_HINT_SPELLCHECK=, =GTK_INPUT_HINT_UPPERCASE_SENTENCES=). A new field for a name, an address or a code should have =GTK_INPUT_HINT_NO_SPELLCHECK=, and one for a secret is a password entry: the keyboard is then asked to learn nothing from it.
 
 ** Calls
 

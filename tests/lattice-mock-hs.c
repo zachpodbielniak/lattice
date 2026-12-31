@@ -26,6 +26,9 @@
  * come back with the next sync, as from a real server; it keeps the local
  * addresses and what its public directory lists.
  *
+ * SIGUSR1 makes bob say "Knock N" in the lobby: what comes in while lattice
+ * is not on the screen is tried on it.
+ *
  * Profiles can be changed (a name, a picture), and every picture asked for
  * is a line "download <media id>" on stdout: the smoke test counts them.
  */
@@ -366,6 +369,18 @@ add_spaces(
 	}
 }
 
+/* SIGUSR1: a new message */
+static gboolean
+on_knock(
+	gpointer user_data
+){
+	static guint n = 0;
+	g_autofree gchar *content = g_strdup_printf("{\"msgtype\":\"m.text\",\"body\":\"Knock %u\"}", ++n);
+
+	add_event(user_data, "!lobby:mock.test", "m.room.message", NULL, TH_BOB, content);
+	return G_SOURCE_CONTINUE;
+}
+
 int
 main(
 	int    argc,
@@ -430,6 +445,7 @@ main(
 	loop = g_main_loop_new(NULL, FALSE);
 	g_unix_signal_add(SIGINT, on_signal, loop);
 	g_unix_signal_add(SIGTERM, on_signal, loop);
+	g_unix_signal_add(SIGUSR1, on_knock, server);
 	g_main_loop_run(loop);
 	e2_server_free(server);
 	g_hash_table_unref(aliases);

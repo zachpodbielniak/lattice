@@ -79,6 +79,14 @@
 G_BEGIN_DECLS
 
 typedef struct _LatticeGtkShares LatticeGtkShares;
+typedef struct _LatticeGtkBackground LatticeGtkBackground;
+
+/* where a window can be behind another app and count as shown */
+#ifdef __ANDROID__
+#define LATTICE_GTK_ANDROID (1)
+#else
+#define LATTICE_GTK_ANDROID (0)
+#endif
 
 /* Transcript geometry, in pixels. */
 #define LATTICE_GTK_AVATAR      (36)
@@ -185,6 +193,7 @@ struct _LatticeGtkBackend
 	 * flushes the I/O thread before exiting */
 	GPtrArray           *pasted_dirs;
 	LatticeGtkShares    *shares;           /* what other apps shared (lattice-gtk-share.c) */
+	LatticeGtkBackground *background;      /* Android: off the screen (lattice-gtk-background.c) */
 
 	LatticeApp          *app;          /* borrowed for the duration of run() */
 	AdwApplication      *adw_app;
@@ -565,6 +574,40 @@ lattice_gtk_accounts_load(
 	LatticeGtkBackend *self
 );
 
+/* lattice-gtk-background.c */
+void
+lattice_gtk_background_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_background_follow(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_background_teardown(
+	LatticeGtkBackend *self
+);
+
+#ifdef __ANDROID__
+gboolean
+lattice_gtk_background_notify(
+	const gchar  *id,
+	const gchar  *title,
+	const gchar  *body,
+	const gchar  *account_id,
+	const gchar  *room_id,
+	gboolean      urgent,
+	GError      **error
+);
+
+void
+lattice_gtk_background_withdraw(
+	const gchar *id
+);
+#endif
+
 /* lattice-gtk-share.c */
 void
 lattice_gtk_share_start(
@@ -660,6 +703,14 @@ lattice_gtk_profile_dialog(
 gboolean
 lattice_gtk_window_in_front(
 	GtkWidget *window
+);
+
+void
+lattice_gtk_window_follow_surface(
+	GtkWidget   *window,
+	const gchar *signal,
+	GCallback    callback,
+	gpointer     user_data
 );
 
 void
