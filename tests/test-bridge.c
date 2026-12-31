@@ -1769,6 +1769,70 @@ test_unread(void)
 	fixture_clear(&f);
 }
 
+/*
+ * A message changes (it is decrypted, or its sender's session is verified)
+ * after the timeline took it in and before it announced it: the change is
+ * announced first.
+ */
+static gboolean
+change_before_announced(
+	GSignalInvocationHint *hint,
+	guint                  n_values,
+	const GValue          *values,
+	gpointer               user_data
+){
+	GListModel *model = g_value_get_object(&values[0]);
+	gboolean *done = user_data;
+	guint added;
+
+	(void)hint;
+	(void)n_values;
+	if (*done || !MATRIX_IS_TIMELINE(model) || g_value_get_uint(&values[2]) != 0)
+		return TRUE;
+	added = g_value_get_uint(&values[3]);
+	if (added != 2)
+		return TRUE;
+	*done = TRUE;
+	g_list_model_items_changed(model, g_value_get_uint(&values[1]), 1, 1);
+	return TRUE;
+}
+
+/* The room list's line follows the newest message also after that. */
+static void
+test_preview_after_early_change(void)
+{
+	Fixture f = { 0 };
+	LatticeRoomListItem *item;
+	LatticeTimelineModel *timeline;
+	gulong hook;
+	gboolean done = FALSE;
+
+	fixture_init(&f);
+	item = room_item(&f, DM_ROOM);
+	timeline = lattice_app_get_timeline(f.app, DM_ROOM);
+	hook = g_signal_add_emission_hook(g_signal_lookup("items-changed", G_TYPE_LIST_MODEL), 0,
+	                                  change_before_announced, &done, NULL);
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"e1\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$e1\",\"origin_server_ts\":8000,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"one\"}},"
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$e2\",\"origin_server_ts\":8001,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"two\"}}]}}}}}");
+	TH_WAIT_UNTIL(event_item(timeline, "$e2") != NULL);
+	g_assert_true(done);
+	g_signal_remove_emission_hook(g_signal_lookup("items-changed", G_TYPE_LIST_MODEL), hook);
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Bob: two");
+
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"e2\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$e3\",\"origin_server_ts\":8002,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"three\"}}]}}}}}");
+	TH_WAIT_UNTIL(event_item(timeline, "$e3") != NULL);
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Bob: three");
+	g_assert_cmpint(lattice_room_list_item_get_last_activity(item), ==, 8002);
+	fixture_clear(&f);
+}
+
 /* Counts the changes of timelines, whichever they are. */
 static gboolean
 count_timeline_changes(
@@ -2983,6 +3047,7 @@ main(
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);
 	g_test_add_func("/bridge/notifications", test_notifications);
 	g_test_add_func("/bridge/unread", test_unread);
+	g_test_add_func("/bridge/preview-after-early-change", test_preview_after_early_change);
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);
 	g_test_add_func("/bridge/load-older", test_load_older);
 	g_test_add_func("/bridge/room-actions", test_room_actions);
