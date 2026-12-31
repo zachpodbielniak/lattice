@@ -2910,3 +2910,21 @@ lattice_account_manager_apply_accounts_internal(
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE]);
 	}
 }
+
+/**
+ * lattice_account_manager_wait_closed:
+ * @timeout_ms: how long to wait at most, in milliseconds
+ *
+ * Waits until the stores of accounts that are gone have written what was
+ * queued and are closed (their own threads do that).  The last thing
+ * main() does, once the #LatticeApp is freed: a program that ends earlier
+ * loses those writes, and newer SQLCipher crashes in its exit handler.
+ *
+ * Returns: %TRUE when they are closed, %FALSE when the time was up
+ */
+gboolean
+lattice_account_manager_wait_closed(
+	guint timeout_ms
+){
+	return matrix_store_sql_wait_all_closed(timeout_ms);
+}

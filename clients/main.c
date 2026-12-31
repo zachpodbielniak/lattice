@@ -724,8 +724,9 @@ ios_init(void)
 }
 #endif
 
-int
-main(
+/* The program; what it holds is freed when it returns. */
+static int
+run(
 	int   argc,
 	char *argv[]
 ){
@@ -882,5 +883,22 @@ main(
 #endif
 	lattice_io_flush();
 	lattice_log_flush();
+	return status;
+}
+
+/* how long the end waits for a slow disk; the window is gone by then */
+#define CLOSE_TIMEOUT_MS (10000)
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	int status;
+
+	status = run(argc, argv);
+	/* the accounts' stores write and close on threads of their own */
+	if (!lattice_account_manager_wait_closed(CLOSE_TIMEOUT_MS))
+		g_printerr("lattice: ended before everything was written\n");
 	return status;
 }
