@@ -2422,6 +2422,8 @@ lattice_gtk_composer_set_narrow(
 	/* it keeps its line while nobody types, so that nothing jumps; a phone
 	 * has the header for it.  A narrow pane of a wide window keeps it */
 	gtk_widget_set_visible(chat->typing_revealer, !chat->narrow);
+	/* that line was also what kept the newest message off the text */
+	gtk_widget_set_margin_top(gtk_widget_get_parent(chat->typing_revealer), chat->narrow ? 14 : 6);
 	if (narrow == gtk_widget_get_visible(chat->composer_more))
 		return;
 	g_object_set_data(G_OBJECT(chat->scheduled_button), "lattice-narrow", GINT_TO_POINTER(narrow));

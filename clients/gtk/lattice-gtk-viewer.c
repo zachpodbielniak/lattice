@@ -6,8 +6,8 @@
  * Clicking an image opens it in a dialog, first fitted to the window
  * (never enlarged).  From there:
  *
- *   - zoom: Ctrl + the scroll wheel (around the pointer), a touchpad
- *     pinch, + and - (keys or the header's buttons), up to
+ *   - zoom: Ctrl + the scroll wheel (around the pointer), a pinch on a
+ *     touchpad or a touchscreen, + and - (keys or the header's buttons), up to
  *     LATTICE_GTK_VIEWER_MAX_ZOOM times the image's own size;
  *   - 0 or the zoom label fits it again, 1 or "1:1" shows it at its own
  *     size, a double click switches between the fit and 100 % (200 % for
@@ -311,8 +311,10 @@ on_pinch_begin(
 ){
 	Viewer *v = user_data;
 
-	(void)gesture;
 	(void)sequence;
+	/* two fingers are for the image: not for the scroller, nor for the
+	 * sheet the dialog is on a phone, which one finger drags away */
+	gtk_gesture_set_state(gesture, GTK_EVENT_SEQUENCE_CLAIMED);
 	v->pinch_scale = current_scale(v);
 }
 
@@ -711,6 +713,7 @@ viewer_open(
 	GtkWidget *zoom;
 	GtkEventController *controller;
 	GtkGesture *gesture;
+	GtkWidget *bin;
 	Viewer *v;
 
 	v = g_new0(Viewer, 1);
@@ -767,7 +770,7 @@ viewer_open(
 	gtk_widget_set_vexpand(v->scroller, TRUE);
 
 	/* input on the scroller: Ctrl+wheel and the pointer it zooms
-	 * around, pinch, drag to pan, double click */
+	 * around, drag to pan, double click */
 	controller = gtk_event_controller_motion_new();
 	g_signal_connect(controller, "motion", G_CALLBACK(on_motion), v);
 	gtk_widget_add_controller(v->scroller, controller);
@@ -776,9 +779,14 @@ viewer_open(
 	g_signal_connect(controller, "scroll", G_CALLBACK(on_scroll), v);
 	gtk_widget_add_controller(v->scroller, controller);
 	gesture = gtk_gesture_zoom_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
 	g_signal_connect(gesture, "begin", G_CALLBACK(on_pinch_begin), v);
 	g_signal_connect(gesture, "scale-changed", G_CALLBACK(on_pinch), v);
-	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	/* around the scroller, not on it: the scroller's own drag took the second
+	 * finger there, after the pinch had claimed it, and ended the pinch */
+	bin = adw_bin_new();
+	adw_bin_set_child(ADW_BIN(bin), v->scroller);
+	gtk_widget_add_controller(bin, GTK_EVENT_CONTROLLER(gesture));
 	gesture = gtk_gesture_drag_new();
 	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_PRIMARY);
 	g_signal_connect(gesture, "drag-begin", G_CALLBACK(on_drag_begin), v);
@@ -802,7 +810,7 @@ viewer_open(
 	g_signal_connect(controller, "key-pressed", G_CALLBACK(on_key), v);
 	gtk_widget_add_controller(GTK_WIDGET(dialog), controller);
 
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), v->scroller);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), bin);
 	adw_dialog_set_child(dialog, view);
 	apply(v);
 	/* any image may be animated (WebP and PNG too): the viewer tries frames */
@@ -884,10 +892,10 @@ on_avatar_pressed(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
 	/* a finger may be about to scroll: on_avatar_released() */
-	if (!lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		lattice_gtk_gesture_landed(GTK_GESTURE(gesture), x, y);
+	else
 		avatar_open(gesture, user_data);
 }
 
@@ -900,9 +908,7 @@ on_avatar_released(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
-	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_tap(GTK_GESTURE(gesture), x, y))
 		avatar_open(gesture, user_data);
 }
 

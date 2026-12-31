@@ -65,6 +65,36 @@ lattice_ios_notify_remove(
 	const gchar *id
 );
 
+/* lattice-ios-push.m (iOS, the GTK frontend) */
+typedef void (*LatticeIosPushFunc)(const gchar *room_id, gpointer user_data);
+
+void
+lattice_ios_push_set_handler(
+	LatticeIosPushFunc func,
+	gpointer           user_data
+);
+
+gchar *
+lattice_ios_push_dup_app_id(void);
+
+gchar *
+lattice_ios_push_dup_device_name(void);
+
+gchar *
+lattice_ios_previews_read(
+	gboolean *supported
+);
+
+gboolean
+lattice_ios_previews_write(
+	const gchar *text
+);
+
+void
+lattice_ios_push_withdraw(
+	const gchar *room_id
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_IOS_H */

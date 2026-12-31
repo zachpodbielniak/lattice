@@ -195,6 +195,7 @@ LIB_SOURCES = \
 	src/account/lattice-account-admin.c \
 	src/account/lattice-account-data.c \
 	src/account/lattice-account-saver.c \
+	src/account/lattice-previews.c \
 	src/account/lattice-pushers.c \
 	src/account/lattice-qr-login.c \
 	src/account/lattice-account-emoji.c \
@@ -342,6 +343,7 @@ PUBLIC_HEADERS = \
 	src/account/lattice-account.h \
 	src/account/lattice-account-manager.h \
 	src/account/lattice-account-admin.h \
+	src/account/lattice-previews.h \
 	src/account/lattice-pushers.h \
 	src/account/lattice-account-threads.h \
 	src/account/lattice-qr-login.h \
@@ -385,7 +387,8 @@ LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o) \
                  $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/ios/lattice-ios-key.o \
-                 $(OBJDIR)/clients/ios/lattice-ios-notify.o)
+                 $(OBJDIR)/clients/ios/lattice-ios-notify.o \
+                 $(if $(filter 1,$(GTK)),$(OBJDIR)/clients/ios/lattice-ios-push.o))
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
 # tests/test-lrgui*.c lay out the real libregnum frontend: only with LRG_BACKEND=1
 # Windows: not those of what is not built there (the daemon, plugins, the
@@ -1450,6 +1453,12 @@ IOS_TARGET   ?=
 IOS_ID       ?= org.lattice.Client
 IOS_PROFILE  ?=
 IOS_IDENTITY ?=
+# development or production: the profile must have Push Notifications then
+IOS_PUSH     ?=
+# an App Group, for notifications.push_previews: the app then has a helper,
+# IOS_ID.notify, with a profile of its own
+IOS_GROUP    ?=
+IOS_HELPER_PROFILE ?=
 IOS_YAML      = $(BUILDDIR)/ios/$(IOS_FRONTEND).yaml
 
 .PHONY: ios  ## macOS: the iOS app, with libreios (IOS_COMMAND=run, IOS_TARGET=iphoneos-arm64, IOS_FRONTEND=web)
@@ -1459,9 +1468,13 @@ ios: $(IOS_YAML)
 
 $(IOS_YAML): data/ios/$(IOS_FRONTEND).yaml.in config.mk FORCE
 	@mkdir -p $(@D)
-	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TOP@|$(CURDIR)|' -e 's|@ID@|$(IOS_ID)|' $< > $@
+	@sed -e 's|@VERSION@|$(VERSION)|' -e 's|@TOP@|$(CURDIR)|' -e 's|@ID@|$(IOS_ID)|' \
+		-e 's|^@PUSH@$$|$(if $(IOS_PUSH),  push: $(IOS_PUSH))|' \
+		-e 's|^@GROUP@$$|$(if $(IOS_GROUP),  group: $(IOS_GROUP))|' \
+		-e 's|^@HELPER@$$|$(if $(IOS_GROUP),  push_helper: $(IOS_ID).notify)|' $< > $@
 	@$(if $(IOS_PROFILE)$(IOS_IDENTITY),printf '%s\n' 'signing:' $(if $(IOS_IDENTITY),'  identity: $(IOS_IDENTITY)') \
-		$(if $(IOS_PROFILE),'  profile: $(IOS_PROFILE)') >> $@,:)
+		$(if $(IOS_PROFILE),'  profile: $(IOS_PROFILE)') \
+		$(if $(IOS_HELPER_PROFILE),'  push_helper_profile: $(IOS_HELPER_PROFILE)') >> $@,:)
 
 .PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry, icon and the built-in plugins, no libraries
 install-local: all install-plugins

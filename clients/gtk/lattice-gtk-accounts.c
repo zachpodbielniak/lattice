@@ -86,6 +86,12 @@ notifier_show(
 	     g_strcmp0(lattice_account_get_user_id(account), lattice_notification_get_account_id(notification)) == 0) &&
 	    lattice_gtk_window_shows_room(self->backend, lattice_notification_get_room_id(notification)))
 		return TRUE;
+#ifdef LATTICE_GTK_IOS
+	/* out of sight Apple tells of it: not twice */
+	if (!lattice_gtk_window_in_front(self->backend->window) &&
+	    lattice_gtk_push_active(self->backend, lattice_notification_get_account_id(notification)))
+		return TRUE;
+#endif
 	body = lattice_notification_get_body(notification);
 	account_id = lattice_notification_get_account_id(notification);
 	room_id = lattice_notification_get_room_id(notification);
@@ -137,6 +143,9 @@ notifier_withdraw(
 	lattice_gtk_background_withdraw(id);
 #else
 	g_application_withdraw_notification(G_APPLICATION(self->backend->adw_app), id);
+#endif
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_withdraw(self->backend, room_id);
 #endif
 }
 
@@ -331,9 +340,10 @@ lattice_gtk_prompt_init(
  *
  * GTK calls a window active once a key or a finger reached it, and on
  * Android it stays so when another app is opened.  There the surface knows
- * better: Android tells it when the window gets and loses the focus.
+ * better: Android tells it when the window gets and loses the focus.  On
+ * iOS it stays active as well, but is suspended once the app left the screen.
  *
- * Returns: whether @window has the focus
+ * Returns: whether @window has the focus, and can be seen
  */
 gboolean
 lattice_gtk_window_in_front(
@@ -344,6 +354,8 @@ lattice_gtk_window_in_front(
 
 	return surface != NULL && GDK_IS_TOPLEVEL(surface) &&
 	       (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_FOCUSED) != 0;
+#elif defined(LATTICE_GTK_IOS)
+	return gtk_window_is_active(GTK_WINDOW(window)) && !gtk_window_is_suspended(GTK_WINDOW(window));
 #else
 	return gtk_window_is_active(GTK_WINDOW(window));
 #endif
@@ -425,6 +437,9 @@ lattice_gtk_window_follow_front(
 	lattice_gtk_window_follow_surface(window, "notify::state", callback, user_data);
 #else
 	g_signal_connect(window, "notify::is-active", callback, user_data);
+#ifdef LATTICE_GTK_IOS
+	g_signal_connect(window, "notify::suspended", callback, user_data);
+#endif
 #endif
 }
 
@@ -604,6 +619,9 @@ on_loaded(
 			lattice_gtk_toast(self, error->message);
 	}
 	on_rooms_changed(NULL, self);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_accounts_loaded(self);
+#endif
 	if (error == NULL && self->sign_in_again && self->window != NULL)
 	{
 		self->sign_in_again = FALSE;
@@ -728,6 +746,9 @@ lattice_gtk_accounts_start(
 	if (self->smoke)
 		lattice_account_manager_use_memory_secrets(manager);
 	lattice_gtk_held_start(self);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_start(self);
+#endif
 	lattice_gtk_accounts_load(self);
 }
 
@@ -737,6 +758,9 @@ lattice_gtk_accounts_stop(
 	LatticeGtkBackend *self
 ){
 	lattice_gtk_held_stop(self);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_stop(self);
+#endif
 	if (self->notifier != NULL)
 	{
 		LATTICE_GTK_NOTIFIER(self->notifier)->backend = NULL;

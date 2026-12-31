@@ -21,6 +21,7 @@ make ios IOS_TARGET=iphoneos-arm64 \
 
 - One frontend is built (=IOS_FRONTEND=, =gtk= or =web=). Lua, Suet, calls, AI, GStreamer and archives are off.
 - No daemon: an iOS app cannot start another program, so lattice always runs as with =--standalone=.
+- Films and sounds that iOS cannot play, as Matroska, WebM and Ogg, go to =libreios-media= (FFmpeg, LGPL), which reads only files; =GtkMediaFile= finds it by itself.
 - TLS is linked in (=libreios-tls=), with the certificate authorities the app carries.
 - =src/compat/ios/sys/random.h= stands in for the header iOS lacks, through =CCRandomGenerateBytes()=.
 - Nobody types the passphrase of the secret store: it is in the Keychain, readable only while the device is unlocked and never in a backup or iCloud ([[file:../accounts/index.org][accounts]], "The system's key"; =clients/ios/lattice-ios-key.m=). An install that had a typed one asks for it once more.
@@ -30,8 +31,22 @@ make ios IOS_TARGET=iphoneos-arm64 \
 - The app carries the themes of =data/themes= in =assets/share= (=data/ios/share=, a link).
 - =ui.theme= is =catppuccin-mocha= unless set, the colours of the icon and the sign-in screen.
 
+* Notifications
+
+iOS stops an app that left the screen, so only Apple's push service can tell of a message then. =notifications.push= (off at first) asks iOS for a token and registers it at the homeserver of each account (=clients/gtk/lattice-gtk-push.c=, =lattice_account_add_apple_pusher_async()=). The way of a message is then: homeserver, push gateway, Apple, phone.
+
+- What passes there are the ids of the room and the event and the unread count, and the words "New message". The pusher asks for =event_id_only=, so the homeserver sends no text and no name.
+- Touching a notification opens its room, after the app lock if there is one. Reading the room takes it away.
+- The gateway holds the app's key for Apple, so it belongs to whoever signs the app. [[https://github.com/element-hq/sygnal][Sygnal]] is one: an =apns= entry with the key (=keyfile=, =key_id=, =team_id=), =topic= the app's id, =convert_device_token_to_hex: false=. Its name is the app's id for the App Store (=platform: production=), and the app's id with =.dev= for an app installed from Xcode (=platform: sandbox=).
+- =notifications.push_previews= (off at first) makes a notification say who wrote and what. The pusher then has the app id with =.preview= at its end and carries a public key of the device; the homeserver sends the gateway whole events, and =data/push/lattice_push.py= encrypts them to that key, so Apple reads neither text nor names. iOS starts the app's helper before it shows the notification (=libreios_push_helper()= in =clients/ios/lattice-ios-push.m=), which opens it with one file in the App Group (=src/account/lattice-previews.c=): the device's key, and the room keys in use, each moved on past the newest message read. The store, the login and the identity keys stay with the app. A message whose room key came while lattice was closed, or that is too long for Apple, shows only who wrote.
+- The helper needs =IOS_GROUP=group.NAME= and =IOS_HELPER_PROFILE= with =make ios=: an App ID of its own, =IOS_ID.notify=, and the App Group on both App IDs.
+- A gateway without that file must not know the =.preview= app id: it would pass the text on to Apple. It refuses the pusher then, and the homeserver drops it: no notification comes.
+- A room or a space muted on this device (=notifications.muted_rooms=, =notifications.muted_spaces=) is unknown to the homeserver, whose push rules are the whole account's. The pusher carries the ids of those rooms, and the gateway drops their messages for this device alone. Sygnal does that with =data/push/lattice_push.py= (its head says how to set it up); with another gateway a muted room goes on notifying.
+- lattice looks for it at the homeserver's address, =/_matrix/push/v1/notify=, unless =notifications.push_gateway= says another. It registers nothing where no gateway answers.
+- Building: the App ID needs Push Notifications, the provisioning profile must be made after that, and =make ios= needs =IOS_PUSH=development= (=production= for the App Store). It is not on by itself, because a profile without push cannot sign such an app; without it the option says so and stays off.
+
 * What is missing
 
-- Notifications: there is no push. A verification request makes a local one, but iOS stops the app about half a minute after it left the screen, and nothing is told until it is back.
+- In the web frontend there are none; a verification request makes a local one while iOS lets the app run, about half a minute after it left the screen.
 - Recording voice messages, scanning a QR code with the camera, calls, and plugins.
 - In the web frontend, its gaps ([[file:../frontends/web.org][web.org]]), such as entering a recovery key.

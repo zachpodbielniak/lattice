@@ -446,10 +446,10 @@ on_media_pressed(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
 	/* a finger may be about to scroll: on_media_released() */
-	if (!lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		lattice_gtk_gesture_landed(GTK_GESTURE(gesture), x, y);
+	else
 		media_open(gesture, user_data);
 }
 
@@ -462,9 +462,7 @@ on_media_released(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
-	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_tap(GTK_GESTURE(gesture), x, y))
 		media_open(gesture, user_data);
 }
 
@@ -1511,25 +1509,21 @@ on_row_pressed(
  * who read it), else the menu, with what a finger cannot do in the message
  * itself.  Claimed, so letting go neither presses a button nor opens a
  * picture. */
-static void
-on_row_long_press(
-	GtkGestureLongPress *gesture,
-	gdouble              x,
-	gdouble              y,
-	gpointer             user_data
+static gboolean
+on_row_held(
+	GtkWidget *row,
+	gdouble    x,
+	gdouble    y,
+	gpointer   user_data
 ){
-	LatticeGtkChat *chat;
-	GtkWidget *row;
-	LatticeTimelineItem *item;
+	LatticeGtkChat *chat = user_data;
+	LatticeTimelineItem *item = g_object_get_data(G_OBJECT(row), "lattice-item");
 
-	chat = user_data;
-	row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
-	item = g_object_get_data(G_OBJECT(row), "lattice-item");
 	if (item == NULL || lattice_timeline_item_is_virtual(item))
-		return;
-	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+		return FALSE;
 	if (!lattice_gtk_touch_tip_at(row, x, y))
 		lattice_gtk_chat_show_touch_menu(chat, item, row, x, y);
+	return TRUE;
 }
 
 /* the pointer on a row: its message is highlighted, the toolbar over it
@@ -2142,7 +2136,6 @@ on_setup(
 	GtkListItem *list_item;
 	GtkWidget *row;
 	GtkGesture *click;
-	GtkGesture *press;
 
 	(void)factory;
 	list_item = GTK_LIST_ITEM(object);
@@ -2156,10 +2149,7 @@ on_setup(
 	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click), GTK_PHASE_CAPTURE);
 	g_signal_connect(click, "pressed", G_CALLBACK(on_row_pressed), user_data);
 	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(click));
-	press = gtk_gesture_long_press_new();
-	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
-	g_signal_connect(press, "pressed", G_CALLBACK(on_row_long_press), user_data);
-	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(press));
+	lattice_gtk_touch_add_hold(row, on_row_held, user_data);
 	{
 		GtkEventController *motion = gtk_event_controller_motion_new();
 
