@@ -506,6 +506,87 @@ test_heic_hostile(void)
 	}
 }
 
+/* what the program's decoder is to answer, and what it was asked for */
+static guint fake_width;
+static guint fake_height;
+static gsize fake_length;   /* 0: it fails */
+static guint fake_max_width;
+static guint fake_max_height;
+
+static GBytes *
+fake_heic(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	gint64   max_pixels,
+	guint   *width,
+	guint   *height,
+	GError **error
+){
+	g_assert_nonnull(data);
+	g_assert_cmpint(max_pixels, ==, LATTICE_MEDIA_MAX_DECODE_PIXELS);
+	fake_max_width = max_width;
+	fake_max_height = max_height;
+	if (fake_length == 0 && fake_width != 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "no HEIC today");
+		return NULL;
+	}
+	*width = fake_width;
+	*height = fake_height;
+	return g_bytes_new_take(g_malloc0(fake_length + 1), fake_length);
+}
+
+static void
+test_heic_decoder(void)
+{
+	g_autoptr(GBytes) heic = g_bytes_new_static(HEIC, sizeof(HEIC) - 1);
+	g_autoptr(GBytes) png = g_bytes_new_static("\x89PNG\r\n\x1a\n", 8);
+	g_autoptr(GError) error = NULL;
+	GBytes *rgba;
+	guint w;
+	guint h;
+	guint i;
+
+	lattice_media_set_heic_decoder(fake_heic);
+	/* what it says is taken when it fits, and it is asked for no more than 4096 */
+	fake_width = 8;
+	fake_height = 4;
+	fake_length = 8 * 4 * 4;
+	rgba = lattice_media_decode_image(heic, 100000, 16, &w, &h, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(w, ==, 8);
+	g_assert_cmpuint(h, ==, 4);
+	g_assert_cmpuint(g_bytes_get_size(rgba), ==, 8 * 4 * 4);
+	g_assert_cmpuint(fake_max_width, ==, 4096);
+	g_assert_cmpuint(fake_max_height, ==, 16);
+	g_clear_pointer(&rgba, g_bytes_unref);
+
+	/* too wide, too high, empty, too few bytes, too many */
+	for (i = 0; i < 5; i++)
+	{
+		fake_width = i == 0 ? 17 : i == 2 ? 0 : 8;
+		fake_height = i == 1 ? 17 : 4;
+		fake_length = (gsize)fake_width * fake_height * 4 + (i == 3 ? -1 : i == 4 ? 1 : 0);
+		g_assert_null(lattice_media_decode_image(heic, 16, 16, &w, &h, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+		g_assert_cmpuint(w, ==, 0);
+		g_assert_cmpuint(h, ==, 0);
+		g_clear_error(&error);
+	}
+
+	/* its own words when it fails, and only HEIC goes there */
+	fake_length = 0;
+	g_assert_null(lattice_media_decode_image(heic, 16, 16, &w, &h, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_assert_cmpstr(error->message, ==, "no HEIC today");
+	g_clear_error(&error);
+	fake_max_width = 0;
+	g_assert_null(lattice_media_decode_image(png, 16, 16, &w, &h, NULL));
+	g_assert_cmpuint(fake_max_width, ==, 0);
+	lattice_media_set_heic_decoder(NULL);
+}
+
 static void
 test_is_heic(void)
 {
@@ -728,6 +809,7 @@ main(
 	g_test_add_func("/media/sniff", test_sniff);
 	g_test_add_func("/media/heic", test_heic);
 	g_test_add_func("/media/heic-hostile", test_heic_hostile);
+	g_test_add_func("/media/heic-decoder", test_heic_decoder);
 	g_test_add_func("/media/is-heic", test_is_heic);
 	g_test_add_func("/media/playable", test_playable);
 	g_test_add_func("/media/suggest-filename", test_suggest_filename);

@@ -388,7 +388,8 @@ CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES))
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o) \
                  $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/ios/lattice-ios-key.o \
                  $(OBJDIR)/clients/ios/lattice-ios-notify.o \
-                 $(if $(filter 1,$(GTK)),$(OBJDIR)/clients/ios/lattice-ios-push.o))
+                 $(if $(filter 1,$(GTK)),$(OBJDIR)/clients/ios/lattice-ios-push.o \
+                 $(OBJDIR)/clients/ios/lattice-ios-heic.o))
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
 # tests/test-lrgui*.c lay out the real libregnum frontend: only with LRG_BACKEND=1
 # Windows: not those of what is not built there (the daemon, plugins, the
