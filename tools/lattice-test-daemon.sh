@@ -85,6 +85,7 @@ declare -A skip=(
 	[/e2ee/send-later-quit]="quits the program that has the account"
 	[/search-reach/restart]="restarts the program that has the account"
 	[/search-reach/skipped-while-fetching]="restarts the program that has the account"
+	[/share/rooms]="orders by the event index, which no client has: there it is the last activity"
 )
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/lattice-daemon-tests.XXXXXX")" || exit 2
