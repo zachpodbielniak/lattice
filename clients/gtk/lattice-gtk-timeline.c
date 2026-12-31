@@ -583,6 +583,7 @@ media_block(
 	GtkWidget *box;
 	GtkWidget *frame;
 	GtkWidget *picture;
+	GtkWidget *size_label;
 	GtkWidget *badge;
 	GtkWidget *label;
 	GtkWidget *bin;
@@ -635,6 +636,10 @@ media_block(
 	/* connected after the BlurHash went in: the next paintable is the
 	 * real image (a cached one arrives inside load_picture) */
 	g_signal_connect_object(picture, "notify::paintable", G_CALLBACK(on_media_paintable), bin, G_CONNECT_DEFAULT);
+	/* in the badge below: the size, or why the picture cannot be shown */
+	size_label = gtk_label_new(NULL);
+	gtk_label_set_wrap(GTK_LABEL(size_label), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(size_label), 0.0f);
 	/* the real image, through the library's authenticated (and decrypted)
 	 * media path; a GIF, WebP or APNG image plays as ui.gif_autoplay says
 	 * (its frames from the original: a server thumbnail is a still) */
@@ -651,8 +656,8 @@ media_block(
 			                                (guint)w, (guint)h, mode, frame,
 			                                lattice_timeline_item_get_media_filename(item));
 		else
-			lattice_gtk_media_load_picture(chat->backend, picture, lattice_timeline_item_get_media_mxc(item),
-			                               (guint)w, (guint)h);
+			lattice_gtk_media_load_message_picture(chat->backend, picture, item, (guint)w, (guint)h,
+			                                       GTK_LABEL(size_label));
 	}
 	g_object_set_data_full(G_OBJECT(frame), "lattice-item", g_object_ref(item), g_object_unref);
 	click = gtk_gesture_click_new();
@@ -680,7 +685,9 @@ media_block(
 	if (!sticker && lattice_timeline_item_get_media_size(item) > 0)
 		size = lattice_text_format_size(lattice_timeline_item_get_media_size(item));
 	if (size != NULL)
-		gtk_box_append(GTK_BOX(badge), gtk_label_new(size));
+		gtk_label_set_text(GTK_LABEL(size_label), size);
+	gtk_box_append(GTK_BOX(badge), size_label);
+	gtk_widget_set_visible(size_label, *gtk_label_get_text(GTK_LABEL(size_label)) != '\0');
 	gtk_widget_set_halign(badge, GTK_ALIGN_START);
 	gtk_widget_set_valign(badge, GTK_ALIGN_END);
 	gtk_widget_set_margin_start(badge, 8);

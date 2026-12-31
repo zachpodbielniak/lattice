@@ -47,6 +47,7 @@ typedef struct
 	guint              w;
 	guint              h;
 	gboolean           avatar;
+	GtkLabel          *problem;    /* where a picture that cannot be shown says why, or NULL */
 } Load;
 
 static void
@@ -55,6 +56,7 @@ load_free(
 ){
 	g_weak_ref_clear(&load->target);
 	g_free(load->key);
+	g_clear_object(&load->problem);
 	g_free(load);
 }
 
@@ -194,11 +196,23 @@ on_decoded(
 			apply(target, load->key, texture);
 	}
 	else
+	{
+		/* it arrived, but there is nothing to draw: say so, or the box
+		 * looks like one that is still on its way */
+		if (load->problem != NULL && error != NULL)
+		{
+			g_autofree gchar *line = g_strdup_printf("Cannot show it: %s", error->message);
+
+			gtk_label_set_text(load->problem, line);
+			gtk_widget_set_visible(GTK_WIDGET(load->problem), TRUE);
+		}
 		load_failed(load, error);
+	}
 	load_free(load);
 }
 
-/* Fetches @mxc at @w x @h into @target (cached), replacing what it shows. */
+/* Fetches @mxc at @w x @h into @target (cached), replacing what it shows:
+ * the server's thumbnail, or the @original of a type servers make none of. */
 static void
 load_into(
 	LatticeGtkBackend *self,
@@ -206,7 +220,9 @@ load_into(
 	const gchar       *mxc,
 	guint              w,
 	guint              h,
-	gboolean           avatar
+	gboolean           avatar,
+	gboolean           original,
+	GtkLabel          *problem
 ){
 	g_autofree gchar *key = NULL;
 	GdkTexture *cached;
@@ -229,8 +245,9 @@ load_into(
 	load->w = w;
 	load->h = h;
 	load->avatar = avatar;
+	load->problem = problem != NULL ? g_object_ref(problem) : NULL;
 	set_load_state(target, LATTICE_GTK_LOAD_RUNNING);
-	lattice_app_download_media_async(self->app, mxc, w, h, NULL, on_downloaded, load);
+	lattice_app_download_media_async(self->app, mxc, original ? 0 : w, original ? 0 : h, NULL, on_downloaded, load);
 }
 
 /* ── animated images ─────────────────────────────────────────────────── */
@@ -503,7 +520,35 @@ lattice_gtk_media_load_picture(
 	guint              h
 ){
 	/* decoded at twice the size, for HiDPI */
-	load_into(self, G_OBJECT(picture), mxc, w * 2, h * 2, FALSE);
+	load_into(self, G_OBJECT(picture), mxc, w * 2, h * 2, FALSE, FALSE, NULL);
+}
+
+/**
+ * lattice_gtk_media_load_message_picture:
+ * @self: the backend
+ * @picture: a GtkPicture showing a placeholder
+ * @item: an image, sticker or video row
+ * @w: the width it is drawn at
+ * @h: the height it is drawn at
+ * @problem: (nullable): a label over the placeholder, told why when the
+ *   picture arrived and cannot be shown
+ *
+ * lattice_gtk_media_load_picture() for a message: a HEIC photo comes as
+ * the original, because homeservers make no thumbnails of those.  The
+ * caller has already checked media.auto_download_max_mb.
+ */
+void
+lattice_gtk_media_load_message_picture(
+	LatticeGtkBackend   *self,
+	GtkWidget           *picture,
+	LatticeTimelineItem *item,
+	guint                w,
+	guint                h,
+	GtkLabel            *problem
+){
+	load_into(self, G_OBJECT(picture), lattice_timeline_item_get_media_mxc(item), w * 2, h * 2, FALSE,
+	          lattice_media_is_heic(lattice_timeline_item_get_media_mimetype(item),
+	                                lattice_timeline_item_get_media_filename(item)), problem);
 }
 
 /* a local file on its way into a picture */
@@ -596,7 +641,7 @@ lattice_gtk_media_load_avatar(
 	GtkWidget         *avatar,
 	const gchar       *mxc
 ){
-	load_into(self, G_OBJECT(avatar), mxc, 96, 96, TRUE);
+	load_into(self, G_OBJECT(avatar), mxc, 96, 96, TRUE, FALSE, NULL);
 }
 
 /**
@@ -628,6 +673,7 @@ typedef struct
 	gboolean  animate;
 	GBytes   *bytes;   /* kept while frames are tried, for the still fallback */
 	void    (*done)(GtkWidget *picture, gpointer data);
+	void    (*failed)(GtkWidget *picture, const gchar *why, gpointer data);
 	gpointer  data;
 } Original;
 
@@ -660,7 +706,11 @@ on_original_decoded(
 			load->done(target, load->data);
 	}
 	else if (error != NULL)
+	{
 		g_debug("media original: %s", error->message);
+		if (target != NULL && load->failed != NULL)
+			load->failed(target, error->message, load->data);
+	}
 	original_free(load);
 }
 
@@ -755,7 +805,9 @@ lattice_gtk_media_can_animate(
  *   frame); an animation plays whatever ui.gif_autoplay says: the viewer
  *   was opened on purpose
  * @done: (nullable) (scope async): called once the image is shown
- * @data: for @done
+ * @failed: (nullable) (scope async): called instead, with why, when it
+ *   arrived and cannot be shown
+ * @data: for @done and @failed
  *
  * The original image (not a server thumbnail), decoded at most
  * LATTICE_GTK_VIEWER_MAX_PX on a side, for the viewer, where it is
@@ -768,6 +820,7 @@ lattice_gtk_media_load_original(
 	const gchar       *mxc,
 	gboolean           animate,
 	void             (*done)(GtkWidget *picture, gpointer data),
+	void             (*failed)(GtkWidget *picture, const gchar *why, gpointer data),
 	gpointer           data
 ){
 	Original *load;
@@ -778,6 +831,7 @@ lattice_gtk_media_load_original(
 	g_weak_ref_init(&load->target, picture);
 	load->animate = animate;
 	load->done = done;
+	load->failed = failed;
 	load->data = data;
 	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_original, load);
 }

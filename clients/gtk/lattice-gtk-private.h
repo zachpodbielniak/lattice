@@ -1927,6 +1927,16 @@ lattice_gtk_media_load_animated(
 );
 
 void
+lattice_gtk_media_load_message_picture(
+	LatticeGtkBackend   *self,
+	GtkWidget           *picture,
+	LatticeTimelineItem *item,
+	guint                w,
+	guint                h,
+	GtkLabel            *problem
+);
+
+void
 lattice_gtk_media_load_picture(
 	LatticeGtkBackend *self,
 	GtkWidget         *picture,
@@ -1988,6 +1998,7 @@ lattice_gtk_media_load_original(
 	const gchar       *mxc,
 	gboolean           animate,
 	void             (*done)(GtkWidget *picture, gpointer data),
+	void             (*failed)(GtkWidget *picture, const gchar *why, gpointer data),
 	gpointer           data
 );
 
