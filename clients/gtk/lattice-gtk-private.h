@@ -119,6 +119,9 @@ typedef struct _LatticeGtkBackground LatticeGtkBackground;
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
 typedef struct _LatticeGtkHeld LatticeGtkHeld;
+#ifdef LATTICE_GTK_IOS
+typedef struct _LatticeGtkPush LatticeGtkPush;
+#endif
 typedef struct _LatticeGtkChat LatticeGtkChat;
 typedef struct _LatticeGtkCallView LatticeGtkCallView;
 
@@ -237,6 +240,9 @@ struct _LatticeGtkBackend
 	GtkWidget           *account_popover;  /* weak */
 	GObject             *notifier;         /* LatticeNotifier */
 	GObject             *prompt;           /* LatticeSecretPrompt */
+#ifdef LATTICE_GTK_IOS
+	LatticeGtkPush      *push;             /* lattice-gtk-push.c */
+#endif
 	LatticeSystemKey    *system_key;       /* Android's or iOS's; NULL elsewhere */
 	gboolean             accounts_loading; /* the accounts are being read and unlocked */
 	gboolean             sign_in_again;    /* its key was lost: once the accounts are listed */
@@ -861,6 +867,36 @@ void
 lattice_gtk_create_space_show(
 	LatticeGtkBackend *self
 );
+
+/* lattice-gtk-push.c: notifications through Apple */
+#ifdef LATTICE_GTK_IOS
+void
+lattice_gtk_push_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_push_stop(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_push_accounts_loaded(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_push_active(
+	LatticeGtkBackend *self,
+	const gchar       *account_id
+);
+
+void
+lattice_gtk_push_withdraw(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+#endif
 
 /* lattice-gtk-pushers.c: push gateways */
 void
@@ -1927,6 +1963,16 @@ lattice_gtk_media_load_animated(
 );
 
 void
+lattice_gtk_media_load_message_picture(
+	LatticeGtkBackend   *self,
+	GtkWidget           *picture,
+	LatticeTimelineItem *item,
+	guint                w,
+	guint                h,
+	GtkLabel            *problem
+);
+
+void
 lattice_gtk_media_load_picture(
 	LatticeGtkBackend *self,
 	GtkWidget         *picture,
@@ -1988,6 +2034,7 @@ lattice_gtk_media_load_original(
 	const gchar       *mxc,
 	gboolean           animate,
 	void             (*done)(GtkWidget *picture, gpointer data),
+	void             (*failed)(GtkWidget *picture, const gchar *why, gpointer data),
 	gpointer           data
 );
 
@@ -2414,6 +2461,32 @@ lattice_gtk_emote_text(
 	LatticeTimelineItem *item
 );
 
+void
+lattice_gtk_emote_set_preview(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	const gchar       *image,
+	const gchar       *emoji,
+	const gchar       *name
+);
+
+void
+lattice_gtk_emote_set_reaction_preview(
+	LatticeGtkChat  *chat,
+	GtkWidget       *chip,
+	LatticeReaction *reaction
+);
+
+void
+lattice_gtk_emote_refresh_tip(
+	GtkWidget *chip
+);
+
+void
+lattice_gtk_emote_smoke_report(
+	LatticeGtkBackend *self
+);
+
 GtkWidget *
 lattice_gtk_emote_pack_header(
 	LatticeGtkChat     *chat,
@@ -2442,6 +2515,13 @@ lattice_gtk_room_addresses_add(
 
 void
 lattice_gtk_room_addresses_smoke(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
+/* lattice-gtk-emoji.c, make gui-smoke */
+void
+lattice_gtk_emoji_smoke(
 	LatticeGtkBackend *self,
 	GSourceFunc        next
 );
@@ -2911,6 +2991,30 @@ lattice_gtk_is_touch(void);
 gboolean
 lattice_gtk_gesture_is_touch(
 	GtkGesture *gesture
+);
+
+void
+lattice_gtk_gesture_landed(
+	GtkGesture *gesture,
+	gdouble     x,
+	gdouble     y
+);
+
+gboolean
+lattice_gtk_gesture_is_tap(
+	GtkGesture *gesture,
+	gdouble     x,
+	gdouble     y
+);
+
+/* a finger rests at @x, @y of @widget; returns whether that did something */
+typedef gboolean (*LatticeGtkHoldFunc)(GtkWidget *widget, gdouble x, gdouble y, gpointer user_data);
+
+void
+lattice_gtk_touch_add_hold(
+	GtkWidget          *widget,
+	LatticeGtkHoldFunc  func,
+	gpointer            user_data
 );
 
 void

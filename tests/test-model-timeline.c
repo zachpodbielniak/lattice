@@ -453,6 +453,14 @@ test_reactions(void)
 	g_assert_cmpuint(spy.calls, ==, 0);
 	g_assert_cmpuint(lattice_reaction_get_count(reaction_at(item, 0)), ==, 3);
 
+	/* who they are, without me once I take mine back */
+	{
+		g_auto(GStrv) senders = lattice_reaction_get_senders(reaction_at(item, 0));
+
+		g_assert_cmpuint(g_strv_length(senders), ==, 3);
+		g_assert_true(g_strv_contains((const gchar * const *)senders, ME));
+	}
+
 	/* redacting my reaction takes it back */
 	notified = 0;
 	redact(m, "$r3");
@@ -460,6 +468,12 @@ test_reactions(void)
 	g_assert_cmpuint(notified, ==, 1);
 	g_assert_cmpuint(lattice_reaction_get_count(reaction_at(item, 0)), ==, 2);
 	g_assert_false(lattice_reaction_get_mine(reaction_at(item, 0)));
+	{
+		g_auto(GStrv) senders = lattice_reaction_get_senders(reaction_at(item, 0));
+
+		g_assert_cmpuint(g_strv_length(senders), ==, 2);
+		g_assert_false(g_strv_contains((const gchar * const *)senders, ME));
+	}
 	redact(m, "$r4");
 	g_assert_cmpuint(g_list_model_get_n_items(reactions), ==, 1);
 

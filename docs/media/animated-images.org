@@ -137,3 +137,15 @@ The page cannot run our hover or click modes, so only =always= animates: an anim
 |--------+-----|
 | =glycin-devel= | building with =GLYCIN=1= |
 | =glycin-loaders= | running: the sandboxed loaders (GIF, WebP, PNG, JPEG, ...) |
+
+* HEIC photos
+
+iPhones take photos as HEIC (HEVC in an ISO media file). =lattice_media_decode_image()= shows them, the right way up, wherever a picture is shown: the timeline, the viewer, "Copy image", the terminal.
+
+- *Who decodes.* A stranger's HEVC goes to a decoder outside this process or to nobody: glycin's sandboxed loader (=GLYCIN=1=), with the checks of the animations (input size, the header's size before any pixel, the frame's format and length), or Android's own decoder. A gdk-pixbuf loader for HEIC is never used, because it would run in lattice's process.
+- *What it needs.* =glycin-loaders= and a libheif that has HEVC. Fedora's own libheif leaves that codec out for its patents; =libheif-freeworld= from RPM Fusion has it. Windows, macOS and builds with =GLYCIN=0= have no such decoder.
+- *Where it cannot be shown*, the box says so ("Cannot show it: ..."), as it does for every picture that arrived and could not be decoded; "Save as" keeps the file.
+- *The original is fetched*, not the server's thumbnail: homeservers make none of HEIC (=lattice_media_is_heic()=, by the type or the file's name). =media.auto_download_max_mb= counts as for any picture. The terminal and libregnum ask for the thumbnail, so there HEIC shows in encrypted rooms, where the original is always what comes.
+- *The browser frontend* hands the file on as a download; it does not convert it.
+- *Sending one.* With =media.strip_metadata= (the default) a HEIC goes out as a JPEG made from its pixels, named =.jpg=, without its location and other details; at most 4096 pixels a side, or 2560 with =media.compress_images=. One that cannot be converted (no decoder, damaged, a sequence of pictures) is not sent, and the message says why. With the option off it is sent as the file it is.
+- A "Live Photo" is such a picture and a short video beside it; the picture is what is shown.

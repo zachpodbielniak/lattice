@@ -2084,6 +2084,7 @@ rooms_report(
 		g_print("gui-smoke: zoom %d %%, text at %s times the desktop's, room avatars %d px\n", self->zoom,
 		        g_ascii_formatd(ratio, sizeof ratio, "%.2f", (gdouble)dpi / self->base_dpi),
 		        lattice_gtk_zoom_px(self, 40));
+		lattice_gtk_emote_smoke_report(self);
 		g_print("gui-smoke: zoom toast: %s\n", self->zoom_toast != NULL ? adw_toast_get_title(self->zoom_toast) : "none");
 	}
 	/* the headers the list draws, and what a room's menu offers */
@@ -3223,6 +3224,11 @@ smoke_tick(
 				lattice_gtk_room_addresses_smoke(self, screenshot_tick);
 				return G_SOURCE_REMOVE;
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_EMOJI") != NULL)
+			{
+				lattice_gtk_emoji_smoke(self, screenshot_tick);
+				return G_SOURCE_REMOVE;
+			}
 			if (g_getenv("LATTICE_GUI_SMOKE_SPACES") != NULL)
 			{
 				lattice_gtk_sidebar_smoke_spaces(self, screenshot_tick);
@@ -3923,6 +3929,11 @@ on_activate(
 			g_timeout_add(400, smoke_keys_typed, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
 		{
+			g_autofree gchar *party = lattice_chat_controller_find_reaction_key(self->chat->controller, ":party:");
+
+			/* a reaction with a custom emoji, below the message with two */
+			if (party != NULL)
+				lattice_chat_controller_toggle_reaction(self->chat->controller, "$dev-16", party, NULL);
 			/* Ctrl+= twice, through the actions the keys are bound to */
 			g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "zoom-in", NULL);
 			g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "zoom-in", NULL);

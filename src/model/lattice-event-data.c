@@ -260,6 +260,7 @@ lattice_event_data_copy(
 	copy->thread_root = g_strdup(data->thread_root);
 	copy->relates_to = g_strdup(data->relates_to);
 	copy->reaction_key = g_strdup(data->reaction_key);
+	copy->reaction_shortcode = g_strdup(data->reaction_shortcode);
 	copy->media_mxc = g_strdup(data->media_mxc);
 	copy->media_mimetype = g_strdup(data->media_mimetype);
 	copy->media_blurhash = g_strdup(data->media_blurhash);
@@ -298,6 +299,7 @@ lattice_event_data_free(
 	g_free(data->thread_root);
 	g_free(data->relates_to);
 	g_free(data->reaction_key);
+	g_free(data->reaction_shortcode);
 	g_free(data->media_mxc);
 	g_free(data->media_mimetype);
 	g_free(data->media_blurhash);
@@ -418,6 +420,33 @@ lattice_event_data_set_relation(
 	data->relation = relation;
 	replace_string(&data->relates_to, relates_to);
 	replace_string(&data->reaction_key, reaction_key);
+}
+
+/**
+ * lattice_event_data_set_reaction_shortcode:
+ * @data: event data of an annotation
+ * @shortcode: (nullable): what its sender calls the custom emoji, with or
+ *   without the colons around it
+ *
+ * The name is the sender's word: one that is no shortcode
+ * (lattice_sticker_validate_shortcode()) is dropped.
+ *
+ * Since: 0.73.0
+ */
+void
+lattice_event_data_set_reaction_shortcode(
+	LatticeEventData *data,
+	const gchar      *shortcode
+){
+	g_autofree gchar *name = NULL;
+	gsize len = shortcode != NULL ? strlen(shortcode) : 0;
+
+	g_return_if_fail(data != NULL);
+	if (len > 2 && shortcode[0] == ':' && shortcode[len - 1] == ':')
+		name = g_strndup(shortcode + 1, len - 2);
+	else
+		name = g_strdup(shortcode);
+	replace_string(&data->reaction_shortcode, lattice_sticker_validate_shortcode(name, NULL) ? name : NULL);
 }
 
 /**

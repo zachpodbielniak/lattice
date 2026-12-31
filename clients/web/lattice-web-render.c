@@ -1154,14 +1154,16 @@ message_actions(
 		{
 			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
 			g_autofree gchar *name = controller != NULL
-				? lattice_chat_controller_describe_reaction(controller, lattice_reaction_get_key(r))
+				? lattice_chat_controller_name_reaction(controller, r)
 				: g_strdup(lattice_reaction_get_key(r));
 			g_autofree gchar *label = g_strdup_printf("%s %u", name,
 			                                          lattice_reaction_get_count(r));
+			g_autofree gchar *who = controller != NULL
+				? lattice_chat_controller_describe_reactors(controller, r, NULL) : NULL;
 			g_autofree gchar *vals = vals_json(room_id, event_id, lattice_reaction_get_key(r));
 
 			adopt(chips, action_button(label, lattice_reaction_get_mine(r) ? "reaction mine" : "reaction",
-			                           "/react", vals, "#timeline", NULL));
+			                           "/react", vals, "#timeline", who));
 		}
 		adopt(row, chips);
 	}

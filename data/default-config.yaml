@@ -120,6 +120,10 @@ ui:
   # one of: always|hover|click|never, default: always
   gif_autoplay: always
 
+  # How large an emoji is shown while the pointer is over a reaction, or over a custom emoji in a message, in pixels at 100 % text size (GTK). 0 shows only its name.
+  # type: integer 0..256, default: 96
+  emoji_preview_size: 96
+
   # What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or `first-room` (the first room of the list).
   # one of: dashboard|first-room, default: dashboard
   start_page: dashboard
@@ -225,6 +229,18 @@ notifications:
   # Only notify for mentions and direct messages.
   # type: boolean, default: false
   mentions_only: false
+
+  # iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says "New message"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name. The homeserver and the gateway are given the ids of the rooms muted on this device, to be quiet about them here alone; that needs a gateway with lattice's filter. "Mentions only" does not apply to these: every message that the account's push rules notify of comes, unless its room is muted.
+  # type: boolean, default: false
+  push: false
+
+  # iOS only: a push notification says who wrote and what, as far as this device can read it. The homeserver then gives the push gateway the names and the message as it has it; the gateway encrypts them for this device, so Apple reads neither. For encrypted rooms, copies of the room keys in use are kept outside the encrypted store, readable while the phone is locked; they open only messages newer than those lattice has read. Needs a gateway with lattice's filter.
+  # type: boolean, default: false
+  push_previews: false
+
+  # iOS only: the push gateway that passes notifications to Apple. It needs the app's own key for Apple. Empty: the one at your homeserver's address.
+  # type: string, default: ""
+  # push_gateway: "https://matrix.example.org/_matrix/push/v1/notify"
 
   # Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected.
   # type: list of strings, default: empty

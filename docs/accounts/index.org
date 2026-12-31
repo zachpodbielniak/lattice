@@ -181,7 +181,7 @@ Applied at sign-in and again whenever the option changes:
 | =security.send_typing= | typing notifications sent or not |
 | =security.url_previews= | =MatrixMediaManager:allow-url-previews= (never for encrypted rooms) |
 | =media.cache_max_mb= | the encrypted media cache's bound |
-| =media.strip_metadata= | EXIF/GPS, XMP, IPTC, comments and PNG text chunks removed before upload, all but which way up the picture is (default on) |
+| =media.strip_metadata= | EXIF/GPS, XMP, IPTC, comments and PNG text chunks removed before upload, all but which way up the picture is; a HEIC is sent as a JPEG, or refused (default on) |
 | =media.compress_images= | images over 2560 pixels downscaled and re-encoded (needs gdk-pixbuf) |
 | =media.auto_download_max_mb= | read by the frontends before calling =lattice_account_download_media_async()= |
 | =ui.show_hidden_events= | which state events become rows (the timeline is rebuilt) |

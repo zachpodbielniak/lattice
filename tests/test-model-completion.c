@@ -319,6 +319,31 @@ test_emoji(void)
 	g_autofree gchar *expanded = lattice_emoji_expand_shortcodes(":smile: hi :nope: :+1::tada: 12:30 ::");
 	LatticeCompletionItem *first;
 
+	{
+		/* what a reaction is called: skin tones and U+FE0F do not matter */
+		static const struct { const gchar *emoji; const gchar *name; } names[] = {
+			{ "\xf0\x9f\x91\x8d", ":thumbs_up:" },
+			{ "\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd", ":thumbs_up:" },
+			{ "\xe2\x9d\xa4\xef\xb8\x8f", ":red_heart:" },
+			{ "\xe2\x9d\xa4", ":red_heart:" },
+			{ "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8", ":flag_united_states:" },
+			{ "\xf0\x9f\x91\x8d\xf0\x9f\x91\x8d", NULL },
+			{ "\xf0\x9f\x91\x8d!", NULL },
+			{ "\xef\xb8\x8f", NULL },
+			{ "\xf0\x9f", NULL },
+			{ "+1", NULL },
+			{ "", NULL },
+			{ NULL, NULL }
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(names); i++)
+		{
+			g_autofree gchar *name = lattice_emoji_describe(names[i].emoji);
+
+			g_assert_cmpstr(name, ==, names[i].name);
+		}
+	}
 	g_assert_cmpuint(lattice_emoji_get_n_emoji(), >, 1800);
 	g_assert_cmpstr(lattice_emoji_lookup("thumbs_up"), ==, "\xf0\x9f\x91\x8d");
 	g_assert_cmpstr(lattice_emoji_lookup(":+1:"), ==, "\xf0\x9f\x91\x8d");

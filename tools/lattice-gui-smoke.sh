@@ -530,6 +530,45 @@ space_menus () {
 	stop_mock
 }
 
+# emoji_shared <build dir>:
+# The custom emoji dialog (LATTICE_GUI_SMOKE_EMOJI), signed in to a mock
+# homeserver of its own with --emoji: what is added is for the room; the
+# user's emoji are shared with it and then, compared picture by picture,
+# taken out of their own, but for the one that is another picture there.
+emoji_shared () {
+	local build="${1}"
+	local ehome="${home}/emoji"
+	local log="${build}/gui-smoke-emoji.log"
+	local line
+
+	mkdir -p "${ehome}/.config/lattice"
+	stop_mock
+	start_mock "${build}" "${ehome}" --emoji
+	"${build}/lattice" --generate-yaml-config \
+		| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		> "${ehome}/.config/lattice/config.yaml"
+	tools/lattice-headless.sh env HOME="${ehome}" XDG_CONFIG_HOME="${ehome}/.config" \
+		XDG_DATA_HOME="${ehome}/.local/share" XDG_STATE_HOME="${ehome}/.local/state" \
+		XDG_CACHE_HOME="${ehome}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_SCREENSHOT_ROOM='!design:mock.test' \
+		LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+		LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_GUI_SMOKE_EMOJI="${LATTICE_GUI_SMOKE_EMOJI:-1}" \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-emoji.png")" \
+		"${build}/lattice" --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+	stop_mock
+	for line in 'For everyone in this room. You can use them in all your rooms.' \
+		'asks: Share your emoji? ' 'asks: Remove 4 duplicates? ' 'Not the same picture as the room'"'"'s, so they stay: :wave:.' \
+		'in the end: 0 to share, 1 doubled, "Your copies are removed.'
+	do
+		if ! grep -qF "${line}" "${log}"
+		then
+			grep -A2 '^gui-smoke: emoji' "${log}" >&2
+			echo "gui-smoke: custom emoji: never saw: ${line}" >&2
+			exit 1
+		fi
+	done
+	grep '^gui-smoke: emoji: ["i]' "${log}"
+}
+
 # room_settings <build dir>:
 # A room's addresses in its settings (LATTICE_GUI_SMOKE_ADDRESSES), signed
 # in to a mock homeserver of its own: a local one is added, made the main
@@ -731,6 +770,7 @@ main () {
 	people_field "${build}"
 	space_menus "${build}"
 	room_settings "${build}"
+	emoji_shared "${build}"
 	search_back "${build}"
 
 	# the demo's call view, headless (test patterns only, no capture device)
@@ -1509,6 +1549,20 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: zoom' "${zoom_log}"
+	# custom emoji too (20, 18 and ui.emoji_preview_size 96 at 100 %)
+	if ! grep -q '^gui-smoke: a custom emoji is 24 px in a message, 22 px in a reaction, 115 px on hovering$' "${zoom_log}"
+	then
+		grep '^gui-smoke:' "${zoom_log}" >&2
+		echo 'gui-smoke: custom emoji do not follow the zoom, or hovering does not show one larger' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: a custom emoji' "${zoom_log}"
+	if ! grep -qx 'gui-smoke: hovering says: Bob Martin reacted with :party:' "${zoom_log}"
+	then
+		grep '^gui-smoke: hovering' "${zoom_log}" >&2
+		echo 'gui-smoke: hovering over a reaction does not say who reacted with what' >&2
+		exit 1
+	fi
 
 	# tiles: Alice and Matrix HQ open beside the showcase, Alice again only
 	# takes the focus, the grid puts the window's buttons on the top-right

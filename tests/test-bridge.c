@@ -16,6 +16,7 @@
  */
 
 #define _GNU_SOURCE
+#include "lattice-test-heic.h"
 #include "lattice-test-homeserver.h"
 #include "plugin-test-util.h"
 
@@ -860,6 +861,111 @@ test_attachment_stripped_unprobed(void)
 	g_assert_null(memmem(data, len, "SERIAL99", 8));
 	g_assert_nonnull(memmem(data, len, "PIXELS", 6));
 	fixture_clear(&f);
+}
+
+/* @len bytes of HEIC, and after them what a phone writes down, as @name. */
+static gchar *
+write_leaky_heic(
+	const gchar *name,
+	gsize        len
+){
+	static const gchar leak[] = "\0\0\0\x20" "freeGPS52.36N SERIAL99 home";
+	g_autoptr(GByteArray) bytes = g_byte_array_new();
+	gchar *path;
+
+	g_byte_array_append(bytes, HEIC, (guint)len);
+	g_byte_array_append(bytes, (const guint8 *)leak, 32);
+	path = g_build_filename(g_get_tmp_dir(), name, NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)bytes->data, (gssize)bytes->len, NULL));
+	return path;
+}
+
+/*
+ * An iPhone's photo goes out as a JPEG made from its pixels, named like
+ * one, or (no decoder here) not at all: never as it was.
+ */
+static void
+test_attachment_heic(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	LatticeTimelineItem *failed = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *path = NULL;
+	JsonObject *body;
+	JsonObject *info;
+	const guint8 *data;
+	gsize len;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = write_leaky_heic("IMG_5825.HEIC", sizeof(HEIC) - 1);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1 ||
+	              (failed = lattice_chat_controller_get_last_failed(controller)) != NULL);
+	if (failed != NULL)
+	{
+		g_assert_cmpuint(f.th->uploads, ==, 0);
+		g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(failed), "location"));
+		g_test_skip("no decoder for HEIC here: it was refused");
+		fixture_clear(&f);
+		return;
+	}
+	data = g_bytes_get_data(f.th->last_upload, &len);
+	g_assert_cmpuint(len, >, 3);
+	g_assert_cmpmem(data, 3, "\xFF\xD8\xFF", 3);
+	g_assert_null(memmem(data, len, "GPS52", 5));
+	g_assert_null(memmem(data, len, "SERIAL99", 8));
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	/* the old name as the body would be read as a caption */
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "IMG_5825.jpg");
+	info = json_object_get_object_member(body, "info");
+	g_assert_cmpstr(json_object_get_string_member(info, "mimetype"), ==, "image/jpeg");
+	g_assert_cmpint(json_object_get_int_member(info, "w"), ==, 128);
+	g_assert_cmpint(json_object_get_int_member(info, "h"), ==, 64);
+
+	/* a caption stays one */
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(controller, path, "our holiday", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 2);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "our holiday");
+	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "IMG_5825.jpg");
+	fixture_clear(&f);
+}
+
+/* A HEIC that cannot be converted is not sent: a damaged one, and what only
+ * its name calls one. */
+static void
+test_attachment_heic_refused(void)
+{
+	static const gchar *const names[] = { "damaged.bin", "sequence.heic" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+	{
+		Fixture f = { 0 };
+		LatticeChatController *controller;
+		LatticeTimelineItem *failed = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *path = NULL;
+
+		fixture_init(&f);
+		controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+		/* cut in its header; or no header at all */
+		path = write_leaky_heic(names[i], i == 0 ? 200 : 4);
+		g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL((failed = lattice_chat_controller_get_last_failed(controller)) != NULL);
+		g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(failed), "location"));
+		g_assert_cmpuint(f.th->uploads, ==, 0);
+		fixture_clear(&f);
+	}
 }
 
 /*
@@ -1766,6 +1872,70 @@ test_unread(void)
 	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$r6\",\"origin_server_ts\":8007,"
 	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"mine\"}}]}}}}}");
 	TH_WAIT_UNTIL(!lattice_room_list_item_get_unread(item));
+	fixture_clear(&f);
+}
+
+/*
+ * A message changes (it is decrypted, or its sender's session is verified)
+ * after the timeline took it in and before it announced it: the change is
+ * announced first.
+ */
+static gboolean
+change_before_announced(
+	GSignalInvocationHint *hint,
+	guint                  n_values,
+	const GValue          *values,
+	gpointer               user_data
+){
+	GListModel *model = g_value_get_object(&values[0]);
+	gboolean *done = user_data;
+	guint added;
+
+	(void)hint;
+	(void)n_values;
+	if (*done || !MATRIX_IS_TIMELINE(model) || g_value_get_uint(&values[2]) != 0)
+		return TRUE;
+	added = g_value_get_uint(&values[3]);
+	if (added != 2)
+		return TRUE;
+	*done = TRUE;
+	g_list_model_items_changed(model, g_value_get_uint(&values[1]), 1, 1);
+	return TRUE;
+}
+
+/* The room list's line follows the newest message also after that. */
+static void
+test_preview_after_early_change(void)
+{
+	Fixture f = { 0 };
+	LatticeRoomListItem *item;
+	LatticeTimelineModel *timeline;
+	gulong hook;
+	gboolean done = FALSE;
+
+	fixture_init(&f);
+	item = room_item(&f, DM_ROOM);
+	timeline = lattice_app_get_timeline(f.app, DM_ROOM);
+	hook = g_signal_add_emission_hook(g_signal_lookup("items-changed", G_TYPE_LIST_MODEL), 0,
+	                                  change_before_announced, &done, NULL);
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"e1\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$e1\",\"origin_server_ts\":8000,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"one\"}},"
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$e2\",\"origin_server_ts\":8001,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"two\"}}]}}}}}");
+	TH_WAIT_UNTIL(event_item(timeline, "$e2") != NULL);
+	g_assert_true(done);
+	g_signal_remove_emission_hook(g_signal_lookup("items-changed", G_TYPE_LIST_MODEL), hook);
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Bob: two");
+
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"e2\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$e3\",\"origin_server_ts\":8002,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"three\"}}]}}}}}");
+	TH_WAIT_UNTIL(event_item(timeline, "$e3") != NULL);
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Bob: three");
+	g_assert_cmpint(lattice_room_list_item_get_last_activity(item), ==, 8002);
 	fixture_clear(&f);
 }
 
@@ -2976,6 +3146,8 @@ main(
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
 	g_test_add_func("/bridge/attachment-stripped-unprobed", test_attachment_stripped_unprobed);
+	g_test_add_func("/bridge/attachment-heic", test_attachment_heic);
+	g_test_add_func("/bridge/attachment-heic-refused", test_attachment_heic_refused);
 	g_test_add_func("/bridge/caption-received", test_caption_received);
 	g_test_add_func("/bridge/room-groups", test_room_groups);
 	g_test_add_func("/bridge/voice-message", test_voice_message);
@@ -2983,6 +3155,7 @@ main(
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);
 	g_test_add_func("/bridge/notifications", test_notifications);
 	g_test_add_func("/bridge/unread", test_unread);
+	g_test_add_func("/bridge/preview-after-early-change", test_preview_after_early_change);
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);
 	g_test_add_func("/bridge/load-older", test_load_older);
 	g_test_add_func("/bridge/room-actions", test_room_actions);

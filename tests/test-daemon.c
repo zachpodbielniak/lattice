@@ -1335,6 +1335,9 @@ test_socket(void)
 		g_assert_nonnull(strstr(open, "\"result\""));
 		g_free(raw_ask(&raw, 11, "members.open", "{\"room\":\"" ROOM "\"}"));
 		g_free(raw_ask(&raw, 12, "room.open", "{\"room\":\"" ROOM "\"}"));
+		g_free(raw_ask(&raw, 13, "emotes.compare", "{\"room\":\"" ROOM "\"}"));
+		g_free(raw_ask(&raw, 14, "emotes.share", "{\"room\":\"" ROOM "\",\"shortcodes\":[1,{}]}"));
+		g_free(raw_ask(&raw, 15, "emotes.remove_doubled", "{\"room\":\"" ROOM "\"}"));
 	}
 	TH_WAIT_UNTIL(strstr(raw.seen->str, "timeline.changes") != NULL && strstr(raw.seen->str, "rooms.changed") != NULL);
 	/* whatever it asked for, no token and no key came */

@@ -86,6 +86,8 @@ declare -A skip=(
 	[/search-reach/restart]="restarts the program that has the account"
 	[/search-reach/skipped-while-fetching]="restarts the program that has the account"
 	[/share/rooms]="orders by the event index, which no client has: there it is the last activity"
+	[/account-admin/apple-pusher]="the iOS app asks for it, which has no daemon: the daemon refuses it"
+	[/e2ee/previews]="exports room keys for the iOS notification helper: the daemon gives a client none"
 )
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/lattice-daemon-tests.XXXXXX")" || exit 2

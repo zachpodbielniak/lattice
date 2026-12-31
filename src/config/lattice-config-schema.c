@@ -118,6 +118,9 @@ static const LatticeConfigOption schema[] = {
 	  "The image viewer always plays. With ui.animations off (or the desktop's animations off) `always` and "
 	  "`hover` act as `click`. GTK plays them; the web page plays them under `always`; the terminal shows the "
 	  "first frame (docs/media/index.org)." },
+	{ "ui.emoji_preview_size", I, NF, "96", NULL, 0, 256, NULL,
+	  "How large an emoji is shown while the pointer is over a reaction, or over a custom emoji in a message, in "
+	  "pixels at 100 % text size (GTK). 0 shows only its name." },
 	{ "ui.start_page", E, NF, "dashboard", "dashboard|first-room", 0, 0, NULL,
 	  "What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or "
 	  "`first-room` (the first room of the list)." },
@@ -195,6 +198,12 @@ static const LatticeConfigOption schema[] = {
 	  "Play a sound with notifications." },
 	{ "notifications.mentions_only", B, NF, "false", NULL, 0, 0, NULL,
 	  "Only notify for mentions and direct messages." },
+	{ "notifications.push", B, SC, "false", NULL, 0, 0, NULL,
+	  "iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says \"New message\"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name. The homeserver and the gateway are given the ids of the rooms muted on this device, to be quiet about them here alone; that needs a gateway with lattice's filter. \"Mentions only\" does not apply to these: every message that the account's push rules notify of comes, unless its room is muted." },
+	{ "notifications.push_previews", B, SC, "false", NULL, 0, 0, NULL,
+	  "iOS only: a push notification says who wrote and what, as far as this device can read it. The homeserver then gives the push gateway the names and the message as it has it; the gateway encrypts them for this device, so Apple reads neither. For encrypted rooms, copies of the room keys in use are kept outside the encrypted store, readable while the phone is locked; they open only messages newer than those lattice has read. Needs a gateway with lattice's filter." },
+	{ "notifications.push_gateway", T, CM, "", NULL, 0, 0, "https://matrix.example.org/_matrix/push/v1/notify",
+	  "iOS only: the push gateway that passes notifications to Apple. It needs the app's own key for Apple. Empty: the one at your homeserver's address." },
 	{ "notifications.muted_rooms", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
 	  "Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected." },
 	{ "notifications.muted_spaces", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
@@ -970,10 +979,15 @@ lattice_config_option_is_for_this_system(
 			return FALSE;
 	}
 	return TRUE;
-#elif defined(__APPLE__)
+#else
+	/* an app of another system gets nothing from Apple's push service */
+	if (g_str_has_prefix(option->key, "notifications.push"))
+		return FALSE;
+#ifdef __APPLE__
 	return TRUE;
 #else
 	return (option->flags & LATTICE_CONFIG_FLAG_MACOS) == 0;
+#endif
 #endif
 }
 

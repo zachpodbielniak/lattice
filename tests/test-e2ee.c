@@ -682,6 +682,96 @@ test_send_anyway_remembered(void)
 	e2_server_free(server);
 }
 
+/* The newest event at the homeserver, as its gateway hands it to @public_key's
+ * device, and what that device's helper makes of it. */
+static JsonObject *
+preview_of_last(
+	E2Server    *server,
+	const gchar *public_key,
+	const gchar *keys
+){
+	JsonArray *events = e2_array(e2_child(server->rooms, E2_ROOM), "events");
+	JsonObject *event = json_array_get_object_element(events, json_array_get_length(events) - 1);
+	g_autoptr(JsonNode) node = json_node_init_object(json_node_alloc(), event);
+	g_autofree gchar *json = json_to_string(node, FALSE);
+	g_autoptr(GBytes) plain = g_bytes_new(json, strlen(json));
+	g_autofree gchar *ciphertext = NULL;
+	g_autofree gchar *mac = NULL;
+	g_autofree gchar *ephemeral = NULL;
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *answer = NULL;
+	g_autoptr(JsonNode) parsed = NULL;
+
+	g_assert_cmpstr(json_object_get_string_member(event, "type"), ==, "m.room.encrypted");
+	g_assert_true(matrix_crypto_provider_pk_encrypt(matrix_crypto_provider_get_default(), public_key, plain,
+	                                                &ciphertext, &mac, &ephemeral, NULL));
+	message = g_strdup_printf("{\"room_id\":\"" E2_ROOM "\",\"org.lattice.sealed\":"
+	                          "{\"ciphertext\":\"%s\",\"mac\":\"%s\",\"ephemeral\":\"%s\"}}",
+	                          ciphertext, mac, ephemeral);
+	answer = lattice_preview_open(message, keys);
+	g_assert_nonnull(answer);
+	parsed = json_from_string(answer, NULL);
+	return json_node_dup_object(parsed);
+}
+
+/* A notification's helper reads what comes after the export, and no more. */
+static void
+test_previews(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GListStore) accounts = g_list_store_new(LATTICE_TYPE_ACCOUNT);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) before = NULL;
+	g_autoptr(JsonObject) after = NULL;
+	g_autofree gchar *public_key = NULL;
+	g_autofree gchar *key = lattice_preview_key_new(&public_key, NULL);
+	g_autofree gchar *keys = NULL;
+	GAsyncResult *result = NULL;
+	Party *alice;
+	Party *bob;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	g_assert_true(lattice_config_set_string(config, "security.share_keys_with", "all", NULL));
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	TH_WAIT_UNTIL(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_UNVERIFIED);
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_false(lattice_chat_controller_send_text(controller, "before", NULL, NULL));
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_true(lattice_chat_controller_send_text(controller, "before", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(find_body(bob, E2_ROOM, "before") != NULL);
+
+	g_list_store_append(accounts, bob->account);
+	lattice_previews_export_async(G_LIST_MODEL(accounts), key, NULL, mock_store_result, &result);
+	TH_WAIT_UNTIL(result != NULL);
+	keys = lattice_previews_export_finish(result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	g_assert_nonnull(strstr(keys, E2_ROOM "|"));
+	before = preview_of_last(server, public_key, keys);
+	g_assert_cmpstr(json_object_get_string_member(before, "title"), ==, TH_ALICE);
+	g_assert_false(json_object_has_member(before, "body"));
+
+	g_assert_true(lattice_chat_controller_send_text(controller, "after", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(find_body(bob, E2_ROOM, "after") != NULL);
+	after = preview_of_last(server, public_key, keys);
+	g_assert_cmpstr(json_object_get_string_member(after, "body"), ==, "after");
+
+	g_clear_object(&controller);
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
 static void
 test_send_receive_policy(void)
 {
@@ -3655,6 +3745,7 @@ main(
 	g_test_add_func("/e2ee/lifecycle", test_lifecycle);
 	g_test_add_func("/e2ee/back-while-starting", test_back_while_starting);
 	g_test_add_func("/e2ee/send-receive-policy", test_send_receive_policy);
+	g_test_add_func("/e2ee/previews", test_previews);
 	g_test_add_func("/e2ee/send-anyway-remembered", test_send_anyway_remembered);
 	g_test_add_func("/e2ee/manual-trust", test_manual_trust);
 	g_test_add_func("/e2ee/late-key-rerender", test_late_key_rerender);

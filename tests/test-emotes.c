@@ -380,6 +380,10 @@ test_controller(void)
 		g_assert_cmpstr(data->relates_to, ==, "$theirs");
 		g_assert_cmpstr(data->reaction_key, ==, "mxc://mock.test/party");
 		g_assert_cmpstr(feedback, ==, "Reacted with :party:");
+		/* its name goes along; an emoji needs none */
+		g_assert_cmpstr(data->reaction_shortcode, ==, "party");
+		g_assert_true(lattice_chat_controller_toggle_reaction(controller, "$theirs", unicode, &error));
+		g_assert_null(((LatticeEventData *)g_ptr_array_index(sent, sent->len - 1))->reaction_shortcode);
 		before = sent->len;
 		g_assert_false(lattice_chat_controller_toggle_reaction(controller, "$theirs", "mxc://mock.test/a?b", &error));
 		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
@@ -479,6 +483,127 @@ fixture_clear(
 	g_clear_object(&f->config);
 	g_free(f->dir);
 	th_server_free(f->th);
+}
+
+/* A reaction of @who to "$t" with @key, called @shortcode. */
+static void
+react_as(
+	LatticeTimelineModel *timeline,
+	const gchar          *who,
+	const gchar          *key,
+	const gchar          *shortcode
+){
+	g_autofree gchar *id = g_strconcat("$", who, key, NULL);
+	g_autoptr(LatticeEventData) data = lattice_event_data_new(id, who, 2000, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, "$t", key);
+	lattice_event_data_set_reaction_shortcode(data, shortcode);
+	lattice_timeline_model_append_event(timeline, data);
+}
+
+/* What hovering says of the reaction with @key, and which part is names. */
+static void
+assert_reactors(
+	LatticeChatController *controller,
+	const gchar           *key,
+	const gchar           *names,
+	const gchar           *what
+){
+	LatticeTimelineItem *item = lattice_timeline_model_lookup(lattice_chat_controller_get_timeline(controller), "$t", NULL);
+	GListModel *reactions = lattice_timeline_item_get_reactions(item);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+	{
+		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *expected = g_strconcat(names, " reacted with ", what, NULL);
+		gsize len = 0;
+
+		if (g_strcmp0(lattice_reaction_get_key(r), key) != 0)
+			continue;
+		text = lattice_chat_controller_describe_reactors(controller, r, &len);
+		g_assert_cmpstr(text, ==, expected);
+		g_assert_cmpuint(len, ==, strlen(names));
+		return;
+	}
+	g_assert_not_reached();
+}
+
+/* who reacted, and with what */
+static void
+test_reactors(void)
+{
+	static const gchar thumbs[] = "\xf0\x9f\x91\x8d";
+	g_autoptr(LatticeStickerPack) pack = emoticon_pack();
+	g_autoptr(GListModel) packs = packs_of(pack);
+	g_autoptr(GListStore) members = g_list_store_new(LATTICE_TYPE_MEMBER);
+	g_autoptr(LatticeTimelineModel) timeline = lattice_timeline_model_new("@me:mock.test");
+	g_autoptr(LatticeChatController) controller = lattice_chat_controller_new("!r:mock.test", timeline, NULL, NULL);
+	g_autoptr(LatticeEventData) message = lattice_event_data_new("$t", "@bob:mock.test", 1000,
+	                                                            LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	guint i;
+
+	lattice_event_data_set_body(message, "hello", NULL);
+	lattice_timeline_model_append_event(timeline, message);
+
+	/* a name comes with the member list, a pack's when it is there: both
+	 * after the reaction */
+	react_as(timeline, "@zoe:mock.test", "mxc://mock.test/party", NULL);
+	assert_reactors(controller, "mxc://mock.test/party", "@zoe:mock.test", "a custom emoji");
+	{
+		static const gchar *const who[][2] = {
+			{ "@zoe:mock.test", "Zoe" }, { "@bob:mock.test", "<b>Bob</b> & co" }, { "@me:mock.test", "Myself" },
+			{ "@amy:mock.test", "Amy" },
+		};
+
+		for (i = 0; i < G_N_ELEMENTS(who); i++)
+		{
+			g_autoptr(LatticeMember) member = lattice_member_new(who[i][0], who[i][1], NULL);
+
+			g_list_store_append(members, member);
+		}
+	}
+	lattice_chat_controller_set_members(controller, G_LIST_MODEL(members));
+	lattice_chat_controller_set_custom_emoji(controller, packs);
+	assert_reactors(controller, "mxc://mock.test/party", "Zoe", ":party:");
+
+	/* the user first, the others by name; text stays text */
+	react_as(timeline, "@bob:mock.test", "mxc://mock.test/party", "bobs_name_for_it");
+	assert_reactors(controller, "mxc://mock.test/party", "<b>Bob</b> & co and Zoe", ":party:");
+	react_as(timeline, "@me:mock.test", "mxc://mock.test/party", NULL);
+	react_as(timeline, "@amy:mock.test", "mxc://mock.test/party", NULL);
+	assert_reactors(controller, "mxc://mock.test/party", "You, <b>Bob</b> & co, Amy and Zoe", ":party:");
+
+	/* a picture no pack has: what the first who named it calls it, when
+	 * that is a name at all */
+	react_as(timeline, "@bob:mock.test", "mxc://else.test/x", "<img src=x>");
+	assert_reactors(controller, "mxc://else.test/x", "<b>Bob</b> & co", "a custom emoji");
+	react_as(timeline, "@zoe:mock.test", "mxc://else.test/x", ":ack:");
+	react_as(timeline, "@amy:mock.test", "mxc://else.test/x", "other");
+	assert_reactors(controller, "mxc://else.test/x", "<b>Bob</b> & co, Amy and Zoe", ":ack:");
+
+	/* an emoji by its name, any other text as it is; a name sent with one
+	 * is not believed */
+	react_as(timeline, "@me:mock.test", thumbs, "thumbs_down");
+	assert_reactors(controller, thumbs, "You", ":thumbs_up:");
+	react_as(timeline, "@amy:mock.test", "<i>lol</i>", NULL);
+	assert_reactors(controller, "<i>lol</i>", "Amy", "<i>lol</i>");
+
+	/* many: eleven are named, of more only ten */
+	for (i = 0; i < 12; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("@u%02u:mock.test", i);
+
+		react_as(timeline, id, "many", NULL);
+		if (i == 10)
+			assert_reactors(controller, "many", "@u00:mock.test, @u01:mock.test, @u02:mock.test, @u03:mock.test, "
+			                "@u04:mock.test, @u05:mock.test, @u06:mock.test, @u07:mock.test, @u08:mock.test, "
+			                "@u09:mock.test and @u10:mock.test", "many");
+	}
+	assert_reactors(controller, "many", "@u00:mock.test, @u01:mock.test, @u02:mock.test, @u03:mock.test, "
+	                "@u04:mock.test, @u05:mock.test, @u06:mock.test, @u07:mock.test, @u08:mock.test, "
+	                "@u09:mock.test and 2 others", "many");
 }
 
 static LatticeStickerPack *
@@ -604,6 +729,83 @@ publish(
 	mock_await(&result);
 	*ok = lattice_account_publish_sticker_pack_finish(f->account, result, error);
 	g_object_unref(result);
+}
+
+/* The reaction of "$m" with @key, or NULL. */
+static LatticeReaction *
+reaction_of(
+	LatticeTimelineModel *timeline,
+	const gchar          *key
+){
+	LatticeTimelineItem *item = lattice_timeline_model_lookup(timeline, "$m", NULL);
+	GListModel *reactions = item != NULL ? lattice_timeline_item_get_reactions(item) : NULL;
+	guint i;
+
+	for (i = 0; reactions != NULL && i < g_list_model_get_n_items(reactions); i++)
+	{
+		LatticeReaction *r = g_list_model_get_item(reactions, i);
+
+		g_object_unref(r); /* the item keeps it */
+		if (g_strcmp0(lattice_reaction_get_key(r), key) == 0)
+			return r;
+	}
+	return NULL;
+}
+
+/* the name of a custom emoji in a reaction, from the server and to it */
+static void
+test_reaction_names(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	LatticeTimelineModel *timeline;
+	LatticeChatController *controller;
+	JsonObject *body;
+
+	fixture_init(&f, FALSE, 0);
+	timeline = lattice_account_get_timeline(f.account, EMO_ROOM);
+	controller = lattice_app_get_chat_controller(f.app, EMO_ROOM);
+	g_assert_nonnull(controller);
+#define REACTS(id, key, more) \
+	"{\"type\":\"m.reaction\",\"sender\":\"@bob:mock.test\",\"event_id\":\"" id "\",\"origin_server_ts\":901,\"content\":{" \
+	more "\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$m\",\"key\":\"" key "\"}}}"
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"r1\",\"rooms\":{\"join\":{\"" EMO_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"m.room.message\",\"sender\":\"@bob:mock.test\",\"event_id\":\"$m\",\"origin_server_ts\":900,"
+		"\"content\":{\"msgtype\":\"m.text\",\"body\":\"hi\"}},"
+		REACTS("$r1", "mxc://else.test/a", "\"shortcode\":\":ack:\",") ","
+		REACTS("$r2", "mxc://else.test/b", "\"com.beeper.reaction.shortcode\":\"nack\",") ","
+		REACTS("$r3", "mxc://else.test/c", "\"shortcode\":{\"a\":[1]},\"com.beeper.reaction.shortcode\":7,") ","
+		REACTS("$r4", "mxc://else.test/d", "\"shortcode\":\"two words\",") ","
+		REACTS("$r5", "ok", "\"shortcode\":\"not_ok\",")
+		"]}}}}}");
+#undef REACTS
+	TH_WAIT_UNTIL(reaction_of(timeline, "ok") != NULL && reaction_of(timeline, "mxc://else.test/d") != NULL);
+	g_assert_cmpstr(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/a")), ==, "ack");
+	g_assert_cmpstr(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/b")), ==, "nack");
+	g_assert_null(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/c")));
+	g_assert_null(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/d")));
+	g_assert_null(lattice_reaction_get_shortcode(reaction_of(timeline, "ok")));
+
+	/* sent: the picture as the key, the name beside it */
+	{
+		g_autofree gchar *key = lattice_chat_controller_find_reaction_key(controller, ":blob:");
+
+		g_assert_nonnull(key);
+		g_assert_true(lattice_chat_controller_toggle_reaction(controller, "$m", key, &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.reaction/") != NULL);
+		body = body_object_of(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.reaction/"), parser);
+		g_assert_cmpstr(json_object_get_string_member(body, "shortcode"), ==, ":blob:");
+		g_assert_cmpstr(json_object_get_string_member(body, "com.beeper.reaction.shortcode"), ==, ":blob:");
+		body = json_object_get_object_member(body, "m.relates_to");
+		g_assert_cmpstr(json_object_get_string_member(body, "key"), ==, key);
+		g_assert_cmpstr(json_object_get_string_member(body, "event_id"), ==, "$m");
+		g_assert_cmpstr(json_object_get_string_member(body, "rel_type"), ==, "m.annotation");
+		TH_WAIT_UNTIL(reaction_of(timeline, key) != NULL && lattice_reaction_get_mine(reaction_of(timeline, key)));
+		g_assert_cmpstr(lattice_reaction_get_shortcode(reaction_of(timeline, key)), ==, "blob");
+	}
+	fixture_clear(&f);
 }
 
 static void
@@ -773,8 +975,288 @@ images_put(
 	return json_object_get_object_member(body_object_of(put, parser), "images");
 }
 
-#define USER_PACK_PUT "/_matrix/client/v3/user/"
+#define USER_PACK_PUT "/_matrix/client/v3/user/@alice:mock.test/account_data/im.ponies.user_emotes"
+#define EVERYWHERE_PUT "/_matrix/client/v3/user/@alice:mock.test/account_data/im.ponies.emote_rooms"
 #define ROOM_PACK_PUT "/_matrix/client/v3/rooms/" EMO_ROOM "/state/im.ponies.room_emotes/"
+
+/* Whether the last list of packs that are on everywhere has the one. */
+static gboolean
+enabled_put(
+	Fixture     *f,
+	JsonParser  *parser,
+	const gchar *room_id,
+	const gchar *state_key
+){
+	const MockRequest *put = th_last_prefix(f->th, "PUT", EVERYWHERE_PUT);
+	JsonObject *rooms;
+
+	if (put == NULL)
+		return FALSE;
+	rooms = json_object_get_object_member(body_object_of(put, parser), "rooms");
+	return json_object_has_member(rooms, room_id) &&
+	       json_object_has_member(json_object_get_object_member(rooms, room_id), state_key);
+}
+
+/* The user's emoji and the room's: "url" is one file, "twin" two that are
+ * alike, "pet" one in another pack of the room; "wave" is another picture,
+ * "odd" one of another size, "gone" one the server has lost; "solo" is
+ * the user's only. */
+static void
+push_doubled(
+	Fixture *f
+){
+	static const gchar *const pictures[][2] = {
+		{ "mytwin", "the same bytes" }, { "roomtwin", "the same bytes" },
+		{ "wave", "one wave" }, { "roomwave", "another" },
+		{ "mygone", "still here" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(pictures); i++)
+	{
+		g_autofree gchar *now = g_strconcat("/_matrix/client/v1/media/download/mock.test/", pictures[i][0], NULL);
+		g_autofree gchar *old = g_strconcat("/_matrix/media/v3/download/mock.test/", pictures[i][0], NULL);
+
+		mock_homeserver_add_response(f->th->mock, "GET", now, 200, pictures[i][1], NULL, NULL);
+		mock_homeserver_add_response(f->th->mock, "GET", old, 200, pictures[i][1], NULL, NULL);
+	}
+	th_push_sync(f->th, TH_ALICE_TOKEN,
+		"{\"next_batch\":\"d1\",\"account_data\":{\"events\":[{\"type\":\"im.ponies.user_emotes\",\"content\":{"
+		"\"pack\":{\"display_name\":\"Mine\",\"usage\":[\"emoticon\"]},\"images\":{"
+		"\"url\":{\"url\":\"mxc://mock.test/blob\"},"
+		"\"twin\":{\"url\":\"mxc://mock.test/mytwin\",\"info\":{\"size\":14}},"
+		"\"pet\":{\"url\":\"mxc://mock.test/pet\"},"
+		"\"wave\":{\"url\":\"mxc://mock.test/wave\"},"
+		"\"odd\":{\"url\":\"mxc://mock.test/myodd\",\"info\":{\"size\":10}},"
+		"\"gone\":{\"url\":\"mxc://mock.test/mygone\"},"
+		"\"solo\":{\"url\":\"mxc://mock.test/solo\",\"body\":\"Solo\",\"info\":{\"w\":64,\"h\":64}}}}}]},"
+		"\"rooms\":{\"join\":{\"" EMO_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"im.ponies.room_emotes\",\"state_key\":\"\",\"sender\":\"@alice:mock.test\",\"event_id\":\"$d1\","
+		"\"origin_server_ts\":300,\"content\":{\"pack\":{\"display_name\":\"Room emoji\"},\"images\":{"
+		"\"blob\":{\"url\":\"mxc://mock.test/blob\"},"
+		"\"url\":{\"url\":\"mxc://mock.test/blob\"},"
+		"\"twin\":{\"url\":\"mxc://mock.test/roomtwin\",\"info\":{\"size\":14}},"
+		"\"wave\":{\"url\":\"mxc://mock.test/roomwave\"},"
+		"\"odd\":{\"url\":\"mxc://mock.test/roomodd\",\"info\":{\"size\":11}},"
+		"\"gone\":{\"url\":\"mxc://mock.test/roomgone\"}}}},"
+		"{\"type\":\"im.ponies.room_emotes\",\"state_key\":\"pets\",\"sender\":\"@alice:mock.test\","
+		"\"event_id\":\"$d2\",\"origin_server_ts\":301,\"content\":{\"pack\":{\"display_name\":\"Pets\"},\"images\":{"
+		"\"pet\":{\"url\":\"mxc://mock.test/pet\"}}}}],\"limited\":false}}}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN));
+	(void)lattice_account_get_emote_packs(f->account, EMO_ROOM);
+	TH_WAIT_UNTIL(lattice_account_can_publish_room_pack(f->account, EMO_ROOM));
+	th_spin(100);
+}
+
+static gint
+by_name(
+	gconstpointer a,
+	gconstpointer b
+){
+	return strcmp(*(const gchar * const *)a, *(const gchar * const *)b);
+}
+
+/* A pack keeps no order: @expected is sorted. */
+static void
+assert_names(
+	gchar       **names,
+	const gchar  *expected
+){
+	g_autofree gchar *text = NULL;
+
+	g_assert_nonnull(names);
+	qsort(names, g_strv_length(names), sizeof *names, by_name);
+	text = g_strjoinv(" ", names);
+	g_assert_cmpstr(text, ==, expected);
+	g_strfreev(names);
+}
+
+static gboolean
+share_emoji(
+	Fixture             *f,
+	const gchar         *room_id,
+	const gchar * const *names,
+	GError             **error
+){
+	GAsyncResult *result = NULL;
+
+	lattice_account_share_emoji_async(f->account, room_id, names, NULL, mock_store_result, &result);
+	return change_done(f, &result, error);
+}
+
+static gboolean
+remove_doubled(
+	Fixture             *f,
+	const gchar         *room_id,
+	const gchar * const *names,
+	GError             **error
+){
+	GAsyncResult *result = NULL;
+
+	lattice_account_remove_doubled_emoji_async(f->account, room_id, names, NULL, mock_store_result, &result);
+	return change_done(f, &result, error);
+}
+
+/* the user's own emoji for everyone in a room */
+static void
+test_share_emoji(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	const gchar *taken[] = { "wave", "pet", "nobody", NULL };
+	g_autoptr(GString) many = g_string_new(NULL);
+	JsonObject *images;
+	JsonObject *image;
+	guint puts;
+	guint i;
+
+	fixture_init(&f, FALSE, 0);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(f.account) == LATTICE_SYNC_STATE_ONLINE);
+	push_doubled(&f);
+	assert_names(lattice_account_list_emoji_to_share(f.account, EMO_ROOM), "solo");
+	assert_names(lattice_account_list_emoji_to_share(f.account, OTHER_ROOM), "");
+	assert_names(lattice_account_list_emoji_to_share(f.account, NULL), "");
+
+	/* refused with nothing written: a room we may not change, only names
+	 * that are taken (also in another pack of the room) or nobody's */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
+	g_assert_false(share_emoji(&f, OTHER_ROOM, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_false(share_emoji(&f, EMO_ROOM, taken, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts);
+
+	/* the one it has not, beside what is there; nothing is uploaded, the
+	 * user's pack is left alone, and the room's is on everywhere */
+	g_assert_true(share_emoji(&f, EMO_ROOM, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(f.th->uploads, ==, 0);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts + 2);
+	g_assert_null(th_last_prefix(f.th, "PUT", USER_PACK_PUT));
+	g_assert_true(enabled_put(&f, parser, EMO_ROOM, ""));
+	images = images_put(&f, parser, ROOM_PACK_PUT);
+	g_assert_cmpuint(json_object_get_size(images), ==, 7);
+	image = json_object_get_object_member(images, "solo");
+	g_assert_cmpstr(json_object_get_string_member(image, "url"), ==, "mxc://mock.test/solo");
+	g_assert_cmpstr(json_object_get_string_member(image, "body"), ==, "Solo");
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(image, "info"), "w"), ==, 64);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(images, "wave"), "url"), ==,
+	                "mxc://mock.test/roomwave");
+	/* at once again: the room has it, though no sync said so */
+	g_assert_false(share_emoji(&f, EMO_ROOM, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	/* more than an event holds: refused here, nothing is written */
+	g_string_append(many, "{\"next_batch\":\"d2\",\"account_data\":{\"events\":[{\"type\":\"im.ponies.user_emotes\","
+	                      "\"content\":{\"images\":{");
+	for (i = 0; i < 700; i++)
+		g_string_append_printf(many, "%s\"many_%u\":{\"url\":\"mxc://mock.test/a_picture_with_a_rather_long_name_%u\"}",
+		                       i > 0 ? "," : "", i, i);
+	g_string_append(many, "}}}]}}");
+	th_push_sync(f.th, TH_ALICE_TOKEN, many->str);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	th_spin(100);
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
+	g_assert_false(share_emoji(&f, EMO_ROOM, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts);
+	fixture_clear(&f);
+}
+
+/* the user's copies of the room's emoji: only the same pictures go */
+static void
+test_doubled_emoji(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	const gchar *others[] = { "wave", "odd", "gone", "solo", "nobody", NULL };
+	const gchar *most[] = { "url", "twin", "pet", "wave", NULL };
+	GAsyncResult *result = NULL;
+	JsonObject *images;
+	gchar **same = NULL;
+	gchar **different = NULL;
+	guint puts;
+
+	fixture_init(&f, FALSE, 0);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(f.account) == LATTICE_SYNC_STATE_ONLINE);
+	push_doubled(&f);
+	assert_names(lattice_account_list_doubled_emoji(f.account, EMO_ROOM), "gone odd pet twin url wave");
+	assert_names(lattice_account_list_doubled_emoji(f.account, OTHER_ROOM), "");
+
+	/* comparing changes nothing */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
+	lattice_account_compare_emoji_async(f.account, EMO_ROOM, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_compare_emoji_finish(f.account, result, &same, &different, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	assert_names(same, "pet twin url");
+	assert_names(different, "gone odd wave");
+	/* two sizes are two pictures: not fetched */
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v1/media/download/mock.test/myodd") +
+	                 th_count_prefix(f.th, "GET", "/_matrix/media/v3/download/mock.test/myodd"), ==, 0);
+	lattice_account_compare_emoji_async(f.account, OTHER_ROOM, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_compare_emoji_finish(f.account, result, NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_clear_object(&result);
+
+	/* what is not the same is not taken out, whoever asks */
+	g_assert_false(remove_doubled(&f, EMO_ROOM, others, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_assert_false(remove_doubled(&f, OTHER_ROOM, most, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts);
+
+	/* the packs that have them are switched on first, both of them, then
+	 * the user's pack is written once, without the three */
+	g_assert_true(remove_doubled(&f, EMO_ROOM, most, &error));
+	g_assert_no_error(error);
+	g_assert_true(enabled_put(&f, parser, EMO_ROOM, ""));
+	g_assert_true(enabled_put(&f, parser, EMO_ROOM, "pets"));
+	g_assert_true(enabled_put(&f, parser, OTHER_ROOM, ""));
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", EVERYWHERE_PUT), ==, 2);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", USER_PACK_PUT), ==, 1);
+	g_assert_null(th_last_prefix(f.th, "PUT", ROOM_PACK_PUT));
+	images = images_put(&f, parser, USER_PACK_PUT);
+	g_assert_cmpuint(json_object_get_size(images), ==, 4);
+	g_assert_true(json_object_has_member(images, "wave"));
+	g_assert_true(json_object_has_member(images, "odd"));
+	g_assert_true(json_object_has_member(images, "gone"));
+	g_assert_true(json_object_has_member(images, "solo"));
+	fixture_clear(&f);
+}
+
+/* when the room's emoji cannot be switched on everywhere, the user's stay */
+static void
+test_doubled_kept(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	const gchar *names[] = { "url", "twin", NULL };
+
+	fixture_init(&f, FALSE, 0);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(f.account) == LATTICE_SYNC_STATE_ONLINE);
+	push_doubled(&f);
+	f.th->refuse_account_data = "/im.ponies.emote_rooms";
+	g_assert_false(remove_doubled(&f, EMO_ROOM, names, &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	g_assert_null(th_last_prefix(f.th, "PUT", USER_PACK_PUT));
+	/* and the account is not left busy */
+	g_assert_true(remove_emoji(&f, NULL, NULL, "solo", &error));
+	g_assert_no_error(error);
+	fixture_clear(&f);
+}
 
 static void
 test_add_emoji(void)
@@ -903,6 +1385,18 @@ add_emojis(
 	return change_done(f, &result, error);
 }
 
+/* "0/3 1/3 ": what emoji-progress told */
+static void
+on_emoji_progress(
+	LatticeAccount *account,
+	guint           done,
+	guint           total,
+	gpointer        user_data
+){
+	(void)account;
+	g_string_append_printf(user_data, "%u/%u ", done, total);
+}
+
 /* several pictures are one change: all of them, or nothing */
 static void
 test_add_emojis(void)
@@ -923,6 +1417,7 @@ test_add_emojis(void)
 	const gchar *paths[] = { logo, logo, logo, NULL };
 	const gchar *two_paths[] = { logo, logo, NULL };
 	const gchar *bad_paths[] = { logo, logo, text, NULL };
+	g_autoptr(GString) progress = g_string_new(NULL);
 	JsonObject *images;
 	guint uploads;
 	guint puts;
@@ -932,10 +1427,13 @@ test_add_emojis(void)
 	TH_WAIT_UNTIL(lattice_account_get_sync_state(f.account) == LATTICE_SYNC_STATE_ONLINE);
 
 	f.th->number_uploads = TRUE;
+	g_signal_connect(f.account, "emoji-progress", G_CALLBACK(on_emoji_progress), progress);
 	/* one write, with what was there */
 	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
 	g_assert_true(add_emojis(&f, NULL, three, paths, &error));
 	g_assert_no_error(error);
+	/* told as they went, before the answer */
+	g_assert_cmpstr(progress->str, ==, "0/3 1/3 2/3 3/3 ");
 	g_assert_cmpuint(f.th->uploads, ==, 3);
 	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts + 1);
 	images = images_put(&f, parser, USER_PACK_PUT);
@@ -949,13 +1447,18 @@ test_add_emojis(void)
 	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
 	g_assert_true(add_emojis(&f, EMO_ROOM, three, paths, &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts + 1);
+	/* the room's pack, and that it is on for the user in every room */
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts + 2);
+	g_assert_true(enabled_put(&f, parser, EMO_ROOM, ""));
+	g_assert_true(enabled_put(&f, parser, OTHER_ROOM, ""));
+	TH_WAIT_UNTIL(lattice_account_get_emote_room_enabled(f.account, EMO_ROOM, ""));
 	images = images_put(&f, parser, ROOM_PACK_PUT);
 	g_assert_true(json_object_has_member(images, "blob"));
 	g_assert_true(json_object_has_member(images, "b"));
 
 	/* one that cannot be added: nothing is uploaded or written, and the
 	 * reason names it */
+	g_string_truncate(progress, 0);
 	uploads = f.th->uploads;
 	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/");
 	g_assert_true(g_file_set_contents(text, "no picture", -1, NULL));
@@ -996,6 +1499,7 @@ test_add_emojis(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
 	g_assert_cmpuint(f.th->uploads, ==, uploads);
+	g_assert_cmpstr(progress->str, ==, "");
 	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts);
 
 	/* the server takes none of them: nothing is written */
@@ -1012,6 +1516,64 @@ test_add_emojis(void)
 
 	g_unlink(text);
 	fixture_clear(&f);
+}
+
+static LatticeStickerPack *
+pack_of(
+	const gchar         *id,
+	LatticeStickerUsage  usage,
+	const gchar         *name,
+	const gchar         *url
+){
+	g_autoptr(GError) error = NULL;
+	LatticeStickerPack *pack = lattice_sticker_pack_new(id, id, &error);
+	g_autoptr(LatticeSticker) sticker = lattice_sticker_new(name, &error);
+
+	g_assert_no_error(error);
+	lattice_sticker_pack_set_usage(pack, usage);
+	if (url != NULL)
+		g_assert_true(lattice_sticker_set_url(sticker, url, &error));
+	g_assert_true(lattice_sticker_pack_add_sticker(pack, sticker, &error));
+	return pack;
+}
+
+/* a name in several packs is one emoji, the one a message gets */
+static void
+test_search_same_name(void)
+{
+	const LatticeStickerUsage both = LATTICE_STICKER_USAGE_STICKER | LATTICE_STICKER_USAGE_EMOTICON;
+	g_autoptr(GListStore) packs = g_list_store_new(LATTICE_TYPE_STICKER_PACK);
+	g_autoptr(LatticeStickerPack) local = pack_of("local", both, "trend", NULL);
+	g_autoptr(LatticeStickerPack) stickers = pack_of("stickers", LATTICE_STICKER_USAGE_STICKER, "trend",
+	                                                 "mxc://mock.test/sticker");
+	g_autoptr(LatticeStickerPack) mine = pack_of("mine", both, "trend", "mxc://mock.test/mine");
+	g_autoptr(LatticeStickerPack) room = pack_of("room", both, "trend", "mxc://mock.test/room");
+	g_autoptr(LatticeStickerPack) other = pack_of("other", both, "trend2", NULL);
+	g_autoptr(GListModel) emoji = NULL;
+	g_autoptr(GListModel) all = NULL;
+	g_autoptr(LatticeSticker) first = NULL;
+	g_autoptr(LatticeSticker) second = NULL;
+	g_autoptr(LatticeSticker) sent = NULL;
+
+	g_list_store_append(packs, local);
+	g_list_store_append(packs, stickers);
+	g_list_store_append(packs, mine);
+	g_list_store_append(packs, room);
+	g_list_store_append(packs, room);
+	g_list_store_append(packs, other);
+	emoji = lattice_sticker_packs_search(G_LIST_MODEL(packs), "tre", LATTICE_STICKER_USAGE_EMOTICON, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(emoji), ==, 2);
+	first = g_list_model_get_item(emoji, 0);
+	g_assert_cmpstr(lattice_sticker_get_url(first), ==, "mxc://mock.test/mine");
+	sent = lattice_sticker_packs_find_emoticon(G_LIST_MODEL(packs), "trend");
+	g_assert_true(sent == first);
+	/* one without a picture on the server is still found */
+	second = g_list_model_get_item(emoji, 1);
+	g_assert_cmpstr(lattice_sticker_get_shortcode(second), ==, "trend2");
+
+	/* stickers of one name are different ones */
+	all = lattice_sticker_packs_search(G_LIST_MODEL(packs), "trend", LATTICE_STICKER_USAGE_STICKER, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(all), ==, 6);
 }
 
 static void
@@ -1081,14 +1643,13 @@ test_emoji_commands(void)
 	TH_WAIT_UNTIL(lattice_account_can_publish_room_pack(f.account, EMO_ROOM));
 	commands = lattice_commands_new(f.app, mb, keymap);
 
-	/* where the user may change the room's emoji it asks for whom */
+	/* where the user may change the room's emoji it is for everyone there */
 	lattice_commands_set_room_id(commands, EMO_ROOM);
 	g_assert_true(lattice_commands_run(commands, "add-emoji"));
 	answer(mb, "Picture for the emoji:", logo);
 	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "logo-256x256");
 	answer(mb, "Emoji name:", ":ours:");
-	answer(mb, "Emoji for:", "This room");
-	TH_WAIT_UNTIL(g_strcmp0(lattice_minibuffer_get_message(mb), "Added :ours:") == 0);
+	TH_WAIT_UNTIL(g_strcmp0(lattice_minibuffer_get_message(mb), "Added :ours: for everyone in this room") == 0);
 	g_assert_true(json_object_has_member(images_put(&f, parser, ROOM_PACK_PUT), "ours"));
 
 	/* elsewhere it is the user's */
@@ -1096,7 +1657,7 @@ test_emoji_commands(void)
 	g_assert_true(lattice_commands_run(commands, "add-emoji"));
 	answer(mb, "Picture for the emoji:", logo);
 	answer(mb, "Emoji name:", "mine");
-	TH_WAIT_UNTIL(g_strcmp0(lattice_minibuffer_get_message(mb), "Added :mine:") == 0);
+	TH_WAIT_UNTIL(g_strcmp0(lattice_minibuffer_get_message(mb), "Added :mine: for you alone") == 0);
 	g_assert_true(json_object_has_member(images_put(&f, parser, USER_PACK_PUT), "mine"));
 
 	/* and is removed by name; the room's own is not offered here */
@@ -1107,6 +1668,26 @@ test_emoji_commands(void)
 	answer(mb, "Remove emoji:", ":mine:");
 	TH_WAIT_UNTIL(g_strcmp0(lattice_minibuffer_get_message(mb), "Emoji removed") == 0);
 	g_assert_false(json_object_has_member(images_put(&f, parser, USER_PACK_PUT), "mine"));
+
+	/* the user's own for everyone in a room they may change, then their
+	 * copies of what it has */
+	g_assert_true(lattice_commands_run(commands, "share-emoji"));
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "You are not allowed to change this room's emoji");
+	lattice_commands_set_room_id(commands, EMO_ROOM);
+	push_doubled(&f);
+	g_assert_true(lattice_commands_run(commands, "share-emoji"));
+	answer(mb, "Share 1 of your emoji with everyone in this room?", "yes");
+	TH_WAIT_UNTIL(g_strcmp0(lattice_minibuffer_get_message(mb), "Everyone in the room can use your emoji now") == 0);
+	g_assert_true(json_object_has_member(images_put(&f, parser, ROOM_PACK_PUT), "solo"));
+	g_assert_true(lattice_commands_run(commands, "clean-up-emoji"));
+	TH_WAIT_UNTIL(lattice_minibuffer_get_prompt(mb) != NULL);
+	/* the room's pack is the one just sent, not the state pushed above:
+	 * :solo: and :pet: are the same, :wave: is not */
+	answer(mb, "Remove your copies of 2 emoji this room has, too (another picture, kept: 1)?", "yes");
+	TH_WAIT_UNTIL(g_strcmp0(lattice_minibuffer_get_message(mb),
+	                        "Your copies are removed; the room's emoji work in all your rooms") == 0);
+	g_assert_false(json_object_has_member(images_put(&f, parser, USER_PACK_PUT), "solo"));
+	g_assert_true(json_object_has_member(images_put(&f, parser, USER_PACK_PUT), "wave"));
 	fixture_clear(&f);
 }
 
@@ -1214,9 +1795,15 @@ main(
 	g_test_add_func("/emotes/completion", test_completion);
 	g_test_add_func("/emotes/controller", test_controller);
 	g_test_add_func("/emotes/account-sources", test_account_sources);
+	g_test_add_func("/emotes/reactors", test_reactors);
+	g_test_add_func("/emotes/reaction-names", test_reaction_names);
 	g_test_add_func("/emotes/publish", test_publish);
 	g_test_add_func("/emotes/add-emoji", test_add_emoji);
 	g_test_add_func("/emotes/add-emojis", test_add_emojis);
+	g_test_add_func("/emotes/share-emoji", test_share_emoji);
+	g_test_add_func("/emotes/doubled-emoji", test_doubled_emoji);
+	g_test_add_func("/emotes/doubled-kept", test_doubled_kept);
+	g_test_add_func("/emotes/search-same-name", test_search_same_name);
 	g_test_add_func("/emotes/suggest-shortcode", test_suggest_shortcode);
 	g_test_add_func("/emotes/emoji-commands", test_emoji_commands);
 	g_test_add_func("/emotes/demo", test_demo);

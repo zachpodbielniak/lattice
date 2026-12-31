@@ -71,6 +71,7 @@ lattice_timeline_item_add_reaction(
 	LatticeTimelineItem *self,
 	const gchar         *key,
 	const gchar         *sender,
+	const gchar         *shortcode,
 	gboolean             mine
 );
 

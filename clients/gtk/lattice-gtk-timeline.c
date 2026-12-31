@@ -446,10 +446,10 @@ on_media_pressed(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
 	/* a finger may be about to scroll: on_media_released() */
-	if (!lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+		lattice_gtk_gesture_landed(GTK_GESTURE(gesture), x, y);
+	else
 		media_open(gesture, user_data);
 }
 
@@ -462,9 +462,7 @@ on_media_released(
 	gpointer         user_data
 ){
 	(void)n_press;
-	(void)x;
-	(void)y;
-	if (lattice_gtk_gesture_is_touch(GTK_GESTURE(gesture)))
+	if (lattice_gtk_gesture_is_tap(GTK_GESTURE(gesture), x, y))
 		media_open(gesture, user_data);
 }
 
@@ -551,6 +549,20 @@ hidden_media_block(
 	return box;
 }
 
+/* What a screen reader says for a picture, a video or a sticker. */
+static gchar *
+media_name(
+	LatticeTimelineItem *item,
+	gboolean             sticker
+){
+	const gchar *text = sticker ? lattice_timeline_item_get_body(item) : lattice_timeline_item_get_media_filename(item);
+	const gchar *what = sticker ? "Sticker"
+	                    : lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO ? "Play video"
+	                                                                                               : "Open picture";
+
+	return text != NULL && text[0] != '\0' ? g_strdup_printf("%s, %s", what, text) : g_strdup(what);
+}
+
 /*
  * media_block:
  *
@@ -569,12 +581,14 @@ media_block(
 	GtkWidget *box;
 	GtkWidget *frame;
 	GtkWidget *picture;
+	GtkWidget *size_label;
 	GtkWidget *badge;
 	GtkWidget *label;
 	GtkWidget *bin;
 	g_autoptr(GdkTexture) texture = NULL;
 	g_autofree gchar *size = NULL;
 	g_autofree gchar *tooltip = NULL;
+	g_autofree gchar *spoken = NULL;
 	GdkPaintable *stand_in;
 	const gchar *filename;
 	const gchar *hash;
@@ -591,7 +605,8 @@ media_block(
 	media_size(lattice_timeline_item_get_media_width(item), lattice_timeline_item_get_media_height(item),
 	           max_w, max_h, &w, &h);
 
-	frame = gtk_overlay_new();
+	/* a click opens it: a button for a screen reader, with a name */
+	frame = g_object_new(GTK_TYPE_OVERLAY, "accessible-role", GTK_ACCESSIBLE_ROLE_BUTTON, NULL);
 	gtk_widget_add_css_class(frame, "lattice-media");
 	gtk_widget_set_overflow(frame, GTK_OVERFLOW_HIDDEN);
 	/* w x h when there is room, narrower (the same shape) when the pane
@@ -619,6 +634,10 @@ media_block(
 	/* connected after the BlurHash went in: the next paintable is the
 	 * real image (a cached one arrives inside load_picture) */
 	g_signal_connect_object(picture, "notify::paintable", G_CALLBACK(on_media_paintable), bin, G_CONNECT_DEFAULT);
+	/* in the badge below: the size, or why the picture cannot be shown */
+	size_label = gtk_label_new(NULL);
+	gtk_label_set_wrap(GTK_LABEL(size_label), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(size_label), 0.0f);
 	/* the real image, through the library's authenticated (and decrypted)
 	 * media path; a GIF, WebP or APNG image plays as ui.gif_autoplay says
 	 * (its frames from the original: a server thumbnail is a still) */
@@ -635,8 +654,8 @@ media_block(
 			                                (guint)w, (guint)h, mode, frame,
 			                                lattice_timeline_item_get_media_filename(item));
 		else
-			lattice_gtk_media_load_picture(chat->backend, picture, lattice_timeline_item_get_media_mxc(item),
-			                               (guint)w, (guint)h);
+			lattice_gtk_media_load_message_picture(chat->backend, picture, item, (guint)w, (guint)h,
+			                                       GTK_LABEL(size_label));
 	}
 	g_object_set_data_full(G_OBJECT(frame), "lattice-item", g_object_ref(item), g_object_unref);
 	click = gtk_gesture_click_new();
@@ -664,7 +683,9 @@ media_block(
 	if (!sticker && lattice_timeline_item_get_media_size(item) > 0)
 		size = lattice_text_format_size(lattice_timeline_item_get_media_size(item));
 	if (size != NULL)
-		gtk_box_append(GTK_BOX(badge), gtk_label_new(size));
+		gtk_label_set_text(GTK_LABEL(size_label), size);
+	gtk_box_append(GTK_BOX(badge), size_label);
+	gtk_widget_set_visible(size_label, *gtk_label_get_text(GTK_LABEL(size_label)) != '\0');
 	gtk_widget_set_halign(badge, GTK_ALIGN_START);
 	gtk_widget_set_valign(badge, GTK_ALIGN_END);
 	gtk_widget_set_margin_start(badge, 8);
@@ -696,6 +717,8 @@ media_block(
 		gtk_widget_set_tooltip_text(frame, lattice_timeline_item_get_body(item));
 	else
 		gtk_widget_set_tooltip_text(frame, tooltip != NULL ? tooltip : filename != NULL ? filename : size);
+	spoken = media_name(item, sticker);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(frame), GTK_ACCESSIBLE_PROPERTY_LABEL, spoken, -1);
 	return box;
 }
 
@@ -1077,7 +1100,7 @@ on_add_reaction_clicked(
 	                              gtk_widget_get_height(GTK_WIDGET(button)) / 2.0);
 }
 
-/* a custom emoji's picture in a chip, as high as an emoji there */
+/* a custom emoji's picture in a chip at 100 % zoom, as high as an emoji there */
 #define REACTION_IMAGE_SIZE (18)
 
 /* One chip per key, the own ones highlighted; a click toggles the own one. */
@@ -1104,35 +1127,33 @@ reactions_bar(
 	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
 	{
 		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
-		const gchar *what = lattice_reaction_get_mine(r) ? "Click to take yours back" : "Click to add yours";
 		g_autofree gchar *name = chat->controller != NULL
-			? lattice_chat_controller_describe_reaction(chat->controller, lattice_reaction_get_key(r))
+			? lattice_chat_controller_name_reaction(chat->controller, r)
 			: g_strdup(lattice_reaction_get_key(r));
 		g_autofree gchar *text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(r));
-		g_autofree gchar *tip = NULL;
 		GtkWidget *chip;
 
 		if (lattice_reaction_get_image(r) != NULL)
 		{
-			/* a custom emoji: its picture beside the count, its name on hovering */
+			/* a custom emoji: its picture beside the count */
 			g_autofree gchar *count = g_strdup_printf("%u", lattice_reaction_get_count(r));
 			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
 
 			gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend, lattice_reaction_get_image(r),
-			                                                           REACTION_IMAGE_SIZE));
+			                               lattice_gtk_zoom_px(chat->backend, REACTION_IMAGE_SIZE)));
 			gtk_box_append(GTK_BOX(box), gtk_label_new(count));
 			chip = gtk_button_new();
 			gtk_button_set_child(GTK_BUTTON(chip), box);
 			gtk_accessible_update_property(GTK_ACCESSIBLE(chip), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
-			tip = g_strdup_printf("%s\n%s", name, what);
 		}
 		else
 			chip = gtk_button_new_with_label(text);
+		/* larger, and who reacted, on hovering */
+		lattice_gtk_emote_set_reaction_preview(chat, chip, r);
 		gtk_widget_add_css_class(chip, "lattice-reaction");
 		gtk_widget_add_css_class(chip, "flat");
 		if (lattice_reaction_get_mine(r))
 			gtk_widget_add_css_class(chip, "mine");
-		gtk_widget_set_tooltip_text(chip, tip != NULL ? tip : what);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-event",
 		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);
@@ -1488,25 +1509,21 @@ on_row_pressed(
  * who read it), else the menu, with what a finger cannot do in the message
  * itself.  Claimed, so letting go neither presses a button nor opens a
  * picture. */
-static void
-on_row_long_press(
-	GtkGestureLongPress *gesture,
-	gdouble              x,
-	gdouble              y,
-	gpointer             user_data
+static gboolean
+on_row_held(
+	GtkWidget *row,
+	gdouble    x,
+	gdouble    y,
+	gpointer   user_data
 ){
-	LatticeGtkChat *chat;
-	GtkWidget *row;
-	LatticeTimelineItem *item;
+	LatticeGtkChat *chat = user_data;
+	LatticeTimelineItem *item = g_object_get_data(G_OBJECT(row), "lattice-item");
 
-	chat = user_data;
-	row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
-	item = g_object_get_data(G_OBJECT(row), "lattice-item");
 	if (item == NULL || lattice_timeline_item_is_virtual(item))
-		return;
-	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+		return FALSE;
 	if (!lattice_gtk_touch_tip_at(row, x, y))
 		lattice_gtk_chat_show_touch_menu(chat, item, row, x, y);
+	return TRUE;
 }
 
 /* the pointer on a row: its message is highlighted, the toolbar over it
@@ -2119,7 +2136,6 @@ on_setup(
 	GtkListItem *list_item;
 	GtkWidget *row;
 	GtkGesture *click;
-	GtkGesture *press;
 
 	(void)factory;
 	list_item = GTK_LIST_ITEM(object);
@@ -2133,10 +2149,7 @@ on_setup(
 	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click), GTK_PHASE_CAPTURE);
 	g_signal_connect(click, "pressed", G_CALLBACK(on_row_pressed), user_data);
 	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(click));
-	press = gtk_gesture_long_press_new();
-	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
-	g_signal_connect(press, "pressed", G_CALLBACK(on_row_long_press), user_data);
-	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(press));
+	lattice_gtk_touch_add_hold(row, on_row_held, user_data);
 	{
 		GtkEventController *motion = gtk_event_controller_motion_new();
 

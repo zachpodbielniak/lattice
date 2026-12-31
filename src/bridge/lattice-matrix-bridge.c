@@ -516,6 +516,7 @@ sync_reactions(
 		data = lattice_event_data_new(key, parts[0], matrix_event_get_origin_server_ts(event),
 		                              LATTICE_TIMELINE_ITEM_KIND_TEXT);
 		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[1]);
+		lattice_convert_reaction_name(data, matrix_room_get_timeline(rb->room), key);
 		lattice_timeline_model_append_event(rb->timeline, data);
 		g_hash_table_insert(fed, g_strdup(key), g_strdup(value));
 	}
@@ -1518,7 +1519,15 @@ timeline_items_changed(
 
 	rb = user_data;
 	n_old = rb->mirror->len;
-	if (position + removed > n_old)
+	/* A change to a message that is in the timeline, but not announced yet
+	 * (its session was verified, or its key came, while the batch was taken
+	 * in).  The announcement follows, and brings it as it is by then.
+	 * Taking the timeline over here would add the batch twice: the copies
+	 * stayed at the end, and the room list showed the last of them for
+	 * good, whatever came after. */
+	if (removed > 0 && removed == added && position >= n_old)
+		return;
+	if (position + removed > n_old || n_old - removed + added > g_list_model_get_n_items(model))
 	{
 		/* out of step: start over from the model */
 		g_ptr_array_set_size(rb->mirror, 0);
@@ -5334,6 +5343,10 @@ attach_send(
 		                   a->data->body != NULL && *a->data->body != '\0' &&
 		                   strcmp(a->data->body, a->data->media_filename) != 0;
 
+		/* no caption: the name it goes out with (a HEIC became a .jpg),
+		 * or the old one would be read as a caption */
+		if (!caption && a->data->media_filename != NULL && a->upload->filename != NULL)
+			body = a->upload->filename;
 		/* the sniffed type decides: a renamed file is not an image */
 		if (a->upload->is_image)
 			msgtype = MATRIX_MSG_TYPE_IMAGE;
@@ -5731,7 +5744,7 @@ on_outgoing(
 		g_autoptr(MatrixEvent) echo = NULL;
 		ReactionWatch *watch;
 
-		echo = matrix_room_send_reaction(rb->room, data->relates_to, data->reaction_key, &error);
+		echo = lattice_convert_send_reaction(rb->room, data, &error);
 		if (echo == NULL)
 		{
 			report(self, "Could not react", error);

@@ -19,8 +19,10 @@
  *   describe-bindings  C-h b: every key in force; runs the one chosen
  *   next-theme         the next theme (saved, comments kept)
  *   mark-all-read      every room read
- *   add-emoji          a custom emoji from a picture: the file, its name, for whom
+ *   add-emoji          a custom emoji from a picture: the file, its name
  *   remove-emoji       take a custom emoji out of your pack or the room's
+ *   share-emoji        give your own custom emoji to everyone in the room
+ *   clean-up-emoji     take out your copies of emoji the room has, too
  *   mute-room          a room never notifies on this device, or does again
  *   room-address       the open room's addresses: add NAME, remove NAME, main
  *                      NAME (or none), publish NAME, unpublish NAME
@@ -2155,7 +2157,7 @@ cmd_sticker_picker(
 		lattice_minibuffer_set_note(self->minibuffer, "Loading sticker packs\xe2\x80\xa6");
 }
 
-/* ── custom emoji: add-emoji, remove-emoji ───────────────────────────── */
+/* ── custom emoji: add, remove, share, clean up ──────────────────────── */
 
 typedef struct
 {
@@ -2165,6 +2167,7 @@ typedef struct
 	gchar           *path;
 	gchar           *shortcode;
 	GListModel      *packs;      /* remove-emoji: a value is "pack:shortcode" */
+	gchar          **names;      /* share-emoji, clean-up-emoji: which */
 } EmojiAsk;
 
 static void
@@ -2179,6 +2182,7 @@ emoji_ask_free(
 	g_free(a->path);
 	g_free(a->shortcode);
 	g_clear_object(&a->packs);
+	g_strfreev(a->names);
 	g_free(a);
 }
 
@@ -2230,7 +2234,9 @@ on_emoji_added(
 
 	if (lattice_account_change_emoji_finish(LATTICE_ACCOUNT(source), result, &error))
 	{
-		g_autofree gchar *text = g_strdup_printf("Added :%s:", a->shortcode);
+		/* a room they may not change is left out before it is asked */
+		g_autofree gchar *text = g_strdup_printf(a->room_id != NULL ? "Added :%s: for everyone in this room"
+		                                                            : "Added :%s: for you alone", a->shortcode);
 
 		say(a->self, text);
 	}
@@ -2240,29 +2246,13 @@ on_emoji_added(
 }
 
 static void
-on_emoji_for_whom(
-	const gchar            *value,
-	const LatticeCandidate *candidate,
-	gpointer                user_data
-){
-	EmojiAsk *a = user_data;
-
-	(void)candidate;
-	if (value == NULL)
-		return;
-	say(a->self, "Adding the emoji\xe2\x80\xa6");
-	lattice_account_add_emoji_async(a->account, strcmp(value, "room") == 0 ? a->room_id : NULL, a->shortcode, a->path,
-	                                NULL, on_emoji_added, emoji_ask_copy(a, a->path, a->shortcode));
-}
-
-static void
 on_emoji_named(
 	const gchar            *value,
 	const LatticeCandidate *candidate,
 	gpointer                user_data
 ){
 	EmojiAsk *a = user_data;
-	g_autoptr(GPtrArray) choices = NULL;
+	EmojiAsk *next;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *name = NULL;
 	gsize len;
@@ -2283,21 +2273,12 @@ on_emoji_named(
 		say(a->self, error->message);
 		return;
 	}
-	if (a->room_id == NULL || !lattice_account_can_publish_room_pack(a->account, a->room_id))
-	{
-		EmojiAsk *mine = emoji_ask_copy(a, a->path, name);
-
-		on_emoji_for_whom("me", NULL, mine);
-		emoji_ask_free(mine);
-		return;
-	}
-	choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
-	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Only me", "in every room, on all my devices",
-	                                               "me"));
-	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "This room", "everyone in it can use it",
-	                                               "room"));
-	lattice_minibuffer_read(a->self->minibuffer, "Emoji for:", NULL, choices, NULL, NULL, NULL, TRUE,
-	                        on_emoji_for_whom, emoji_ask_copy(a, a->path, name), emoji_ask_free);
+	/* everyone in the room gets it, where the user may give it to them */
+	next = emoji_ask_copy(a, a->path, name);
+	if (next->room_id != NULL && !lattice_account_can_publish_room_pack(a->account, next->room_id))
+		g_clear_pointer(&next->room_id, g_free);
+	say(a->self, "Adding the emoji\xe2\x80\xa6");
+	lattice_account_add_emoji_async(a->account, next->room_id, name, a->path, NULL, on_emoji_added, next);
 }
 
 static void
@@ -2319,8 +2300,8 @@ on_emoji_picture(
 	                        emoji_ask_copy(a, path, NULL), emoji_ask_free);
 }
 
-/* add-emoji: the picture, the name (from the file's), and for whom where
- * the user may change the room's emoji */
+/* add-emoji: the picture and the name (from the file's); for everyone in
+ * the room where the user may change its emoji */
 static void
 cmd_add_emoji(
 	LatticeCommands *self,
@@ -2418,6 +2399,148 @@ cmd_remove_emoji(
 	}
 	lattice_minibuffer_read(self->minibuffer, "Remove emoji:", argument, choices, NULL, NULL, NULL, TRUE,
 	                        on_emoji_to_remove, a, emoji_ask_free);
+}
+
+/* The question of a command that changes the room's emoji, or NULL with a
+ * message. */
+static EmojiAsk *
+emoji_ask_room(
+	LatticeCommands *self
+){
+	EmojiAsk *a = emoji_ask_new(self);
+
+	if (a == NULL)
+		return NULL;
+	if (a->room_id != NULL && lattice_account_can_publish_room_pack(a->account, a->room_id))
+		return a;
+	say(self, a->room_id == NULL ? "Open a room first" : "You are not allowed to change this room's emoji");
+	emoji_ask_free(a);
+	return NULL;
+}
+
+static void
+on_emoji_shared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeCommands) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_account_change_emoji_finish(LATTICE_ACCOUNT(source), result, &error))
+		say(self, "Everyone in the room can use your emoji now");
+	else
+		say(self, error->message);
+}
+
+static void
+share_emoji(
+	gpointer data
+){
+	EmojiAsk *a = data;
+
+	say(a->self, "Sharing the emoji\xe2\x80\xa6");
+	lattice_account_share_emoji_async(a->account, a->room_id, (const gchar * const *)a->names, NULL, on_emoji_shared,
+	                                  g_object_ref(a->self));
+}
+
+static void
+cmd_share_emoji(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	EmojiAsk *a = emoji_ask_room(self);
+	g_autofree gchar *question = NULL;
+
+	(void)argument;
+	(void)user_data;
+	if (a == NULL)
+		return;
+	a->names = lattice_account_list_emoji_to_share(a->account, a->room_id);
+	if (a->names[0] == NULL)
+	{
+		say(self, "This room has all of your emoji");
+		emoji_ask_free(a);
+		return;
+	}
+	question = g_strdup_printf("Share %u of your emoji with everyone in this room?", g_strv_length(a->names));
+	ask_yes_no(self, question, share_emoji, a, emoji_ask_free);
+}
+
+static void
+on_emoji_cleaned(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeCommands) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_account_change_emoji_finish(LATTICE_ACCOUNT(source), result, &error))
+		say(self, "Your copies are removed; the room's emoji work in all your rooms");
+	else
+		say(self, error->message);
+}
+
+static void
+clean_up_emoji(
+	gpointer data
+){
+	EmojiAsk *a = data;
+
+	say(a->self, "Removing your copies\xe2\x80\xa6");
+	lattice_account_remove_doubled_emoji_async(a->account, a->room_id, (const gchar * const *)a->names, NULL,
+	                                           on_emoji_cleaned, g_object_ref(a->self));
+}
+
+static void
+on_emoji_compared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	EmojiAsk *a = user_data;
+	g_auto(GStrv) different = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	guint n_different;
+
+	if (!lattice_account_compare_emoji_finish(LATTICE_ACCOUNT(source), result, &a->names, &different, &error))
+	{
+		say(a->self, error->message);
+		emoji_ask_free(a);
+		return;
+	}
+	n_different = g_strv_length(different);
+	if (a->names[0] == NULL)
+	{
+		text = n_different == 0 ? g_strdup("No emoji is both yours and this room's")
+		                        : g_strdup_printf("%u names are both yours and this room's, but not the same picture",
+		                                          n_different);
+		say(a->self, text);
+		emoji_ask_free(a);
+		return;
+	}
+	text = g_strdup_printf("Remove your copies of %u emoji this room has, too (another picture, kept: %u)?",
+	                       g_strv_length(a->names), n_different);
+	ask_yes_no(a->self, text, clean_up_emoji, a, emoji_ask_free);
+}
+
+static void
+cmd_clean_up_emoji(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	EmojiAsk *a = emoji_ask_room(self);
+
+	(void)argument;
+	(void)user_data;
+	if (a == NULL)
+		return;
+	say(self, "Comparing the pictures\xe2\x80\xa6");
+	lattice_account_compare_emoji_async(a->account, a->room_id, NULL, on_emoji_compared, a);
 }
 
 /* ── message actions ─────────────────────────────────────────────────── */
@@ -4883,10 +5006,14 @@ lattice_commands_new(
 	                          NULL, NULL);
 	lattice_commands_register(self, "next-theme", "Switch to the next theme", cmd_next_theme, NULL, NULL);
 	lattice_commands_register(self, "mark-all-read", "Mark every room read", cmd_mark_all_read, NULL, NULL);
-	lattice_commands_register(self, "add-emoji", "Make a custom emoji of a picture, for you or for the room",
+	lattice_commands_register(self, "add-emoji", "Make a custom emoji of a picture, for everyone in the room",
 	                          cmd_add_emoji, NULL, NULL);
 	lattice_commands_register(self, "remove-emoji", "Remove a custom emoji of yours or of the room",
 	                          cmd_remove_emoji, NULL, NULL);
+	lattice_commands_register(self, "share-emoji", "Give your own custom emoji to everyone in this room",
+	                          cmd_share_emoji, NULL, NULL);
+	lattice_commands_register(self, "clean-up-emoji", "Remove your copies of custom emoji this room has, too",
+	                          cmd_clean_up_emoji, NULL, NULL);
 	lattice_commands_register(self, "mute-room", "Mute a room's notifications on this device, or let them through",
 	                          cmd_mute_room, NULL, NULL);
 	lattice_commands_register(self, "room-address", "Add, remove or publish an address of this room",

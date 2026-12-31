@@ -10,7 +10,7 @@
  * until SIGINT or SIGTERM.  tools/lattice-gui-smoke.sh points a headless
  * lattice at it.  Nothing leaves 127.0.0.1.
  *
- * Usage: lattice-mock-hs [--long N | --spaces N]
+ * Usage: lattice-mock-hs [--long N | --spaces N | --emoji]
  *
  * --long N adds "Old friends", a chat of N messages spread over the past
  * months (one every three hours), of which the first sync brings only the
@@ -22,8 +22,11 @@
  * --spaces N adds N spaces, "Space 0" and on.  Alice may change all but
  * "Space 1".
  *
- * A room put into a space or taken out and a room's published addresses
- * come back with the next sync, as from a real server; it keeps the local
+ * --emoji gives Alice custom emoji of her own and "Design review" some, two
+ * of them the same as hers.
+ *
+ * A room put into a space or taken out, a room's published addresses and
+ * its emoji come back with the next sync, as from a real server; it keeps the local
  * addresses and what its public directory lists.
  *
  * SIGUSR1 makes bob say "Knock N" in the lobby: what comes in while lattice
@@ -55,6 +58,7 @@
 #define MOCK_ROOMS_PATH "/_matrix/client/v3/rooms/"
 #define MOCK_CHILD_PATH "/state/m.space.child/"
 #define MOCK_ALIAS_PATH "/state/m.room.canonical_alias/"
+#define MOCK_EMOTES_PATH "/state/im.ponies.room_emotes/"
 #define MOCK_DIRECTORY_PATH "/_matrix/client/v3/directory/"
 
 static gboolean
@@ -161,6 +165,38 @@ add_long_room(
 	server->timeline_limit = MOCK_LONG_SYNC;
 }
 
+/* The small picture two emoji are, under two addresses, and another. */
+static void
+on_emoji_picture(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	(void)mock;
+	(void)user_data;
+	th_respond(msg, 200, g_str_has_suffix(request->path, "_other") ? "another picture" : "one picture");
+}
+
+/* --emoji: ":party:" is one file, ":ship_it:" the same bytes twice, ":wave:"
+ * two pictures, and ":cat:" and ":dog:" are Alice's alone. */
+static void
+add_emoji(
+	E2Server *server
+){
+	json_object_set_object_member(e2_child(server->account_data, TH_ALICE), "im.ponies.user_emotes", e2_parse(
+		"{\"pack\":{\"display_name\":\"Mine\",\"usage\":[\"emoticon\"]},\"images\":{"
+		"\"party\":{\"url\":\"mxc://mock.test/emoji_party\"},\"ship_it\":{\"url\":\"mxc://mock.test/emoji_ship\"},"
+		"\"wave\":{\"url\":\"mxc://mock.test/emoji_wave\"},\"cat\":{\"url\":\"mxc://mock.test/emoji_cat\"},"
+		"\"dog\":{\"url\":\"mxc://mock.test/emoji_dog\"}}}"));
+	add_event(server, "!design:mock.test", "im.ponies.room_emotes", "", TH_ALICE,
+	          "{\"pack\":{\"display_name\":\"Room emoji\",\"usage\":[\"emoticon\"]},\"images\":{"
+	          "\"party\":{\"url\":\"mxc://mock.test/emoji_party\"},\"ship_it\":{\"url\":\"mxc://mock.test/emoji_ship2\"},"
+	          "\"wave\":{\"url\":\"mxc://mock.test/emoji_wave_other\"}}}");
+	mock_homeserver_add_handler(server->th->mock, "GET", "/_matrix/client/v1/media/download/mock.test/emoji_*",
+	                            on_emoji_picture, NULL);
+}
+
 /* The profile of @user: "Alice Liddell" and "Bob Moreno", no pictures. */
 static JsonObject *
 profile_of(
@@ -243,7 +279,8 @@ on_media(
 	g_timeout_add_full(G_PRIORITY_DEFAULT, MOCK_PICTURE_MS, send_picture, g_object_ref(msg), g_object_unref);
 }
 
-/* A change of a space's rooms or of a room's addresses, kept and synced. */
+/* A change of a space's rooms, a room's addresses or its emoji, kept and
+ * synced. */
 static void
 on_rooms_put(
 	MockHomeserver    *mock,
@@ -261,6 +298,12 @@ on_rooms_put(
 	{
 		type = "m.room.canonical_alias";
 		part = MOCK_ALIAS_PATH;
+		at = strstr(request->path, part);
+	}
+	if (at == NULL)
+	{
+		type = "im.ponies.room_emotes";
+		part = MOCK_EMOTES_PATH;
 		at = strstr(request->path, part);
 	}
 	if (at == NULL)
@@ -395,12 +438,13 @@ main(
 	guint i;
 
 	if (argc != 1 &&
+	    !(argc == 2 && g_strcmp0(argv[1], "--emoji") == 0) &&
 	    !(argc == 3 && g_strcmp0(argv[1], "--long") == 0 &&
 	      g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_LONG_MAX, &n_long, NULL)) &&
 	    !(argc == 3 && g_strcmp0(argv[1], "--spaces") == 0 &&
 	      g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_SPACES_MAX, &n_spaces, NULL)))
 	{
-		fprintf(stderr, "usage: lattice-mock-hs [--long N | --spaces N]\n");
+		fprintf(stderr, "usage: lattice-mock-hs [--long N | --spaces N | --emoji]\n");
 		return 2;
 	}
 	server = e2_server_new();
@@ -435,6 +479,8 @@ main(
 
 		add_event(server, "!design:mock.test", "m.room.message", NULL, TH_BOB, content);
 	}
+	if (argc == 2)
+		add_emoji(server);
 	if (n_long > 0)
 		add_long_room(server, (guint)n_long);
 	if (n_spaces > 0)

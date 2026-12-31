@@ -447,6 +447,200 @@ lattice_account_add_pusher_async(
 	                               on_pusher_set, task);
 }
 
+/* ── Apple's push service ────────────────────────────────────────────── */
+
+typedef struct
+{
+	gchar    *url;
+	JsonNode *body;
+} ApplePusher;
+
+static void
+apple_pusher_free(
+	gpointer data
+){
+	ApplePusher *apple = data;
+
+	g_free(apple->url);
+	json_node_unref(apple->body);
+	g_free(apple);
+}
+
+static void
+on_apple_pusher_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	g_autoptr(JsonNode) reply = NULL;
+	GError *error = NULL;
+
+	reply = matrix_http_request_finish(MATRIX_HTTP(source), result, NULL, &error);
+	if (reply == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_boolean(task, TRUE);
+}
+
+/* A homeserver takes any address, and then its notifications go nowhere:
+ * so the gateway is looked for first.  One refuses a GET (405), another
+ * program does not know the path. */
+static void
+on_gateway_answered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	g_autoptr(JsonNode) reply = NULL;
+	g_autoptr(GError) error = NULL;
+	ApplePusher *apple = g_task_get_task_data(task);
+	guint status = 0;
+
+	reply = matrix_http_request_url_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	if (status == 0)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the push gateway does not answer: %s",
+		                        error != NULL ? error->message : "no reply");
+		return;
+	}
+	if (status == 404)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "there is no push gateway at %s",
+		                        apple->url);
+		return;
+	}
+	matrix_http_request_async(MATRIX_HTTP(source), "POST", "/_matrix/client/v3/pushers/set", NULL, apple->body,
+	                          MATRIX_HTTP_FLAG_NONE, g_task_get_cancellable(task), on_apple_pusher_set,
+	                          g_object_ref(task));
+}
+
+/* What Apple shows: the same words for every message.  The gateway adds the
+ * room id, the event id and the unread count, and nothing else. */
+static JsonObject *
+apple_payload(
+	gboolean sound
+){
+	JsonObject *payload = json_object_new();
+	JsonObject *aps = json_object_new();
+	JsonObject *alert = json_object_new();
+
+	json_object_set_string_member(alert, "body", "New message");
+	json_object_set_object_member(aps, "alert", alert);
+	if (sound)
+		json_object_set_string_member(aps, "sound", "default");
+	json_object_set_object_member(payload, "aps", aps);
+	return payload;
+}
+
+/* only a gateway that encrypts knows an app by a name like this */
+#define PREVIEW_APP_ID ".preview"
+
+/**
+ * lattice_account_add_apple_pusher_async: (finish-func pusher_finish)
+ * @self: a #LatticeAccount
+ * @url: the push gateway, which holds the app's key for Apple: https, ending
+ *   in `/_matrix/push/v1/notify`
+ * @token: the token Apple gave this device, in hexadecimal
+ * @app_id: the app's name at the gateway
+ * @device_display_name: (nullable): this device's name
+ * @sound: whether a notification plays a sound
+ * @muted_rooms: (nullable) (array zero-terminated=1): the rooms this device
+ *   is not told of
+ * @preview_key: (nullable): this device's key, of lattice_preview_key_new()
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_pusher_finish()
+ * @user_data: data for @callback
+ *
+ * Registers this device for notifications through Apple.  Without
+ * @preview_key the pusher asks the homeserver for ids alone
+ * (`event_id_only`), so no text and no name goes to the gateway or to Apple;
+ * the notification says "New message".
+ *
+ * A homeserver mutes a room for the whole account or not at all, so
+ * @muted_rooms goes along as the pusher's `org.lattice.muted_rooms`, for a
+ * gateway that knows it (data/push/lattice_push.py); others ignore it.
+ *
+ * With @preview_key the homeserver sends the gateway whole events, and the
+ * gateway encrypts them to that key before they go to Apple.  One that does
+ * not know that would pass them on as they are, so @app_id must then end in
+ * `.preview`, which only a gateway that does is set up for;
+ * %LATTICE_ERROR_INVALID otherwise.
+ *
+ * %LATTICE_ERROR_NOT_SUPPORTED when there is no gateway at @url, and with a
+ * daemon (no app has one).
+ */
+void
+lattice_account_add_apple_pusher_async(
+	LatticeAccount      *self,
+	const gchar         *url,
+	const gchar         *token,
+	const gchar         *app_id,
+	const gchar         *device_display_name,
+	gboolean             sound,
+	const gchar * const *muted_rooms,
+	const gchar         *preview_key,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	g_autoptr(MatrixPusher) pusher = NULL;
+	g_autoptr(GError) error = NULL;
+	JsonArray *muted;
+	guint i;
+	JsonObject *body;
+	JsonObject *data;
+	ApplePusher *apple;
+	const gchar *device = (device_display_name != NULL && *device_display_name != '\0') ? device_display_name : "lattice";
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = pusher_task(self, lattice_account_add_apple_pusher_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	if (preview_key != NULL && (app_id == NULL || !g_str_has_suffix(app_id, PREVIEW_APP_ID)))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                        "invalid pusher: the app id of one with previews ends in " PREVIEW_APP_ID);
+		g_object_unref(task);
+		return;
+	}
+	pusher = matrix_pusher_new_http(token != NULL ? token : "", app_id != NULL ? app_id : "", "lattice", device, NULL,
+	                                url != NULL ? url : "", preview_key != NULL ? NULL : "event_id_only", &error);
+	if (pusher == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid pusher: %s", error->message);
+		g_object_unref(task);
+		return;
+	}
+	/* matrix-glib has no default_payload, which is the gateway's own */
+	body = matrix_pusher_to_json(pusher);
+	data = json_object_get_object_member(body, "data");
+	json_object_set_object_member(data, "default_payload", apple_payload(sound));
+	if (preview_key != NULL)
+		json_object_set_string_member(data, "org.lattice.preview_key", preview_key);
+	if (muted_rooms != NULL && muted_rooms[0] != NULL)
+	{
+		muted = json_array_new();
+		for (i = 0; muted_rooms[i] != NULL; i++)
+			json_array_add_string_element(muted, muted_rooms[i]);
+		json_object_set_array_member(data, "org.lattice.muted_rooms", muted);
+	}
+	/* another account on this device keeps its own */
+	json_object_set_boolean_member(body, "append", TRUE);
+	apple = g_new0(ApplePusher, 1);
+	apple->url = g_strdup(url);
+	apple->body = json_node_init_object(json_node_alloc(), body);
+	json_object_unref(body);
+	g_task_set_task_data(task, apple, apple_pusher_free);
+	matrix_http_request_url_async(matrix_client_get_http(lattice_account_get_client_internal(self)), "GET", url, NULL,
+	                              NULL, MATRIX_HTTP_FLAG_NO_AUTH | MATRIX_HTTP_FLAG_NO_RETRY, cancellable,
+	                              on_gateway_answered, task);
+}
+
 /**
  * lattice_account_remove_pusher_async: (finish-func pusher_finish)
  * @self: a #LatticeAccount

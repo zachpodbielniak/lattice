@@ -263,6 +263,7 @@ The emoji table is generated, not hand-written: =tools/lattice-gen-emoji-table.s
 | Function | Behaviour |
 |----------+-----------|
 | =lattice_emoji_lookup(code)= | glyph for an exact shortcode, with or without colons |
+| =lattice_emoji_describe(emoji)= | the first shortcode of a single emoji (=:thumbs_up:=), whatever its skin tone; =NULL= for any other text |
 | =lattice_emoji_expand_shortcodes(text)= | replaces every known =:code:=; unknown ones stay as typed |
 | =lattice_emoji_search(query, max)= | =GListModel= of =LatticeCompletionItem=: shortcode-prefix matches in CLDR order, then name or shortcode substring matches |
 | =lattice_emoji_get_n_emoji()= | rows in the table |

@@ -98,6 +98,21 @@ lattice_account_add_pusher_async(
 );
 
 void
+lattice_account_add_apple_pusher_async(
+	LatticeAccount      *self,
+	const gchar         *url,
+	const gchar         *token,
+	const gchar         *app_id,
+	const gchar         *device_display_name,
+	gboolean             sound,
+	const gchar * const *muted_rooms,
+	const gchar         *preview_key,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
 lattice_account_remove_pusher_async(
 	LatticeAccount      *self,
 	const gchar         *app_id,

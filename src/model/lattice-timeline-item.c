@@ -32,11 +32,13 @@
  */
 struct _LatticeReaction
 {
-	GObject   parent_instance;
+	GObject     parent_instance;
 
-	gchar    *key;
-	guint     count;
-	gboolean  mine;
+	gchar      *key;
+	guint       count;
+	gboolean    mine;
+	GHashTable *senders;    /* the item's set, ref */
+	gchar      *shortcode;  /* what a sender calls the custom emoji, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeReaction, lattice_reaction, G_TYPE_OBJECT)
@@ -57,6 +59,8 @@ lattice_reaction_finalize(
 	GObject *object
 ){
 	g_free(LATTICE_REACTION(object)->key);
+	g_free(LATTICE_REACTION(object)->shortcode);
+	g_clear_pointer(&LATTICE_REACTION(object)->senders, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_reaction_parent_class)->finalize(object);
 }
 
@@ -213,6 +217,58 @@ lattice_reaction_get_mine(
 ){
 	g_return_val_if_fail(LATTICE_IS_REACTION(self), FALSE);
 	return self->mine;
+}
+
+/**
+ * lattice_reaction_get_senders:
+ * @self: a #LatticeReaction
+ *
+ * Who reacted with the key, in no order.
+ * lattice_chat_controller_describe_reactors() has their names.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): their user ids
+ *
+ * Since: 0.73.0
+ */
+gchar **
+lattice_reaction_get_senders(
+	LatticeReaction *self
+){
+	GHashTableIter iter;
+	gpointer sender;
+	gchar **senders;
+	guint n = 0;
+
+	g_return_val_if_fail(LATTICE_IS_REACTION(self), NULL);
+	senders = g_new0(gchar *, (self->senders != NULL ? g_hash_table_size(self->senders) : 0) + 1);
+	if (self->senders != NULL)
+	{
+		g_hash_table_iter_init(&iter, self->senders);
+		while (g_hash_table_iter_next(&iter, &sender, NULL))
+			senders[n++] = g_strdup(sender);
+	}
+	return senders;
+}
+
+/**
+ * lattice_reaction_get_shortcode:
+ * @self: a #LatticeReaction
+ *
+ * What someone who reacted calls the custom emoji: their word, for a
+ * picture none of the user's packs has.  The name to show is
+ * lattice_chat_controller_name_reaction().
+ *
+ * Returns: (transfer none) (nullable): the valid shortcode without colons,
+ *   or %NULL when nobody said
+ *
+ * Since: 0.73.0
+ */
+const gchar *
+lattice_reaction_get_shortcode(
+	LatticeReaction *self
+){
+	g_return_val_if_fail(LATTICE_IS_REACTION(self), NULL);
+	return self->shortcode;
 }
 
 /* ── LatticeTimelineItem ─────────────────────────────────────────────── */
@@ -1094,6 +1150,7 @@ sync_reaction(
 		r->key = g_strdup(key);
 		r->count = count;
 		r->mine = mine_changed && mine;
+		r->senders = g_hash_table_ref(senders);
 		g_list_store_append(self->reactions, r);
 		g_object_unref(r);
 		return;
@@ -1123,16 +1180,19 @@ clean_key(
  * lattice_timeline_item_add_reaction:
  *
  * One sender counts once per key, however many annotations they send.
+ * @shortcode is a valid one or NULL.
  */
 gboolean
 lattice_timeline_item_add_reaction(
 	LatticeTimelineItem *self,
 	const gchar         *key,
 	const gchar         *sender,
+	const gchar         *shortcode,
 	gboolean             mine
 ){
 	g_autofree gchar *clean = NULL;
 	GHashTable *senders;
+	LatticeReaction *r;
 
 	if (key == NULL || sender == NULL || self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
 		return FALSE;
@@ -1148,6 +1208,10 @@ lattice_timeline_item_add_reaction(
 	if (!g_hash_table_add(senders, g_strdup(sender)))
 		return FALSE;
 	sync_reaction(self, clean, mine, TRUE);
+	r = find_reaction(self, clean, NULL);
+	/* the first name given stays: nobody renames another's reaction */
+	if (r != NULL && r->shortcode == NULL && lattice_reaction_get_image(r) != NULL)
+		r->shortcode = g_strdup(shortcode);
 	/* a row on screen follows notify, not the list in it */
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_REACTIONS]);
 	return TRUE;
