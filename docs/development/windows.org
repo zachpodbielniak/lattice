@@ -59,7 +59,7 @@ A =build/windows-sysroot= from before the check is not looked at again: remove i
 
 * Testing
 
-=make WINDOWS=1 windows-check= builds the test programs as =.exe= files and runs them under Wine (=tools/lattice-windows-tests.sh=), with a home and a prefix in =build/release-win-x86_64/wine=, no display and no session bus. =windows-tests= only builds them. CI does both and keeps the installer and the zip ([[file:ci.org][ci.org]], =windows=). By hand, a window under Wine only under =tools/lattice-headless.sh=, with =GDK_BACKEND= unset. Under Wine set =PANGOCAIRO_BACKEND=fc=: its DirectWrite gives Pango no fonts and every text is blank. Windows itself needs neither.
+=make WINDOWS=1 windows-check= builds the test programs as =.exe= files and runs them under Wine (=tools/lattice-windows-tests.sh=), with a home and a prefix in =build/release-win-x86_64/wine=, no display and no session bus. A program that fails beside the others runs once more, alone: some tests watch a state that lasts for a moment, and a busy computer looks too late. The end names those that passed only alone; what fails twice fails the target. =windows-tests= only builds them. CI does both and keeps the installer and the zip ([[file:ci.org][ci.org]], =windows=). By hand, a window under Wine only under =tools/lattice-headless.sh=, with =GDK_BACKEND= unset. Under Wine set =PANGOCAIRO_BACKEND=fc=: its DirectWrite gives Pango no fonts and every text is blank. Windows itself needs neither.
 
 ** What was tried where
 
