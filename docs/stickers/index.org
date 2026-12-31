@@ -8,7 +8,7 @@
 
 * Sources
 
-lattice offers images from two kinds of pack, merged in one store (=lattice_app_get_stickers()=):
+lattice offers images from three kinds of pack:
 
 1. *Matrix packs* (MSC2545, the =im.ponies.*= event types FluffyChat, Cinny and others use):
    - =im.ponies.user_emotes= (=LATTICE_STICKER_EVENT_USER_EMOTES=) in the user's account data: the personal pack, synced across the user's devices;
@@ -16,8 +16,26 @@ lattice offers images from two kinds of pack, merged in one store (=lattice_app_
    - =im.ponies.emote_rooms= (=LATTICE_STICKER_EVENT_EMOTE_ROOMS=) in account data: rooms whose packs the user enabled everywhere.
    matrix-glib parses and validates them (=MatrixEmotePack=, de-duplicated, filtered by usage); the account converts each into a =LatticeStickerPack= (=lattice_account_get_emote_packs(account, room_id)=, see below). Room packs are offered when =stickers.show_room_packs= is true (default); with it off, only the user's personal pack is.
 2. *Local packs*: directories under =$XDG_DATA_HOME/lattice/stickers/= (usually =~/.local/share/lattice/stickers/=), then each entry of =stickers.dirs=. Loaded lazily (=lattice_sticker_store_load()=, or the first search); the first pack with a given id wins. Local packs are never published unless the user uploads them into a Matrix pack.
+3. *The emoji that come with lattice* (=lattice_sticker_pack_get_builtin()=, since 0.74.0): the pictures of =data/emoji/builtin/=, compiled in, for text and reactions in every room. They come last, so a name the user or the room has too stays theirs. See [[*The built-in emoji][below]].
 
 Each image has a shortcode and a usage: =sticker= (sent as an =m.sticker= event), =emoticon= (inline custom emoji in a formatted body), or both (=LatticeStickerUsage=). An image's own usage overrides the pack's; =lattice_sticker_pack_get_sticker_usage()= gives the effective one.
+
+* The built-in emoji
+
+=data/emoji/builtin/index.tsv= lists them: a name, a picture and the =mxc://= address the same picture has on a server. =tools/lattice-embed-emoji.sh= makes the table =src/sticker/lattice-builtin-emoji.c= is compiled with.
+
+- *Why an address, when lattice has the picture.* Messages and reactions carry the address, as with any custom emoji. So a client that is not lattice can fetch the picture (Element on the web and desktop shows one in a reaction only with its labs setting for custom images in reactions on, else a text), and the same reaction by two people is one reaction with a count of two. If everybody uploaded their own copy, each would be a reaction of its own.
+- *lattice never asks a server for one.* =lattice_account_download_media_async()= answers these addresses from the compiled-in picture, so they show at once, offline, and when the server that has them is gone. Other clients then show the name only.
+- *An emoji without an address is not offered* (=-= in the list): nobody else could see it. While none has one there is no built-in pack (=NULL=).
+- *Where they come from*: =PROVENANCE.org= beside them.
+
+** Putting new ones on the server
+
+1. Put the picture in =data/emoji/builtin/=, without metadata, at most 256 px, and a line in =index.tsv=: name, tab, file, tab, =-=.
+2. =tools/lattice-upload-emoji.sh https://matrix.example.org= uploads those without an address and writes it into the list. It reads the access token of an account there from standard input. The server has to keep these media for good, also for other servers (no retention rule may remove them).
+3. =make tests= (=/emotes/builtin=), then commit the pictures and the list together.
+
+Never change the address or the picture of one that was released: messages already sent name it. For a better picture, add a line with another name or address.
 
 * Local pack format
 
@@ -97,7 +115,7 @@ The content must be an object with an =images= object; anything else fails with 
 
 * Packs from the server
 
-=lattice_account_get_emote_packs(account, room_id)= is a live =GListModel= of =LatticeStickerPack= per room (made on first use, kept, updated in place when =im.ponies.user_emotes= / =im.ponies.emote_rooms= account data or a watched room's =im.ponies.room_emotes= state changes; empty while signed out). Its order is matrix-glib's: the user's pack, the room's packs, then the room packs enabled everywhere. Each pack is matrix-glib's content parsed again by =lattice_sticker_pack_new_from_msc2545_json()=, so lattice's own rules apply on top of matrix-glib's (mxc:// images only, shortcode charset, image and JSON caps); =lattice_sticker_pack_get_source()= (=LOCAL=, =USER=, =ROOM=), =get_room_id()= and =get_state_key()= say where it came from. Room packs get the id =room-= plus 16 hex characters of SHA-256(room id, state key); the personal pack is =user=. No matrix-glib type appears in the API.
+=lattice_account_get_emote_packs(account, room_id)= is a live =GListModel= of =LatticeStickerPack= per room (made on first use, kept, updated in place when =im.ponies.user_emotes= / =im.ponies.emote_rooms= account data or a watched room's =im.ponies.room_emotes= state changes; empty while signed out). Its order is matrix-glib's: the user's pack, the room's packs, then the room packs enabled everywhere, and last lattice's own ([[*The built-in emoji][the built-in emoji]]). Each of the server's packs is matrix-glib's content parsed again by =lattice_sticker_pack_new_from_msc2545_json()=, so lattice's own rules apply on top of matrix-glib's (mxc:// images only, shortcode charset, image and JSON caps); =lattice_sticker_pack_get_source()= (=LOCAL=, =USER=, =ROOM=, =BUILTIN=), =get_room_id()= and =get_state_key()= say where it came from. Room packs get the id =room-= plus 16 hex characters of SHA-256(room id, state key); the personal pack is =user=. No matrix-glib type appears in the API.
 
 =lattice_app_get_sticker_packs(app, room_id, usage)= is what a picker offers: the sticker store's local packs, then the active account's packs (or the demo's), keeping packs with at least one image of =usage=. The account's model is also given to each =LatticeChatController= of the room (=lattice_chat_controller_set_custom_emoji()=), which hands it to =LatticeComposerCompletion= in =update_completion()=.
 

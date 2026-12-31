@@ -290,7 +290,7 @@ tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lat
 tools/lattice-gui-drive.sh   make gui-drive: the GTK demo driven over AT-SPI (tests/gi/gui-drive.py) under lattice-headless.sh
 tools/lattice-web-smoke.sh   make web-smoke: lattice --demo --backend web driven with curl; lattice-web-shot.c (WebKitGTK) screenshot headless
 tools/lattice-lrg-*.sh       lib (build LRG_DIR's archive), smoke, drive, cli-check, screenshots: the libregnum frontend's targets
-tools/lattice-embed-scenes.sh  data/scenes/*.yaml into the library
+tools/lattice-embed-scenes.sh  data/scenes/*.yaml into the library; lattice-embed-emoji.sh data/emoji/builtin/, lattice-upload-emoji.sh puts those on a server (once)
 tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless podman, 127.0.0.1) + test-synapse
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
@@ -308,7 +308,7 @@ data/scenes/                 the libregnum frontend's four scenes, commented as 
 data/web/                    the web frontend's static files (htmx.min.js 2.0.4, lattice.js, lattice.css; PROVENANCE.org), compiled in
 data/plugins/builtin/        built-in plugins (installed, all off until turned on): the issue lookups, org-capture, reminder, keyword-alert, shout, gif-search; hello-lua and hello-tallow check that plugins work
 data/stickers/examples/      an example local sticker pack
-data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org
+data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org; builtin/: the custom emoji compiled in (docs/stickers/index.org), whose addresses never change once released
 tests/test-*.c               GTest suites (picked up automatically)
 tests/lattice-test-homeserver.h  the scripted mock homeserver (on matrix-glib's tests/mock-homeserver.c)
 tests/lattice-test-e2ee.h    a multi-device E2EE homeserver on ThServer (ported from matrix-glib's mock-e2ee.c), real /sync,
