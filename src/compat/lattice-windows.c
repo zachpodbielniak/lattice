@@ -428,6 +428,7 @@ lattice_win_fstat(
 
 #define REPLACE_TRIES   (40)
 #define REPLACE_WAIT_US (25 * 1000)
+#define READ_TRIES      (10)
 
 int
 lattice_win_rename(
@@ -443,6 +444,32 @@ lattice_win_rename(
 		g_usleep(REPLACE_WAIT_US);
 	}
 	return 0;
+}
+
+gboolean
+lattice_win_get_contents(
+	const char  *path,
+	char       **contents,
+	gsize       *length,
+	GError     **error
+){
+	GError *local = NULL;
+	int tries;
+
+	for (tries = 0; !(g_file_get_contents)(path, contents, length, &local); tries++)
+	{
+		/* a folder says the same, and stays one */
+		if ((!g_error_matches(local, G_FILE_ERROR, G_FILE_ERROR_ACCES) &&
+		     !g_error_matches(local, G_FILE_ERROR, G_FILE_ERROR_PERM)) || tries == READ_TRIES ||
+		    g_file_test(path, G_FILE_TEST_IS_DIR))
+		{
+			g_propagate_error(error, local);
+			return FALSE;
+		}
+		g_clear_error(&local);
+		g_usleep(REPLACE_WAIT_US);
+	}
+	return TRUE;
 }
 
 gboolean

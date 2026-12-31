@@ -120,13 +120,16 @@ void   *lattice_win_memmem(const void *text, size_t text_len, const void *needle
  * (lattice-windows.c makes binary the default as well.) */
 #undef g_mkstemp_full
 #define g_mkstemp_full(t, f, m) (g_mkstemp_full)((t), (f) | _O_BINARY, (m))
-/* Windows replaces no file that somebody has open, a virus scanner for one:
- * tried again for a second */
+/* Windows replaces no file that somebody has open, a virus scanner for one,
+ * and opens none that is just being replaced: tried again for a second (to
+ * read, a quarter of one) */
+gboolean lattice_win_get_contents(const char *path, char **contents, gsize *length, GError **error);
 int      lattice_win_rename(const char *from, const char *to);
 gboolean lattice_win_set_contents(const char *path, const char *contents, gssize length, GFileSetContentsFlags flags,
                                   int mode, GError **error);
 #undef g_rename
 #define g_rename(from, to) lattice_win_rename((from), (to))
+#define g_file_get_contents(p, c, l, e) lattice_win_get_contents((p), (c), (l), (e))
 #define g_file_set_contents_full(p, c, l, f, m, e) lattice_win_set_contents((p), (c), (l), (f), (m), (e))
 /* the runtime's own take a name in the system's code page, which is UTF-8
  * only in a program whose manifest says so */

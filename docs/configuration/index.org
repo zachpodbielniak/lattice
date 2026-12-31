@@ -84,7 +84,7 @@ The daemon, every window and terminal, and the user's editor share one file. =La
 
 *Saving onto a changed file.* The file is read again and only the options set here go on top, each keeping the comments that are in the file now. Everything else in it stays: values, comments, layout, unknown keys. An option changed on both sides gets the value set here, the user's newest wish; the rest of the file's values are in force here afterwards. The same holds for two programs that both started without a file. The directory is locked (=flock(2)=) from the reading to the renaming, so no other lattice writes in between.
 
-*A file that is no configuration any more* (a half-finished edit) is left alone. The save fails with =LATTICE_ERROR_CONFLICT=, the frontends show why (=save-failed= for the saves nobody waits for), the value stays in force, and it is written with the next save or when the file is mended.
+*A file that is no configuration any more* (a half-finished edit) is left alone. The save fails with =LATTICE_ERROR_CONFLICT=, the frontends show why (=save-failed= for the saves nobody waits for), the value stays in force, and it is written with the next save or when the file is mended. A file that is there but cannot be read is treated the same, with =LATTICE_ERROR_IO=: it may hold what another program saved.
 
 *A link* is watched in both places: the link itself, and the file it leads to.
 
