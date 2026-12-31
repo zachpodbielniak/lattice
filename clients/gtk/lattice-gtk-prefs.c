@@ -46,6 +46,7 @@ typedef struct
 	GPtrArray         *fills;     /* PageFill: the pages that get more rows */
 	gint64             made_at;   /* monotonic: it is presented right after */
 	guint              waits;     /* pages whose rows waited for it to open */
+	GtkWidget         *search_page; /* weak: the search over the pages, while it is there */
 } Prefs;
 
 /* A page per top-level section: its title and icon. */
@@ -240,6 +241,7 @@ row_option(
 /* ── string lists ────────────────────────────────────────────────────── */
 
 static void list_fill(Prefs *prefs, GtkWidget *expander);
+static gchar *row_subtitle(const LatticeConfigOption *opt);
 
 /* The list value with entry @skip removed (or none, -1) and @extra appended. */
 static gchar *
@@ -303,7 +305,8 @@ on_list_add(
  * list_fill:
  *
  * (Re)builds a string list's rows from the stored value: one row per
- * entry (plain text, with a remove button) and the add row last.
+ * entry (plain text, with a remove button) and the add row last, which
+ * shows the schema's example of an entry.
  * AdwExpanderRow cannot list its rows, so they are kept on it.
  */
 static void
@@ -314,7 +317,9 @@ list_fill(
 	GPtrArray *rows;
 	const LatticeConfigOption *opt;
 	g_auto(GStrv) list = NULL;
+	g_autofree gchar *what = NULL;
 	g_autofree gchar *subtitle = NULL;
+	g_autofree gchar *add_title = NULL;
 	GtkWidget *add;
 	guint i;
 
@@ -345,7 +350,11 @@ list_fill(
 		g_ptr_array_add(rows, row);
 	}
 	add = adw_entry_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(add), "Add\xe2\x80\xa6");
+	/* an example may hold a quote or a "<": it is text */
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(add), FALSE);
+	add_title = opt->example != NULL ? g_strdup_printf("Add, for example %s", opt->example)
+	                                 : g_strdup("Add\xe2\x80\xa6");
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(add), add_title);
 	adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(add), TRUE);
 	g_object_set_data(G_OBJECT(add), "lattice-expander", expander);
 	g_signal_connect(add, "apply", G_CALLBACK(on_list_add), prefs);
@@ -353,8 +362,9 @@ list_fill(
 	adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), add);
 	g_ptr_array_add(rows, add);
 
-	subtitle = (list[0] == NULL) ? g_strdup("None")
-	           : g_strdup_printf("%u entr%s", g_strv_length(list), g_strv_length(list) == 1 ? "y" : "ies");
+	what = row_subtitle(opt);
+	subtitle = (list[0] == NULL) ? g_strdup_printf("%s\nNone", what)
+	           : g_strdup_printf("%s\n%u entr%s", what, g_strv_length(list), g_strv_length(list) == 1 ? "y" : "ies");
 	adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(expander), subtitle);
 }
 
@@ -1117,18 +1127,10 @@ font_parts(
 	gint         *size
 ){
 	g_autofree gchar *value = lattice_config_get_string(prefs_config(prefs), key);
-	PangoFontDescription *desc = NULL;
+	gdouble points = 0.0;
 
-	*family = NULL;
-	*size = 0;
-	if (value == NULL || *value == '\0')
-		return;
-	desc = pango_font_description_from_string(value);
-	if (pango_font_description_get_family(desc) != NULL)
-		*family = g_strdup(pango_font_description_get_family(desc));
-	if (pango_font_description_get_set_fields(desc) & PANGO_FONT_MASK_SIZE)
-		*size = pango_font_description_get_size(desc) / PANGO_SCALE;
-	pango_font_description_free(desc);
+	(void)lattice_theme_split_font(value, family, &points);
+	*size = (gint)points;
 }
 
 /* The subtitle: the family, or what follows the desktop. */
@@ -1634,6 +1636,7 @@ prefs_free(
 	g_clear_object(&prefs->cancellable);
 	g_clear_pointer(&prefs->dynamic, g_ptr_array_unref);
 	g_clear_pointer(&prefs->fills, g_ptr_array_unref);
+	g_clear_weak_pointer(&prefs->search_page);
 	g_free(prefs);
 }
 
@@ -2098,6 +2101,341 @@ on_visible_page(
 		page_fill(user_data, page);
 }
 
+/* ── searching the settings ──────────────────────────────────────────── */
+
+/* The most results shown; more is a query to go on typing. */
+#define SEARCH_MAX (40)
+
+/* How long a row may take to be laid out before it is not scrolled to. */
+#define REVEAL_US (2 * G_USEC_PER_SEC)
+
+typedef struct
+{
+	Prefs                     *prefs;
+	AdwDialog                 *dialog; /* ref: keeps @prefs */
+	const LatticeConfigOption *option;
+	gint64                     until;
+} Reveal;
+
+static void
+reveal_free(
+	gpointer data
+){
+	Reveal *reveal = data;
+
+	g_object_unref(reveal->dialog);
+	g_free(reveal);
+}
+
+/* The row of @option under @widget, or NULL. */
+static GtkWidget *
+find_option_row(
+	Prefs                     *prefs,
+	GtkWidget                 *widget,
+	const LatticeConfigOption *option
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (row_option(widget) == option ||
+	    (widget == GTK_WIDGET(prefs->theme_row) && g_strcmp0(option->key, "ui.theme") == 0))
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL;
+	     child = gtk_widget_get_next_sibling(child))
+		found = find_option_row(prefs, child, option);
+	return found;
+}
+
+/* Scrolls to the row and focuses it, once it has a place. */
+static gboolean
+on_reveal_tick(
+	GtkWidget     *widget,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	Reveal *reveal = user_data;
+	GtkWidget *row = find_option_row(reveal->prefs, widget, reveal->option);
+	GtkWidget *viewport;
+	GtkRoot *root;
+
+	(void)clock;
+	if (g_get_monotonic_time() > reveal->until || row == NULL)
+		return G_SOURCE_REMOVE;
+	if (!gtk_widget_get_mapped(row) || gtk_widget_get_height(row) == 0)
+		return G_SOURCE_CONTINUE;
+	/* the focus ring says which row it is, also after a click */
+	root = gtk_widget_get_root(row);
+	gtk_widget_grab_focus(row);
+	if (GTK_IS_WINDOW(root))
+		gtk_window_set_focus_visible(GTK_WINDOW(root), TRUE);
+	viewport = gtk_widget_get_ancestor(row, GTK_TYPE_VIEWPORT);
+	if (viewport != NULL)
+		gtk_viewport_scroll_to(GTK_VIEWPORT(viewport), row, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * show_option:
+ *
+ * Shows @option's page with its row in view.  A page gets its rows a few
+ * at a time, so what is still to come of this one is made now.
+ */
+static void
+show_option(
+	Prefs                     *prefs,
+	const LatticeConfigOption *option
+){
+	AdwPreferencesDialog *dialog = ADW_PREFERENCES_DIALOG(prefs->dialog);
+	g_autofree gchar *section = g_strndup(option->key, strcspn(option->key, "."));
+	AdwPreferencesPage *page;
+	Reveal *reveal;
+	guint i;
+
+	adw_preferences_dialog_set_visible_page_name(dialog, section);
+	page = adw_preferences_dialog_get_visible_page(dialog);
+	if (page == NULL)
+		return;
+	page_fill(prefs, page);
+	for (i = 0; prefs->fills != NULL && i < prefs->fills->len; i++)
+	{
+		PageFill *fill = g_ptr_array_index(prefs->fills, i);
+
+		if (fill->page != page)
+			continue;
+		(void)page_fill_rows(fill, G_MAXUINT);
+		g_ptr_array_remove_index(prefs->fills, i);
+		break;
+	}
+	reveal = g_new0(Reveal, 1);
+	reveal->prefs = prefs;
+	reveal->dialog = g_object_ref(prefs->dialog);
+	reveal->option = option;
+	reveal->until = g_get_monotonic_time() + REVEAL_US;
+	gtk_widget_add_tick_callback(GTK_WIDGET(page), on_reveal_tick, reveal, reveal_free);
+}
+
+static void
+on_result_activated(
+	AdwActionRow *row,
+	gpointer      user_data
+){
+	Prefs *prefs = user_data;
+	const LatticeConfigOption *option = g_object_get_data(G_OBJECT(row), "lattice-result");
+
+	(void)adw_preferences_dialog_pop_subpage(ADW_PREFERENCES_DIALOG(prefs->dialog));
+	show_option(prefs, option);
+}
+
+/* "Privacy" or "Media: Video": where an option is. */
+static gchar *
+option_place(
+	const LatticeConfigOption *option
+){
+	g_autofree gchar *top = g_strndup(option->key, strcspn(option->key, "."));
+	const gchar *section = lattice_config_option_get_section(option);
+	g_autofree gchar *top_title = lattice_config_option_get_title(lattice_config_schema_lookup(top));
+	g_autofree gchar *title = lattice_config_option_get_title(lattice_config_schema_lookup(section));
+	const gchar *icon;
+	const gchar *page = page_title(top, &icon);
+
+	if (page == NULL)
+		page = top_title;
+	return g_strcmp0(section, top) == 0 ? g_strdup(page) : g_strdup_printf("%s: %s", page, title);
+}
+
+static void
+on_prefs_search(
+	GtkSearchEntry *entry,
+	gpointer        user_data
+){
+	Prefs *prefs = user_data;
+	const gchar *query = gtk_editable_get_text(GTK_EDITABLE(entry));
+	GtkWidget *stack = g_object_get_data(G_OBJECT(entry), "lattice-results");
+	GtkWidget *page = adw_preferences_page_new();
+	GtkWidget *options = adw_preferences_group_new();
+	GtkWidget *keys = adw_preferences_group_new();
+	GtkWidget *before = gtk_stack_get_child_by_name(GTK_STACK(stack), "results");
+	g_auto(GStrv) found = lattice_config_schema_search(query);
+	g_autoptr(GPtrArray) bound = prefs->self->commands != NULL
+	                             ? lattice_commands_search_keys(prefs->self->commands, query) : g_ptr_array_new();
+	guint shown = 0;
+	guint i;
+
+	for (i = 0; found[i] != NULL && shown < SEARCH_MAX; i++)
+	{
+		const LatticeConfigOption *option = lattice_config_schema_lookup(found[i]);
+		g_autofree gchar *title = lattice_config_option_get_title(option);
+		g_autofree gchar *summary = lattice_config_option_get_summary(option);
+		g_autofree gchar *place = option_place(option);
+		g_autofree gchar *line = g_strdup_printf("%s\n%s", place, summary);
+		GtkWidget *row;
+
+		/* without AI its page has no rows to go to */
+		if (g_str_has_prefix(option->key, "ai.") && !lattice_ai_is_supported())
+			continue;
+		row = adw_action_row_new();
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), line);
+		adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 3);
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), gtk_image_new_from_icon_name("go-next-symbolic"));
+		g_object_set_data(G_OBJECT(row), "lattice-result", (gpointer)option);
+		gtk_list_box_row_set_activatable(GTK_LIST_BOX_ROW(row), TRUE);
+		g_signal_connect(row, "activated", G_CALLBACK(on_result_activated), prefs);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(options), row);
+		if (shown++ == 0)
+			g_object_set_data(G_OBJECT(entry), "lattice-first", row);
+	}
+	if (shown == 0)
+		g_object_set_data(G_OBJECT(entry), "lattice-first", NULL);
+	/* keys only say what they do; they are changed in keys.bindings */
+	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(keys), "Keys");
+	for (i = 0; i < bound->len && i < SEARCH_MAX; i++)
+	{
+		const LatticeCandidate *key = g_ptr_array_index(bound, i);
+		GtkWidget *row = adw_action_row_new();
+		g_autofree gchar *keys_shown = lattice_key_sequence_describe(lattice_candidate_get_value(key));
+		GtkWidget *label = gtk_label_new(keys_shown);
+
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), lattice_candidate_get_label(key));
+		gtk_widget_add_css_class(label, "dim-label");
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), label);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(keys), row);
+	}
+	gtk_widget_set_visible(options, shown > 0);
+	gtk_widget_set_visible(keys, bound->len > 0);
+	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(options));
+	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(keys));
+	if (before != NULL)
+		gtk_stack_remove(GTK_STACK(stack), before);
+	gtk_stack_add_named(GTK_STACK(stack), page, "results");
+	gtk_stack_set_visible_child_name(GTK_STACK(stack), shown > 0 || bound->len > 0 ? "results"
+	                                                   : *query == '\0' ? "start" : "none");
+}
+
+/* Enter: the best result. */
+static void
+on_prefs_search_enter(
+	GtkSearchEntry *entry,
+	gpointer        user_data
+){
+	GtkWidget *row;
+
+	/* what was typed last may still wait for its search */
+	on_prefs_search(entry, user_data);
+	row = g_object_get_data(G_OBJECT(entry), "lattice-first");
+	if (row != NULL)
+		on_result_activated(ADW_ACTION_ROW(row), user_data);
+}
+
+static void
+on_prefs_search_stop(
+	GtkSearchEntry *entry,
+	gpointer        user_data
+){
+	Prefs *prefs = user_data;
+
+	(void)entry;
+	(void)adw_preferences_dialog_pop_subpage(ADW_PREFERENCES_DIALOG(prefs->dialog));
+}
+
+/* The search page over the pages, its entry ready; @query (nullable) is in it. */
+static GtkWidget *
+prefs_search_open(
+	Prefs       *prefs,
+	const gchar *query
+){
+	GtkWidget *toolbar = adw_toolbar_view_new();
+	GtkWidget *header = adw_header_bar_new();
+	GtkWidget *entry = gtk_search_entry_new();
+	GtkWidget *stack = gtk_stack_new();
+	GtkWidget *start = adw_status_page_new();
+	GtkWidget *none = adw_status_page_new();
+	AdwNavigationPage *page;
+
+	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(entry), "Search settings");
+	gtk_accessible_update_property(GTK_ACCESSIBLE(entry), GTK_ACCESSIBLE_PROPERTY_LABEL, "Search settings", -1);
+	gtk_widget_set_hexpand(entry, TRUE);
+	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), entry);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
+	adw_status_page_set_icon_name(ADW_STATUS_PAGE(start), "system-search-symbolic");
+	adw_status_page_set_title(ADW_STATUS_PAGE(start), "Search settings");
+	adw_status_page_set_description(ADW_STATUS_PAGE(start),
+	                                "In your own words: \xe2\x80\x9conline status\xe2\x80\x9d, "
+	                                "\xe2\x80\x9c" "dark mode\xe2\x80\x9d, \xe2\x80\x9cshortcuts\xe2\x80\x9d");
+	adw_status_page_set_icon_name(ADW_STATUS_PAGE(none), "system-search-symbolic");
+	adw_status_page_set_title(ADW_STATUS_PAGE(none), "Nothing found");
+	adw_status_page_set_description(ADW_STATUS_PAGE(none), "Try another word for it.");
+	gtk_stack_set_hhomogeneous(GTK_STACK(stack), FALSE);
+	gtk_stack_add_named(GTK_STACK(stack), start, "start");
+	gtk_stack_add_named(GTK_STACK(stack), none, "none");
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), stack);
+	g_object_set_data(G_OBJECT(entry), "lattice-results", stack);
+	g_signal_connect(entry, "search-changed", G_CALLBACK(on_prefs_search), prefs);
+	g_signal_connect(entry, "activate", G_CALLBACK(on_prefs_search_enter), prefs);
+	g_signal_connect(entry, "stop-search", G_CALLBACK(on_prefs_search_stop), prefs);
+	page = adw_navigation_page_new(toolbar, "Search settings");
+	adw_preferences_dialog_push_subpage(ADW_PREFERENCES_DIALOG(prefs->dialog), page);
+	gtk_widget_grab_focus(entry);
+	if (query != NULL)
+	{
+		gtk_editable_set_text(GTK_EDITABLE(entry), query);
+		on_prefs_search(GTK_SEARCH_ENTRY(entry), prefs);
+	}
+	prefs->search_page = GTK_WIDGET(page);
+	g_object_add_weak_pointer(G_OBJECT(page), (gpointer *)&prefs->search_page);
+	return entry;
+}
+
+static void
+on_prefs_search_button(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	(void)prefs_search_open(user_data, NULL);
+}
+
+/* Ctrl+F: not once more over itself. */
+static gboolean
+on_prefs_search_key(
+	GtkWidget *widget,
+	GVariant  *args,
+	gpointer   user_data
+){
+	Prefs *prefs = user_data;
+
+	(void)widget;
+	(void)args;
+	if (prefs->search_page == NULL)
+		(void)prefs_search_open(prefs, NULL);
+	return TRUE;
+}
+
+/* The magnifier in the header, and Ctrl+F. */
+static void
+add_prefs_search(
+	Prefs *prefs
+){
+	GtkWidget *header = find_type(adw_dialog_get_child(prefs->dialog), ADW_TYPE_HEADER_BAR);
+	GtkEventController *keys = gtk_shortcut_controller_new();
+	GtkWidget *button;
+
+	gtk_shortcut_controller_add_shortcut(GTK_SHORTCUT_CONTROLLER(keys),
+	                                     gtk_shortcut_new(gtk_keyval_trigger_new(GDK_KEY_f, GDK_CONTROL_MASK),
+	                                                      gtk_callback_action_new(on_prefs_search_key, prefs, NULL)));
+	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+	gtk_widget_add_controller(GTK_WIDGET(prefs->dialog), keys);
+	if (header == NULL)
+		return;
+	button = gtk_button_new_from_icon_name("system-search-symbolic");
+	gtk_widget_set_tooltip_text(button, "Search settings (Ctrl+F)");
+	gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, "Search settings", -1);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_prefs_search_button), prefs);
+	adw_header_bar_pack_start(ADW_HEADER_BAR(header), button);
+}
+
 /*
  * follow_pages:
  *
@@ -2185,6 +2523,7 @@ lattice_gtk_prefs_new(
 	if (stack != NULL)
 		follow_pages(dialog, ADW_VIEW_STACK(stack));
 	add_section_pickers(dialog, sections);
+	add_prefs_search(prefs);
 	/* only the page on show is measured, not every one filled so far */
 	if (stack != NULL)
 	{
@@ -2203,6 +2542,7 @@ void
 lattice_gtk_show_preferences(
 	LatticeGtkBackend *self
 ){
+	AdwDialog *dialog;
 	const gchar *page;
 
 	/* never over the lock page: the settings are the account's, and the
@@ -2210,7 +2550,12 @@ lattice_gtk_show_preferences(
 	if (lattice_gtk_is_locked(self))
 		return;
 	page = g_getenv("LATTICE_SCREENSHOT") != NULL ? g_getenv("LATTICE_SCREENSHOT_PREFS_PAGE") : NULL;
-	adw_dialog_present(lattice_gtk_prefs_new(self, page), self->window);
+	dialog = lattice_gtk_prefs_new(self, page);
+	adw_dialog_present(dialog, self->window);
+	/* a picture of the search */
+	if (g_getenv("LATTICE_SCREENSHOT") != NULL && g_getenv("LATTICE_SCREENSHOT_PREFS_SEARCH") != NULL)
+		(void)prefs_search_open(g_object_get_data(G_OBJECT(dialog), "lattice-prefs"),
+		                        g_getenv("LATTICE_SCREENSHOT_PREFS_SEARCH"));
 }
 
 /* ── make gui-smoke: every option has its row ────────────────────────── */
@@ -2291,6 +2636,33 @@ smoke_prefs_report(
 	g_print("gui-smoke: preferences: %u page(s) picked in the open dialog had to wait\n", prefs->waits);
 }
 
+/* Enter in the search: the option's row has the focus and is in sight. */
+static gboolean
+smoke_prefs_searched(
+	gpointer user_data
+){
+	PrefsSmoke *smoke = user_data;
+	GtkWidget *focus = gtk_root_get_focus(gtk_widget_get_root(GTK_WIDGET(smoke->dialog)));
+	GtkWidget *row = focus;
+	GtkWidget *viewport;
+	graphene_rect_t at;
+	gboolean seen = FALSE;
+
+	while (row != NULL && row_option(row) == NULL)
+		row = gtk_widget_get_parent(row);
+	viewport = row != NULL ? gtk_widget_get_ancestor(row, GTK_TYPE_VIEWPORT) : NULL;
+	if (viewport != NULL && gtk_widget_compute_bounds(row, viewport, &at))
+		seen = at.origin.y >= 0 && at.origin.y + at.size.height <= gtk_widget_get_height(viewport);
+	g_print("gui-smoke: preferences: \"online status\" and Enter: page %s, %s, %s\n",
+	        adw_preferences_dialog_get_visible_page_name(ADW_PREFERENCES_DIALOG(smoke->dialog)),
+	        row != NULL ? row_option(row)->key : "no row", seen ? "in sight" : "OUT OF SIGHT");
+	adw_dialog_force_close(smoke->dialog);
+	g_object_unref(smoke->dialog);
+	g_application_quit(G_APPLICATION(smoke->self->adw_app));
+	g_free(smoke);
+	return G_SOURCE_REMOVE;
+}
+
 static gboolean
 smoke_prefs_tick(
 	gpointer data
@@ -2332,8 +2704,13 @@ smoke_prefs_tick(
 	smoke_prefs_report(smoke, prefs);
 	adw_dialog_force_close(smoke->dialog);
 	g_object_unref(smoke->dialog);
-	g_application_quit(G_APPLICATION(smoke->self->adw_app));
-	g_free(smoke);
+	/* new preferences, whose privacy page nobody has seen: found by
+	 * another name, and gone to */
+	smoke->dialog = g_object_ref_sink(lattice_gtk_prefs_new(smoke->self, "logging"));
+	adw_dialog_present(smoke->dialog, smoke->self->window);
+	prefs = g_object_get_data(G_OBJECT(smoke->dialog), "lattice-prefs");
+	g_signal_emit_by_name(prefs_search_open(prefs, "online status"), "activate");
+	g_timeout_add(1200, smoke_prefs_searched, smoke);
 	return G_SOURCE_REMOVE;
 }
 

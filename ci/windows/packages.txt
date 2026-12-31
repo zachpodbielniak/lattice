@@ -1,0 +1,11 @@
+# Fedora packages of the Windows toolchain: ci/windows/Containerfile and
+# `ci/lattice-ci.sh windows-deps` install what is listed here.
+make git-core diffutils findutils which python3 perl-interpreter pkgconf-pkg-config rsync
+gcc glib2-devel zstd bsdtar curl gnupg2-verify ImageMagick librsvg2-tools
+# gcc for Windows against the UCRT, and Rust's Windows library (vodozemac)
+ucrt64-gcc ucrt64-gcc-c++ ucrt64-binutils ucrt64-winpthreads-static
+cargo rust-std-static-x86_64-pc-windows-gnu
+# the installer
+mingw-nsis-base mingw32-nsis
+# runs the test programs; without wine-common making a prefix never ends
+wine-core.x86_64 wine-common

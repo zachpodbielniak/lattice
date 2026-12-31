@@ -1239,6 +1239,68 @@ lattice_keymap_list_bindings(
 	return out;
 }
 
+/**
+ * lattice_key_sequence_describe:
+ * @sequence: keys as Emacs prints them ("C-F", "C-x C-f")
+ *
+ * The same keys as a desktop application's menus write them, for people who
+ * do not know that "C-F" has a Shift that "C-f" has not: "Ctrl+Shift+F",
+ * "Ctrl+X Ctrl+F".
+ *
+ * Returns: (transfer full): the keys, written out
+ */
+gchar *
+lattice_key_sequence_describe(
+	const gchar *sequence
+){
+	static const struct { const gchar *name; const gchar *shown; } names[] = {
+		{ "SPC", "Space" }, { "RET", "Enter" }, { "ESC", "Escape" }, { "TAB", "Tab" }, { "DEL", "Backspace" },
+	};
+	GString *out = g_string_new(NULL);
+	g_auto(GStrv) keys = g_strsplit(sequence != NULL ? sequence : "", " ", -1);
+	guint i;
+	guint j;
+
+	for (i = 0; keys[i] != NULL; i++)
+	{
+		const gchar *key = keys[i];
+		const gchar *shown;
+		gboolean chord = FALSE;
+		gboolean shift = FALSE;
+
+		if (*key == '\0')
+			continue;
+		if (out->len > 0)
+			g_string_append_c(out, ' ');
+		/* "C--" is Ctrl and the minus */
+		for (; key[0] != '\0' && key[1] == '-' && key[2] != '\0'; key += 2)
+		{
+			if (key[0] == 'S')
+				shift = TRUE;
+			else if (key[0] == 'C' || key[0] == 'M')
+			{
+				g_string_append(out, key[0] == 'C' ? "Ctrl+" : "Alt+");
+				chord = TRUE;
+			}
+			else
+				break;
+		}
+		if (key[1] == '\0' && g_ascii_isupper(key[0]))
+			shift = TRUE;
+		if (shift)
+			g_string_append(out, "Shift+");
+		shown = key;
+		for (j = 0; j < G_N_ELEMENTS(names); j++)
+			if (strcmp(names[j].name, key) == 0)
+				shown = names[j].shown;
+		if ((chord || shift) && shown[1] == '\0')
+			g_string_append_c(out, g_ascii_toupper(shown[0]));
+		else
+			g_string_append(out, shown);
+	}
+	return g_string_free(out, FALSE);
+}
+
 typedef struct
 {
 	const gchar *command;

@@ -176,6 +176,13 @@ test_font_css(void)
 		{ "Cantarell", NULL, "window { font-family: \"Cantarell\"; }\n" },
 		{ NULL, "JetBrains Mono 10",
 		  ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"JetBrains Mono\"; font-size: 10pt; }\n" },
+		/* a size alone: the desktop's font, larger */
+		{ "14", "9", "window { font-size: 14pt; }\n"
+		             ".monospace, .lattice-recovery-key, .lattice-code { font-size: 9pt; }\n" },
+		{ "2", NULL, "" },
+		/* the last word of a family is no style */
+		{ "Arial Black 12", NULL, "window { font-family: \"Arial Black\"; font-size: 12pt; }\n" },
+		{ "Source Sans 3", NULL, "window { font-family: \"Source Sans 3\"; }\n" },
 		/* hostile values never reach the CSS */
 		{ "Evil\"; } * { color: red; /*", NULL, "" },
 		{ "x{}", "mono;", "" },
@@ -189,6 +196,23 @@ test_font_css(void)
 		g_autofree gchar *css = lattice_theme_get_font_css(cases[i].font, cases[i].mono);
 
 		g_assert_cmpstr(css, ==, cases[i].css);
+	}
+	/* what Preferences shows is what is applied */
+	{
+		g_autofree gchar *family = NULL;
+		gdouble size = 1.0;
+
+		g_assert_true(lattice_theme_split_font("Segoe UI Semibold 11", &family, &size));
+		g_assert_cmpstr(family, ==, "Segoe UI Semibold");
+		g_assert_cmpfloat(size, ==, 11.0);
+		g_clear_pointer(&family, g_free);
+		g_assert_true(lattice_theme_split_font("14", &family, &size));
+		g_assert_null(family);
+		g_assert_cmpfloat(size, ==, 14.0);
+		g_assert_false(lattice_theme_split_font("a;b 12", &family, &size));
+		g_assert_null(family);
+		g_assert_cmpfloat(size, ==, 0.0);
+		g_assert_true(lattice_theme_split_font("Inter", NULL, NULL));
 	}
 }
 
@@ -286,7 +310,12 @@ test_shipped(void)
 
 			listed = listed || g_strcmp0(lattice_theme_get_nick(t), lattice_theme_get_nick(theme)) == 0;
 		}
+#ifndef G_OS_WIN32
 		g_assert_true(listed);
+#else
+		/* they are beside lattice.exe, not beside a test program */
+		(void)listed;
+#endif
 		shipped++;
 	}
 	g_assert_cmpuint(shipped, >=, 6);
@@ -402,7 +431,7 @@ test_json(void)
 	g_assert_true(g_file_set_contents(path, "{\"name\": \"Night\", \"variant\": \"dark\", \"author\": [{\"a\": 1}], "
 	                                        "\"css\": \"* { opacity: 0; }\", "
 	                                        "\"colors\": {\"view_bg_color\": \"#1b1030\"}}", -1, NULL));
-	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme */night.json: ignoring unknown keys: author, css");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme *night.json: ignoring unknown keys: author, css");
 	night = lattice_theme_lookup("night", dir);
 	g_test_assert_expected_messages();
 	g_assert_nonnull(night);
@@ -518,7 +547,7 @@ test_json_bad(void)
 
 	/* in the theme folder: skipped, the warning names the file */
 	g_assert_true(g_file_set_contents(path, JSON_COLORS("{\"a\": \"#fff; } * { opacity: 0; \"}"), -1, NULL));
-	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme: */hostile.json: *");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme: *hostile.json: *");
 	{
 		g_autoptr(GListModel) all = lattice_theme_list(dir);
 
@@ -599,7 +628,7 @@ test_css_guard(void)
 		g_assert_cmpstr(lattice_theme_get_label(theme), ==, "By Hand");
 		g_assert_cmpint(lattice_theme_get_variant(theme), ==, LATTICE_THEME_VARIANT_LIGHT);
 		/* still listed, and the log says why it looks plain */
-		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme */by-hand.css: only its colours are used. *");
+		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme *by-hand.css: only its colours are used. *");
 		listed = lattice_theme_lookup("by-hand", dir);
 		g_test_assert_expected_messages();
 		g_assert_nonnull(listed);

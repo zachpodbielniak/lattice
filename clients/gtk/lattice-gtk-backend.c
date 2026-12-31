@@ -2084,6 +2084,7 @@ rooms_report(
 		g_print("gui-smoke: zoom %d %%, text at %s times the desktop's, room avatars %d px\n", self->zoom,
 		        g_ascii_formatd(ratio, sizeof ratio, "%.2f", (gdouble)dpi / self->base_dpi),
 		        lattice_gtk_zoom_px(self, 40));
+		g_print("gui-smoke: zoom toast: %s\n", self->zoom_toast != NULL ? adw_toast_get_title(self->zoom_toast) : "none");
 	}
 	/* the headers the list draws, and what a room's menu offers */
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_GROUPS"), "1") == 0)
@@ -3787,6 +3788,10 @@ on_activate(
 		self->rooms_user_time = 0;
 	}
 	gtk_window_present(GTK_WINDOW(self->window));
+#ifdef G_OS_WIN32
+	/* started from the installer or a shortcut: not behind their windows */
+	lattice_gtk_windows_raise(self->window);
+#endif
 	/* Ctrl+Q, the tray icon (ui.tray) and what its menu does */
 	lattice_gtk_tray_start(self);
 	if (lattice_app_get_demo(self->app) && self->chat->room_id != NULL)
@@ -3979,7 +3984,7 @@ gtk_backend_is_available(
 	if (SessionGetInfo(callerSecuritySession, &session, &attributes) == errSessionSuccess &&
 	    (attributes & sessionHasGraphicAccess) != 0)
 		return TRUE;
-#elif defined(GDK_WINDOWING_ANDROID) || defined(LATTICE_GTK_IOS)
+#elif defined(GDK_WINDOWING_ANDROID) || defined(LATTICE_GTK_IOS) || defined(G_OS_WIN32)
 	(void)backend;
 	(void)error;
 	return TRUE;
@@ -3993,7 +3998,7 @@ gtk_backend_is_available(
 	if ((wayland != NULL && *wayland != '\0') || (x11 != NULL && *x11 != '\0'))
 		return TRUE;
 #endif
-#ifndef GDK_WINDOWING_ANDROID
+#if !defined(GDK_WINDOWING_ANDROID) && !defined(G_OS_WIN32)
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND, "no graphical display");
 	return FALSE;
 #endif
@@ -4045,6 +4050,9 @@ gtk_backend_run(
 		lattice_instance_release(self->instance);
 	lattice_gtk_touch_stop(self);
 	lattice_gtk_tray_stop(self);
+#ifdef G_OS_WIN32
+	lattice_gtk_windows_stop();
+#endif
 	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);
 	if (self->security != NULL)
@@ -4117,6 +4125,7 @@ lattice_gtk_backend_finalize(
 	g_clear_object(&self->instance);
 	g_clear_object(&self->structure_css);
 	g_clear_object(&self->zoom_css);
+	g_clear_object(&self->zoom_toast);
 	g_clear_object(&self->palette_css);
 	g_clear_object(&self->user_css);
 	G_OBJECT_CLASS(lattice_gtk_backend_parent_class)->finalize(object);

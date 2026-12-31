@@ -20,6 +20,7 @@
 #include "util/lattice-file.h"
 #include "util/lattice-io.h"
 #include "config/lattice-config-schema.h"
+#include "config/lattice-config-search.h"
 #include "config/lattice-config.h"
 #include "core/lattice-log.h"
 #include "util/lattice-editor.h"

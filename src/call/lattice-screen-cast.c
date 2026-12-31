@@ -329,6 +329,7 @@ on_session_closed(
 
 static void request(LatticeScreenCast *self, const gchar *method, const gchar *session, gboolean with_parent);
 
+#ifndef G_OS_WIN32
 static void
 on_pipewire_remote(
 	GObject      *source,
@@ -363,6 +364,7 @@ on_pipewire_remote(
 	self->fd = fd;
 	finish(self, NULL);
 }
+#endif
 
 /* Start's answer: the first stream's PipeWire node. */
 static gboolean
@@ -444,12 +446,19 @@ on_response(
 			return;
 		}
 		self->step = STEP_NONE;
+#ifdef G_OS_WIN32
+		/* a portal answers with a descriptor, which Windows cannot pass on
+		 * (nor is there a portal: this is never reached) */
+		finish(self, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                                 "Sharing the screen is not possible on Windows yet"));
+#else
 		g_dbus_connection_call_with_unix_fd_list(self->bus, PORTAL_BUS_NAME, PORTAL_PATH, PORTAL_SCREENCAST,
 		                                         "OpenPipeWireRemote",
 		                                         g_variant_new("(oa{sv})", self->session, NULL),
 		                                         G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL,
 		                                         g_task_get_cancellable(self->task), on_pipewire_remote,
 		                                         g_object_ref(self));
+#endif
 		break;
 	case STEP_NONE:
 	default:

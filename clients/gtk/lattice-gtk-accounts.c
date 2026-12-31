@@ -67,7 +67,9 @@ notifier_show(
 	GError              **error
 ){
 	LatticeGtkNotifier *self;
+#ifndef G_OS_WIN32
 	g_autoptr(GNotification) n = NULL;
+#endif
 	g_autofree gchar *id = NULL;
 	LatticeAccount *account;
 	const gchar *body;
@@ -91,10 +93,17 @@ notifier_show(
 		return TRUE;
 #endif
 	body = lattice_notification_get_body(notification);
-	n = g_notification_new(lattice_notification_get_title(notification));
-	g_notification_set_body(n, body != NULL ? body : "New message");
 	account_id = lattice_notification_get_account_id(notification);
 	room_id = lattice_notification_get_room_id(notification);
+#ifdef G_OS_WIN32
+	id = notification_id(account_id, room_id);
+	lattice_gtk_windows_notify(self->backend, id, lattice_notification_get_title(notification),
+	                           body != NULL ? body : "New message", "open-room",
+	                           g_variant_new("(ss)", account_id != NULL ? account_id : "",
+	                                         room_id != NULL ? room_id : ""));
+#else
+	n = g_notification_new(lattice_notification_get_title(notification));
+	g_notification_set_body(n, body != NULL ? body : "New message");
 	g_notification_set_default_action_and_target(n, "app.open-room", "(ss)", account_id != NULL ? account_id : "",
 	                                              room_id != NULL ? room_id : "");
 	if (lattice_notification_get_reason(notification) == LATTICE_NOTIFICATION_REASON_MENTION ||
@@ -103,6 +112,7 @@ notifier_show(
 	id = notification_id(lattice_notification_get_account_id(notification),
 	                     lattice_notification_get_room_id(notification));
 	g_application_send_notification(G_APPLICATION(self->backend->adw_app), id, n);
+#endif
 	return TRUE;
 }
 
@@ -119,7 +129,11 @@ notifier_withdraw(
 	if (self->backend == NULL || self->backend->adw_app == NULL)
 		return;
 	id = notification_id(account_id, room_id);
+#ifdef G_OS_WIN32
+	lattice_gtk_windows_withdraw(id);
+#else
 	g_application_withdraw_notification(G_APPLICATION(self->backend->adw_app), id);
+#endif
 #ifdef LATTICE_GTK_IOS
 	lattice_gtk_push_withdraw(self->backend, room_id);
 #endif

@@ -27,6 +27,11 @@
 #   lrg           the libregnum frontend: libregnum at a fixed tag, make
 #                 LRG_BACKEND=1 clean all tests, lrg-cli-check on both kinds
 #                 of build, lrg-smoke, lrg-drive and daemon-smoke (headless mutter)
+#   windows-deps  install the Windows toolchain (ci/windows/packages.txt);
+#                 a no-op in the image of ci/windows/Containerfile
+#   windows       make WINDOWS=1 all windows-package windows-check: the
+#                 installer, the zip, and the test programs under Wine
+#                 (after windows-deps, not deps)
 #   integration   make test-integration as an unprivileged user (rootless
 #                 podman inside the container; needs a runner that allows
 #                 nested user namespaces; pulls the pinned Synapse image)
@@ -61,7 +66,7 @@ readonly LRG_URL="https://gitlab.com/copyleft-games/libregnum.git"
 
 usage () {
 	echo 'lattice-ci.sh requires 1 positional argument'
-	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|web-smoke|lrg|integration>'
+	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|web-smoke|lrg|windows-deps|windows|integration>'
 	exit 2
 }
 
@@ -226,6 +231,31 @@ job_lrg () {
 	make "${with[@]}" daemon-smoke
 }
 
+# The cross build has a toolchain of its own and none of the Linux libraries.
+job_windows_deps () {
+	local -a packages
+
+	if command -v x86_64-w64-mingw32ucrt-gcc > /dev/null && command -v makensis > /dev/null && command -v wine > /dev/null
+	then
+		echo "lattice-ci: the Windows toolchain is already installed"
+		return 0
+	fi
+	read -r -d '' -a packages < <(grep -v '^#' ci/windows/packages.txt; printf '\0')
+	dnf -y install --setopt=install_weak_deps=False "${packages[@]}"
+	dnf clean all
+}
+
+job_windows () {
+	run_logged windows-build make WINDOWS=1 all windows-tests windows-package -j"$(ncpu)"
+	# windows-package only warns when it cannot make the installer
+	if ! ls build/release-win-x86_64/dist/*-setup.exe build/release-win-x86_64/dist/*.zip
+	then
+		echo "lattice-ci: the installer or the zip is missing" >&2
+		exit 1
+	fi
+	make WINDOWS=1 windows-check 2>&1 | tee "${LOG_DIR}/windows-check.log"
+}
+
 # The integration test refuses root podman (rootless only), so it runs
 # as an unprivileged user with its own subordinate ids.
 job_integration () {
@@ -295,6 +325,8 @@ main () {
 		gui-smoke) job_gui_smoke ;;
 		web-smoke) job_web_smoke ;;
 		lrg) job_lrg ;;
+		windows-deps) job_windows_deps ;;
+		windows) job_windows ;;
 		integration) job_integration ;;
 		*) usage ;;
 	esac

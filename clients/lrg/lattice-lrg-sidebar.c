@@ -94,9 +94,13 @@ paint_marks(
 	}
 	if ((flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
 	{
+		LatticeTrustLevel trust = lattice_room_flags_get_trust(flags);
+		GrlColor good = lattice_lrg_color(self->palette.success, 1.0);
+
 		at -= 16.0f;
-		lrg_paint_list_icon(list, LRG_ICON_LOCK, at + 1.0f, y + 1.0f, 12.0f, 1.5f, &dim);
-		lattice_lrg_view_tip_at(view, at, y, 15.0f, 15.0f, "Encrypted");
+		lrg_paint_list_icon(list, LRG_ICON_LOCK, at + 1.0f, y + 1.0f, 12.0f, 1.5f,
+		                    trust == LATTICE_TRUST_LEVEL_VERIFIED ? &good : &dim);
+		lattice_lrg_view_tip_at(view, at, y, 15.0f, 15.0f, lattice_trust_level_describe(trust));
 	}
 	if ((flags & LATTICE_ROOM_FLAGS_DM) != 0)
 	{

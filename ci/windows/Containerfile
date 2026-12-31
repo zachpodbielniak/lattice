@@ -1,0 +1,19 @@
+# ci/windows/Containerfile - the cross toolchain of `make WINDOWS=1`
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# gcc for Windows against the UCRT (the C runtime of MSYS2's UCRT64
+# packages, which tools/lattice-windows-sysroot.sh fetches), Rust's Windows
+# standard library for the vodozemac shim, NSIS for the installer and Wine
+# for the test programs: packages.txt, which CI reads too.
+#
+#   podman build -f ci/windows/Containerfile -t lattice-windows ci/windows
+
+FROM registry.fedoraproject.org/fedora:45
+
+COPY packages.txt /tmp/packages.txt
+RUN grep -v '^#' /tmp/packages.txt | xargs dnf -y install --setopt=install_weak_deps=False \
+ && dnf clean all && rm /tmp/packages.txt
+
+WORKDIR /src

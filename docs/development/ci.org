@@ -9,6 +9,7 @@
 |------+-------+--------|
 | =.gitlab-ci.yml= | GitLab CI (Docker or podman executor) | the jobs below |
 | =.forgejo/workflows/android.yml= | Forgejo Actions | the Android app only, for version tags: [[file:android.org][android.org]], "The Forgejo build" |
+| =.forgejo/workflows/windows.yml= | Forgejo Actions | the Windows installer, for version tags and by hand: the =windows= job below |
 
 The GitLab file holds no build logic. Every job is one call of =ci/lattice-ci.sh <job>= (bash, ShellCheck-clean), so GitLab and a developer's own podman run exactly the same commands. Every job runs in a Fedora container. The rest of this page is about these jobs.
 
@@ -38,6 +39,7 @@ Submodules are fetched by the script (=git submodule update --init --recursive=,
 | =gui-smoke= | =make gui-smoke= | the GTK frontend signs in to the mock homeserver on a headless display |
 | =web-smoke= | =make web-smoke= | the web frontend over =curl= on a loopback port (token, Host, CSRF, a send), then a headless WebKitGTK screenshot |
 | =lrg= | =make LRG_BACKEND=1= against libregnum at the tag =LRG_TAG= names in the script | a build without the frontend and one with it, =lrg-cli-check= on both, the tests with =test-lrgui=, =lrg-smoke=, =lrg-drive=, =test-lrgui-live= behind a daemon, =daemon-smoke= (needs =bwrap=, like the image jobs) |
+| =windows= | =make WINDOWS=1 all windows-tests windows-package windows-check= | the Windows cross build, warning-free; the installer and the zip exist (artifacts); the test programs pass under Wine ([[file:windows.org][windows.org]]) |
 | =integration= | =make test-integration= | E2EE against a real Synapse in rootless podman; nightly or manual only |
 
 Zero warnings is enforced, not just hoped for: =run_logged= tees each build into =ci-logs/<step>.log= and fails the job if any line holds a compiler =warning:=. The logs are uploaded as artifacts on every run (=ci-logs/=).
@@ -90,6 +92,15 @@ On an immutable host (Immutablue, Silverblue) this is also the way to run the fu
 - The CI definitions are validated for YAML syntax (=yq=) and the script with ShellCheck, and every job has been run locally in =ci/Containerfile= on a fresh clone of the pushed tree (=build-tests=, =sanitizers=, =no-toolkit=, =checks=, =tui-smoke=, =gui-smoke=; =integration= runs on the host). What only a forge can show is the runner setup itself (labels, container options, registry access).
 - =fedora:latest= moves: a new Fedora release can bring a new GCC with new warnings, which the zero-warnings gate turns into failures. That is intended; pin =LATTICE_CI_IMAGE= to a prebuilt image to decouple a release branch.
 - The camera path of QR scanning (GStreamer, a real camera) cannot run in CI; its message helper and the frame decoder are unit-tested ([[file:../e2ee-ux/index.org][e2ee-ux]]).
+
+* The Windows job
+
+=windows= has its own toolchain and image: =registry.fedoraproject.org/fedora:45=, the one =ci/windows/Containerfile= starts from, where =ci/lattice-ci.sh windows-deps= installs =ci/windows/packages.txt=. Build that Containerfile, push it and point =LATTICE_WINDOWS_CI_IMAGE= at it to save that step. MSYS2's packages are cached between runs and checked against its signed index every time. Wine needs neither a display nor a privileged container. By hand:
+
+#+begin_src sh
+podman build -f ci/windows/Containerfile -t lattice-windows ci/windows
+podman run --rm --security-opt label=disable -v "$PWD:/src" -w /src lattice-windows ci/lattice-ci.sh windows
+#+end_src
 
 * The libregnum job
 

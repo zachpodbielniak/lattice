@@ -52,6 +52,7 @@
 | =lattice-room-sidebar.h= | =src/model/= | =LatticeRoomSidebar=, =LatticeRoomSidebarEntry=, =LatticeRoomSidebarEntryKind=: the room info sidebar's header, badges, Favourite switch, entries with counts and sensitivity, widgets, page widgets; see [[file:../widgets/room-sidebar.org][room sidebar]] |
 | =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=, =composer.terminal=): =lattice_editor_get_argv()=, =lattice_editor_get_terminal_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
+| =lattice-config-search.h= | =src/config/= | =lattice_config_schema_search()=, =lattice_config_schema_get_aliases()=, =lattice_config_schema_get_n_aliases()= |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
 | =lattice-theme.h= | =src/theme/= | =LatticeTheme=, =LatticeThemeVariant= |
 | =lattice-backend.h= | =src/backend/= | =LatticeBackend= and =LatticeBackendClass= |
@@ -281,6 +282,8 @@ The icon registers with =org.kde.StatusNotifierWatcher= as =org.kde.StatusNotifi
 | =lattice_config_schema_lookup(key)= | transfer none, nullable |
 | =lattice_config_option_is_for_this_system(option)= | =FALSE= for an option only another system reads: lists for a person leave it out |
 | =lattice_config_option_validate(option, value, error)= | booleans =true= / =false= (case-insensitive), ints fully parsed and within =min..max=, enums one of =choices=; strings and lists always pass; sections never take a value |
+| =lattice_config_schema_search(query)= | transfer full, zero-terminated: the keys of the options that go with somebody's own words, best first; the other names are the table in =src/config/lattice-config-search.c= |
+| =lattice_config_schema_get_aliases(key)= | transfer none, nullable: the other names of an option or section, separated by =\vert= |
 | =lattice_config_option_get_title(option)= | transfer full: a settings-row title from the key's last part (=ui.show_avatars= → "Show avatars") |
 | =lattice_config_option_get_summary(option)= | transfer full: the first line of the doc |
 | =lattice_config_option_get_choices(option)= | transfer full, zero-terminated: an enum's values (empty otherwise) |
@@ -331,6 +334,7 @@ Final =GObject=. Properties: =nick=, =label=, =variant=. =LatticeThemeVariant=: 
 | =lattice_theme_get_missing_colors(self)= | transfer full strv: required colours not defined |
 | =lattice_theme_get_required_colors()= | transfer none strv: the complete palette's names |
 | =lattice_theme_get_structure_css()= | transfer none: CSS for lattice's own widgets, named colours only |
+| =lattice_theme_split_font(font, &family, &size)= | a value of =ui.font= as a family and a size in points: "Arial Black 12" is the family "Arial Black", "14" a size alone |
 | =lattice_theme_get_web_css(self, font, monospace_font)= | transfer full: the palette for a browser, one CSS custom property per required colour (=--window-bg-color: #242424;=) on =:root= with =color-scheme=; =system= is the light palette plus the dark one under =@media (prefers-color-scheme: dark)=; colours a partial palette lacks come from the built-in palette of its variant; fonts as =lattice_theme_get_font_css()= checks them, on =body= and =code, pre, kbd=. The web frontend serves it as =/theme.css= |
 
 Details: [[file:../themes/index.org][themes]].

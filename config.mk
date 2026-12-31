@@ -11,8 +11,8 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 69
-VERSION_MICRO = 1
+VERSION_MINOR = 70
+VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -43,6 +43,23 @@ ifeq ($(ANDROID),1)
     endif
 endif
 
+# Windows (WINDOWS=1; docs/development/windows.org): the GTK frontend as
+# lattice.exe, cross-built on Linux with the toolchain of
+# ci/windows/Containerfile against MSYS2's UCRT64 libraries, which
+# tools/lattice-windows-sysroot.sh puts in WINDOWS_SYSROOT.  Never detected,
+# always asked for, 64-bit x86 only.  The Makefile fetches the libraries and
+# enters the container by itself.  pkg-config answers for those libraries
+# alone.
+WINDOWS         ?= 0
+WINDOWS_ARCH    := x86_64
+WINDOWS_SYSROOT ?= $(abspath build/windows-sysroot)
+ifeq ($(WINDOWS),1)
+    WINDOWS_CROSS := x86_64-w64-mingw32ucrt-
+    export PKG_CONFIG_SYSROOT_DIR := $(WINDOWS_SYSROOT)
+    export PKG_CONFIG_LIBDIR      := $(WINDOWS_SYSROOT)/ucrt64/lib/pkgconfig:$(WINDOWS_SYSROOT)/ucrt64/share/pkgconfig
+    export PKG_CONFIG_PATH        :=
+endif
+
 # iOS (IOS=1; docs/development/ios.org): one frontend as an app, GTK or with
 # IOS_FRONTEND=web the web one.  Never
 # detected: libreios runs this make in its own copy of the tree, with CC and
@@ -62,7 +79,7 @@ endif
 # Whether deps/ gives static archives alone.  Its shared libraries are for
 # Linux (-soname and versioned names): not for macOS, and Android wants one
 # program with everything of ours inside.
-DEPS_STATIC := $(if $(filter 1,$(DARWIN) $(ANDROID)),1,0)
+DEPS_STATIC := $(if $(filter 1,$(DARWIN) $(ANDROID) $(WINDOWS)),1,0)
 
 # Homebrew keeps some libraries out of its prefix ("keg-only"), where
 # pkg-config does not look: they are added to PKG_CONFIG_PATH here, so no
@@ -156,6 +173,26 @@ ifeq ($(ANDROID),1)
     ANDROID_COMPAT = -include $(abspath src/compat/lattice-android.h)
 endif
 
+# Windows: mingw's gcc.  What -z asks of an ELF linker the PE linker has
+# under other names: a relocated, randomised, non-executable image.  CET
+# needs unwind data mingw does not write; -fstack-clash-protection is what
+# every Windows compiler does already (the guard page is touched in order).
+# WINDOWS_COMPAT stands in for the calls Windows lacks, here and in deps/.
+# SQLCipher's <sqlite3.h> goes before the plain one beside it, which does
+# not declare sqlite3_key(); undeclared calls are refused for that reason.
+ifeq ($(WINDOWS),1)
+    CC             = $(WINDOWS_CROSS)gcc
+    AR             = $(WINDOWS_CROSS)ar
+    HARDEN_CFLAGS  = -fstack-protector-strong
+    HARDEN_LDFLAGS = -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--wrap=exit
+    WINDOWS_COMPAT = -D_WIN32_WINNT=0x0A00 -D__USE_MINGW_ANSI_STDIO=1 -D_FILE_OFFSET_BITS=64 \
+                     -Werror=implicit-function-declaration \
+                     -isystem $(abspath src/compat/windows) \
+                     -isystem $(WINDOWS_SYSROOT)/ucrt64/include/sqlcipher \
+                     $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags glib-2.0)) \
+                     -include $(abspath src/compat/lattice-windows.h)
+endif
+
 # $(call link_libs,FLAGS): FLAGS, on macOS with each -l once.  Several
 # pkg-config lists meet on one link line, ld64 warns about every repeat and
 # needs none (it searches a library again by itself).
@@ -164,7 +201,7 @@ ifeq ($(DARWIN),1)
     link_libs = $(eval _seen :=)$(foreach w,$(1),$(if $(filter -l%,$(w)),$(if $(filter $(w),$(_seen)),,$(w)),$(w))$(eval _seen += $(w)))
 endif
 
-CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC $(DARWIN_COMPAT) $(ANDROID_COMPAT)
+CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC $(DARWIN_COMPAT) $(ANDROID_COMPAT) $(WINDOWS_COMPAT)
 
 DEBUG ?= 0
 ASAN  ?= 0
@@ -188,7 +225,7 @@ ifeq ($(UBSAN),1)
 endif
 
 BUILDDIR = build
-OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)$(if $(filter 1,$(ANDROID)),-android-$(ANDROID_ARCH))$(if $(filter 1,$(IOS)),-ios)
+OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)$(if $(filter 1,$(ANDROID)),-android-$(ANDROID_ARCH))$(if $(filter 1,$(IOS)),-ios)$(if $(filter 1,$(WINDOWS)),-win-$(WINDOWS_ARCH))
 OBJDIR   = $(OUTDIR)/obj
 BUILD_FLAGS_STAMP = $(OUTDIR)/.build-flags
 # Defined here, not in rules.mk: the Makefile names it as an order-only
@@ -198,7 +235,7 @@ BUILD_FLAGS_STAMP = $(OUTDIR)/.build-flags
 OBJ_DIRS_STAMP = $(OBJDIR)/.dirs-stamp
 
 # ── Library dependencies (no toolkit here, ever) ───────────────────────
-LIB_PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-2.0 json-glib-1.0 yaml-0.1 \
+LIB_PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 $(if $(filter 1,$(WINDOWS)),,gio-unix-2.0) gmodule-2.0 json-glib-1.0 yaml-0.1 \
                libsoup-3.0 libcmark libcrypto
 
 LIB_PKG_CFLAGS := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(LIB_PKG_DEPS) 2>/dev/null))
@@ -212,12 +249,31 @@ INTEGRATION_PIXBUF_LIBS   = $(if $(filter 1,$(PIXBUF)),$(shell pkg-config --libs
 #
 # Always built release, sanitizers off: their trees are theirs to debug.
 DEPS_DIR        = deps
+# Windows builds a copy: a submodule has one build/ folder, and what is in
+# it for this computer must never be linked into lattice.exe, or the other
+# way round.  Only what changed is copied, its own build/ is kept.
+ifeq ($(WINDOWS),1)
+ifeq ($(filter clean clean-all help version,$(MAKECMDGOALS)),)
+    DEPS_DIR    = build/windows-deps
+    ifneq ($(shell mkdir -p build/windows-deps && rsync -a --delete --exclude=.git --exclude='/*/build' \
+                   --exclude='/*/deps/*/build' deps/ build/windows-deps/ && echo ok),ok)
+        $(error cannot copy deps/ to build/windows-deps (is rsync installed?))
+    endif
+endif
+endif
 DEP_MAKEFLAGS   = DEBUG=0 ASAN=0 UBSAN=0
 # The shared libraries of deps/ are ELF only (-soname); on macOS their
 # sub-makes build the static archives alone, with our compiler.
 ifeq ($(DARWIN),1)
     DEP_CC         = CC="$(CC) $(DARWIN_COMPAT)"
     DEP_MAKEFLAGS += $(DEP_CC) CSTD="$(CSTD)"
+endif
+
+# Windows: the same, and WINDOWS=0 for yaml-glib, which would take it for its
+# own cross build with another toolchain
+ifeq ($(WINDOWS),1)
+    DEP_CC         = CC="$(CC) $(WINDOWS_COMPAT)" AR="$(AR)" PKG_CONFIG=pkg-config WINDOWS=0
+    DEP_MAKEFLAGS += $(DEP_CC)
 endif
 
 YAML_GLIB_DIR   = $(DEPS_DIR)/yaml-glib
@@ -250,6 +306,12 @@ ifeq ($(ANDROID),1)
 endif
 ifeq ($(IOS),1)
     MATRIX_GLIB_MAKEFLAGS += MVZ_LIB="$(abspath $(MVZ_LIB))"
+endif
+
+ifeq ($(WINDOWS),1)
+    MATRIX_GLIB_MAKEFLAGS += HARDEN_CFLAGS="$(HARDEN_CFLAGS)" MVZ_LIB="$(abspath $(MVZ_LIB))"
+    export CARGO_BUILD_TARGET := x86_64-pc-windows-gnu
+    export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER := $(CC)
 endif
 
 TALLOW_DIR      = $(DEPS_DIR)/tallow
@@ -290,6 +352,22 @@ ifeq ($(ANDROID),1)
     ZBAR := 0
     SPELL := 0
     CALLS := 1
+    AI := 0
+    GTK := 1
+    TUI := 0
+    WEB := 0
+    GST := 0
+    LRG_BACKEND := 0
+    GIR := 0
+endif
+# Windows has the GTK frontend.  Not yet: calls, plugins, the terminal and web
+# frontends, GStreamer.  glycin's sandbox is Linux's alone.
+ifeq ($(WINDOWS),1)
+    LUA := 0
+    SUET := 0
+    GLYCIN := 0
+    SPELL := 0
+    CALLS := 0
     AI := 0
     GTK := 1
     TUI := 0
@@ -599,8 +677,19 @@ ifeq ($(DARWIN),1)
     # -load_hidden is --exclude-libs: the archive's symbols are not exported
     LIB_PRIVATE_ARCHIVES = $(foreach a,$(AI_LINK) $(YAML_GLIB_LIB) $(LQL_LIB),-Wl,-load_hidden,$(a))
 endif
+# what a test links, and the system it is for: the shared library, on
+# Windows the archives lattice.exe is made of
+TEST_LIB      = $(LIB_SHARED)
+TEST_LINK     = -Wl,-rpath,'$(RPATH_ORIGIN)/..' $(RPATH_LINK) -L$(OUTDIR) $(LINK_LATTICE) $(LINK_MATRIX)
+TEST_EXE      =
+ifeq ($(WINDOWS),1)
+    TEST_LIB  = $(BIN_TARGET)
+    # the manifest too: without it file names are not UTF-8
+    TEST_LINK = $(HARDEN_LDFLAGS) $(WINDOWS_RES) $(BIN_STATIC_LIBS) $(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) $(MVZ_NATIVE_LIBS)
+    TEST_EXE  = .exe
+endif
 PC_FILE      = $(OUTDIR)/lattice-$(API_VERSION).pc
-BIN_TARGET   = $(OUTDIR)/lattice
+BIN_TARGET   = $(OUTDIR)/lattice$(if $(filter 1,$(WINDOWS)),.exe)
 
 # ── The binary is self-contained ───────────────────────────────────────
 #
@@ -632,8 +721,8 @@ ORM_GLIB_API       = $(shell sed -n 's/^VERSION_MAJOR *:= *//p' $(ORM_GLIB_DIR)/
 ORM_GLIB_LIB       = $(ORM_GLIB_DIR)/build/release/liborm-glib-$(ORM_GLIB_API).a
 MATRIX_GLIB_A      = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.a
 MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
-MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/$(if $(filter 1,$(ANDROID) $(IOS)),$(CARGO_BUILD_TARGET)/)release/libmvz.a
-MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-ljnigraphics -lcamera2ndk -lmediandk -lnativewindow -llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc))
+MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/$(if $(filter 1,$(ANDROID) $(IOS) $(WINDOWS)),$(CARGO_BUILD_TARGET)/)release/libmvz.a
+MVZ_NATIVE_LIBS    = $(if $(filter 1,$(WINDOWS)),-lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp -lbcrypt -ladvapi32 -lsynchronization -lshell32 -lole32,$(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-ljnigraphics -lcamera2ndk -lmediandk -lnativewindow -llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc)))
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 # libregnum's archive carries yaml-glib (LRG_BACKEND=1, above)
 BIN_YAML_LIB       = $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LINK),$(YAML_GLIB_LIB))
@@ -657,6 +746,12 @@ BIN_SYSTEM_LIBS   := $(MATRIX_GLIB_SYSTEM_LIBS) \
 ifeq ($(DARWIN),1)
     # GTK: whether this login has the desktop (gtk_backend_is_available())
     BIN_SYSTEM_LIBS += $(if $(filter 1,$(GTK)),-framework Security)
+endif
+ifeq ($(WINDOWS),1)
+    # a program with a window: no terminal opens beside it
+    BIN_PIE     += -mwindows
+    WINDRES      = $(WINDOWS_CROSS)windres
+    WINDOWS_RES  = $(OBJDIR)/lattice-resource.o
 endif
 ifeq ($(IOS),1)
     # GIO's TLS backend, which an app cannot load as a module (ios_init())
@@ -701,7 +796,7 @@ LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(OPT_
              -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
              -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
              -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" -DLATTICE_DATADIR=\"$(DATADIR)/lattice\" \
-             $(if $(filter 1,$(ANDROID) $(IOS)),,-DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\") \
+             $(if $(filter 1,$(ANDROID) $(IOS) $(WINDOWS)),,-DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\") \
              -Isrc -I$(OUTDIR)
 
 # Clients see only <lattice.h> plus their toolkit; no LATTICE_COMPILATION,
