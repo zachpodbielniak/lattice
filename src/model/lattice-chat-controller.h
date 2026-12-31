@@ -188,6 +188,19 @@ lattice_chat_controller_describe_reaction(
 	const gchar           *key
 );
 
+gchar *
+lattice_chat_controller_name_reaction(
+	LatticeChatController *self,
+	LatticeReaction       *reaction
+);
+
+gchar *
+lattice_chat_controller_describe_reactors(
+	LatticeChatController *self,
+	LatticeReaction       *reaction,
+	gsize                 *names_length
+);
+
 gboolean
 lattice_chat_controller_redact(
 	LatticeChatController  *self,

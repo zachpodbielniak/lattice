@@ -516,6 +516,7 @@ sync_reactions(
 		data = lattice_event_data_new(key, parts[0], matrix_event_get_origin_server_ts(event),
 		                              LATTICE_TIMELINE_ITEM_KIND_TEXT);
 		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, parts[1]);
+		lattice_convert_reaction_name(data, matrix_room_get_timeline(rb->room), key);
 		lattice_timeline_model_append_event(rb->timeline, data);
 		g_hash_table_insert(fed, g_strdup(key), g_strdup(value));
 	}
@@ -5739,7 +5740,7 @@ on_outgoing(
 		g_autoptr(MatrixEvent) echo = NULL;
 		ReactionWatch *watch;
 
-		echo = matrix_room_send_reaction(rb->room, data->relates_to, data->reaction_key, &error);
+		echo = lattice_convert_send_reaction(rb->room, data, &error);
 		if (echo == NULL)
 		{
 			report(self, "Could not react", error);

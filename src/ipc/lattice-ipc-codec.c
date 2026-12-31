@@ -273,6 +273,7 @@ static const Field event_fields[] = {
 	EVENT_ENUM(relation, lattice_event_relation_get_type),
 	EVENT_FIELD(relates_to, FIELD_STRING),
 	EVENT_FIELD(reaction_key, FIELD_STRING),
+	EVENT_FIELD(reaction_shortcode, FIELD_STRING),
 	EVENT_FIELD(media_mxc, FIELD_STRING),
 	EVENT_FIELD(media_mimetype, FIELD_STRING),
 	EVENT_FIELD(media_size, FIELD_UINT64),

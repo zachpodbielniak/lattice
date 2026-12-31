@@ -24,6 +24,11 @@ lattice_emoji_lookup(
 );
 
 gchar *
+lattice_emoji_describe(
+	const gchar *emoji
+);
+
+gchar *
 lattice_emoji_expand_shortcodes(
 	const gchar *text
 );

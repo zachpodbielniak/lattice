@@ -2425,6 +2425,32 @@ lattice_gtk_emote_text(
 	LatticeTimelineItem *item
 );
 
+void
+lattice_gtk_emote_set_preview(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	const gchar       *image,
+	const gchar       *emoji,
+	const gchar       *name
+);
+
+void
+lattice_gtk_emote_set_reaction_preview(
+	LatticeGtkChat  *chat,
+	GtkWidget       *chip,
+	LatticeReaction *reaction
+);
+
+void
+lattice_gtk_emote_refresh_tip(
+	GtkWidget *chip
+);
+
+void
+lattice_gtk_emote_smoke_report(
+	LatticeGtkBackend *self
+);
+
 GtkWidget *
 lattice_gtk_emote_pack_header(
 	LatticeGtkChat     *chat,

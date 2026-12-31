@@ -760,7 +760,7 @@ apply_relation(
 			add_pending(self, data);
 			return;
 		}
-		if (lattice_timeline_item_add_reaction(item, data->reaction_key, data->sender,
+		if (lattice_timeline_item_add_reaction(item, data->reaction_key, data->sender, data->reaction_shortcode,
 		                                       g_strcmp0(data->sender, self->own_user_id) == 0))
 		{
 			mark_dirty(self, item);

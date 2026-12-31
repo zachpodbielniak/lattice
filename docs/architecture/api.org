@@ -657,6 +657,7 @@ The composer's org-mode syntax; what it understands is in [[file:../rendering/in
 |----------+-------|
 | =lattice_emoji_get_n_emoji()= | rows in the generated table |
 | =lattice_emoji_lookup(shortcode)= | transfer none, nullable glyph; colons optional |
+| =lattice_emoji_describe(emoji)= | transfer full, nullable: ":thumbs_up:" for that one emoji |
 | =lattice_emoji_expand_shortcodes(text)= | transfer full |
 | =lattice_emoji_search(query, max_results)= | transfer full =GListModel= of =LatticeCompletionItem= |
 
@@ -696,11 +697,11 @@ Enums (append-only, each with a =LATTICE_TYPE_*=): =LatticeTimelineItemKind= (=T
 |----------+-------|
 | =lattice_event_data_new(event_id, sender, timestamp_ms, kind)= | transfer full; =event_id= nullable |
 | =lattice_event_data_copy= / =_free= | deep; =g_autoptr(LatticeEventData)= |
-| =_set_txn_id=, =_set_sender_profile(name, avatar)=, =_set_body(body, formatted_body)=, =_set_reply(reply_to, thread_root)=, =_set_relation(relation, relates_to, reaction_key)=, =_set_media(mxc, mimetype, size, width, height, blurhash)=, =_set_encryption(encrypted, verification)= | every string nullable and copied |
+| =_set_txn_id=, =_set_sender_profile(name, avatar)=, =_set_body(body, formatted_body)=, =_set_reply(reply_to, thread_root)=, =_set_relation(relation, relates_to, reaction_key)=, =_set_reaction_shortcode(shortcode)=, =_set_media(mxc, mimetype, size, width, height, blurhash)=, =_set_encryption(encrypted, verification)= | every string nullable and copied |
 
 * lattice-timeline-item.h — LatticeTimelineItem, LatticeReaction
 
-Final, read-only =GObject= types; every property and its getter are listed in [[file:../models/index.org][models]]. Getters return transfer none; =lattice_timeline_item_get_reactions()= is a =GListModel= of =LatticeReaction=, =lattice_timeline_item_get_read_by()= a zero-terminated string array, =lattice_timeline_item_get_rich_text()= the =LatticeRichText=. =lattice_timeline_item_is_virtual()= is =TRUE= for day dividers and the unread marker. =lattice_timeline_item_get_send_error()= (property =send-error=) says why a =FAILED= message was not sent (plain text, no secrets). =LatticeReaction= has =key=, =count=, =mine= (=lattice_reaction_get_key= / =_get_count= / =_get_mine=). =lattice_timeline_item_describe_source()= (transfer full) is "View source": event id, sender, kind, encryption, mxc, the plain body and the sanitized HTML, as plain text (no keys, no tokens). =lattice_timeline_item_get_audio_duration()= is a voice message's length, or an audio file's when its sender gave one (=info.duration=), in ms.
+Final, read-only =GObject= types; every property and its getter are listed in [[file:../models/index.org][models]]. Getters return transfer none; =lattice_timeline_item_get_reactions()= is a =GListModel= of =LatticeReaction= (key, count, mine, =get_senders()= and =get_shortcode()=), =lattice_timeline_item_get_read_by()= a zero-terminated string array, =lattice_timeline_item_get_rich_text()= the =LatticeRichText=. =lattice_timeline_item_is_virtual()= is =TRUE= for day dividers and the unread marker. =lattice_timeline_item_get_send_error()= (property =send-error=) says why a =FAILED= message was not sent (plain text, no secrets). =LatticeReaction= has =key=, =count=, =mine= (=lattice_reaction_get_key= / =_get_count= / =_get_mine=). =lattice_timeline_item_describe_source()= (transfer full) is "View source": event id, sender, kind, encryption, mxc, the plain body and the sanitized HTML, as plain text (no keys, no tokens). =lattice_timeline_item_get_audio_duration()= is a voice message's length, or an audio file's when its sender gave one (=info.duration=), in ms.
 
 * lattice-timeline-model.h — LatticeTimelineModel
 
@@ -927,6 +928,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =lattice_chat_controller_new(room_id, timeline, config, plugins)= | transfer full; =config= and =plugins= nullable |
 | =_send_text(text, feedback, error)= | =TRUE=: consumed (sent, edited or a command ran); =feedback= transfer full, nullable; errors: =INVALID= (empty, whitespace, invalid UTF-8, over =LATTICE_CHAT_MAX_MESSAGE_BYTES=), =NOT_FOUND= (unknown command), =DENIED= (plugin veto), a plugin command's error |
 | =_find_reaction_key(text)= / =_describe_reaction(key)= | a =:shortcode:= to a reaction's key, and a key to what is shown where its picture is not |
+| =_name_reaction(reaction)= / =_describe_reactors(reaction, &names_length)= | a reaction as a chip names it, and who reacted with what: "You and Alice reacted with :party:" (=names_length=: how many bytes are the names) |
 | =_edit(event_id, text, error)= / =_toggle_reaction(event_id, key, error)= / =_redact(event_id, reason, error)= / =_retry(txn_id, error)= | intents through =outgoing= |
 | =_can_forward(item)= / =_forward(item, from_room_id, confirmed, error)= | a forward into this room through =outgoing= (=LatticeEventData:forward_room_id= / =forward_event_id=; the backend sends the original content); =NEEDS_CONFIRMATION= for an encrypted message into a room that is not encrypted |
 | =_discard(txn_id, error)= | removes an unsent (failed or queued) message and emits =discard=; =NOT_FOUND= for anything the server has |

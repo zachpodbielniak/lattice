@@ -118,6 +118,9 @@ static const LatticeConfigOption schema[] = {
 	  "The image viewer always plays. With ui.animations off (or the desktop's animations off) `always` and "
 	  "`hover` act as `click`. GTK plays them; the web page plays them under `always`; the terminal shows the "
 	  "first frame (docs/media/index.org)." },
+	{ "ui.emoji_preview_size", I, NF, "96", NULL, 0, 256, NULL,
+	  "How large an emoji is shown while the pointer is over a reaction, or over a custom emoji in a message, in "
+	  "pixels at 100 % text size (GTK). 0 shows only its name." },
 	{ "ui.start_page", E, NF, "dashboard", "dashboard|first-room", 0, 0, NULL,
 	  "What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or "
 	  "`first-room` (the first room of the list)." },

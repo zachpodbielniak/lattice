@@ -1477,7 +1477,10 @@ lattice_gtk_touch_tip_at(
 		if (gtk_widget_get_tooltip_text(w) != NULL &&
 		    (GTK_IS_IMAGE(w) || gtk_widget_has_css_class(w, "lattice-reaction") ||
 		     gtk_widget_has_css_class(w, "lattice-receipts")))
+		{
+			lattice_gtk_emote_refresh_tip(w);
 			return tip_show(t, w);
+		}
 	return FALSE;
 }
 

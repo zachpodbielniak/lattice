@@ -1102,7 +1102,7 @@ on_add_reaction_clicked(
 	                              gtk_widget_get_height(GTK_WIDGET(button)) / 2.0);
 }
 
-/* a custom emoji's picture in a chip, as high as an emoji there */
+/* a custom emoji's picture in a chip at 100 % zoom, as high as an emoji there */
 #define REACTION_IMAGE_SIZE (18)
 
 /* One chip per key, the own ones highlighted; a click toggles the own one. */
@@ -1129,35 +1129,33 @@ reactions_bar(
 	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
 	{
 		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
-		const gchar *what = lattice_reaction_get_mine(r) ? "Click to take yours back" : "Click to add yours";
 		g_autofree gchar *name = chat->controller != NULL
-			? lattice_chat_controller_describe_reaction(chat->controller, lattice_reaction_get_key(r))
+			? lattice_chat_controller_name_reaction(chat->controller, r)
 			: g_strdup(lattice_reaction_get_key(r));
 		g_autofree gchar *text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(r));
-		g_autofree gchar *tip = NULL;
 		GtkWidget *chip;
 
 		if (lattice_reaction_get_image(r) != NULL)
 		{
-			/* a custom emoji: its picture beside the count, its name on hovering */
+			/* a custom emoji: its picture beside the count */
 			g_autofree gchar *count = g_strdup_printf("%u", lattice_reaction_get_count(r));
 			GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
 
 			gtk_box_append(GTK_BOX(box), lattice_gtk_stickers_thumbnail(chat->backend, lattice_reaction_get_image(r),
-			                                                           REACTION_IMAGE_SIZE));
+			                               lattice_gtk_zoom_px(chat->backend, REACTION_IMAGE_SIZE)));
 			gtk_box_append(GTK_BOX(box), gtk_label_new(count));
 			chip = gtk_button_new();
 			gtk_button_set_child(GTK_BUTTON(chip), box);
 			gtk_accessible_update_property(GTK_ACCESSIBLE(chip), GTK_ACCESSIBLE_PROPERTY_LABEL, text, -1);
-			tip = g_strdup_printf("%s\n%s", name, what);
 		}
 		else
 			chip = gtk_button_new_with_label(text);
+		/* larger, and who reacted, on hovering */
+		lattice_gtk_emote_set_reaction_preview(chat, chip, r);
 		gtk_widget_add_css_class(chip, "lattice-reaction");
 		gtk_widget_add_css_class(chip, "flat");
 		if (lattice_reaction_get_mine(r))
 			gtk_widget_add_css_class(chip, "mine");
-		gtk_widget_set_tooltip_text(chip, tip != NULL ? tip : what);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-event",
 		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
 		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);
