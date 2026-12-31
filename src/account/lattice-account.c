@@ -615,14 +615,14 @@ lattice_account_class_init(
 	/**
 	 * LatticeAccount::emoji-progress:
 	 * @self: the account
-	 * @done: how many of the pictures are on the server
-	 * @total: how many are added
+	 * @done: how many of the pictures are uploaded, or compared
+	 * @total: how many there are
 	 *
 	 * lattice_account_add_emojis_async() is at work: told when the first
 	 * picture is about to be uploaded (@done is 0) and after each.  With
 	 * the last one the emoji are not there yet: the pack is still written.
 	 *
-	 * Since: 0.70.1
+	 * Since: 0.73.0
 	 */
 	signals[SIGNAL_EMOJI_PROGRESS] = g_signal_new("emoji-progress", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                              NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_UINT, G_TYPE_UINT);

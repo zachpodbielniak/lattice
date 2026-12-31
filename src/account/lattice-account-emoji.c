@@ -1019,7 +1019,7 @@ list_names(
  *
  * Returns: (transfer full) (array zero-terminated=1): their names
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 gchar **
 lattice_account_list_emoji_to_share(
@@ -1041,7 +1041,7 @@ lattice_account_list_emoji_to_share(
  *
  * Returns: (transfer full) (array zero-terminated=1): the names
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 gchar **
 lattice_account_list_doubled_emoji(
@@ -1104,7 +1104,7 @@ find_in_room(
  * a room the user may not change, %LATTICE_ERROR_TOO_LARGE when the room
  * cannot hold them all; then nothing is written.
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 void
 lattice_account_share_emoji_async(
@@ -1403,7 +1403,7 @@ read_compared(
  * #LatticeAccount::emoji-progress tells how far it is.  Nothing is
  * changed.
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 void
 lattice_account_compare_emoji_async(
@@ -1445,7 +1445,7 @@ lattice_account_compare_emoji_async(
  *
  * Returns: %TRUE when they were compared
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 gboolean
 lattice_account_compare_emoji_finish(
@@ -1493,7 +1493,7 @@ lattice_account_compare_emoji_finish(
  * %LATTICE_ERROR_NOT_FOUND when none of them is doubled,
  * %LATTICE_ERROR_DENIED for a room the user may not change.
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 void
 lattice_account_remove_doubled_emoji_async(
