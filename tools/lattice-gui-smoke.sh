@@ -1513,6 +1513,12 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: a custom emoji' "${zoom_log}"
+	if ! grep -qx 'gui-smoke: hovering says: Bob Martin reacted with :party:' "${zoom_log}"
+	then
+		grep '^gui-smoke: hovering' "${zoom_log}" >&2
+		echo 'gui-smoke: hovering over a reaction does not say who reacted with what' >&2
+		exit 1
+	fi
 
 	# tiles: Alice and Matrix HQ open beside the showcase, Alice again only
 	# takes the focus, the grid puts the window's buttons on the top-right

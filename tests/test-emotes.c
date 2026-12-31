@@ -380,6 +380,10 @@ test_controller(void)
 		g_assert_cmpstr(data->relates_to, ==, "$theirs");
 		g_assert_cmpstr(data->reaction_key, ==, "mxc://mock.test/party");
 		g_assert_cmpstr(feedback, ==, "Reacted with :party:");
+		/* its name goes along; an emoji needs none */
+		g_assert_cmpstr(data->reaction_shortcode, ==, "party");
+		g_assert_true(lattice_chat_controller_toggle_reaction(controller, "$theirs", unicode, &error));
+		g_assert_null(((LatticeEventData *)g_ptr_array_index(sent, sent->len - 1))->reaction_shortcode);
 		before = sent->len;
 		g_assert_false(lattice_chat_controller_toggle_reaction(controller, "$theirs", "mxc://mock.test/a?b", &error));
 		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
@@ -479,6 +483,127 @@ fixture_clear(
 	g_clear_object(&f->config);
 	g_free(f->dir);
 	th_server_free(f->th);
+}
+
+/* A reaction of @who to "$t" with @key, called @shortcode. */
+static void
+react_as(
+	LatticeTimelineModel *timeline,
+	const gchar          *who,
+	const gchar          *key,
+	const gchar          *shortcode
+){
+	g_autofree gchar *id = g_strconcat("$", who, key, NULL);
+	g_autoptr(LatticeEventData) data = lattice_event_data_new(id, who, 2000, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, "$t", key);
+	lattice_event_data_set_reaction_shortcode(data, shortcode);
+	lattice_timeline_model_append_event(timeline, data);
+}
+
+/* What hovering says of the reaction with @key, and which part is names. */
+static void
+assert_reactors(
+	LatticeChatController *controller,
+	const gchar           *key,
+	const gchar           *names,
+	const gchar           *what
+){
+	LatticeTimelineItem *item = lattice_timeline_model_lookup(lattice_chat_controller_get_timeline(controller), "$t", NULL);
+	GListModel *reactions = lattice_timeline_item_get_reactions(item);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+	{
+		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+		g_autofree gchar *text = NULL;
+		g_autofree gchar *expected = g_strconcat(names, " reacted with ", what, NULL);
+		gsize len = 0;
+
+		if (g_strcmp0(lattice_reaction_get_key(r), key) != 0)
+			continue;
+		text = lattice_chat_controller_describe_reactors(controller, r, &len);
+		g_assert_cmpstr(text, ==, expected);
+		g_assert_cmpuint(len, ==, strlen(names));
+		return;
+	}
+	g_assert_not_reached();
+}
+
+/* who reacted, and with what */
+static void
+test_reactors(void)
+{
+	static const gchar thumbs[] = "\xf0\x9f\x91\x8d";
+	g_autoptr(LatticeStickerPack) pack = emoticon_pack();
+	g_autoptr(GListModel) packs = packs_of(pack);
+	g_autoptr(GListStore) members = g_list_store_new(LATTICE_TYPE_MEMBER);
+	g_autoptr(LatticeTimelineModel) timeline = lattice_timeline_model_new("@me:mock.test");
+	g_autoptr(LatticeChatController) controller = lattice_chat_controller_new("!r:mock.test", timeline, NULL, NULL);
+	g_autoptr(LatticeEventData) message = lattice_event_data_new("$t", "@bob:mock.test", 1000,
+	                                                            LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	guint i;
+
+	lattice_event_data_set_body(message, "hello", NULL);
+	lattice_timeline_model_append_event(timeline, message);
+
+	/* a name comes with the member list, a pack's when it is there: both
+	 * after the reaction */
+	react_as(timeline, "@zoe:mock.test", "mxc://mock.test/party", NULL);
+	assert_reactors(controller, "mxc://mock.test/party", "@zoe:mock.test", "a custom emoji");
+	{
+		static const gchar *const who[][2] = {
+			{ "@zoe:mock.test", "Zoe" }, { "@bob:mock.test", "<b>Bob</b> & co" }, { "@me:mock.test", "Myself" },
+			{ "@amy:mock.test", "Amy" },
+		};
+
+		for (i = 0; i < G_N_ELEMENTS(who); i++)
+		{
+			g_autoptr(LatticeMember) member = lattice_member_new(who[i][0], who[i][1], NULL);
+
+			g_list_store_append(members, member);
+		}
+	}
+	lattice_chat_controller_set_members(controller, G_LIST_MODEL(members));
+	lattice_chat_controller_set_custom_emoji(controller, packs);
+	assert_reactors(controller, "mxc://mock.test/party", "Zoe", ":party:");
+
+	/* the user first, the others by name; text stays text */
+	react_as(timeline, "@bob:mock.test", "mxc://mock.test/party", "bobs_name_for_it");
+	assert_reactors(controller, "mxc://mock.test/party", "<b>Bob</b> & co and Zoe", ":party:");
+	react_as(timeline, "@me:mock.test", "mxc://mock.test/party", NULL);
+	react_as(timeline, "@amy:mock.test", "mxc://mock.test/party", NULL);
+	assert_reactors(controller, "mxc://mock.test/party", "You, <b>Bob</b> & co, Amy and Zoe", ":party:");
+
+	/* a picture no pack has: what the first who named it calls it, when
+	 * that is a name at all */
+	react_as(timeline, "@bob:mock.test", "mxc://else.test/x", "<img src=x>");
+	assert_reactors(controller, "mxc://else.test/x", "<b>Bob</b> & co", "a custom emoji");
+	react_as(timeline, "@zoe:mock.test", "mxc://else.test/x", ":ack:");
+	react_as(timeline, "@amy:mock.test", "mxc://else.test/x", "other");
+	assert_reactors(controller, "mxc://else.test/x", "<b>Bob</b> & co, Amy and Zoe", ":ack:");
+
+	/* an emoji by its name, any other text as it is; a name sent with one
+	 * is not believed */
+	react_as(timeline, "@me:mock.test", thumbs, "thumbs_down");
+	assert_reactors(controller, thumbs, "You", ":thumbs_up:");
+	react_as(timeline, "@amy:mock.test", "<i>lol</i>", NULL);
+	assert_reactors(controller, "<i>lol</i>", "Amy", "<i>lol</i>");
+
+	/* many: eleven are named, of more only ten */
+	for (i = 0; i < 12; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("@u%02u:mock.test", i);
+
+		react_as(timeline, id, "many", NULL);
+		if (i == 10)
+			assert_reactors(controller, "many", "@u00:mock.test, @u01:mock.test, @u02:mock.test, @u03:mock.test, "
+			                "@u04:mock.test, @u05:mock.test, @u06:mock.test, @u07:mock.test, @u08:mock.test, "
+			                "@u09:mock.test and @u10:mock.test", "many");
+	}
+	assert_reactors(controller, "many", "@u00:mock.test, @u01:mock.test, @u02:mock.test, @u03:mock.test, "
+	                "@u04:mock.test, @u05:mock.test, @u06:mock.test, @u07:mock.test, @u08:mock.test, "
+	                "@u09:mock.test and 2 others", "many");
 }
 
 static LatticeStickerPack *
@@ -604,6 +729,83 @@ publish(
 	mock_await(&result);
 	*ok = lattice_account_publish_sticker_pack_finish(f->account, result, error);
 	g_object_unref(result);
+}
+
+/* The reaction of "$m" with @key, or NULL. */
+static LatticeReaction *
+reaction_of(
+	LatticeTimelineModel *timeline,
+	const gchar          *key
+){
+	LatticeTimelineItem *item = lattice_timeline_model_lookup(timeline, "$m", NULL);
+	GListModel *reactions = item != NULL ? lattice_timeline_item_get_reactions(item) : NULL;
+	guint i;
+
+	for (i = 0; reactions != NULL && i < g_list_model_get_n_items(reactions); i++)
+	{
+		LatticeReaction *r = g_list_model_get_item(reactions, i);
+
+		g_object_unref(r); /* the item keeps it */
+		if (g_strcmp0(lattice_reaction_get_key(r), key) == 0)
+			return r;
+	}
+	return NULL;
+}
+
+/* the name of a custom emoji in a reaction, from the server and to it */
+static void
+test_reaction_names(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	LatticeTimelineModel *timeline;
+	LatticeChatController *controller;
+	JsonObject *body;
+
+	fixture_init(&f, FALSE, 0);
+	timeline = lattice_account_get_timeline(f.account, EMO_ROOM);
+	controller = lattice_app_get_chat_controller(f.app, EMO_ROOM);
+	g_assert_nonnull(controller);
+#define REACTS(id, key, more) \
+	"{\"type\":\"m.reaction\",\"sender\":\"@bob:mock.test\",\"event_id\":\"" id "\",\"origin_server_ts\":901,\"content\":{" \
+	more "\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$m\",\"key\":\"" key "\"}}}"
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"r1\",\"rooms\":{\"join\":{\"" EMO_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"m.room.message\",\"sender\":\"@bob:mock.test\",\"event_id\":\"$m\",\"origin_server_ts\":900,"
+		"\"content\":{\"msgtype\":\"m.text\",\"body\":\"hi\"}},"
+		REACTS("$r1", "mxc://else.test/a", "\"shortcode\":\":ack:\",") ","
+		REACTS("$r2", "mxc://else.test/b", "\"com.beeper.reaction.shortcode\":\"nack\",") ","
+		REACTS("$r3", "mxc://else.test/c", "\"shortcode\":{\"a\":[1]},\"com.beeper.reaction.shortcode\":7,") ","
+		REACTS("$r4", "mxc://else.test/d", "\"shortcode\":\"two words\",") ","
+		REACTS("$r5", "ok", "\"shortcode\":\"not_ok\",")
+		"]}}}}}");
+#undef REACTS
+	TH_WAIT_UNTIL(reaction_of(timeline, "ok") != NULL && reaction_of(timeline, "mxc://else.test/d") != NULL);
+	g_assert_cmpstr(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/a")), ==, "ack");
+	g_assert_cmpstr(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/b")), ==, "nack");
+	g_assert_null(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/c")));
+	g_assert_null(lattice_reaction_get_shortcode(reaction_of(timeline, "mxc://else.test/d")));
+	g_assert_null(lattice_reaction_get_shortcode(reaction_of(timeline, "ok")));
+
+	/* sent: the picture as the key, the name beside it */
+	{
+		g_autofree gchar *key = lattice_chat_controller_find_reaction_key(controller, ":blob:");
+
+		g_assert_nonnull(key);
+		g_assert_true(lattice_chat_controller_toggle_reaction(controller, "$m", key, &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.reaction/") != NULL);
+		body = body_object_of(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.reaction/"), parser);
+		g_assert_cmpstr(json_object_get_string_member(body, "shortcode"), ==, ":blob:");
+		g_assert_cmpstr(json_object_get_string_member(body, "com.beeper.reaction.shortcode"), ==, ":blob:");
+		body = json_object_get_object_member(body, "m.relates_to");
+		g_assert_cmpstr(json_object_get_string_member(body, "key"), ==, key);
+		g_assert_cmpstr(json_object_get_string_member(body, "event_id"), ==, "$m");
+		g_assert_cmpstr(json_object_get_string_member(body, "rel_type"), ==, "m.annotation");
+		TH_WAIT_UNTIL(reaction_of(timeline, key) != NULL && lattice_reaction_get_mine(reaction_of(timeline, key)));
+		g_assert_cmpstr(lattice_reaction_get_shortcode(reaction_of(timeline, key)), ==, "blob");
+	}
+	fixture_clear(&f);
 }
 
 static void
@@ -1214,6 +1416,8 @@ main(
 	g_test_add_func("/emotes/completion", test_completion);
 	g_test_add_func("/emotes/controller", test_controller);
 	g_test_add_func("/emotes/account-sources", test_account_sources);
+	g_test_add_func("/emotes/reactors", test_reactors);
+	g_test_add_func("/emotes/reaction-names", test_reaction_names);
 	g_test_add_func("/emotes/publish", test_publish);
 	g_test_add_func("/emotes/add-emoji", test_add_emoji);
 	g_test_add_func("/emotes/add-emojis", test_add_emojis);

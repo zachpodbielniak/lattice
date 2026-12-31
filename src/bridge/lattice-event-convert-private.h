@@ -116,6 +116,20 @@ lattice_convert_game_title(
 	MatrixEvent *effective
 );
 
+G_GNUC_INTERNAL void
+lattice_convert_reaction_name(
+	LatticeEventData *data,
+	MatrixTimeline   *timeline,
+	const gchar      *reaction_id
+);
+
+G_GNUC_INTERNAL MatrixEvent *
+lattice_convert_send_reaction(
+	MatrixRoom             *room,
+	const LatticeEventData *data,
+	GError                **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_EVENT_CONVERT_PRIVATE_H */

@@ -56,6 +56,16 @@ lattice_reaction_get_mine(
 	LatticeReaction *self
 );
 
+gchar **
+lattice_reaction_get_senders(
+	LatticeReaction *self
+);
+
+const gchar *
+lattice_reaction_get_shortcode(
+	LatticeReaction *self
+);
+
 /* ── LatticeTimelineItem ─────────────────────────────────────────────── */
 
 #define LATTICE_TYPE_TIMELINE_ITEM (lattice_timeline_item_get_type ())

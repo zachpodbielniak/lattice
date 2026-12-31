@@ -1909,6 +1909,20 @@ lattice_chat_controller_find_reaction_key(
 	return g_strdup(lattice_emoji_lookup(text));
 }
 
+/* ":name:" of the custom emoji with the picture @image in the room's
+ * packs, or NULL. */
+static gchar *
+pack_name(
+	LatticeChatController *self,
+	const gchar           *image
+){
+	g_autoptr(LatticeSticker) sticker = NULL;
+
+	if (self->custom_emoji != NULL)
+		sticker = lattice_sticker_packs_find_image(self->custom_emoji, image);
+	return sticker != NULL ? g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker)) : NULL;
+}
+
 /**
  * lattice_chat_controller_describe_reaction:
  * @self: a #LatticeChatController
@@ -1926,15 +1940,157 @@ lattice_chat_controller_describe_reaction(
 	LatticeChatController *self,
 	const gchar           *key
 ){
-	g_autoptr(LatticeSticker) sticker = NULL;
+	gchar *name;
 
 	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
 	g_return_val_if_fail(key != NULL, NULL);
 	if (!lattice_sticker_validate_mxc_uri(key, NULL))
 		return g_strdup(key);
-	if (self->custom_emoji != NULL)
-		sticker = lattice_sticker_packs_find_image(self->custom_emoji, key);
-	return sticker != NULL ? g_strdup_printf(":%s:", lattice_sticker_get_shortcode(sticker)) : g_strdup("custom emoji");
+	name = pack_name(self, key);
+	return name != NULL ? name : g_strdup("custom emoji");
+}
+
+/* What a custom emoji is called: the user's packs know it, else someone
+ * who reacted with it said so.  NULL when neither does. */
+static gchar *
+custom_name(
+	LatticeChatController *self,
+	LatticeReaction       *reaction
+){
+	gchar *name = pack_name(self, lattice_reaction_get_key(reaction));
+
+	if (name == NULL && lattice_reaction_get_shortcode(reaction) != NULL)
+		name = g_strdup_printf(":%s:", lattice_reaction_get_shortcode(reaction));
+	return name;
+}
+
+/**
+ * lattice_chat_controller_name_reaction:
+ * @self: a #LatticeChatController
+ * @reaction: a reaction of one of the room's messages
+ *
+ * As lattice_chat_controller_describe_reaction(), and for a custom emoji
+ * none of the packs has, the name it was sent with.  Plain text, never
+ * markup.
+ *
+ * Returns: (transfer full): the text
+ *
+ * Since: 0.72.0
+ */
+gchar *
+lattice_chat_controller_name_reaction(
+	LatticeChatController *self,
+	LatticeReaction       *reaction
+){
+	gchar *name = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	g_return_val_if_fail(LATTICE_IS_REACTION(reaction), NULL);
+	if (lattice_reaction_get_image(reaction) != NULL)
+		name = custom_name(self, reaction);
+	return name != NULL ? name : lattice_chat_controller_describe_reaction(self, lattice_reaction_get_key(reaction));
+}
+
+/* the names lattice_chat_controller_describe_reactors() has room for */
+#define REACTORS_NAMED (10)
+
+static gint
+by_collation(
+	gconstpointer a,
+	gconstpointer b
+){
+	return g_utf8_collate(*(const gchar * const *)a, *(const gchar * const *)b);
+}
+
+/**
+ * lattice_chat_controller_describe_reactors:
+ * @self: a #LatticeChatController
+ * @reaction: a reaction of one of the room's messages
+ * @names_length: (out) (optional): how many bytes at the start are the
+ *   names, to set them apart
+ *
+ * Who reacted with what: "You, Alice and Bob reacted with :party:".  The
+ * user comes first, then the others by their names in the room (their user
+ * ids for whoever it does not list); at most ten are named, the rest
+ * counted.  Plain text of strangers, never markup.  Asked when it is
+ * shown: members and packs come after the messages.
+ *
+ * Returns: (transfer full): the sentence
+ *
+ * Since: 0.72.0
+ */
+gchar *
+lattice_chat_controller_describe_reactors(
+	LatticeChatController *self,
+	LatticeReaction       *reaction,
+	gsize                 *names_length
+){
+	g_auto(GStrv) senders = NULL;
+	g_autoptr(GHashTable) left = NULL;
+	g_autoptr(GPtrArray) names = NULL;
+	g_autofree gchar *what = NULL;
+	GHashTableIter iter;
+	gpointer sender;
+	GString *text;
+	gboolean mine;
+	guint total;
+	guint shown;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	g_return_val_if_fail(LATTICE_IS_REACTION(reaction), NULL);
+
+	senders = lattice_reaction_get_senders(reaction);
+	left = g_hash_table_new(g_str_hash, g_str_equal);
+	names = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; senders[i] != NULL; i++)
+		g_hash_table_add(left, senders[i]);
+	mine = g_hash_table_remove(left, lattice_timeline_model_get_own_user_id(self->timeline));
+
+	/* once through the room, however many reacted */
+	for (i = 0; self->members != NULL && g_hash_table_size(left) > 0 &&
+	            i < g_list_model_get_n_items(self->members); i++)
+	{
+		g_autoptr(LatticeMember) member = g_list_model_get_item(self->members, i);
+		const gchar *id = lattice_member_get_user_id(member);
+		const gchar *name = lattice_member_get_display_name(member);
+
+		if (id != NULL && name != NULL && *name != '\0' && g_hash_table_remove(left, id))
+			g_ptr_array_add(names, g_strdup(name));
+	}
+	g_hash_table_iter_init(&iter, left);
+	while (g_hash_table_iter_next(&iter, &sender, NULL))
+		g_ptr_array_add(names, g_strdup(sender));
+	g_ptr_array_sort(names, by_collation);
+	if (mine)
+		g_ptr_array_insert(names, 0, g_strdup("You"));
+
+	total = names->len;
+	/* "and 1 other" would take the place of the name */
+	shown = total > REACTORS_NAMED + 1 ? REACTORS_NAMED : total;
+	text = g_string_new(NULL);
+	for (i = 0; i < shown; i++)
+	{
+		if (i > 0)
+			g_string_append(text, i == total - 1 ? " and " : ", ");
+		g_string_append(text, g_ptr_array_index(names, i));
+	}
+	if (total > shown)
+		g_string_append_printf(text, " and %u others", total - shown);
+	if (names_length != NULL)
+		*names_length = text->len;
+
+	if (lattice_reaction_get_image(reaction) != NULL)
+		what = custom_name(self, reaction);
+	else
+	{
+		/* an emoji by its name; any other text is itself */
+		what = lattice_emoji_describe(lattice_reaction_get_key(reaction));
+		if (what == NULL)
+			what = g_strdup(lattice_reaction_get_key(reaction));
+	}
+	g_string_append_printf(text, " reacted with %s", what != NULL ? what : "a custom emoji");
+	return g_string_free(text, FALSE);
 }
 
 /**
@@ -1998,6 +2154,13 @@ lattice_chat_controller_toggle_reaction(
 	{
 		data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_TEXT);
 		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, event_id, key);
+		/* its name goes along, for whoever has not the pack */
+		if (lattice_sticker_validate_mxc_uri(key, NULL))
+		{
+			g_autofree gchar *name = pack_name(self, key);
+
+			lattice_event_data_set_reaction_shortcode(data, name);
+		}
 	}
 	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, NULL);
 	return TRUE;

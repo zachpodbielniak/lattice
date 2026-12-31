@@ -1046,3 +1046,74 @@ lattice_convert_preview(
 		return g_strdup_printf("* %s %s", who, line);
 	return g_strdup_printf("%s: %s", who, line);
 }
+
+/* ── the name of a reaction's custom emoji ───────────────────────────── */
+
+/* MSC4027: the name beside the picture, and as clients send it until then */
+#define REACTION_NAME          "shortcode"
+#define REACTION_NAME_UNSTABLE "com.beeper.reaction.shortcode"
+
+/*
+ * lattice_convert_reaction_name:
+ * @data: the annotation made of it
+ * @timeline: the room's timeline
+ * @reaction_id: the reaction event
+ *
+ * What the sender calls the custom emoji they reacted with, when they say
+ * so: a stranger's word, checked by lattice_event_data_set_reaction_shortcode().
+ */
+void
+lattice_convert_reaction_name(
+	LatticeEventData *data,
+	MatrixTimeline   *timeline,
+	const gchar      *reaction_id
+){
+	static const gchar *const members[] = { REACTION_NAME, REACTION_NAME_UNSTABLE };
+	MatrixEvent *event = matrix_timeline_lookup_event(timeline, reaction_id);
+	JsonObject *content;
+	guint i;
+
+	if (event == NULL || !lattice_sticker_validate_mxc_uri(data->reaction_key, NULL))
+		return;
+	content = matrix_event_get_content(lattice_convert_effective_event(event));
+	for (i = 0; content != NULL && i < G_N_ELEMENTS(members) && data->reaction_shortcode == NULL; i++)
+	{
+		JsonNode *node = json_object_get_member(content, members[i]);
+
+		if (node != NULL && JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+			lattice_event_data_set_reaction_shortcode(data, json_node_get_string(node));
+	}
+}
+
+/*
+ * lattice_convert_send_reaction:
+ *
+ * Queues the reaction @data, with the name of a custom emoji beside it.
+ *
+ * Returns: (transfer full) (nullable): the local echo
+ */
+MatrixEvent *
+lattice_convert_send_reaction(
+	MatrixRoom             *room,
+	const LatticeEventData *data,
+	GError                **error
+){
+	g_autoptr(JsonObject) content = NULL;
+	g_autofree gchar *name = NULL;
+	JsonObject *relates_to;
+
+	/* a target that is still being sent is refused there */
+	if (data->reaction_shortcode == NULL || data->relates_to == NULL || data->relates_to[0] != '$' ||
+	    g_str_has_prefix(data->relates_to, "$local."))
+		return matrix_room_send_reaction(room, data->relates_to, data->reaction_key, error);
+	name = g_strdup_printf(":%s:", data->reaction_shortcode);
+	content = json_object_new();
+	relates_to = json_object_new();
+	json_object_set_string_member(relates_to, "rel_type", "m.annotation");
+	json_object_set_string_member(relates_to, "event_id", data->relates_to);
+	json_object_set_string_member(relates_to, "key", data->reaction_key);
+	json_object_set_object_member(content, "m.relates_to", relates_to);
+	json_object_set_string_member(content, REACTION_NAME, name);
+	json_object_set_string_member(content, REACTION_NAME_UNSTABLE, name);
+	return matrix_room_send_event(room, "m.reaction", content, error);
+}

@@ -548,8 +548,8 @@ reaction_width(
 	gchar             **text
 ){
 	LatticeChatController *controller = view->pane != NULL ? view->pane->controller : NULL;
-	const gchar *key = lattice_reaction_get_key(reaction);
-	g_autofree gchar *name = controller != NULL ? lattice_chat_controller_describe_reaction(controller, key) : g_strdup(key);
+	g_autofree gchar *name = controller != NULL ? lattice_chat_controller_name_reaction(controller, reaction)
+	                                            : g_strdup(lattice_reaction_get_key(reaction));
 
 	*text = g_strdup_printf("%s %u", name, lattice_reaction_get_count(reaction));
 	return MIN(160.0f, lattice_lrg_label_width(view->lattice, *text, 12.5f, LRG_FACE_REGULAR)) + 18.0f;

@@ -33,6 +33,9 @@ typedef struct
 	gchar             *emoji;   /* else the emoji itself */
 	GtkWidget         *shown;   /* the tooltip's content once asked for, ref */
 	gint               size;    /* the size it was made for */
+	LatticeChatController *controller;  /* with @reaction: says who reacted, ref */
+	LatticeReaction   *reaction;    /* ref, or NULL: the tooltip's text is the name */
+	gchar             *said;    /* what @shown says of it */
 } Preview;
 
 static void
@@ -42,14 +45,18 @@ preview_free(
 	g_free(preview->image);
 	g_free(preview->emoji);
 	g_clear_object(&preview->shown);
+	g_clear_object(&preview->controller);
+	g_clear_object(&preview->reaction);
+	g_free(preview->said);
 	g_free(preview);
 }
 
-/* The emoji @size high, over its name. */
+/* The emoji @size high, over its name; the first @bold bytes of that are bold. */
 static GtkWidget *
 preview_content(
 	Preview     *preview,
 	const gchar *name,
+	gsize        bold,
 	gint         size
 ){
 	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -67,6 +74,17 @@ preview_content(
 		gtk_label_set_attributes(GTK_LABEL(glyph), attrs);
 		pango_attr_list_unref(attrs);
 		gtk_box_append(GTK_BOX(box), glyph);
+	}
+	if (bold > 0)
+	{
+		/* an attribute, not markup: the names are strangers' text */
+		PangoAttrList *attrs = pango_attr_list_new();
+		PangoAttribute *weight = pango_attr_weight_new(PANGO_WEIGHT_BOLD);
+
+		weight->end_index = (guint)bold;
+		pango_attr_list_insert(attrs, weight);
+		gtk_label_set_attributes(GTK_LABEL(label), attrs);
+		pango_attr_list_unref(attrs);
 	}
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
@@ -88,6 +106,8 @@ on_preview_tooltip(
 	gpointer    user_data
 ){
 	Preview *preview = user_data;
+	g_autofree gchar *said = NULL;
+	gsize bold = 0;
 	gint size;
 
 	(void)x;
@@ -96,18 +116,48 @@ on_preview_tooltip(
 	if (preview->backend->app == NULL)
 		return FALSE;
 	size = (gint)lattice_config_get_int(lattice_app_get_config(preview->backend->app), "ui.emoji_preview_size");
-	/* 0: GTK shows the tooltip's text, the name */
-	if (size <= 0)
-		return FALSE;
+	/* now, not when the row was made: names and packs come after it */
+	if (preview->reaction != NULL)
+		said = lattice_chat_controller_describe_reactors(preview->controller, preview->reaction, &bold);
+	/* no larger emoji: the text alone, the tooltip's own unless it is of a reaction */
+	if (size <= 0 || (preview->image == NULL && preview->emoji == NULL))
+	{
+		if (said == NULL)
+			return FALSE;
+		gtk_tooltip_set_text(tooltip, said);
+		return TRUE;
+	}
 	size = lattice_gtk_zoom_px(preview->backend, size);
-	if (preview->shown == NULL || preview->size != size)
+	if (preview->shown == NULL || preview->size != size || g_strcmp0(preview->said, said) != 0)
 	{
 		g_clear_object(&preview->shown);
-		preview->shown = g_object_ref_sink(preview_content(preview, gtk_widget_get_tooltip_text(widget), size));
+		preview->shown = g_object_ref_sink(preview_content(preview, said != NULL ? said : gtk_widget_get_tooltip_text(widget),
+		                                                   bold, size));
 		preview->size = size;
+		g_free(preview->said);
+		preview->said = g_steal_pointer(&said);
 	}
 	gtk_tooltip_set_custom(tooltip, preview->shown);
 	return TRUE;
+}
+
+static Preview *
+set_preview(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	const gchar       *image,
+	const gchar       *emoji,
+	const gchar       *text
+){
+	Preview *preview = g_new0(Preview, 1);
+
+	gtk_widget_set_tooltip_text(widget, text);
+	preview->backend = self;
+	preview->image = g_strdup(image);
+	preview->emoji = g_strdup(emoji);
+	g_object_set_data_full(G_OBJECT(widget), "lattice-emoji-preview", preview, (GDestroyNotify)preview_free);
+	g_signal_connect(widget, "query-tooltip", G_CALLBACK(on_preview_tooltip), preview);
+	return preview;
 }
 
 /*
@@ -130,16 +180,52 @@ lattice_gtk_emote_set_preview(
 	const gchar       *emoji,
 	const gchar       *name
 ){
+	g_return_if_fail(image != NULL || emoji != NULL);
+	(void)set_preview(self, widget, image, emoji, name);
+}
+
+/*
+ * lattice_gtk_emote_set_reaction_preview:
+ * @chat: the conversation
+ * @chip: the reaction's button
+ * @reaction: the reaction
+ *
+ * As lattice_gtk_emote_set_preview(), with who reacted under the emoji
+ * (lattice_chat_controller_describe_reactors()).  A key that is no emoji
+ * has the text alone.
+ */
+void
+lattice_gtk_emote_set_reaction_preview(
+	LatticeGtkChat  *chat,
+	GtkWidget       *chip,
+	LatticeReaction *reaction
+){
+	const gchar *image = lattice_reaction_get_image(reaction);
+	/* a key may be any text of a stranger: only an emoji is shown larger */
+	g_autofree gchar *code = lattice_emoji_describe(lattice_reaction_get_key(reaction));
+	g_autofree gchar *said = NULL;
 	Preview *preview;
 
-	g_return_if_fail(image != NULL || emoji != NULL);
-	gtk_widget_set_tooltip_text(widget, name);
-	preview = g_new0(Preview, 1);
-	preview->backend = self;
-	preview->image = g_strdup(image);
-	preview->emoji = g_strdup(emoji);
-	g_object_set_data_full(G_OBJECT(widget), "lattice-emoji-preview", preview, (GDestroyNotify)preview_free);
-	g_signal_connect(widget, "query-tooltip", G_CALLBACK(on_preview_tooltip), preview);
+	if (chat->controller == NULL)
+		return;
+	said = lattice_chat_controller_describe_reactors(chat->controller, reaction, NULL);
+	preview = set_preview(chat->backend, chip, image, code != NULL ? lattice_reaction_get_key(reaction) : NULL, said);
+	preview->controller = g_object_ref(chat->controller);
+	preview->reaction = g_object_ref(reaction);
+}
+
+/* The tooltip's text of a reaction as it is now, for a finger held on it. */
+void
+lattice_gtk_emote_refresh_tip(
+	GtkWidget *chip
+){
+	Preview *preview = g_object_get_data(G_OBJECT(chip), "lattice-emoji-preview");
+	g_autofree gchar *said = NULL;
+
+	if (preview == NULL || preview->reaction == NULL)
+		return;
+	said = lattice_chat_controller_describe_reactors(preview->controller, preview->reaction, NULL);
+	gtk_widget_set_tooltip_text(chip, said);
 }
 
 /* Whether @item's text has a custom emoji. */
@@ -435,6 +521,12 @@ lattice_gtk_emote_smoke_report(
 	}
 	g_print("gui-smoke: a custom emoji is %d px in a message, %d px in a reaction, %d px on hovering\n", inline_size,
 	        chip_size, hover_size);
+	if (chip != NULL)
+	{
+		Preview *preview = g_object_get_data(G_OBJECT(chip), "lattice-emoji-preview");
+
+		g_print("gui-smoke: hovering says: %s\n", preview != NULL && preview->said != NULL ? preview->said : "nothing");
+	}
 }
 
 /* ── pack actions in the sticker picker ──────────────────────────────── */

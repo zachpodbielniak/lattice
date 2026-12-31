@@ -2373,6 +2373,18 @@ lattice_gtk_emote_set_preview(
 );
 
 void
+lattice_gtk_emote_set_reaction_preview(
+	LatticeGtkChat  *chat,
+	GtkWidget       *chip,
+	LatticeReaction *reaction
+);
+
+void
+lattice_gtk_emote_refresh_tip(
+	GtkWidget *chip
+);
+
+void
 lattice_gtk_emote_smoke_report(
 	LatticeGtkBackend *self
 );

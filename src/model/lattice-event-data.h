@@ -217,6 +217,8 @@ typedef struct _LatticeEventData LatticeEventData;
  *   that event's content again
  * @forward_event_id: (nullable): outgoing: the forwarded message
  * @cleartext_warning: the event was not encrypted although its room is
+ * @reaction_shortcode: (nullable): what the sender calls a reaction's custom
+ *   emoji, without colons. Since: 0.72.0
  *
  * One event as the timeline model takes it: plain data with no
  * matrix-glib type in it, so the model is testable on its own.  The
@@ -257,6 +259,7 @@ struct _LatticeEventData
 	gchar                    *forward_room_id;
 	gchar                    *forward_event_id;
 	gboolean                  cleartext_warning;
+	gchar                    *reaction_shortcode;
 };
 
 GType
@@ -314,6 +317,12 @@ lattice_event_data_set_relation(
 	LatticeEventRelation  relation,
 	const gchar          *relates_to,
 	const gchar          *reaction_key
+);
+
+void
+lattice_event_data_set_reaction_shortcode(
+	LatticeEventData *data,
+	const gchar      *shortcode
 );
 
 void
