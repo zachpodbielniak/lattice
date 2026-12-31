@@ -1,4 +1,4 @@
-# .forgejo/workflows/windows.yml - the Windows installer, as a build artifact
+# .forgejo/workflows/windows.yml - the Windows installer, on the tag's release
 #
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
@@ -8,6 +8,8 @@
 # The installer and the zip are artifacts of the run.  Details:
 # docs/development/ci.org.
 #
+# A tag's files also go on its release; by hand, name the tag to do that.
+# Secret: RELEASE_TOKEN, optional: write:repository; else the job's own token.
 # Variable: LATTICE_WINDOWS_CI_IMAGE, to use an image that has the toolchain
 # (and git and nodejs, which the actions need).
 
@@ -18,6 +20,15 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'A version tag to build and put on its release (empty: this branch, artifact only)'
+        required: false
+        default: ''
+
+env:
+  # the tag whose release gets the files; empty: none
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
 jobs:
   installer:
@@ -33,6 +44,17 @@ jobs:
         run: (command -v git && command -v node) > /dev/null || dnf -y install --setopt=install_weak_deps=False git-core nodejs
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: The tag must match the version
+        run: |
+          VERSION="$(sed -n 's/^VERSION_M[A-Z]* *= *//p' config.mk | paste -sd.)"
+          if [[ -n "${RELEASE_TAG}" && "${RELEASE_TAG}" != "v${VERSION}" ]]
+          then
+            echo "tag ${RELEASE_TAG} does not match config.mk's ${VERSION}"
+            exit 1
+          fi
 
       - name: Toolchain
         run: ci/lattice-ci.sh windows-deps
@@ -48,9 +70,20 @@ jobs:
       - name: Build, package, and test under Wine
         run: ci/lattice-ci.sh windows
 
+      - name: Checksums
+        run: cd build/release-win-x86_64/dist && for file in *; do sha256sum "${file}" > "${file}.sha256"; done
+
       - name: The installer and the zip as an artifact
         uses: actions/upload-artifact@v3
         with:
           name: lattice-windows-x86_64
           path: build/release-win-x86_64/dist/
           if-no-files-found: error
+
+      - name: The files on the tag's release
+        if: env.RELEASE_TAG != ''
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        run: |
+          (command -v curl && command -v jq) > /dev/null || dnf -y install curl jq
+          ci/android/attach-release.sh "${RELEASE_TAG}" build/release-win-x86_64/dist/*

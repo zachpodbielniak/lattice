@@ -9,8 +9,8 @@
 |------+-------+--------|
 | =.gitlab-ci.yml= | GitLab CI (Docker or podman executor) | the jobs below |
 | =.forgejo/workflows/android.yml= | Forgejo Actions | the Android app only, for version tags: [[file:android.org][android.org]], "The Forgejo build" |
-| =.forgejo/workflows/windows.yml= | Forgejo Actions | the Windows installer, for version tags and by hand: the =windows= job below |
-| =.forgejo/workflows/appimage.yml= | Forgejo Actions | the AppImage, for version tags and by hand: the =appimage= job below |
+| =.forgejo/workflows/windows.yml= | Forgejo Actions | the Windows installer and zip, for version tags and by hand, attached to the tag's release: the =windows= job below |
+| =.forgejo/workflows/appimage.yml= | Forgejo Actions | the AppImage, for version tags and by hand, attached to the tag's release: the =appimage= job below |
 
 The GitLab file holds no build logic. Every job is one call of =ci/lattice-ci.sh <job>= (bash, ShellCheck-clean), so GitLab and a developer's own podman run exactly the same commands. Every job runs in a Fedora container. The rest of this page is about these jobs.
 

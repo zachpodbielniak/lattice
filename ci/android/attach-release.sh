@@ -74,6 +74,19 @@ if [[ "${code}" == 404 ]]
 then
 	jq -n --arg tag "${tag}" '{tag_name: $tag, name: ("lattice " + $tag)}' > "${work}/new"
 	request POST "${api}/releases" -H 'Content-Type: application/json' --data-binary "@${work}/new"
+	# the APK, the AppImage and the installer are built at the same time:
+	# another job may have made it in between
+	if [[ "${code}" != 2?? ]]
+	then
+		cp "${work}/reply" "${work}/refused"
+		refused="${code}"
+		request GET "${api}/releases/tags/${tag}"
+		if [[ "${code}" != 2?? ]]
+		then
+			cp "${work}/refused" "${work}/reply"
+			code="${refused}"
+		fi
+	fi
 fi
 must "the release of ${tag}"
 cp "${work}/reply" "${work}/release"

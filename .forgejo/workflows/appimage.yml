@@ -1,4 +1,4 @@
-# .forgejo/workflows/appimage.yml - the AppImage, as a build artifact
+# .forgejo/workflows/appimage.yml - the AppImage, on the tag's release
 #
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
@@ -8,6 +8,8 @@
 # It is what `make appimage` does on any computer.  Details:
 # docs/development/appimage.org.
 #
+# A tag's files also go on its release; by hand, name the tag to do that.
+# Secret: RELEASE_TOKEN, optional: write:repository; else the job's own token.
 # Variable: LATTICE_APPIMAGE_CI_IMAGE, to use an image that has the packages
 # (and git and nodejs, which the actions need).
 
@@ -18,6 +20,15 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'A version tag to build and put on its release (empty: this branch, artifact only)'
+        required: false
+        default: ''
+
+env:
+  # the tag whose release gets the files; empty: none
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
 
 jobs:
   appimage:
@@ -33,6 +44,17 @@ jobs:
         run: (command -v git && command -v node) > /dev/null || (apt-get update && apt-get install -y --no-install-recommends git nodejs ca-certificates)
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: The tag must match the version
+        run: |
+          VERSION="$(sed -n 's/^VERSION_M[A-Z]* *= *//p' config.mk | paste -sd.)"
+          if [[ -n "${RELEASE_TAG}" && "${RELEASE_TAG}" != "v${VERSION}" ]]
+          then
+            echo "tag ${RELEASE_TAG} does not match config.mk's ${VERSION}"
+            exit 1
+          fi
 
       - name: Packages
         run: ci/lattice-ci.sh appimage-deps
@@ -48,9 +70,20 @@ jobs:
       - name: Build and pack
         run: ci/lattice-ci.sh appimage
 
+      - name: Checksums
+        run: cd build/appimage/dist && for file in *; do sha256sum "${file}" > "${file}.sha256"; done
+
       - name: The AppImage as an artifact
         uses: actions/upload-artifact@v3
         with:
           name: lattice-appimage-x86_64
           path: build/appimage/dist/
           if-no-files-found: error
+
+      - name: The files on the tag's release
+        if: env.RELEASE_TAG != ''
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+        run: |
+          (command -v curl && command -v jq) > /dev/null || (apt-get update && apt-get install -y --no-install-recommends curl jq ca-certificates)
+          ci/android/attach-release.sh "${RELEASE_TAG}" build/appimage/dist/*

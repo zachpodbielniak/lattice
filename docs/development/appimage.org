@@ -53,4 +53,4 @@ When no sandbox can be made, pictures are not shown. They are never decoded with
 
 * The Forgejo build
 
-=.forgejo/workflows/appimage.yml= runs for a version tag and by hand. It calls =ci/lattice-ci.sh appimage=, which is =make appimage= in the job's own Ubuntu container, then starts the result once. The AppImage is an artifact of the run, =lattice-appimage-x86_64=.
+=.forgejo/workflows/appimage.yml= runs for a version tag and by hand. It calls =ci/lattice-ci.sh appimage=, which is =make appimage= in the job's own Ubuntu container, then starts the result once. The AppImage and its =.sha256= are the artifact =lattice-appimage-x86_64= of the run; for a tag they are also attached to the tag's release. A run by hand does that too when it is given the tag, which it then builds (Actions, appimage, Run workflow). A tag that is not =v= plus the version in =config.mk= is refused.
