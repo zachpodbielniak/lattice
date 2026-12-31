@@ -350,6 +350,50 @@ test_config_first_save(void)
 	g_unlink(path);
 }
 
+/* A file that is there and cannot be read is not written over: it may hold
+ * what another program saved. */
+static void
+test_config_unreadable(void)
+{
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "unreadable", "config.yaml", NULL);
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	Wait w = { 0 };
+	Wait again = { 0 };
+
+#ifdef G_OS_WIN32
+	g_test_skip("file modes do not keep anybody from reading there");
+	return;
+#endif
+	if (geteuid() == 0)
+	{
+		g_test_skip("root reads everything");
+		return;
+	}
+	g_assert_true(lattice_file_write_atomic(path, "ui:\n  zoom: 100\n", -1, 0600, &error));
+	config = lattice_config_new_from_file(path, &error);
+	g_assert_no_error(error);
+	g_assert_true(lattice_file_write_atomic(path, "ui:\n  zoom: 100\n  theme: nord  # by hand\n", -1, 0600, &error));
+	g_assert_cmpint(g_chmod(path, 0), ==, 0);
+	g_assert_true(lattice_config_set_int(config, "ui.tab_width", 2, &error));
+	g_assert_false(lattice_config_save(config, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	lattice_config_save_async(config, NULL, on_config_saved, &w);
+	spin(&w);
+	g_assert_false(w.ok);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	/* readable again: both are in it */
+	g_assert_cmpint(g_chmod(path, 0600), ==, 0);
+	lattice_config_save_async(config, NULL, on_config_saved, &again);
+	spin(&again);
+	g_assert_no_error(again.error);
+	text = read_all(path);
+	g_assert_nonnull(strstr(text, "# by hand"));
+	g_assert_nonnull(strstr(text, "tab_width: 2"));
+	g_clear_error(&w.error);
+}
+
 /* An application hears of what another program saves, once, and keeps what
  * its own user changed; a change that could not be saved is saved when the
  * file is one again. */
@@ -748,6 +792,7 @@ main(
 	g_test_add_func("/io/wipe", test_wipe);
 	g_test_add_func("/io/config-save", test_config_save);
 	g_test_add_func("/io/config-first-save", test_config_first_save);
+	g_test_add_func("/io/config-unreadable", test_config_unreadable);
 	g_test_add_func("/io/config-followed", test_config_followed);
 	g_test_add_func("/io/config-followed-link", test_config_followed_link);
 	g_test_add_func("/io/drafts", test_drafts);

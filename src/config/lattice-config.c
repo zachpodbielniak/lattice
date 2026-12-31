@@ -1539,6 +1539,24 @@ merge(
 	return g_steal_pointer(&theirs);
 }
 
+/* What is on disk before a save: @text is %NULL when there is no file.  One
+ * that is there and cannot be read may hold what another program saved, so
+ * that is an error, and nothing is written over it. */
+static gboolean
+read_saved(
+	const gchar  *path,
+	gchar       **text,
+	gsize        *len,
+	GError      **error
+){
+	g_autoptr(GError) local = NULL;
+
+	if (g_file_get_contents(path, text, len, &local) || g_error_matches(local, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+		return TRUE;
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "%s", local->message);
+	return FALSE;
+}
+
 /* the I/O thread: the conflict check and the atomic write; returns the
  * merged configuration when there was a conflict, else NULL */
 static void
@@ -1570,7 +1588,7 @@ save_thread(
 		g_autofree gchar *current = NULL;
 		gsize len = 0;
 
-		if (g_file_get_contents(job->path, &text, &len, NULL))
+		if (read_saved(job->path, &text, &len, &error) && text != NULL)
 			current = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)text, len);
 		if (current != NULL && g_strcmp0(current, job->expect) != 0)
 		{
@@ -1614,8 +1632,9 @@ save_thread(
  * comments, unknown keys) stays, and the values it brings are announced
  * with #LatticeConfig::changed.  An option changed on both sides gets the
  * value set here.  Only a file that cannot be parsed is refused, with
- * %LATTICE_ERROR_CONFLICT: it is left alone, and the values set here stay
- * in force and are written by the next save that can.  A symbolic link is
+ * %LATTICE_ERROR_CONFLICT, or not read, with %LATTICE_ERROR_IO: it is left
+ * alone, and the values set here stay in force and are written by the next
+ * save that can.  A symbolic link is
  * written through, as lattice_config_save() does.
  */
 void
@@ -1765,7 +1784,8 @@ lattice_config_save_in_background(
  *
  * Writes the configuration to the save path atomically with mode 0600.
  * Refuses with %LATTICE_ERROR_CONFLICT if the file was edited on disk
- * since it was loaded, rather than silently discarding that edit.
+ * since it was loaded, rather than silently discarding that edit, and
+ * with %LATTICE_ERROR_IO if it is there but cannot be read.
  * (lattice_config_save_async() takes the edit in instead.)  A save path
  * that is a symbolic link stays one: the file it leads to is written, or
  * the save is refused when that is no place of the user's own.
@@ -1787,9 +1807,18 @@ lattice_config_save(
 	g_return_val_if_fail(LATTICE_IS_CONFIG(self), FALSE);
 	g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
 
+	target = lattice_file_resolve_link_internal(self->save_path, error);
+	if (target == NULL)
+		return FALSE;
 	if (self->path != NULL && g_strcmp0(self->path, self->save_path) == 0)
 	{
-		current = lattice_file_sha256(self->path);
+		g_autofree gchar *saved = NULL;
+		gsize len = 0;
+
+		if (!read_saved(self->path, &saved, &len, error))
+			return FALSE;
+		if (saved != NULL)
+			current = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)saved, len);
 		if (current != NULL && g_strcmp0(current, self->loaded_hash) != 0)
 		{
 			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
@@ -1800,8 +1829,7 @@ lattice_config_save(
 	text = lattice_config_to_string(self, error);
 	if (text == NULL)
 		return FALSE;
-	target = lattice_file_resolve_link_internal(self->save_path, error);
-	if (target == NULL || !lattice_file_write_atomic(target, text, -1, 0600, error))
+	if (!lattice_file_write_atomic(target, text, -1, 0600, error))
 		return FALSE;
 
 	/* The written file is now the baseline for the next conflict check. */
