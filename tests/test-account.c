@@ -41,6 +41,24 @@ fixture_init(
 	lattice_account_manager_use_memory_secrets(f->manager);
 }
 
+/* Frees @th once it is quiet: what a client had under way still gets its
+ * answer.  Against a server that is gone it would be a warning in the middle
+ * of the next test. */
+static void
+settle_and_free(
+	ThServer *th
+){
+	gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	gint64 quiet = g_get_monotonic_time();
+
+	while (g_get_monotonic_time() - quiet < 50 * 1000 && g_get_monotonic_time() < end)
+		if (g_main_context_iteration(NULL, FALSE))
+			quiet = g_get_monotonic_time();
+		else
+			g_usleep(1000);
+	th_server_free(th);
+}
+
 static void
 fixture_clear(
 	Fixture *f
@@ -50,19 +68,7 @@ fixture_clear(
 	g_clear_object(&f->manager);
 	g_clear_object(&f->config);
 	g_free(f->dir);
-	/* what a client had under way still gets its answer: against a server
-	 * that is gone it would be a warning in the middle of the next test */
-	{
-		gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-		gint64 quiet = g_get_monotonic_time();
-
-		while (g_get_monotonic_time() - quiet < 50 * 1000 && g_get_monotonic_time() < end)
-			if (g_main_context_iteration(NULL, FALSE))
-				quiet = g_get_monotonic_time();
-			else
-				g_usleep(1000);
-	}
-	th_server_free(f->th);
+	settle_and_free(f->th);
 }
 
 /* Looks a secret up in the manager's (matrix-glib) secret store. */
@@ -682,7 +688,7 @@ test_first_login_unlocks(void)
 	g_object_unref(result);
 	g_assert_cmpuint(mock_homeserver_count(th->mock, "/_matrix/client/v3/login"), ==, 1);
 	g_assert_null(lattice_account_manager_get_secret_store(manager));
-	th_server_free(th);
+	settle_and_free(th);
 }
 
 /* ── restoring and signing out ───────────────────────────────────────── */
@@ -768,7 +774,7 @@ test_restore(void)
 	g_clear_object(&a);
 	lattice_account_manager_stop_all(second);
 	g_object_unref(second);
-	th_server_free(th);
+	settle_and_free(th);
 }
 
 static void
