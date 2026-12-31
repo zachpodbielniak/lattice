@@ -61,6 +61,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
 - [[file:development/index.org][Development]]
   - [[file:development/building.org][building.org]] — make targets, options, outputs, dependencies, GIR, install layout.
   - [[file:development/macos.org][macos.org]] — installing with Homebrew, building on macOS, what differs from Linux, the formula.
+  - [[file:development/windows.org][windows.org]] — the installer, building for Windows on Linux, what differs, how it is tested.
   - [[file:development/android.org][android.org]] — =make ANDROID=1=: the GTK frontend as an Android app, what it has and lacks, how the build works.
   - [[file:development/testing.org][testing.org]] — the hermetic sandbox and what each test binary covers.
   - [[file:development/release.org][release.org]] — versioning, the release gate, tags, submodule pins.

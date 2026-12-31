@@ -539,8 +539,8 @@ test_start_locked(void)
 	LatticeAppLock *lock;
 	guint i;
 
-#ifdef __APPLE__
-	g_test_skip("macOS always has the passphrase store: its passphrase is the gate at start");
+#if defined(__APPLE__) || defined(G_OS_WIN32)
+	g_test_skip("macOS and Windows always have the passphrase store: its passphrase is the gate at start");
 	return;
 #endif
 	/* nothing stored: closed at start, open once the lookup answers */
@@ -707,8 +707,8 @@ test_start_locked_no_keyring(void)
 	g_autoptr(TestBrokenStore) broken = g_object_new(TEST_TYPE_BROKEN_STORE, NULL);
 	LatticeAppLock *lock;
 
-#ifdef __APPLE__
-	g_test_skip("macOS always has the passphrase store: its passphrase is the gate at start");
+#if defined(__APPLE__) || defined(G_OS_WIN32)
+	g_test_skip("macOS and Windows always have the passphrase store: its passphrase is the gate at start");
 	return;
 #endif
 	f.config = lattice_config_new();
@@ -743,6 +743,7 @@ check_passphrase(
 	LatticeAccountManager *manager;
 	LatticeAppLock *lock;
 	GAsyncResult *result = NULL;
+	gboolean opened;
 	gint64 deadline;
 
 	if (backend != NULL)
@@ -757,8 +758,9 @@ check_passphrase(
 	g_assert_cmpint(lattice_app_lock_get_method(lock), ==, LATTICE_APP_LOCK_METHOD_NONE);
 	lattice_account_manager_unlock_async(manager, NULL, store_result, &result);
 	await(&result);
-	g_assert_true(lattice_account_manager_unlock_finish(manager, result, &error));
-	g_assert_no_error(error);
+	opened = lattice_account_manager_unlock_finish(manager, result, &error);
+	g_assert_no_error(error); /* first: it says why */
+	g_assert_true(opened);
 	g_clear_object(&result);
 
 	/* the verifier is derived in the background */
@@ -1246,10 +1248,10 @@ test_system_key_taken_over(void)
 static void
 test_passphrase_default_macos(void)
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(G_OS_WIN32)
 	check_passphrase(NULL);
 #else
-	g_test_skip("macOS only: elsewhere the default is the desktop keyring");
+	g_test_skip("macOS and Windows only: elsewhere the default is the desktop keyring");
 #endif
 }
 

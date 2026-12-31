@@ -784,6 +784,7 @@ main () {
 	if ! grep -q '^gui-smoke: preferences closed with rows still to come$' "${prefs_log}" ||
 		! grep -qE '^gui-smoke: preferences: [1-9][0-9]+ pages, ([1-9][0-9]+) rows for \1 options, \1 in their place, built when shown$' "${prefs_log}" ||
 		! grep -q '^gui-smoke: preferences: 1 page(s) waited for the dialog to open$' "${prefs_log}" ||
+		! grep -q '^gui-smoke: preferences: "online status" and Enter: page security, security.send_presence, in sight$' "${prefs_log}" ||
 		! grep -q '^gui-smoke: preferences: 0 page(s) picked in the open dialog had to wait$' "${prefs_log}" ||
 		! grep -qE '^gui-smoke: preferences page notifications: [3-9] group' "${prefs_log}" ||
 		! grep -qE '^gui-smoke: preferences page security: [3-9] group' "${prefs_log}" ||
@@ -1496,7 +1497,8 @@ EDITOR
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_ZOOM=1 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-zoom.png")" \
 		"${build}/lattice" --demo --backend gtk > "${zoom_log}" 2>&1 || { tail -20 "${zoom_log}" >&2; exit 1; }
-	if ! grep -q '^gui-smoke: zoom 120 %, text at 1.20 times the desktop'"'"'s, room avatars 48 px$' "${zoom_log}"
+	if ! grep -q '^gui-smoke: zoom 120 %, text at 1.20 times the desktop'"'"'s, room avatars 48 px$' "${zoom_log}" ||
+		! grep -q '^gui-smoke: zoom toast: Zoom 120 %$' "${zoom_log}"
 	then
 		grep '^gui-smoke:' "${zoom_log}" >&2
 		echo 'gui-smoke: Ctrl+= does not zoom the window' >&2

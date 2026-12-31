@@ -27,15 +27,29 @@
  * parse_address:
  *
  * An IP literal (IPv4 dotted quad or IPv6, without brackets) as a
- * GInetAddress, or NULL.  GLib's parser is strict about both forms.
+ * GInetAddress, or NULL.  GLib's parser is strict about both forms on
+ * Linux and leaves them to the system on Windows, so the form is checked.
  */
 static GInetAddress *
 parse_address(
 	const gchar *address
 ){
+	g_autoptr(GInetAddress) inet = NULL;
+	g_autofree gchar *text = NULL;
+	gchar end;
+
 	if (address == NULL || *address == '\0' || strlen(address) > LATTICE_NET_MAX_HOST)
 		return NULL;
-	return g_inet_address_new_from_string(address);
+	/* Windows' own parser also takes "[::1]", 0x7f000001 and 2130706433;
+	 * what follows a % is an interface's name */
+	end = address[strspn(address, "0123456789abcdefABCDEF:.")];
+	if (end != '\0' && end != '%')
+		return NULL;
+	inet = g_inet_address_new_from_string(address);
+	if (inet == NULL || g_inet_address_get_family(inet) != G_SOCKET_FAMILY_IPV4)
+		return g_steal_pointer(&inet);
+	text = g_inet_address_to_string(inet);
+	return (strcmp(text, address) == 0) ? g_steal_pointer(&inet) : NULL;
 }
 
 /**

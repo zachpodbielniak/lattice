@@ -43,6 +43,21 @@ else ifeq ($(ANDROID)$(ANDROID_STAGE),1)
 # ── an APK: libredroid runs this Makefile again, in its own copy ───────
 include config.mk
 include android.mk
+else ifeq ($(WINDOWS)$(LATTICE_WINDOWS_READY),1)
+# ── Windows: the libraries first, then this Makefile again ─────────────
+#
+# Both in the toolchain container when this computer lacks the cross
+# compiler, otherwise right here.  The first goal runs it once with all of them.
+LATTICE_GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
+LATTICE_WINDOWS_IN := $(if $(shell command -v x86_64-w64-mingw32ucrt-gcc 2>/dev/null),,tools/lattice-windows-container.sh)
+.PHONY: $(LATTICE_GOALS)
+$(firstword $(LATTICE_GOALS)):
+	@test -f build/windows-sysroot/packages.txt || test -n "$(WINDOWS_SYSROOT)" || \
+		$(LATTICE_WINDOWS_IN) tools/lattice-windows-sysroot.sh build/windows-sysroot
+	+@$(LATTICE_WINDOWS_IN) $(if $(LATTICE_WINDOWS_IN),make,$(MAKE)) --no-print-directory \
+		$(if $(LATTICE_WINDOWS_IN),$(filter -j%,$(MAKEFLAGS))) LATTICE_WINDOWS_READY=1 $(MAKEOVERRIDES) $(MAKECMDGOALS)
+$(filter-out $(firstword $(LATTICE_GOALS)),$(LATTICE_GOALS)):
+	@:
 else
 
 include config.mk
@@ -89,6 +104,7 @@ LIB_SOURCES = \
 	src/keys/lattice-commands.c \
 	src/keys/lattice-commands-ai.c \
 	src/config/lattice-config-schema.c \
+	src/config/lattice-config-search.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-scene.c \
 	src/theme/lattice-theme.c \
@@ -228,7 +244,8 @@ LIB_SOURCES = \
 	src/call/lattice-call-android.c \
 	src/call/lattice-call-demo.c \
 	src/call/lattice-call-recorder.c \
-	src/call/lattice-screen-cast.c
+	src/call/lattice-screen-cast.c \
+	$(if $(filter 1,$(WINDOWS)),src/compat/lattice-windows.c)
 
 PUBLIC_HEADERS = \
 	src/lattice.h \
@@ -253,6 +270,7 @@ PUBLIC_HEADERS = \
 	src/keys/lattice-minibuffer.h \
 	src/keys/lattice-commands.h \
 	src/config/lattice-config-schema.h \
+	src/config/lattice-config-search.h \
 	src/config/lattice-config.h \
 	src/theme/lattice-scene.h \
 	src/theme/lattice-theme.h \
@@ -368,12 +386,18 @@ CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES))
                  $(OBJDIR)/clients/ios/lattice-ios-notify.o)
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
 # tests/test-lrgui*.c lay out the real libregnum frontend: only with LRG_BACKEND=1
-TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c) $(if $(filter 1,$(LRG_BACKEND)),,$(wildcard tests/test-lrgui*.c)),$(wildcard tests/test-*.c))
+# Windows: not those of what is not built there (the daemon, plugins, the
+# web and terminal frontends, calls, AI), nor those that need FIFOs, alarm()
+# or programs of a Unix system
+WINDOWS_NO_TEST = test-daemon% test-web% test-lrg% test-tui% test-calls test-screen-cast test-plugin% test-ai% \
+                  test-locate-client test-media-clients test-docs-widgets test-media-picker test-file-hash \
+                  test-theme-import test-editor test-video test-voice
+TEST_SOURCES   = $(filter-out $(if $(filter 1,$(WINDOWS)),$(patsubst %,tests/%.c,$(WINDOWS_NO_TEST))) $(if $(filter 1,$(TUI)),,tests/test-tui-text.c) $(if $(filter 1,$(LRG_BACKEND)),,$(wildcard tests/test-lrgui*.c)),$(wildcard tests/test-*.c))
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 # The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
 INTEGRATION_BIN = $(OUTDIR)/tests/integration/test-synapse
 AI_SMOKE_BIN    = $(OUTDIR)/tools/lattice-ai-smoke
-TEST_BINS      = $(patsubst tests/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
+TEST_BINS      = $(patsubst tests/%.c,$(OUTDIR)/tests/%$(TEST_EXE),$(TEST_SOURCES))
 
 .DEFAULT_GOAL := all
 
@@ -384,7 +408,7 @@ endif
 endif
 
 .PHONY: all  ## Build deps, liblattice (static, shared, .pc, GIR) and the lattice binary
-all: check-deps $(if $(filter 1,$(ANDROID)),$(BIN_TARGET),$(LIB_STATIC) $(LIB_SHARED) $(PC_FILE) $(BIN_TARGET) \
+all: check-deps $(if $(filter 1,$(ANDROID) $(WINDOWS)),$(BIN_TARGET),$(LIB_STATIC) $(LIB_SHARED) $(PC_FILE) $(BIN_TARGET) \
      $(if $(filter 1,$(GIR)),$(TYPELIB_FILE)))
 
 .PHONY: lib  ## Build liblattice only
@@ -454,7 +478,7 @@ ifeq ($(DEPS_STATIC),0)
 $(MATRIX_GLIB_SO) $(MATRIX_GLIB_A) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_SO) $(MATRIX_GLIB_RTC_A)) &: FORCE
 	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
 else
-# macOS and Android: the archives only (config.mk, DEPS_STATIC).  orm-glib goes first,
+# macOS, Android and Windows: the archives only (config.mk, DEPS_STATIC).  orm-glib goes first,
 # with the flags matrix-glib builds it with: its own `lib` goal would link an
 # ELF library, and matrix-glib takes an archive that exists as it is.
 # Its -Werror is tuned to gcc's warnings, not clang's: they stay warnings.
@@ -597,10 +621,30 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 # Self-contained: our libraries and deps/ from their static archives, only
 # system libraries shared (config.mk, "The binary is self-contained").
 # No rpath: nothing of ours is looked up at run time.
-$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
+ifeq ($(WINDOWS),1)
+# the icon, the version and the manifest inside lattice.exe
+$(OUTDIR)/lattice.ico: data/logo.png | $(OBJ_DIRS_STAMP)
+	magick $< -define icon:auto-resize=256,128,64,48,32,24,16 $@
+$(WINDOWS_RES): data/windows/lattice.rc data/windows/lattice.manifest $(OUTDIR)/lattice.ico config.mk | $(OBJ_DIRS_STAMP)
+	$(WINDRES) -I$(OUTDIR) -Idata/windows -DVER_MAJOR=$(VERSION_MAJOR) -DVER_MINOR=$(VERSION_MINOR) \
+		-DVER_MICRO=$(VERSION_MICRO) $< $@
+
+.PHONY: windows-tests  ## Build the test programs for Windows, to run there or under Wine (WINDOWS=1)
+windows-tests: $(TEST_BINS)
+
+.PHONY: windows-package  ## The Windows installer and zip in build/release-win-x86_64/dist (WINDOWS=1)
+windows-package: $(BIN_TARGET)
+	tools/lattice-windows-package.sh $(OUTDIR) $(WINDOWS_SYSROOT) $(VERSION)
+
+.PHONY: windows-check  ## Run the Windows test programs under Wine, in a prefix of their own (WINDOWS=1)
+windows-check: windows-tests windows-package
+	tools/lattice-windows-tests.sh $(OUTDIR)
+endif
+
+$(BIN_TARGET): $(CLIENT_OBJECTS) $(WINDOWS_RES) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
                $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \
                $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(if $(filter 1,$(ANDROID)),$(LUAJIT_LIB)) $(WEB_LINK) $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LIB))
-	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(BIN_PIE) \
+	$(CC) -o $@ $(CLIENT_OBJECTS) $(WINDOWS_RES) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(BIN_PIE) \
 		$(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) $(CLIENT_LIBS) \
 		$(MVZ_NATIVE_LIBS) -lm)
 

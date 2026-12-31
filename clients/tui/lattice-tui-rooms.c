@@ -123,7 +123,10 @@ draw_room(
 	else if (lattice_room_list_item_get_presence(room) == LATTICE_PRESENCE_UNAVAILABLE)
 		lattice_tui_draw_text(y, 1, 1, "\xe2\x97\x8c", A_NORMAL, dim);
 	if ((flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0 && lattice_tui_text_width(name) + 4 < width - when_w - 2)
-		lattice_tui_draw_text(y, 2 + lattice_tui_text_width(name) + 1, 2, "\xe2\x80\xa2", A_NORMAL, dim);
+		/* green: everybody in it is verified */
+		lattice_tui_draw_text(y, 2 + lattice_tui_text_width(name) + 1, 2, "\xe2\x80\xa2", A_NORMAL,
+		                      lattice_room_flags_get_trust(flags) != LATTICE_TRUST_LEVEL_VERIFIED ? dim
+		                      : selected ? PAIR_SIDEBAR_SEL_OK : PAIR_SIDEBAR_OK);
 	lattice_tui_draw_text(y, width - when_w - 1, when_w, when, A_NORMAL, dim);
 
 	/* line 2: preview, then the badge */

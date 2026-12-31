@@ -509,7 +509,7 @@ lattice_config_new_from_file(
  *
  * Searches, in order: `$LATTICE_CONFIG`, `$XDG_CONFIG_HOME/lattice/config.yaml`,
  * each `$XDG_CONFIG_DIRS` entry's `lattice/config.yaml`, then
- * `$(SYSCONFDIR)/lattice/config.yaml`.
+ * `$(SYSCONFDIR)/lattice/config.yaml`.  On Windows only the first two.
  *
  * Returns: (transfer full) (nullable): the first existing file, or %NULL
  */
@@ -517,10 +517,12 @@ gchar *
 lattice_config_find_path(void)
 {
 	const gchar *env;
-	const gchar * const *dirs;
 	g_autofree gchar *user = NULL;
+#ifndef G_OS_WIN32
+	const gchar * const *dirs;
 	g_autofree gchar *sys = NULL;
 	guint i;
+#endif
 
 	env = g_getenv("LATTICE_CONFIG");
 	if (env != NULL && *env != '\0')
@@ -530,6 +532,8 @@ lattice_config_find_path(void)
 	if (g_file_test(user, G_FILE_TEST_IS_REGULAR))
 		return g_steal_pointer(&user);
 
+#ifndef G_OS_WIN32
+	/* not on Windows: C:\\ProgramData and C:\\etc are open to every user */
 	dirs = g_get_system_config_dirs();
 	for (i = 0; dirs != NULL && dirs[i] != NULL; i++)
 	{
@@ -542,6 +546,7 @@ lattice_config_find_path(void)
 	sys = g_build_filename(LATTICE_SYSCONFDIR, "lattice", "config.yaml", NULL);
 	if (g_file_test(sys, G_FILE_TEST_IS_REGULAR))
 		return g_steal_pointer(&sys);
+#endif
 	return NULL;
 }
 

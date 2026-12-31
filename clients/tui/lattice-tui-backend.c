@@ -196,6 +196,8 @@ apply_theme(
 	init_pair(PAIR_BADGE, accent_fg, accent_bg);
 	init_pair(PAIR_BADGE_HIGHLIGHT, accent_fg, destructive);
 	init_pair(PAIR_SIDEBAR_ACCENT, accent, side_bg);
+	init_pair(PAIR_SIDEBAR_OK, success, side_bg);
+	init_pair(PAIR_SIDEBAR_SEL_OK, success, card);
 	init_pair(PAIR_POPUP, view_fg, popover);
 	init_pair(PAIR_POPUP_SEL, accent_fg, accent_bg);
 	init_pair(PAIR_POPUP_DIM, dim, popover);

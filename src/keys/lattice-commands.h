@@ -99,6 +99,12 @@ lattice_commands_list(
 	LatticeCommands *self
 );
 
+GPtrArray *
+lattice_commands_search_keys(
+	LatticeCommands *self,
+	const gchar     *query
+);
+
 void
 lattice_commands_set_room_id(
 	LatticeCommands *self,

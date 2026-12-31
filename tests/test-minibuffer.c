@@ -492,7 +492,7 @@ test_find_file_attaches(void)
 {
 	Fixture f = { 0 };
 	g_autofree gchar *dir = g_dir_make_tmp("lattice-attach-XXXXXX", NULL);
-	g_autofree gchar *file = g_build_filename(dir, "photo.png", NULL);
+	g_autofree gchar *file = g_strconcat(dir, "/photo.png", NULL);
 
 	fixture_setup(&f);
 	g_assert_true(g_file_set_contents(file, "png", 3, NULL));
@@ -608,6 +608,10 @@ test_save_video(void)
 	g_autofree gchar *contents = NULL;
 	gint64 until;
 
+#ifdef G_OS_WIN32
+	g_test_skip("its stand-in for yt-dlp is a shell script");
+	return;
+#endif
 	fixture_setup(&f);
 	g_assert_true(lattice_config_set_string(lattice_app_get_config(f.app), "media.video.ytdlp", command, &error));
 	g_setenv("LATTICE_VIDEO_DEMO_URL", "https://youtube.com/watch?v=abc", TRUE);
@@ -930,7 +934,7 @@ test_message_actions(void)
 	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), !=, LATTICE_MINIBUFFER_PROMPT);
 	lattice_commands_save_attachment(f.cmds, "mxc://example.org/x", "../../.bash\nrc");
 	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), ==, LATTICE_MINIBUFFER_PROMPT);
-	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(f.mb), "/attachment.bash_rc"));
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(f.mb), G_DIR_SEPARATOR_S "attachment.bash_rc"));
 	g_assert_null(strstr(lattice_minibuffer_get_input(f.mb), ".."));
 	keys(f.mb, "C-g");
 

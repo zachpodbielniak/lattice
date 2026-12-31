@@ -9,6 +9,9 @@
  */
 
 #include <lattice.h>
+#include "clients.h"
+
+#ifndef G_OS_WIN32
 #include <glib-unix.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -17,8 +20,6 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
-
-#include "clients.h"
 
 /* run_daemon(): start again once everything is let go */
 #define DAEMON_RESTART (-1)
@@ -430,3 +431,29 @@ lattice_daemon_main(
 	}
 	return status;
 }
+
+#else /* G_OS_WIN32 */
+
+/* No daemon there: its socket could not tell the user's own programs from
+ * another user's (lattice_ipc_link_check_peer()).  A window has the
+ * accounts itself. */
+gchar **
+lattice_daemon_command(
+	const gchar *config
+){
+	(void)config;
+	return g_new0(gchar *, 1);
+}
+
+int
+lattice_daemon_main(
+	int    argc,
+	char **argv
+){
+	(void)argc;
+	(void)argv;
+	g_printerr("lattice: there is no daemon on Windows; start lattice itself\n");
+	return 1;
+}
+
+#endif
