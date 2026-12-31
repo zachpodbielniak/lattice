@@ -468,13 +468,15 @@ loader_died(
 
 /*
  * Opens the image in a glycin loader (its own sandboxed process); *died
- * says the loader process went away under it (loader_died()).
+ * says the loader process went away under it (loader_died()).  glycin's
+ * message is never passed on: it may quote the loader.
  */
 static GlyImage *
 load_image(
 	GBytes     *data,
 	GlyLoader **out_loader,
-	gboolean   *died
+	gboolean   *died,
+	GError    **error
 ){
 	g_autoptr(GlyLoader) loader = NULL;
 	g_autoptr(GError) load_error = NULL;
@@ -486,6 +488,11 @@ load_image(
 	if (image == NULL)
 	{
 		*died = loader_died(load_error);
+		if (g_error_matches(load_error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_UNKNOWN_IMAGE_FORMAT))
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+			                    "this computer has no decoder for this kind of picture");
+		else
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
 		return NULL;
 	}
 	*out_loader = g_steal_pointer(&loader);
@@ -797,13 +804,15 @@ decode_imageio(
 /*
  * One decode through glycin (see lattice_media_decode_animation()).  On
  * failure *died says glycin's loader process went away under it, which
- * the caller retries; anything else is the image's fault.
+ * the caller retries; anything else is the image's fault.  @first_only
+ * stops after a frame.
  */
 static LatticeAnimation *
 decode_glycin(
 	GBytes        *data,
 	guint          max_width,
 	guint          max_height,
+	gboolean       first_only,
 	GCancellable  *cancellable,
 	gboolean      *died,
 	GError       **error
@@ -822,13 +831,9 @@ decode_glycin(
 
 	/* the loader runs in glycin's sandbox; only 8-bit RGBA comes back */
 	*died = FALSE;
-	image = load_image(data, &loader, died);
+	image = load_image(data, &loader, died, error);
 	if (image == NULL)
-	{
-		/* glycin's message is not shown: it may quote the loader */
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
 		return NULL;
-	}
 
 	/* the header's size, checked before any frame is decoded */
 	src_w = gly_image_get_width(image);
@@ -929,10 +934,77 @@ decode_glycin(
 			still_first = delay_us <= 0;
 		delay_ms = delay_us <= 0 ? 0 : (guint)MIN(delay_us / 1000, (gint64)(G_MAXUINT / 2));
 		g_array_append_val(anim->delays, delay_ms);
+		if (first_only)
+			break;
 	}
 
 	floor_delays(anim);
 	return g_steal_pointer(&anim);
+}
+
+/*
+ * decode_glycin(), tried again when it was not the image's fault: glycin
+ * reuses loader processes; one a hostile image killed fails the next
+ * requests sent to it (while loading or between frames) although those
+ * images are fine.  Such a failure is retried from the start on a fresh
+ * loader, after a growing wait, at most LOADER_ATTEMPTS times; an image
+ * glycin cannot read is not.
+ */
+static LatticeAnimation *
+decode_glycin_retrying(
+	GBytes        *data,
+	guint          max_width,
+	guint          max_height,
+	gboolean       first_only,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	guint attempt;
+
+	for (attempt = 0;; attempt++)
+	{
+		g_autoptr(GError) local = NULL;
+		LatticeAnimation *anim;
+		gboolean died = FALSE;
+
+		anim = decode_glycin(data, max_width, max_height, first_only, cancellable, &died, &local);
+		if (anim != NULL)
+			return anim;
+		if (!died || attempt + 1 >= LOADER_ATTEMPTS)
+		{
+			g_propagate_error(error, g_steal_pointer(&local));
+			return NULL;
+		}
+		/* a worker thread (or a blocking caller that asked for it) waits */
+		g_usleep((gulong)LOADER_RETRY_US << attempt);
+	}
+}
+
+/*
+ * lattice_media_decode_still_glycin:
+ *
+ * The first frame of @data as tight RGBA rows (not premultiplied), scaled
+ * to fit, the way up it is meant to be seen, through glycin's sandboxed
+ * loaders and with all of decode_glycin()'s checks.  For the types
+ * gdk-pixbuf is not asked about (HEIC).
+ */
+GBytes *
+lattice_media_decode_still_glycin(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	guint   *width,
+	guint   *height,
+	GError **error
+){
+	g_autoptr(LatticeAnimation) anim = NULL;
+
+	anim = decode_glycin_retrying(data, max_width, max_height, TRUE, NULL, error);
+	if (anim == NULL)
+		return NULL;
+	*width = anim->width;
+	*height = anim->height;
+	return g_bytes_ref(g_ptr_array_index(anim->frames, 0));
 }
 #endif
 
@@ -961,34 +1033,7 @@ decode_animation_internal(
 		return NULL;
 	}
 #ifdef LATTICE_HAVE_GLYCIN
-	{
-		guint attempt;
-
-		/*
-		 * glycin reuses loader processes; one a hostile image killed fails
-		 * the next requests sent to it (while loading or between frames)
-		 * although those images are fine.  Such a failure is retried from
-		 * the start on a fresh loader, after a growing wait, at most
-		 * LOADER_ATTEMPTS times; an image glycin cannot read is not.
-		 */
-		for (attempt = 0;; attempt++)
-		{
-			g_autoptr(GError) local = NULL;
-			LatticeAnimation *anim;
-			gboolean died = FALSE;
-
-			anim = decode_glycin(data, max_width, max_height, cancellable, &died, &local);
-			if (anim != NULL)
-				return anim;
-			if (!died || attempt + 1 >= LOADER_ATTEMPTS)
-			{
-				g_propagate_error(error, g_steal_pointer(&local));
-				return NULL;
-			}
-			/* a worker thread (or a blocking caller that asked for it) waits */
-			g_usleep((gulong)LOADER_RETRY_US << attempt);
-		}
-	}
+	return decode_glycin_retrying(data, max_width, max_height, FALSE, cancellable, error);
 #elif defined(__ANDROID__)
 	return decode_android(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, FALSE, cancellable, error);
 #else

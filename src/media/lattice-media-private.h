@@ -138,6 +138,19 @@ lattice_media_decode_still_android(
 );
 #endif
 
+#ifdef LATTICE_HAVE_GLYCIN
+/* lattice-animation.c */
+G_GNUC_INTERNAL GBytes *
+lattice_media_decode_still_glycin(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	guint   *width,
+	guint   *height,
+	GError **error
+);
+#endif
+
 G_END_DECLS
 
 #endif /* LATTICE_MEDIA_PRIVATE_H */

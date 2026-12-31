@@ -369,6 +369,176 @@ test_webp_strip(void)
 
 /* ── sniffing ────────────────────────────────────────────────────────── */
 
+/* 128x64 HEIC pictures, the left half red and the right half blue, written by
+ * libheif 1.23.7 with x265 (409 bytes), and the same one lying on its side
+ * like a phone's portrait photo (an "irot" of 270 degrees): seen, it is
+ * 64x128 with red above blue */
+static const guint8 HEIC[] =
+	"\x00\x00\x00\x1c\x66\x74\x79\x70\x68\x65\x69\x63\x00\x00\x00\x00\x6d\x69\x66\x31\x68\x65\x69\x63"
+	"\x6d\x69\x61\x66\x00\x00\x01\x42\x6d\x65\x74\x61\x00\x00\x00\x00\x00\x00\x00\x21\x68\x64\x6c\x72"
+	"\x00\x00\x00\x00\x00\x00\x00\x00\x70\x69\x63\x74\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+	"\x00\x00\x00\x00\x22\x69\x6c\x6f\x63\x00\x00\x00\x00\x44\x40\x00\x01\x00\x01\x00\x00\x00\x00\x01"
+	"\x66\x00\x01\x00\x00\x00\x00\x00\x00\x00\x33\x00\x00\x00\x23\x69\x69\x6e\x66\x00\x00\x00\x00\x00"
+	"\x01\x00\x00\x00\x15\x69\x6e\x66\x65\x02\x00\x00\x00\x00\x01\x00\x00\x68\x76\x63\x31\x00\x00\x00"
+	"\x00\x0e\x70\x69\x74\x6d\x00\x00\x00\x00\x00\x01\x00\x00\x00\xc2\x69\x70\x72\x70\x00\x00\x00\xa4"
+	"\x69\x70\x63\x6f\x00\x00\x00\x78\x68\x76\x63\x43\x01\x03\x70\x00\x00\x00\x90\x00\x00\x00\x00\x00"
+	"\x1e\xf0\x00\xfc\xfd\xf8\xf8\x00\x00\x0f\x03\x60\x00\x01\x00\x18\x40\x01\x0c\x01\xff\xff\x03\x70"
+	"\x00\x00\x03\x00\x90\x00\x00\x03\x00\x00\x03\x00\x1e\xba\x02\x40\x61\x00\x01\x00\x2b\x42\x01\x01"
+	"\x03\x70\x00\x00\x03\x00\x90\x00\x00\x03\x00\x00\x03\x00\x1e\xa0\x10\x20\x41\x65\xba\x92\x4a\x6b"
+	"\x9b\x80\x86\x83\x02\x00\x00\x03\x00\x32\x00\x00\x03\x00\x02\x10\x62\x00\x01\x00\x07\x44\x01\xc1"
+	"\x72\xb0\x22\x40\x00\x00\x00\x14\x69\x73\x70\x65\x00\x00\x00\x00\x00\x00\x00\x80\x00\x00\x00\x40"
+	"\x00\x00\x00\x10\x70\x69\x78\x69\x00\x00\x00\x00\x03\x08\x08\x08\x00\x00\x00\x16\x69\x70\x6d\x61"
+	"\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x03\x81\x02\x03\x00\x00\x00\x3b\x6d\x64\x61\x74\x00\x00"
+	"\x00\x2f\x28\x01\xaf\x09\xe0\x23\x36\xa2\x3f\xff\xfb\x99\x97\xff\xfa\x60\x1e\x87\xfa\x2d\x2a\x41"
+	"\x4f\xfc\x55\x42\xcb\xff\xf9\x47\xb5\xf7\xf9\x56\xe5\xff\xfb\xe9\xc1\x18\x55\x7f\xff\x9e\xc0\x2b"
+	"\x38";
+
+static const guint8 HEIC_TURNED[] =
+	"\x00\x00\x00\x1c\x66\x74\x79\x70\x68\x65\x69\x63\x00\x00\x00\x00\x6d\x69\x66\x31\x68\x65\x69\x63"
+	"\x6d\x69\x61\x66\x00\x00\x01\x4c\x6d\x65\x74\x61\x00\x00\x00\x00\x00\x00\x00\x21\x68\x64\x6c\x72"
+	"\x00\x00\x00\x00\x00\x00\x00\x00\x70\x69\x63\x74\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+	"\x00\x00\x00\x00\x22\x69\x6c\x6f\x63\x00\x00\x00\x00\x44\x40\x00\x01\x00\x01\x00\x00\x00\x00\x01"
+	"\x70\x00\x01\x00\x00\x00\x00\x00\x00\x00\x33\x00\x00\x00\x23\x69\x69\x6e\x66\x00\x00\x00\x00\x00"
+	"\x01\x00\x00\x00\x15\x69\x6e\x66\x65\x02\x00\x00\x00\x00\x01\x00\x00\x68\x76\x63\x31\x00\x00\x00"
+	"\x00\x0e\x70\x69\x74\x6d\x00\x00\x00\x00\x00\x01\x00\x00\x00\xcc\x69\x70\x72\x70\x00\x00\x00\xad"
+	"\x69\x70\x63\x6f\x00\x00\x00\x78\x68\x76\x63\x43\x01\x03\x70\x00\x00\x00\x90\x00\x00\x00\x00\x00"
+	"\x1e\xf0\x00\xfc\xfd\xf8\xf8\x00\x00\x0f\x03\x60\x00\x01\x00\x18\x40\x01\x0c\x01\xff\xff\x03\x70"
+	"\x00\x00\x03\x00\x90\x00\x00\x03\x00\x00\x03\x00\x1e\xba\x02\x40\x61\x00\x01\x00\x2b\x42\x01\x01"
+	"\x03\x70\x00\x00\x03\x00\x90\x00\x00\x03\x00\x00\x03\x00\x1e\xa0\x10\x20\x41\x65\xba\x92\x4a\x6b"
+	"\x9b\x80\x86\x83\x02\x00\x00\x03\x00\x32\x00\x00\x03\x00\x02\x10\x62\x00\x01\x00\x07\x44\x01\xc1"
+	"\x72\xb0\x22\x40\x00\x00\x00\x14\x69\x73\x70\x65\x00\x00\x00\x00\x00\x00\x00\x80\x00\x00\x00\x40"
+	"\x00\x00\x00\x10\x70\x69\x78\x69\x00\x00\x00\x00\x03\x08\x08\x08\x00\x00\x00\x09\x69\x72\x6f\x74"
+	"\x03\x00\x00\x00\x17\x69\x70\x6d\x61\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x04\x81\x02\x03\x84"
+	"\x00\x00\x00\x3b\x6d\x64\x61\x74\x00\x00\x00\x2f\x28\x01\xaf\x09\xe0\x23\x36\xa2\x3f\xff\xfb\x99"
+	"\x97\xff\xfa\x60\x1e\x87\xfa\x2d\x2a\x41\x4f\xfc\x55\x42\xcb\xff\xf9\x47\xb5\xf7\xf9\x56\xe5\xff"
+	"\xfb\xe9\xc1\x18\x55\x7f\xff\x9e\xc0\x2b\x38";
+
+static guint8
+pixel(
+	GBytes *rgba,
+	guint   width,
+	guint   x,
+	guint   y,
+	guint   channel
+){
+	return ((const guint8 *)g_bytes_get_data(rgba, NULL))[(y * width + x) * 4 + channel];
+}
+
+/* An iPhone photo: shown the right way up and scaled, or refused with words
+ * that may be shown; never taken for something lattice can strip. */
+static void
+test_heic(void)
+{
+	g_autoptr(GBytes) flat = g_bytes_new_static(HEIC, sizeof(HEIC) - 1);
+	g_autoptr(GBytes) turned = g_bytes_new_static(HEIC_TURNED, sizeof(HEIC_TURNED) - 1);
+	g_autoptr(GBytes) rgba = NULL;
+	g_autoptr(GBytes) small = NULL;
+	g_autoptr(GBytes) upright = NULL;
+	g_autoptr(GError) error = NULL;
+	guint w;
+	guint h;
+
+	/* it is no type whose size and metadata lattice reads */
+	g_assert_false(lattice_media_probe_image(flat, NULL, NULL, NULL, NULL));
+
+	rgba = lattice_media_decode_image(flat, 4096, 4096, &w, &h, &error);
+	if (rgba == NULL)
+	{
+		/* no loader, or a libheif without HEVC (Fedora's own) */
+		g_assert_true(g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED) ||
+		              g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_INVALID));
+		g_assert_nonnull(strstr(error->message, "HEIC"));
+		g_test_skip(error->message);
+		return;
+	}
+	g_assert_cmpuint(w, ==, 128);
+	g_assert_cmpuint(h, ==, 64);
+	g_assert_cmpuint(g_bytes_get_size(rgba), ==, 128 * 64 * 4);
+	g_assert_cmpuint(pixel(rgba, w, 2, 2, 0), >, 180);
+	g_assert_cmpuint(pixel(rgba, w, 125, 61, 2), >, 180);
+	g_assert_cmpuint(pixel(rgba, w, 125, 61, 0), <, 80);
+
+	small = lattice_media_decode_image(flat, 32, 32, &w, &h, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(w, ==, 32);
+	g_assert_cmpuint(h, ==, 16);
+
+	upright = lattice_media_decode_image(turned, 4096, 4096, &w, &h, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(w, ==, 64);
+	g_assert_cmpuint(h, ==, 128);
+	g_assert_cmpuint(pixel(upright, w, 60, 2, 0), >, 180);
+	g_assert_cmpuint(pixel(upright, w, 2, 125, 2), >, 180);
+}
+
+/* what only looks like one, or is a broken one */
+static void
+test_heic_hostile(void)
+{
+	static const struct
+	{
+		const gchar *bytes;
+		gsize        len;
+	} not_heic[] = {
+		{ "\x00\x00\x00\x18" "ftypheic", 12 },                                 /* cut short */
+		{ "\x00\x00\x00\x08" "ftypheic\0\0\0\0", 16 },                         /* a box smaller than its brand */
+		{ "\xff\xff\xff\xff" "ftypheic\0\0\0\0", 16 },                         /* longer than the file */
+		{ "\x00\x00\x00\x14" "ftypmif1\0\0\0\0avif", 20 },                     /* another codec */
+		{ "\x00\x00\x00\x14" "ftypmsf1\0\0\0\0heic", 20 },                     /* a sequence */
+		{ "\x00\x00\x00\x14" "ftypmp42\0\0\0\0isom", 20 }                      /* a video */
+	};
+	const guint8 *d = HEIC;
+	gsize len = sizeof(HEIC) - 1;
+	guint i;
+	guint w;
+	guint h;
+
+	for (i = 0; i < G_N_ELEMENTS(not_heic); i++)
+	{
+		g_autoptr(GBytes) bytes = g_bytes_new_static(not_heic[i].bytes, not_heic[i].len);
+		g_autoptr(GError) error = NULL;
+
+		g_assert_null(lattice_media_decode_image(bytes, 64, 64, &w, &h, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+		g_assert_cmpstr(error->message, ==, "not an image lattice draws");
+	}
+	/* cut anywhere, or with its boxes overwritten: refused in lattice's words */
+	for (i = 0; i < 6; i++)
+	{
+		gsize keep = 40 + i * (len - 60) / 6;
+		g_autofree guint8 *copy = g_memdup2(d, len);
+		g_autoptr(GBytes) cut = g_bytes_new_static(d, keep);
+		g_autoptr(GBytes) broken = NULL;
+		g_autoptr(GBytes) result = NULL;
+		g_autoptr(GError) error = NULL;
+
+		g_assert_null(lattice_media_decode_image(cut, 64, 64, &w, &h, &error));
+		g_assert_nonnull(strstr(error->message, "HEIC"));
+		g_clear_error(&error);
+
+		memset(copy + keep, 0xff, 16);
+		broken = g_bytes_new_take(g_steal_pointer(&copy), len);
+		result = lattice_media_decode_image(broken, 64, 64, &w, &h, &error);
+		if (result != NULL)
+			g_assert_cmpuint(g_bytes_get_size(result), ==, (gsize)w * h * 4);
+		else
+			g_assert_nonnull(error);
+	}
+}
+
+static void
+test_is_heic(void)
+{
+	g_assert_true(lattice_media_is_heic("image/heic", NULL));
+	g_assert_true(lattice_media_is_heic("IMAGE/HEIF", "photo.jpg"));
+	g_assert_true(lattice_media_is_heic(NULL, "IMG_5825.HEIC"));
+	g_assert_true(lattice_media_is_heic("application/octet-stream", "a.heif"));
+	g_assert_false(lattice_media_is_heic("image/jpeg", "IMG_5825.HEIC"));
+	g_assert_false(lattice_media_is_heic("image/avif", NULL));
+	g_assert_false(lattice_media_is_heic(NULL, "heic"));
+	g_assert_false(lattice_media_is_heic(NULL, NULL));
+}
+
 static void
 test_sniff(void)
 {
@@ -576,6 +746,9 @@ main(
 	g_test_add_func("/media/webp-strip", test_webp_strip);
 	g_test_add_func("/media/webp-decode", test_webp_decode);
 	g_test_add_func("/media/sniff", test_sniff);
+	g_test_add_func("/media/heic", test_heic);
+	g_test_add_func("/media/heic-hostile", test_heic_hostile);
+	g_test_add_func("/media/is-heic", test_is_heic);
 	g_test_add_func("/media/playable", test_playable);
 	g_test_add_func("/media/suggest-filename", test_suggest_filename);
 	return g_test_run();

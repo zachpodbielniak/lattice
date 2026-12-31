@@ -638,6 +638,30 @@ on_loaded(
 	fit(data);
 }
 
+/* The image arrived and there is nothing to draw: why, under the empty view. */
+static void
+on_unshowable(
+	GtkWidget   *picture,
+	const gchar *why,
+	gpointer     data
+){
+	GtkWidget *view = gtk_widget_get_ancestor(picture, ADW_TYPE_TOOLBAR_VIEW);
+	g_autofree gchar *text = g_strdup_printf("Cannot show it: %s. Save as\xe2\x80\xa6 keeps the file.", why);
+	GtkWidget *label;
+
+	(void)data;
+	if (view == NULL)
+		return;
+	label = gtk_label_new(text);
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+	gtk_widget_set_margin_top(label, 12);
+	gtk_widget_set_margin_bottom(label, 12);
+	gtk_widget_set_margin_start(label, 12);
+	gtk_widget_set_margin_end(label, 12);
+	adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(view), label);
+}
+
 /* A flat header button with an icon and a tooltip. */
 /* the header's Save as */
 static void
@@ -782,7 +806,7 @@ viewer_open(
 	adw_dialog_set_child(dialog, view);
 	apply(v);
 	/* any image may be animated (WebP and PNG too): the viewer tries frames */
-	lattice_gtk_media_load_original(self, v->picture, mxc, animate, on_loaded, v);
+	lattice_gtk_media_load_original(self, v->picture, mxc, animate, on_loaded, on_unshowable, v);
 	adw_dialog_present(dialog, self->window);
 	return dialog;
 }

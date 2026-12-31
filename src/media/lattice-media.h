@@ -44,6 +44,12 @@ lattice_media_sniff_mimetype(
 	const gchar *filename
 );
 
+gboolean
+lattice_media_is_heic(
+	const gchar *mimetype,
+	const gchar *filename
+);
+
 gchar *
 lattice_media_suggest_filename(
 	const gchar *filename,

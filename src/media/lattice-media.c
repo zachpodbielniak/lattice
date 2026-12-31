@@ -97,6 +97,43 @@ magic_image_type(
 	return NULL;
 }
 
+/*
+ * Whether @d begins like a HEIC picture (what iPhones take): an ISO media
+ * file whose first box, "ftyp", names one of the still HEVC brands, or
+ * the general "mif1" with one of them among the compatible ones.  AVIF
+ * and the moving "hevc" and "msf1" are none.
+ *
+ * Kept apart from magic_image_type(): that one lists what lattice also
+ * measures and strips of its metadata, which it cannot do with these.
+ */
+static gboolean
+is_heic(
+	const guint8 *d,
+	gsize         len
+){
+	static const gchar brands[][5] = { "heic", "heix", "heim", "heis" };
+	guint32 size;
+	guint32 pos;
+	guint i;
+
+	if (d == NULL || len < 16 || memcmp(d + 4, "ftyp", 4) != 0)
+		return FALSE;
+	size = ((guint32)d[0] << 24) | ((guint32)d[1] << 16) | ((guint32)d[2] << 8) | d[3];
+	/* a real one is a few dozen bytes */
+	if (size < 16 || size > 1024 || size > len)
+		return FALSE;
+	for (i = 0; i < G_N_ELEMENTS(brands); i++)
+		if (memcmp(d + 8, brands[i], 4) == 0)
+			return TRUE;
+	if (memcmp(d + 8, "mif1", 4) != 0)
+		return FALSE;
+	for (pos = 16; pos + 4 <= size; pos += 4)
+		for (i = 0; i < G_N_ELEMENTS(brands); i++)
+			if (memcmp(d + pos, brands[i], 4) == 0)
+				return TRUE;
+	return FALSE;
+}
+
 /* A MIME type is only ever "type/subtype" of tame ASCII. */
 static gboolean
 mimetype_is_tame(
@@ -175,6 +212,37 @@ lattice_media_sniff_mimetype(
 }
 
 /**
+ * lattice_media_is_heic:
+ * @mimetype: (nullable): the type its sender gave a picture
+ * @filename: (nullable): the name its sender gave it
+ *
+ * Whether a picture is sent as HEIC, the format iPhones take photos in:
+ * by its type, or by its name when the type says nothing.  Homeservers
+ * make no thumbnails of these, so a frontend asks for the original.  Only
+ * the sender's word: the bytes decide how it is decoded.
+ *
+ * Returns: %TRUE for a picture sent as HEIC
+ *
+ * Since: 0.73.0
+ */
+gboolean
+lattice_media_is_heic(
+	const gchar *mimetype,
+	const gchar *filename
+){
+	const gchar *dot;
+
+	if (mimetype != NULL && (g_ascii_strcasecmp(mimetype, "image/heic") == 0 ||
+	                         g_ascii_strcasecmp(mimetype, "image/heif") == 0))
+		return TRUE;
+	/* any other picture type is taken at its word */
+	if (mimetype != NULL && g_ascii_strncasecmp(mimetype, "image/", 6) == 0)
+		return FALSE;
+	dot = filename != NULL ? strrchr(filename, '.') : NULL;
+	return dot != NULL && (g_ascii_strcasecmp(dot, ".heic") == 0 || g_ascii_strcasecmp(dot, ".heif") == 0);
+}
+
+/**
  * lattice_media_suggest_filename:
  * @filename: (nullable): the name its sender gave a file
  * @mimetype: (nullable): the type its sender gave it
@@ -197,6 +265,7 @@ lattice_media_suggest_filename(
 		const gchar *ending;
 	} endings[] = {
 		{ "image/png", "png" }, { "image/jpeg", "jpg" }, { "image/gif", "gif" }, { "image/webp", "webp" },
+		{ "image/heic", "heic" }, { "image/heif", "heif" },
 		{ "video/mp4", "mp4" }, { "video/webm", "webm" }, { "video/quicktime", "mov" },
 		{ "audio/ogg", "ogg" }, { "audio/mpeg", "mp3" }, { "audio/mp4", "m4a" }, { "audio/flac", "flac" },
 		{ "audio/wav", "wav" }, { "audio/x-wav", "wav" }, { "audio/webm", "webm" }, { "audio/aac", "aac" },
@@ -940,9 +1009,54 @@ on_decode_size(
 }
 #endif
 
+/*
+ * A HEIC picture, already bounded.  A stranger's HEVC goes to a decoder in
+ * a process of its own or to nobody: gdk-pixbuf may have a loader for it
+ * (on Windows and macOS too), but that one would run here.
+ */
+static GBytes *
+decode_heic(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	guint   *width,
+	guint   *height,
+	GError **error
+){
+#ifdef __ANDROID__
+	return lattice_media_decode_still_android(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, width,
+	                                          height, error);
+#elif defined(LATTICE_HAVE_GLYCIN)
+	GBytes *rgba;
+	g_autoptr(GError) local = NULL;
+
+	rgba = lattice_media_decode_still_glycin(data, max_width, max_height, width, height, &local);
+	if (rgba != NULL)
+		return rgba;
+	/* libheif without its HEVC codec fails like a damaged picture: say both */
+	if (g_error_matches(local, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED))
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "this computer has no decoder for HEIC pictures");
+	else if (g_error_matches(local, LATTICE_ERROR, LATTICE_ERROR_INVALID))
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "this HEIC picture is damaged, or its codec (HEVC) is not installed");
+	else
+		g_propagate_error(error, g_steal_pointer(&local));
+	return NULL;
+#else
+	(void)data;
+	(void)max_width;
+	(void)max_height;
+	(void)width;
+	(void)height;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "this lattice cannot show HEIC pictures");
+	return NULL;
+#endif
+}
+
 /**
  * lattice_media_decode_image:
- * @data: an encoded image from a stranger (PNG, JPEG, GIF, WebP)
+ * @data: an encoded image from a stranger (PNG, JPEG, GIF, WebP, HEIC)
  * @max_width: the widest it is drawn, in pixels (1-4096)
  * @max_height: the tallest it is drawn, in pixels (1-4096)
  * @width: (out): the decoded width
@@ -957,6 +1071,12 @@ on_decode_size(
  * The type is sniffed from magic bytes; anything else is
  * %LATTICE_ERROR_INVALID.  Without gdk-pixbuf (PIXBUF=0) it fails with
  * %LATTICE_ERROR_NOT_SUPPORTED.
+ *
+ * HEIC, the format of iPhone photos, is decoded by glycin's sandboxed
+ * loader (GLYCIN=1, with libheif and an HEVC codec installed) or
+ * Android's own decoder, never in this process by a gdk-pixbuf loader;
+ * where there is neither it is %LATTICE_ERROR_NOT_SUPPORTED.  The message
+ * of either error is lattice's own and may be shown.
  *
  * Returns: (transfer full): @width x @height RGBA pixels (8 bits per
  *   channel, not premultiplied, rows of @width x 4 bytes), or %NULL
@@ -981,6 +1101,8 @@ lattice_media_decode_image(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image is empty or too large");
 		return NULL;
 	}
+	if (is_heic(g_bytes_get_data(data, NULL), g_bytes_get_size(data)))
+		return decode_heic(data, max_width, max_height, width, height, error);
 	mimetype = lattice_media_sniff_mimetype(data, NULL);
 	if (mimetype == NULL || (g_strcmp0(mimetype, "image/png") != 0 && g_strcmp0(mimetype, "image/jpeg") != 0 &&
 	                         g_strcmp0(mimetype, "image/gif") != 0 && g_strcmp0(mimetype, "image/webp") != 0))
@@ -1123,7 +1245,7 @@ decode_thread(
 
 /**
  * lattice_media_decode_image_async:
- * @data: an encoded image from a stranger (PNG, JPEG, GIF, WebP)
+ * @data: an encoded image from a stranger (PNG, JPEG, GIF, WebP, HEIC)
  * @max_width: the widest it is drawn, in pixels (1-4096)
  * @max_height: the tallest it is drawn, in pixels (1-4096)
  * @cancellable: (nullable): a #GCancellable
