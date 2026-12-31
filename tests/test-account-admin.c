@@ -576,6 +576,7 @@ test_apple_pusher(void)
 	JsonObject *aps;
 	const gchar *path = "/_matrix/push/v1/notify";
 	static const gchar *const muted[] = { "!one:mock.test", "!two:mock.test", NULL };
+	guint before;
 
 	fixture_init(&f);
 	gateway = g_strconcat(lattice_account_get_homeserver(f.account), path, NULL);
@@ -629,9 +630,18 @@ test_apple_pusher(void)
 	g_assert_false(json_object_has_member(data, "org.lattice.preview_key"));
 	g_clear_pointer(&body, json_object_unref);
 
-	/* silent, and two rooms muted on this device */
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, muted, "a key", NULL,
+	/* whole events never go to a gateway that would pass them on as they are */
+	before = th_count_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set");
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, NULL, "a key", NULL,
 	                                       mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"), ==, before);
+
+	/* silent, and two rooms muted on this device */
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.preview", NULL, FALSE, muted, "a key",
+	                                       NULL, mock_store_result, &result);
 	g_assert_true(pusher_await(&f, &result, &error));
 	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
 	data = json_object_get_object_member(body, "data");

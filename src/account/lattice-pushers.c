@@ -536,6 +536,9 @@ apple_payload(
 	return payload;
 }
 
+/* only a gateway that encrypts knows an app by a name like this */
+#define PREVIEW_APP_ID ".preview"
+
 /**
  * lattice_account_add_apple_pusher_async: (finish-func pusher_finish)
  * @self: a #LatticeAccount
@@ -563,8 +566,9 @@ apple_payload(
  *
  * With @preview_key the homeserver sends the gateway whole events, and the
  * gateway encrypts them to that key before they go to Apple.  One that does
- * not know that would pass them on as they are: @app_id must then be a name
- * that only a gateway that does knows.
+ * not know that would pass them on as they are, so @app_id must then end in
+ * `.preview`, which only a gateway that does is set up for;
+ * %LATTICE_ERROR_INVALID otherwise.
  *
  * %LATTICE_ERROR_NOT_SUPPORTED when there is no gateway at @url, and with a
  * daemon (no app has one).
@@ -597,6 +601,13 @@ lattice_account_add_apple_pusher_async(
 	task = pusher_task(self, lattice_account_add_apple_pusher_async, cancellable, callback, user_data);
 	if (task == NULL)
 		return;
+	if (preview_key != NULL && (app_id == NULL || !g_str_has_suffix(app_id, PREVIEW_APP_ID)))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                        "invalid pusher: the app id of one with previews ends in " PREVIEW_APP_ID);
+		g_object_unref(task);
+		return;
+	}
 	pusher = matrix_pusher_new_http(token != NULL ? token : "", app_id != NULL ? app_id : "", "lattice", device, NULL,
 	                                url != NULL ? url : "", preview_key != NULL ? NULL : "event_id_only", &error);
 	if (pusher == NULL)
