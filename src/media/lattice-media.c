@@ -104,7 +104,8 @@ magic_image_type(
  * and the moving "hevc" and "msf1" are none.
  *
  * Kept apart from magic_image_type(): that one lists what lattice also
- * measures and strips of its metadata, which it cannot do with these (convert_heic() makes a JPEG of one that is sent).
+ * measures and strips of its metadata, which it cannot do with these
+ * (convert_heic() makes a JPEG of one that is sent).
  */
 static gboolean
 is_heic(
@@ -1529,6 +1530,7 @@ convert_heic(
 	guint width;
 	guint height;
 	gboolean alpha;
+	gboolean four;
 
 	rgba = decode_heic(upload->data, max, max, &width, &height, &local);
 	if (rgba == NULL)
@@ -1547,14 +1549,20 @@ convert_heic(
 	alpha = FALSE;
 	for (i = 0; i < count && !alpha; i++)
 		alpha = pixels[i * 4 + 3] != 0xFF;
-	if (alpha)
+	/* a JPEG has no fourth channel; but gdk-pixbuf's writer on Android
+	 * takes every picture for RGBA, and refuses one that is not */
+#ifdef __ANDROID__
+	four = TRUE;
+#else
+	four = alpha;
+#endif
+	if (four)
 		pixbuf = gdk_pixbuf_new_from_bytes(rgba, GDK_COLORSPACE_RGB, TRUE, 8, (gint)width, (gint)height,
 		                                   (gint)width * 4);
 	else
 	{
 		g_autoptr(GBytes) packed = NULL;
 
-		/* a JPEG has no fourth channel */
 		rgb = g_malloc(count * 3);
 		for (i = 0; i < count; i++)
 			memcpy(rgb + i * 3, pixels + i * 4, 3);
@@ -1597,7 +1605,8 @@ convert_heic(
  * Reads @path (a regular file of at most LATTICE_MEDIA_MAX_UPLOAD_BYTES),
  * sniffs its type and, for images, probes the size, strips metadata (all
  * but which way up the picture is; a HEIC becomes a JPEG), optionally
- * compresses, and computes a BlurHash.  Runs on a worker thread through lattice_media_prepare_async().
+ * compresses, and computes a BlurHash.  Runs on a worker thread through
+ * lattice_media_prepare_async().
  */
 LatticeMediaUpload *
 lattice_media_prepare_sync(
