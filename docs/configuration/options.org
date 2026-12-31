@@ -299,7 +299,7 @@ Images, files and the media cache.
 - =media.cache_max_mb= :: Maximum size of the (encrypted) media cache, in MiB.
   - Type: integer 16..65536; default =512=
 
-- =media.strip_metadata= :: Remove EXIF/GPS metadata from images before upload.
+- =media.strip_metadata= :: Remove the place, the time and the camera from pictures and films before upload; what cannot be cleaned is not sent ([[file:../security/accounts.org][what that means for each kind of file]]).
   - Type: boolean; default =true=
   - Security-relevant: loosening it asks for confirmation
 

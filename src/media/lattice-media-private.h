@@ -77,6 +77,15 @@ lattice_media_prepare_sync(
 	GError       **error
 );
 
+/* lattice-media-scrub.c: films, and pictures that are not written anew */
+G_GNUC_INTERNAL gboolean
+lattice_media_scrub_internal(
+	GBytes      **data,
+	const gchar  *filename,
+	gboolean     *changed,
+	GError      **error
+);
+
 #ifdef LATTICE_HAVE_IMAGEIO
 /* lattice-animation-darwin.c: ImageIO in a sandboxed process (macOS) */
 typedef struct _LatticeImageLoader LatticeImageLoader;

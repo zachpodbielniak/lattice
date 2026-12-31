@@ -1600,11 +1600,52 @@ convert_heic(
 }
 
 /*
+ * clean_other:
+ *
+ * Takes the metadata out of a file that is no JPEG, PNG, GIF or WebP, if it
+ * is of a kind that has some.  A HEIC (by its bytes, or something only its
+ * name calls one: a sequence, a damaged photo) becomes a JPEG, which
+ * everybody can see; without a decoder for it, it stays one and is cleaned
+ * like the others.
+ */
+static gboolean
+clean_other(
+	LatticeMediaUpload  *upload,
+	gboolean             compress_images,
+	GError             **error
+){
+	g_autoptr(GError) local = NULL;
+	gboolean heic = is_heic(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data));
+
+	if (heic || lattice_media_is_heic(NULL, upload->filename))
+	{
+		if (convert_heic(upload, compress_images ? LATTICE_MEDIA_COMPRESS_MAX_DIMENSION : 4096, &local))
+			return TRUE;
+		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		{
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
+		g_debug("media: %s", local->message);
+	}
+	if (!lattice_media_scrub_internal(&upload->data, upload->filename, &upload->stripped, error))
+		return FALSE;
+	/* so that the others know what it is, by its name too */
+	if (heic)
+	{
+		g_free(upload->mimetype);
+		upload->mimetype = g_strdup("image/heic");
+	}
+	return TRUE;
+}
+
+/*
  * lattice_media_prepare_sync:
  *
  * Reads @path (a regular file of at most LATTICE_MEDIA_MAX_UPLOAD_BYTES),
  * sniffs its type and, for images, probes the size, strips metadata (all
- * but which way up the picture is; a HEIC becomes a JPEG), optionally
+ * but which way up the picture is; a HEIC becomes a JPEG; films and other
+ * pictures are cleaned where they are, or refused), optionally
  * compresses, and computes a BlurHash.  Runs on a worker thread through
  * lattice_media_prepare_async().
  */
@@ -1658,13 +1699,10 @@ lattice_media_prepare_sync(
 	upload->filename = g_filename_display_basename(path);
 	upload->mimetype = lattice_media_sniff_mimetype(upload->data, upload->filename);
 	upload->is_image = lattice_media_probe_image(upload->data, NULL, &upload->width, &upload->height, NULL);
-	/* HEIC by its bytes, or something only its name calls one (a sequence,
-	 * a damaged photo): that cannot be converted, and is not sent */
+	/* all but JPEG, PNG and WebP, which are written anew below: films, and
+	 * other pictures.  Not sent when it cannot be done */
 	magic = magic_image_type(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data));
-	if (strip_metadata && magic == NULL &&
-	    (is_heic(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data)) ||
-	     lattice_media_is_heic(NULL, upload->filename)) &&
-	    !convert_heic(upload, compress_images ? LATTICE_MEDIA_COMPRESS_MAX_DIMENSION : 4096, error))
+	if (strip_metadata && magic == NULL && !clean_other(upload, compress_images, error))
 		return NULL;
 	is_inline_type = upload->is_image && g_strcmp0(upload->mimetype, "image/gif") != 0;
 

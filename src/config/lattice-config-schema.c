@@ -283,7 +283,7 @@ static const LatticeConfigOption schema[] = {
 	{ "media.cache_max_mb", I, NF, "512", NULL, 16, 65536, NULL,
 	  "Maximum size of the (encrypted) media cache, in MiB." },
 	{ "media.strip_metadata", B, SC, "true", NULL, 0, 0, NULL,
-	  "Remove EXIF/GPS metadata from images before upload." },
+	  "Remove the place, the time and the camera from pictures and films before upload; what cannot be cleaned is not sent." },
 	{ "media.compress_images", B, NF, "true", NULL, 0, 0, NULL,
 	  "Downscale large images before upload (the original can still be sent as a file)." },
 	{ "media.macos", S, MC, NULL, NULL, 0, 0, NULL,

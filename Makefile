@@ -171,6 +171,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-polls.c \
 	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
+	src/media/lattice-media-scrub.c \
 	src/media/lattice-animation.c \
 	src/media/lattice-animation-darwin.c \
 	src/media/lattice-voice.c \
