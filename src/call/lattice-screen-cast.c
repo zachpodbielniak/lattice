@@ -28,6 +28,8 @@
 
 #include "lattice.h"
 
+#include "call/lattice-screen-private.h"
+
 #include <gio/gunixfdlist.h>
 #include <string.h>
 #include <unistd.h>
@@ -82,6 +84,8 @@ struct _LatticeScreenCast
 	guint32          cursor;
 	guint32          version;
 	gulong           cancel_id;
+
+	gboolean         on_phone;       /* Android was asked, not the portal */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeScreenCast, lattice_screen_cast, G_TYPE_OBJECT)
@@ -105,6 +109,17 @@ enum
 static guint signals[N_SIGNALS];
 
 static void finish(LatticeScreenCast *self, GError *error);
+
+/* The frontend's way to Android's capture.  A phone has one screen, so one
+ * cast at a time has it.  Main thread only. */
+static struct
+{
+	LatticeScreenPhoneAsk   ask;
+	LatticeScreenPhoneShow  show;
+	LatticeScreenPhoneStop  stop;
+	gpointer                user_data;
+	LatticeScreenCast      *cast;       /* not a ref */
+} phone;
 
 static void
 lattice_screen_cast_dispose(
@@ -242,6 +257,18 @@ static void
 close_session(
 	LatticeScreenCast *self
 ){
+	if (self->on_phone)
+	{
+		self->on_phone = FALSE;
+		if (phone.cast == self)
+		{
+			phone.cast = NULL;
+			/* first the capture, then where its pictures went */
+			if (phone.stop != NULL)
+				phone.stop(phone.user_data);
+			lattice_screen_feed_close_internal();
+		}
+	}
 	if (self->closed_sub != 0)
 	{
 		g_dbus_connection_signal_unsubscribe(self->bus, self->closed_sub);
@@ -325,6 +352,136 @@ on_session_closed(
 	lattice_screen_cast_stop(self);
 	if (was_active)
 		g_signal_emit(self, signals[SIGNAL_CLOSED], 0);
+}
+
+/* ── Android's capture ───────────────────────────────────────────────── */
+
+/**
+ * lattice_screen_cast_set_phone: (skip)
+ * @ask: (nullable): shows Android's question; %NULL when there is no way to
+ * @show: sends the pictures somewhere
+ * @stop: ends the capture
+ * @user_data: data for all three
+ *
+ * Android has no ScreenCast portal: only its own question, which needs a
+ * window, lets an app see the screen.  The frontend that has one says how
+ * here, and passes on what happens to lattice_screen_cast_phone_event().
+ * From then on lattice_screen_cast_start_async() asks that way.
+ *
+ * Since: 0.74.0
+ */
+void
+lattice_screen_cast_set_phone(
+	LatticeScreenPhoneAsk  ask,
+	LatticeScreenPhoneShow show,
+	LatticeScreenPhoneStop stop,
+	gpointer               user_data
+){
+	g_return_if_fail(ask == NULL || (show != NULL && stop != NULL));
+	phone.ask = ask;
+	phone.show = show;
+	phone.stop = stop;
+	phone.user_data = user_data;
+}
+
+/* Whether a frontend can ask Android. */
+gboolean
+lattice_screen_cast_has_phone_internal(void)
+{
+	return phone.ask != NULL;
+}
+
+/* A place for pictures of the screen, which is @width x @height, and the
+ * capture goes there. */
+static gboolean
+show_on_phone(
+	gint     width,
+	gint     height,
+	GError **error
+){
+	gpointer window;
+	gboolean ok;
+
+	if (width < 1 || height < 1)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the screen has no size");
+		return FALSE;
+	}
+	window = lattice_screen_feed_open_internal(&width, &height, error);
+	ok = window != NULL && phone.show(window, width, height, phone.user_data, error);
+	/* the one before is not written to any more */
+	lattice_screen_feed_forget_internal();
+	return ok;
+}
+
+/**
+ * lattice_screen_cast_phone_event:
+ * @event: what happened
+ * @width: the width of the screen, with %LATTICE_SCREEN_PHONE_READY and
+ *   %LATTICE_SCREEN_PHONE_RESIZED
+ * @height: its height
+ *
+ * What Android says about the capture that lattice_screen_cast_set_phone()
+ * lets lattice ask for.  Main thread only.
+ *
+ * Since: 0.74.0
+ */
+void
+lattice_screen_cast_phone_event(
+	LatticeScreenPhoneEvent event,
+	gint                    width,
+	gint                    height
+){
+	LatticeScreenCast *self = phone.cast;
+	g_autoptr(GError) error = NULL;
+
+	if (self == NULL)
+		return;
+	g_object_ref(self);
+	switch (event)
+	{
+	case LATTICE_SCREEN_PHONE_READY:
+		if (self->task != NULL)
+			(void)show_on_phone(width, height, &error);
+		if (error != NULL)
+			g_prefix_error_literal(&error, "Android shows no picture of the screen: ");
+		if (self->task != NULL)
+			finish(self, g_steal_pointer(&error));
+		break;
+	case LATTICE_SCREEN_PHONE_RESIZED:
+		if (self->active && !show_on_phone(width, height, &error))
+			g_message("call: the screen turned, and its picture did not: %s", error->message);
+		break;
+	case LATTICE_SCREEN_PHONE_REFUSED:
+	case LATTICE_SCREEN_PHONE_ENDED:
+	default:
+		if (self->task != NULL)
+			finish(self, g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "Screen sharing was not allowed"));
+		else if (self->active)
+		{
+			lattice_screen_cast_stop(self);
+			g_signal_emit(self, signals[SIGNAL_CLOSED], 0);
+		}
+		break;
+	}
+	g_object_unref(self);
+}
+
+static void
+ask_phone(
+	LatticeScreenCast *self
+){
+	GError *error = NULL;
+
+	if (phone.cast != NULL)
+	{
+		finish(self, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "A screen is already being shared"));
+		return;
+	}
+	phone.cast = self;
+	self->on_phone = TRUE;
+	if (!phone.ask(phone.user_data, &error))
+		finish(self, error);
 }
 
 static void request(LatticeScreenCast *self, const gchar *method, const gchar *session, gboolean with_parent);
@@ -692,6 +849,9 @@ lattice_screen_cast_new(void)
  * @callback: (scope async): called when the user picked (or did not)
  * @user_data: data for @callback
  *
+ * On Android it shows the system's own question instead, through
+ * lattice_screen_cast_set_phone().  Elsewhere:
+ *
  * Asks the desktop, through the XDG ScreenCast portal on the session bus,
  * which screen or window to share.  The desktop always shows its picker:
  * nothing is persisted and no restore token is ever sent.  Fails with
@@ -726,6 +886,11 @@ lattice_screen_cast_start_async(
 	                               g_utf8_validate(parent_window, -1, NULL) ? parent_window : "");
 	if (cancellable != NULL)
 		self->cancel_id = g_cancellable_connect(cancellable, G_CALLBACK(on_cancelled_main), self, NULL);
+	if (phone.ask != NULL)
+	{
+		ask_phone(self);
+		return;
+	}
 	g_bus_get(G_BUS_TYPE_SESSION, cancellable, on_bus, g_object_ref(self));
 }
 

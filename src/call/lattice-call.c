@@ -49,6 +49,7 @@
 
 #include "lattice.h"
 #include "call/lattice-call-private.h"
+#include "call/lattice-screen-private.h"
 #include "ipc/lattice-remote-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
@@ -2396,10 +2397,10 @@ lattice_call_check_screen_share(
 		return FALSE;
 	}
 #ifdef __ANDROID__
-	if (!self->demo)
+	if (!self->demo && !lattice_screen_cast_has_phone_internal())
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
-		                    "Sharing the screen is not possible on Android yet");
+		                    "This frontend cannot ask Android for the screen");
 		return FALSE;
 	}
 #endif

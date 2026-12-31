@@ -114,7 +114,7 @@ The job runs in =git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all        # makes the toolchain image, when there is none
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ci-image
 podman login git.podbielniak.com                             # a token with the write:package scope
-podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.13.0
+podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.14.0
 #+end_src
 
 - =ci-image= takes libredroid and yaml-glib as they are committed, and records libredroid's commit in the label =org.lattice.libredroid.commit=.
@@ -129,10 +129,10 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 | Feature | On Android |
 |---------+------------|
 | Chat, encryption, verification, rooms, threads, search, themes, QR codes to show | built in |
-| Messages while the app is not on the screen | yes ([[*Running in the background][below]]): lattice stays connected and notifies, until Android ends it or the phone restarts. There is no push. On the screen it asks the server at once when you come back, and when the phone changes networks or has one again |
+| Messages while the app is not on the screen | yes ([[*Running in the background][below]]): lattice stays connected and notifies, until Android ends it or the phone restarts. After that, push tells of new messages, once you turn it on ([[*Push][below]]). On the screen it asks the server at once when you come back, and when the phone changes networks or has one again |
 | Sharing from other apps | yes ([[*Sharing to lattice][below]]): text, links and files, with the rooms you wrote in last in the share sheet |
 | Notifications | yes, Android's own; a tap opens the room. There is no tray |
-| Voice and video calls | yes ([[*Calls][below]]), without sharing the screen. While lattice is not on the screen, a call comes as a notification |
+| Voice and video calls | yes ([[*Calls][below]]), with sharing the screen. While lattice is not on the screen, a call comes as a notification |
 | Voice messages, sound and video files | no: =GST=0= |
 | Plugins (Lua, Tallow) | the built-in ones are in the APK, all off until you turn one on (Preferences, Plugins). A =files= scope means lattice's own folder there, as an app sees no other |
 | AI, scanning a QR code, =.wasticker= archives | no |
@@ -198,6 +198,18 @@ It is not lattice's daemon. The daemon is a second process, and it could not ope
 
 Some phone makers end apps in the background in spite of all this; their settings for the battery have a list of exceptions.
 
+** Push
+
+The service above ends when Android ends lattice, and after a restart of the phone nothing starts it. With =notifications.push= (off at first) you are told of new messages even then, through [[https://unifiedpush.org][UnifiedPush]]: another app on the phone, the distributor, keeps one connection to its server for all apps. Install one first, such as ntfy.
+
+- *Turning it on:* the distributor gives lattice an address, and lattice tells each account's homeserver to send there (=clients/gtk/lattice-gtk-push-android.c=, =lattice_account_set_unified_push_async()=). With several distributors Android asks which.
+- *What you see:* "New message", without a name or a text; a tap opens lattice, which asks for your finger as always. It is taken away when you open lattice, or when you read everything elsewhere.
+- *While lattice runs* with its service, or is on the screen, a push only makes it ask its servers at once, and its own notification comes.
+- *Who learns what:* the distributor's server sees when a message comes, the ids of its room and event, and the unread count. Not the text, the sender or a name: the pusher is =event_id_only=.
+- *The gateway* turns what a homeserver says into what a distributor takes. ntfy's servers have one, and lattice asks before it registers anything; for others =notifications.push_gateway= names one.
+- *Muted rooms* are left out on the phone. They are not sent anywhere.
+- *Not lattice's program:* the part that shows the notification is a small process of its own (=libredroid-push.h=), which does not start GTK and cannot open the store.
+
 ** Text from the keyboard
 
 libredroid's GTK gives the keyboard the text of the field (=keyboard-text.patch=), so that it can correct, suggest and swipe. The message field asks for corrections and for capitals at the start of a sentence (=GTK_INPUT_HINT_SPELLCHECK=, =GTK_INPUT_HINT_UPPERCASE_SENTENCES=). A new field for a name, an address or a code should have =GTK_INPUT_HINT_NO_SPELLCHECK=, and one for a secret is a password entry: the keyboard is then asked to learn nothing from it.
@@ -213,7 +225,7 @@ A call is the same one as on the desktop ([[file:../calls/index.org][calls]]): L
 - *Screen off.* =libredroid_call_start()= runs a foreground service of the types microphone and camera, with "In a call" in the notification shade, and keeps the processor awake; a video call keeps the screen on. =libredroid_call_stop()= ends it.
 - *Layout.* Two people are one above the other while the phone is upright; a narrow window has at most two tiles in a row.
 - *The device menu* is filled as soon as the call is joined: a menu that changes its size while Android opens it is closed at once.
-- *Screen sharing* is hidden: Android has no ScreenCast portal.
+- *Screen sharing.* Android has no ScreenCast portal; its own question, asked each time, takes the portal's place (=libredroid-screen.h=, =lattice_screen_cast_set_phone()=). A foreground service of the type mediaProjection runs meanwhile, and Android shows that the screen is seen. The pictures go into an =AImageReader= of at most 1920x1080, which =latticescreensrc= (=src/call/lattice-screen-android.c=) reads: at most 15 a second, and the last one again each second while nothing changes. After a turn or an unfolding a new reader has the new shape. Ending it in Android's bar ends the sharing, not the call. What other apps show is seen too, notifications included, unless you pick one app in the question (Android 14 and newer).
 
 To try one in the emulator (=-no-audio=, camera =emulated=), a homeserver with a LiveKit SFU on this computer is enough: =adb reverse= for its ports, and =rtc.node_ip: 10.0.2.2= in LiveKit's configuration, this computer as the emulator sees it.
 

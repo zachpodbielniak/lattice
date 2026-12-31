@@ -15,7 +15,7 @@ lattice makes group voice and video calls, with screen sharing, the way Element 
 | =LatticeCall= | =src/call/lattice-call.c= | one per room: state, participants, toggles, devices, ringing, the encryption gate, the commands |
 | =LatticeCallParticipant= | =src/call/lattice-call-participant.c= | one device in the call: who, media, speaking, encryption, trust, video frames |
 | =LatticeCallDevice= | =src/call/lattice-call-device.c= | a microphone or camera to choose |
-| =LatticeScreenCast= | =src/call/lattice-screen-cast.c= | the XDG ScreenCast portal: which screen or window to share (asked every time) |
+| =LatticeScreenCast= | =src/call/lattice-screen-cast.c= | the XDG ScreenCast portal, or Android's own question: which screen or window to share (asked every time) |
 | MatrixRTC glue | =src/call/lattice-call-rtc.c= | the only file that includes =matrix-glib-rtc.h= (=CALLS=1=) |
 | the demo | =src/call/lattice-call-demo.c= | synthetic participants, test-pattern video |
 | GTK | =clients/gtk/lattice-gtk-call.c= | header buttons, banners, the call grid, the incoming card |
@@ -266,7 +266,7 @@ The same calls with a camera source, a device list and a foreground service of t
 
 * Limitations
 
-- Android: the screen cannot be shared (another's shared screen is shown), and a call rings only while the app is on the screen.
+- Android: a call rings only while the app is on the screen; else it comes as a notification, and not at all once Android has ended lattice.
 - Interoperability was run against real servers in both directions (see "Interoperability"), with one LiveKit SFU.
 - One SFU per call (no multi-SFU subscriptions); one joined call per process.
 - The camera stays open while muted in a video call (see Privacy).

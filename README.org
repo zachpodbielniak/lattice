@@ -82,7 +82,7 @@ Every frontend builds there, with the same =make install-deps= and =make= as on 
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all   # build/release-android-aarch64/lattice.apk
 #+end_src
 
-The GTK frontend as an app, without calls, plugins, notifications or anything in the background. See [[file:docs/development/android.org][docs/development/android.org]].
+The GTK frontend as an app, with calls, notifications and plugins. See [[file:docs/development/android.org][docs/development/android.org]].
 
 * Signing in
 

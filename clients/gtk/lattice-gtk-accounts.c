@@ -746,7 +746,7 @@ lattice_gtk_accounts_start(
 	if (self->smoke)
 		lattice_account_manager_use_memory_secrets(manager);
 	lattice_gtk_held_start(self);
-#ifdef LATTICE_GTK_IOS
+#if defined(LATTICE_GTK_IOS) || defined(__ANDROID__)
 	lattice_gtk_push_start(self);
 #endif
 	lattice_gtk_accounts_load(self);
@@ -758,7 +758,7 @@ lattice_gtk_accounts_stop(
 	LatticeGtkBackend *self
 ){
 	lattice_gtk_held_stop(self);
-#ifdef LATTICE_GTK_IOS
+#if defined(LATTICE_GTK_IOS) || defined(__ANDROID__)
 	lattice_gtk_push_stop(self);
 #endif
 	if (self->notifier != NULL)

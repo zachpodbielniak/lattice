@@ -247,6 +247,7 @@ LIB_SOURCES = \
 	src/call/lattice-call-android.c \
 	src/call/lattice-call-demo.c \
 	src/call/lattice-call-recorder.c \
+	src/call/lattice-screen-android.c \
 	src/call/lattice-screen-cast.c \
 	$(if $(filter 1,$(WINDOWS)),src/compat/lattice-windows.c)
 

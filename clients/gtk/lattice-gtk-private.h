@@ -119,7 +119,7 @@ typedef struct _LatticeGtkBackground LatticeGtkBackground;
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
 typedef struct _LatticeGtkHeld LatticeGtkHeld;
-#ifdef LATTICE_GTK_IOS
+#if defined(LATTICE_GTK_IOS) || defined(__ANDROID__)
 typedef struct _LatticeGtkPush LatticeGtkPush;
 #endif
 typedef struct _LatticeGtkChat LatticeGtkChat;
@@ -240,7 +240,7 @@ struct _LatticeGtkBackend
 	GtkWidget           *account_popover;  /* weak */
 	GObject             *notifier;         /* LatticeNotifier */
 	GObject             *prompt;           /* LatticeSecretPrompt */
-#ifdef LATTICE_GTK_IOS
+#if defined(LATTICE_GTK_IOS) || defined(__ANDROID__)
 	LatticeGtkPush      *push;             /* lattice-gtk-push.c */
 #endif
 	LatticeSystemKey    *system_key;       /* Android's or iOS's; NULL elsewhere */
@@ -596,6 +596,11 @@ lattice_gtk_background_teardown(
 	LatticeGtkBackend *self
 );
 
+gboolean
+lattice_gtk_background_is_running(
+	LatticeGtkBackend *self
+);
+
 #ifdef __ANDROID__
 gboolean
 lattice_gtk_background_notify(
@@ -868,8 +873,9 @@ lattice_gtk_create_space_show(
 	LatticeGtkBackend *self
 );
 
-/* lattice-gtk-push.c: notifications through Apple */
-#ifdef LATTICE_GTK_IOS
+/* lattice-gtk-push.c: notifications through Apple;
+ * lattice-gtk-push-android.c: through UnifiedPush, the first two alone */
+#if defined(LATTICE_GTK_IOS) || defined(__ANDROID__)
 void
 lattice_gtk_push_start(
 	LatticeGtkBackend *self
@@ -879,6 +885,9 @@ void
 lattice_gtk_push_stop(
 	LatticeGtkBackend *self
 );
+#endif
+
+#ifdef LATTICE_GTK_IOS
 
 void
 lattice_gtk_push_accounts_loaded(

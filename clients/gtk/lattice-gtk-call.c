@@ -51,6 +51,7 @@
 #endif
 #ifdef __ANDROID__
 #include <libredroid-call.h>
+#include <libredroid-screen.h>
 #endif
 
 /* a window less high than this has small tiles */
@@ -1159,6 +1160,60 @@ on_handle_exported(
 }
 #endif
 
+#ifdef __ANDROID__
+/* ── the screen of the phone (lattice_screen_cast_set_phone()) ───────── */
+
+static void
+on_phone_screen(
+	LibredroidScreenEvent event,
+	gint                  width,
+	gint                  height,
+	gpointer              user_data
+){
+	(void)user_data;
+	lattice_screen_cast_phone_event(event == LIBREDROID_SCREEN_READY ? LATTICE_SCREEN_PHONE_READY :
+	                                event == LIBREDROID_SCREEN_REFUSED ? LATTICE_SCREEN_PHONE_REFUSED :
+	                                event == LIBREDROID_SCREEN_RESIZED ? LATTICE_SCREEN_PHONE_RESIZED :
+	                                LATTICE_SCREEN_PHONE_ENDED, width, height);
+}
+
+static gboolean
+ask_phone_screen(
+	gpointer   user_data,
+	GError   **error
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->window == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "lattice has no window to ask from");
+		return FALSE;
+	}
+	return libredroid_screen_ask(GTK_WINDOW(self->window), "Sharing your screen in a call", on_phone_screen, self,
+	                             error);
+}
+
+static gboolean
+show_phone_screen(
+	gpointer   window,
+	gint       width,
+	gint       height,
+	gpointer   user_data,
+	GError   **error
+){
+	(void)user_data;
+	return libredroid_screen_show(window, width, height, error);
+}
+
+static void
+stop_phone_screen(
+	gpointer user_data
+){
+	(void)user_data;
+	libredroid_screen_stop();
+}
+#endif
+
 /*
  * share_screen:
  *
@@ -1517,10 +1572,6 @@ lattice_gtk_call_view_new(
 	view->share = control_button("screen-shared-symbolic", "lattice-call-control");
 	gtk_widget_set_tooltip_text(view->share, "Share your screen");
 	g_signal_connect(view->share, "clicked", G_CALLBACK(on_share_clicked), view);
-#ifdef __ANDROID__
-	/* not possible yet (lattice_call_check_screen_share()) */
-	gtk_widget_set_visible(view->share, FALSE);
-#endif
 	gtk_box_append(GTK_BOX(controls), view->share);
 	view->devices = gtk_menu_button_new();
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(view->devices), "emblem-system-symbolic");
@@ -2163,6 +2214,7 @@ lattice_gtk_call_track(
 	if (call != NULL)
 		g_signal_connect(call, "notify::joined", G_CALLBACK(on_active_joined), self);
 #ifdef __ANDROID__
+	lattice_screen_cast_set_phone(ask_phone_screen, show_phone_screen, stop_phone_screen, self);
 	if (call != NULL)
 		g_signal_connect(call, "notify::camera-enabled", G_CALLBACK(on_active_joined), self);
 	if (self->window != NULL && !self->phone_turns)
