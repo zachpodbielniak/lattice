@@ -1975,7 +1975,7 @@ custom_name(
  *
  * Returns: (transfer full): the text
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 gchar *
 lattice_chat_controller_name_reaction(
@@ -2017,7 +2017,7 @@ by_collation(
  *
  * Returns: (transfer full): the sentence
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 gchar *
 lattice_chat_controller_describe_reactors(

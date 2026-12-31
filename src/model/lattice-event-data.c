@@ -431,7 +431,7 @@ lattice_event_data_set_relation(
  * The name is the sender's word: one that is no shortcode
  * (lattice_sticker_validate_shortcode()) is dropped.
  *
- * Since: 0.72.0
+ * Since: 0.73.0
  */
 void
 lattice_event_data_set_reaction_shortcode(
