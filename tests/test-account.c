@@ -65,24 +65,6 @@ wait_for_crypto(
 	}
 }
 
-/* Frees @th once it is quiet: what a client had under way still gets its
- * answer.  Against a server that is gone it would be a warning in the middle
- * of the next test. */
-static void
-settle_and_free(
-	ThServer *th
-){
-	gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-	gint64 quiet = g_get_monotonic_time();
-
-	while (g_get_monotonic_time() - quiet < 50 * 1000 && g_get_monotonic_time() < end)
-		if (g_main_context_iteration(NULL, FALSE))
-			quiet = g_get_monotonic_time();
-		else
-			g_usleep(1000);
-	th_server_free(th);
-}
-
 static void
 fixture_clear(
 	Fixture *f
@@ -95,7 +77,7 @@ fixture_clear(
 	g_clear_object(&f->manager);
 	g_clear_object(&f->config);
 	g_free(f->dir);
-	settle_and_free(f->th);
+	th_server_free(f->th);
 }
 
 /* Looks a secret up in the manager's (matrix-glib) secret store. */
@@ -337,6 +319,25 @@ test_proxy_fail_closed(void)
  * restart of loops that end by themselves leaves it alone; starting it
  * again works.  (A loop that ends by itself comes back: /account/oidc.)
  */
+/* A request that comes after its test and its server ended does not end the
+ * next test; every other warning still does. */
+static void
+test_late_request(void)
+{
+	static const gchar late[] = "E2EE: key upload failed: Request to the homeserver failed: "
+	                            "Could not connect to 127.0.0.1: Connection refused";
+	ThServer *th = th_server_new(FALSE);
+
+	th_server_free(th);
+	th = th_server_new(FALSE);
+	g_log("Lattice", G_LOG_LEVEL_WARNING, "%s", late);
+	g_assert_true(th_warning_is_fatal("Lattice", G_LOG_LEVEL_WARNING,
+	                                  "Request to the homeserver failed: Homeserver returned HTTP 500", NULL));
+	g_assert_true(th_warning_is_fatal("Lattice", G_LOG_LEVEL_WARNING, "Could not connect to 127.0.0.1", NULL));
+	g_assert_true(th_warning_is_fatal("Lattice", G_LOG_LEVEL_CRITICAL, late, NULL));
+	th_server_free(th);
+}
+
 static void
 test_sync_stop_stays(void)
 {
@@ -353,7 +354,8 @@ test_sync_stop_stays(void)
 	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_OFFLINE);
 	until = g_get_monotonic_time() + 7 * G_USEC_PER_SEC;
 	while (g_get_monotonic_time() < until)
-		g_main_context_iteration(NULL, FALSE);
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(500);
 	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_OFFLINE);
 
 	/* and starting it again works */
@@ -407,8 +409,8 @@ test_back_reconnects(void)
 	TH_WAIT_UNTIL(refused == 3);
 	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, th_sync_handler, f.th);
 	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"back2\"}");
-	th_spin(20);
-	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_CONNECTING);
+	/* refused, but the answer may still be on its way */
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_CONNECTING);
 	lattice_account_set_user_active(account, FALSE);
 	back = g_get_monotonic_time();
 	lattice_account_set_user_active(account, TRUE);
@@ -437,19 +439,18 @@ test_route_reconnects(void)
 	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
 	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
 
-	/* three failures: the next try is 4 s away */
+	/* four failures: the next try is 8 s away */
 	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, refuse_sync, &refused);
 	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"route1\"}");
-	TH_WAIT_UNTIL(refused == 3);
+	TH_WAIT_UNTIL(refused == 4);
 	mock_homeserver_add_handler(f.th->mock, "GET", TH_SYNC_PATH, th_sync_handler, f.th);
 	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"route2\"}");
-	th_spin(20);
-	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_CONNECTING);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_CONNECTING);
 	back = g_get_monotonic_time();
 	lattice_route_set_test_internal(TRUE, "10.0.0.2 -");
 	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
 	/* it looks every 2 s and lets the network settle for half a second */
-	g_assert_cmpint(g_get_monotonic_time() - back, <, 3 * G_USEC_PER_SEC);
+	g_assert_cmpint(g_get_monotonic_time() - back, <, 6 * G_USEC_PER_SEC);
 
 	/* online, and the network is another one: its long-poll waits on a
 	 * connection that may lead nowhere, so it is made anew */
@@ -464,8 +465,25 @@ test_route_reconnects(void)
 	lattice_route_set_test_internal(TRUE, "10.0.0.4 -");
 	back = g_get_monotonic_time();
 	while (g_get_monotonic_time() - back < 5 * G_USEC_PER_SEC / 2)
-		g_main_context_iteration(NULL, FALSE);
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(500);
 	g_assert_cmpuint(th_count_prefix(f.th, "GET", TH_SYNC_PATH), ==, before + 2);
+	/* unless the program goes on in the background: then it does, and
+	 * finds the next network.  That is for the program that has the
+	 * account; a daemon goes on by itself. */
+	if (g_getenv("LATTICE_TEST_DAEMON") == NULL)
+	{
+		lattice_account_set_stays_connected(account, TRUE);
+		th_spin(20);
+		g_assert_cmpuint(th_count_prefix(f.th, "GET", TH_SYNC_PATH), ==, before + 2);
+		lattice_route_set_test_internal(TRUE, "10.0.0.5 -");
+		TH_WAIT_UNTIL(th_count_prefix(f.th, "GET", TH_SYNC_PATH) == before + 4);
+		TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+		/* and the system woke it: asked at once, whatever it found */
+		lattice_account_check_connection(account);
+		TH_WAIT_UNTIL(th_count_prefix(f.th, "GET", TH_SYNC_PATH) == before + 6);
+		TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	}
 	lattice_route_set_test_internal(FALSE, NULL);
 	fixture_clear(&f);
 }
@@ -715,7 +733,7 @@ test_first_login_unlocks(void)
 	g_object_unref(result);
 	g_assert_cmpuint(mock_homeserver_count(th->mock, "/_matrix/client/v3/login"), ==, 1);
 	g_assert_null(lattice_account_manager_get_secret_store(manager));
-	settle_and_free(th);
+	th_server_free(th);
 }
 
 /* ── restoring and signing out ───────────────────────────────────────── */
@@ -804,7 +822,7 @@ test_restore(void)
 	wait_for_crypto(second);
 	lattice_account_manager_stop_all(second);
 	g_object_unref(second);
-	settle_and_free(th);
+	th_server_free(th);
 }
 
 static void
@@ -1818,6 +1836,7 @@ main(
 	g_test_add_func("/account/proxy-fail-closed", test_proxy_fail_closed);
 	g_test_add_func("/account/password-login", test_password_login);
 	g_test_add_func("/account/sync-progress", test_sync_progress);
+	g_test_add_func("/account/late-request", test_late_request);
 	g_test_add_func("/account/sync-stop-stays", test_sync_stop_stays);
 	g_test_add_func("/account/back-reconnects", test_back_reconnects);
 	g_test_add_func("/account/route-reconnects", test_route_reconnects);

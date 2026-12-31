@@ -334,6 +334,17 @@ lattice_account_set_user_active(
 	gboolean        active
 );
 
+void
+lattice_account_set_stays_connected(
+	LatticeAccount *self,
+	gboolean        stays
+);
+
+void
+lattice_account_check_connection(
+	LatticeAccount *self
+);
+
 GListModel *
 lattice_account_get_scheduled_messages(
 	LatticeAccount *self

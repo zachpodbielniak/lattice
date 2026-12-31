@@ -2167,11 +2167,8 @@ lattice_gtk_call_track(
 		g_signal_connect(call, "notify::camera-enabled", G_CALLBACK(on_active_joined), self);
 	if (self->window != NULL && !self->phone_turns)
 	{
-		GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(self->window));
-
-		if (surface != NULL)
-			g_signal_connect(surface, "layout", G_CALLBACK(on_phone_turned), self);
-		self->phone_turns = surface != NULL;
+		lattice_gtk_window_follow_surface(self->window, "layout", G_CALLBACK(on_phone_turned), self);
+		self->phone_turns = TRUE;
 	}
 #endif
 }

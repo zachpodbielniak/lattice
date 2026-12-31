@@ -53,7 +53,7 @@ struct _LatticeGtkBackground
 	gboolean           asking;        /* a question is on the screen, or was in this run */
 };
 
-static void settle_later(LatticeGtkBackground *bg);
+static void tell_android(LatticeGtkBackground *bg);
 
 static gboolean
 is_wanted(
@@ -141,8 +141,11 @@ on_notifications_answer(
 	g_autofree gchar *path = NULL;
 	g_autoptr(GFile) file = NULL;
 
-	/* without them lattice still stays connected */
-	(void)libredroid_request_permission_finish(GTK_WINDOW(source), result, NULL);
+	/* without them lattice still stays connected; the service began before
+	 * they were allowed, and its notification was not shown */
+	if (libredroid_request_permission_finish(GTK_WINDOW(source), result, NULL) && bg != NULL && bg->running &&
+	    self->window != NULL)
+		tell_android(bg);
 	if (bg != NULL)
 	{
 		path = asked_path(bg);
@@ -176,6 +179,25 @@ stop(
 		lattice_app_set_stays_connected(bg->backend->app, FALSE);
 }
 
+/* Starts the service, or shows its notification again. */
+static void
+tell_android(
+	LatticeGtkBackground *bg
+){
+	LatticeGtkBackend *self = bg->backend;
+	g_autoptr(GError) error = NULL;
+
+	if (libredroid_background_start(GTK_WINDOW(self->window), "Connected",
+	                                "New messages arrive while lattice is closed", on_woken, bg, &error))
+	{
+		bg->running = TRUE;
+		lattice_app_set_stays_connected(self->app, TRUE);
+	}
+	else
+		/* once more when the window is in front again */
+		g_message("lattice cannot stay connected in the background: %s", error->message);
+}
+
 /* The accounts, the option or the window changed, and it has settled. */
 static gboolean
 on_settled(
@@ -183,7 +205,6 @@ on_settled(
 ){
 	LatticeGtkBackground *bg = user_data;
 	LatticeGtkBackend *self = bg->backend;
-	g_autoptr(GError) error = NULL;
 
 	bg->settle_id = 0;
 	/* the accounts are still being read: this comes again */
@@ -198,16 +219,7 @@ on_settled(
 	if (!lattice_gtk_window_in_front(self->window))
 		return G_SOURCE_REMOVE;
 	if (!bg->running)
-	{
-		bg->running = libredroid_background_start(GTK_WINDOW(self->window), "Connected",
-		                                          "New messages arrive while lattice is closed", on_woken, bg,
-		                                          &error);
-		if (bg->running)
-			lattice_app_set_stays_connected(self->app, TRUE);
-		else
-			/* once more when the window is in front again */
-			g_message("lattice cannot stay connected in the background: %s", error->message);
-	}
+		tell_android(bg);
 	if (!bg->asking && lattice_gtk_window_in_use(self))
 	{
 		bg->asking = TRUE;

@@ -28,7 +28,7 @@ jobs:
     name: Android APK (aarch64)
     runs-on: docker
     container:
-      image: ${{ vars.LATTICE_ANDROID_IMAGE || 'git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.12.0' }}
+      image: ${{ vars.LATTICE_ANDROID_IMAGE || 'git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.13.0' }}
     defaults:
       run:
         shell: bash

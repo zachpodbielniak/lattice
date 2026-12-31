@@ -3804,6 +3804,7 @@ on_activate(
 		lattice_gtk_lock_show_page(self);
 
 	lattice_gtk_share_start(self);
+	lattice_gtk_background_start(self);
 	/* the demo's media picker, open (screenshots, make gui-drive) */
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
 		lattice_app_open_demo_media_picker(self->app, self->chat->room_id != NULL ? self->chat->room_id
@@ -4092,6 +4093,7 @@ gtk_backend_run(
 	/* the panes are gone: the pasted images go too (wiped on the I/O
 	 * thread, which main() flushes before exiting) */
 	lattice_gtk_share_teardown(self);
+	lattice_gtk_background_teardown(self);
 	g_clear_pointer(&self->pasted_dirs, g_ptr_array_unref);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);

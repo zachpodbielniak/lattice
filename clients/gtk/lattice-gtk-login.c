@@ -497,6 +497,8 @@ server_page(
 	login->server_entry = adw_entry_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(login->server_entry), "Homeserver");
 	gtk_editable_set_text(GTK_EDITABLE(login->server_entry), "matrix.org");
+	adw_entry_row_set_input_purpose(ADW_ENTRY_ROW(login->server_entry), GTK_INPUT_PURPOSE_URL);
+	adw_entry_row_set_input_hints(ADW_ENTRY_ROW(login->server_entry), GTK_INPUT_HINT_NO_SPELLCHECK);
 	g_signal_connect(login->server_entry, "entry-activated", G_CALLBACK(on_continue), login);
 	gtk_list_box_append(GTK_LIST_BOX(list), login->server_entry);
 	gtk_box_append(GTK_BOX(column), list);
@@ -541,6 +543,8 @@ methods_page(
 	gtk_widget_add_css_class(list, "boxed-list");
 	login->user_entry = adw_entry_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(login->user_entry), "User name or Matrix ID");
+	adw_entry_row_set_input_hints(ADW_ENTRY_ROW(login->user_entry),
+	                              GTK_INPUT_HINT_NO_SPELLCHECK | GTK_INPUT_HINT_LOWERCASE);
 	gtk_list_box_append(GTK_LIST_BOX(list), login->user_entry);
 	login->password_entry = adw_password_entry_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(login->password_entry), "Password");

@@ -132,6 +132,10 @@ ui:
   # type: boolean, default: true
   share_rooms: true
 
+  # Stay connected while lattice is not on the screen, so that messages arrive and are notified at once (GTK on Android). Android shows a quiet notification meanwhile, and it takes some battery. After the phone was switched off, or Android ended lattice, open it once. Off, messages come in when you open lattice.
+  # type: boolean, default: true
+  background: true
+
   # Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit.
   # type: boolean, default: false
   close_to_tray: false

@@ -130,6 +130,10 @@ static const LatticeConfigOption schema[] = {
 	  "Offer the rooms you wrote in last in Android's share sheet, and on a long press on lattice's icon (GTK on "
 	  "Android). Android then keeps the names and pictures of up to eight rooms outside of lattice, and shows them "
 	  "while lattice is locked too. Off, lattice asks for the room after you chose it in the share sheet." },
+	{ "ui.background", B, NF, "true", NULL, 0, 0, NULL,
+	  "Stay connected while lattice is not on the screen, so that messages arrive and are notified at once (GTK on "
+	  "Android). Android shows a quiet notification meanwhile, and it takes some battery. After the phone was "
+	  "switched off, or Android ended lattice, open it once. Off, messages come in when you open lattice." },
 	{ "ui.close_to_tray", B, NF, "false", NULL, 0, 0, NULL,
 	  "Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); "
 	  "without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit." },

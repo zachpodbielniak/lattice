@@ -65,6 +65,8 @@ struct _LatticeApp
 	LatticeAi               *ai;        /* lazy */
 	LatticeWidgetRegistry   *widgets;   /* lazy */
 	LatticeAccountManager   *accounts;
+	gboolean                 stays;     /* the accounts stay connected (lattice_app_set_stays_connected()) */
+	gboolean                 stays_followed; /* later accounts, too */
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
 	LatticeRoomListModel    *empty_rooms;
 	LatticeAppLock          *app_lock;
@@ -3271,6 +3273,80 @@ lattice_app_set_user_active(
 		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
 
 		lattice_account_set_user_active(account, active);
+	}
+}
+
+/* An account was added: it does as the others. */
+static void
+on_stays_accounts(
+	GListModel *accounts,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	LatticeApp *self = LATTICE_APP(user_data);
+	guint i;
+
+	(void)removed;
+	for (i = position; i < position + added; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+
+		lattice_account_set_stays_connected(account, self->stays);
+	}
+}
+
+/**
+ * lattice_app_set_stays_connected:
+ * @self: a #LatticeApp
+ * @stays: whether the program goes on while the user is away
+ *
+ * For a frontend on a system that stops a program which is not on the
+ * screen (Android), once it arranged that this one goes on: every account,
+ * later ones included, then looks after its connection while the user is
+ * away, too (lattice_account_set_stays_connected()).
+ */
+void
+lattice_app_set_stays_connected(
+	LatticeApp *self,
+	gboolean    stays
+){
+	GListModel *accounts;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	self->stays = stays != FALSE;
+	accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(self));
+	if (accounts == NULL)
+		return;
+	if (!self->stays_followed)
+		g_signal_connect_object(accounts, "items-changed", G_CALLBACK(on_stays_accounts), self, 0);
+	self->stays_followed = TRUE;
+	on_stays_accounts(accounts, 0, 0, g_list_model_get_n_items(accounts), self);
+}
+
+/**
+ * lattice_app_check_connection:
+ * @self: a #LatticeApp
+ *
+ * Every signed-in account asks its server for news at once, on a new
+ * connection (lattice_account_check_connection()).  Call it when the system
+ * woke the program while the device sleeps.
+ */
+void
+lattice_app_check_connection(
+	LatticeApp *self
+){
+	GListModel *accounts;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(self));
+	for (i = 0; accounts != NULL && i < g_list_model_get_n_items(accounts); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+
+		lattice_account_check_connection(account);
 	}
 }
 
