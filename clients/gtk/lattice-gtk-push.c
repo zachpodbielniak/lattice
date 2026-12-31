@@ -35,7 +35,7 @@
 #define REGISTERED "lattice-push"
 /* and the muted rooms it was given, each on a line */
 #define MUTED "lattice-push-muted"
-/* what the app id of a pusher with previews ends in */
+/* what the app id of a pusher with previews ends in, or the library refuses it */
 #define PREVIEW ".preview"
 /* seconds from a change to the helper's next file */
 #define PREVIEWS_DELAY (2)
@@ -48,12 +48,13 @@ struct _LatticeGtkPush
 	gchar             *app_id;
 	gchar             *room_id;    /* touched, not opened yet */
 	gboolean           asking;     /* for the token */
+	gboolean           reading;    /* the helper's file, for the key in it */
 	gboolean           told;       /* the user changed the option: say what fails */
 	guint              mute_id;    /* a look at the mutes, soon */
 	guint              previews_id; /* the helper's file, soon */
 	gchar             *preview_key; /* the secret half, while previews are on */
 	gchar             *preview_public;
-	gchar             *previews;   /* the file as it is */
+	gchar             *previews;   /* the file as it is, or will be once written */
 };
 
 static void
@@ -200,6 +201,9 @@ muted_rooms(
 	return found;
 }
 
+static void register_account(LatticeGtkPush *push, LatticeAccount *account);
+static void for_each_account(LatticeGtkPush *push, void (*func)(LatticeGtkPush *push, LatticeAccount *account));
+
 /* ── previews ────────────────────────────────────────────────────────── */
 
 static void
@@ -211,37 +215,137 @@ wipe(
 	g_clear_pointer(secret, g_free);
 }
 
+static void
+free_secret(
+	gpointer data
+){
+	gchar *secret = data;
+
+	wipe(&secret);
+}
+
+static void
+write_previews_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	g_task_return_boolean(task, lattice_ios_previews_write(data));
+}
+
+static void
+on_previews_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkPush *push = user_data;
+
+	(void)source;
+	if (!g_task_propagate_boolean(G_TASK(result), NULL))
+	{
+		g_warning("push: could not write or remove what the helper needs for previews");
+		/* the next one is written whatever it holds */
+		wipe(&push->previews);
+	}
+	push_unref(push);
+}
+
+/* Writes @text for the helper, or removes its file with NULL.  Both go
+ * through lattice's ordered I/O thread and are never cancelled: a removal
+ * runs after every write asked for before it, so none can bring the file
+ * back once previews are off. */
+static void
+write_previews(
+	LatticeGtkPush *push,
+	const gchar    *text
+){
+	g_autoptr(GTask) task = g_task_new(NULL, NULL, on_previews_written, g_rc_box_acquire(push));
+
+	g_task_set_task_data(task, g_strdup(text), free_secret);
+	lattice_io_run_in_thread(task, write_previews_thread);
+}
+
+static void
+read_previews_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	gboolean supported = FALSE;
+	gchar *text = lattice_ios_previews_read(&supported);
+
+	(void)source;
+	(void)data;
+	(void)cancellable;
+	if (supported)
+		g_task_return_pointer(task, text, free_secret);
+	else
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+		                        "this build has no helper for previews");
+}
+
+/* The key is there, or there will be none: the pushers waited for it. */
+static void
+on_previews_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkPush *push = user_data;
+	g_autoptr(GError) error = NULL;
+	gchar *text = g_task_propagate_pointer(G_TASK(result), &error);
+
+	(void)source;
+	/* an option changed meanwhile, and has seen to it; or lattice stops */
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		push_unref(push);
+		return;
+	}
+	push->reading = FALSE;
+	if (error != NULL)
+		g_message("push: %s", error->message);
+	else
+	{
+		push->previews = text;
+		push->preview_key = lattice_previews_get_key(text);
+		if (push->preview_key != NULL)
+			push->preview_public = lattice_preview_key_get_public(push->preview_key, NULL);
+		else if ((push->preview_key = lattice_preview_key_new(&push->preview_public, &error)) == NULL)
+			g_warning("push: no key for previews: %s", error->message);
+	}
+	for_each_account(push, register_account);
+	push_unref(push);
+}
+
 /* The device's key, kept in the helper's file; or no file when previews are
- * off.  Called before the pushers are registered. */
+ * off.  Until the key is read, register_account() waits. */
 static void
 follow_previews(
 	LatticeGtkPush *push
 ){
 	gboolean on = push_wanted(push) && lattice_config_get_boolean(push_config(push), "notifications.push_previews");
-	g_autoptr(GError) error = NULL;
-	gboolean supported = FALSE;
+	g_autoptr(GTask) task = NULL;
 
+	push->reading = FALSE;
 	if (!on)
 	{
 		wipe(&push->preview_key);
 		wipe(&push->previews);
 		g_clear_pointer(&push->preview_public, g_free);
-		(void)lattice_ios_previews_write(NULL);
+		write_previews(push, NULL);
 		return;
 	}
 	if (push->preview_key != NULL)
 		return;
-	push->previews = lattice_ios_previews_read(&supported);
-	if (!supported)
-	{
-		g_message("push: this build has no helper for previews");
-		return;
-	}
-	push->preview_key = lattice_previews_get_key(push->previews);
-	if (push->preview_key != NULL)
-		push->preview_public = lattice_preview_key_get_public(push->preview_key, NULL);
-	else if ((push->preview_key = lattice_preview_key_new(&push->preview_public, &error)) == NULL)
-		g_warning("push: no key for previews: %s", error->message);
+	push->reading = TRUE;
+	task = g_task_new(NULL, push->cancellable, on_previews_read, g_rc_box_acquire(push));
+	lattice_io_run_in_thread(task, read_previews_thread);
 }
 
 static void
@@ -257,8 +361,8 @@ on_previews(
 	/* NULL when an option changed meanwhile, which starts it again */
 	if (text != NULL && push->backend != NULL && push->preview_key != NULL)
 	{
-		if (g_strcmp0(text, push->previews) != 0 && !lattice_ios_previews_write(text))
-			g_warning("push: could not write what the helper needs for previews");
+		if (g_strcmp0(text, push->previews) != 0)
+			write_previews(push, text);
 		wipe(&push->previews);
 		push->previews = g_steal_pointer(&text);
 	}
@@ -288,9 +392,6 @@ pusher_app_id(
 ){
 	return g_strconcat(push->app_id, previews ? PREVIEW : NULL, NULL);
 }
-
-static void register_account(LatticeGtkPush *push, LatticeAccount *account);
-static void for_each_account(LatticeGtkPush *push, void (*func)(LatticeGtkPush *push, LatticeAccount *account));
 
 /* Registers @account's pusher again when other rooms are muted than it has;
  * one on its way there is looked at when it is done. */
@@ -414,7 +515,7 @@ register_account(
 	g_autofree gchar *device = NULL;
 	g_autofree gchar *app_id = NULL;
 
-	if (push->token == NULL || push->app_id == NULL || !push_wanted(push) || !lattice_account_get_signed_in(account) ||
+	if (push->token == NULL || push->app_id == NULL || push->reading || !push_wanted(push) || !lattice_account_get_signed_in(account) ||
 	    lattice_account_get_sync_state(account) != LATTICE_SYNC_STATE_ONLINE ||
 	    g_object_get_data(G_OBJECT(account), REGISTERED) != NULL)
 		return;

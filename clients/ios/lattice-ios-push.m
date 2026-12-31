@@ -104,30 +104,34 @@ previews_file(void)
 }
 
 /* lattice_ios_previews_read: what was written last, or NULL.  @supported is
- * whether this build has a helper at all. */
+ * whether this build has a helper at all.  Reads: not for the main loop. */
 gchar *
 lattice_ios_previews_read(
 	gboolean *supported
 ){
+	@autoreleasepool {
 	NSURL *file = previews_file();
 	NSData *data = file != nil ? [NSData dataWithContentsOfURL:file] : nil;
 
 	*supported = file != nil;
 	return data != nil ? g_strndup(data.bytes, data.length) : NULL;
+	}
 }
 
 /* lattice_ios_previews_write: @text, or no file with NULL.  The helper reads
  * it while the phone is locked: closed only from a restart to the first
- * unlock, and in no backup. */
+ * unlock, and in no backup.  Not for the main loop either. */
 gboolean
 lattice_ios_previews_write(
 	const gchar *text
 ){
+	@autoreleasepool {
 	NSURL *file = previews_file();
 	NSData *data;
 
+	/* without a helper there is nothing to remove either */
 	if (file == nil)
-		return FALSE;
+		return text == NULL;
 	if (text == NULL)
 		return [NSFileManager.defaultManager removeItemAtURL:file error:NULL] ||
 		       ![NSFileManager.defaultManager fileExistsAtPath:file.path];
@@ -135,6 +139,7 @@ lattice_ios_previews_write(
 	return [data writeToURL:file options:NSDataWritingAtomic |
 	        NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:NULL] &&
 	       [file setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
+	}
 }
 
 /* libreios_push_helper: in the helper's process, which iOS starts before it
