@@ -1048,7 +1048,7 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	# every run below starts in the first room (ui.start_page first-room)
 	tools/lattice-tui-capture.sh --size 120x36 --type 'hello from the smoke test' \
-		--keys 'Escape S NPage NPage NPage NPage NPage' --keys 'q I p' --keys 'Escape I I i' --text '/directory' --keys 'Enter Enter' \
+		--keys 'Escape S NPage NPage NPage NPage NPage NPage' --keys 'q I p' --keys 'Escape I I i' --text '/directory' --keys 'Enter Enter' \
 		--expect 'Lattice Dev' --expect 'Alice Chen' --expect 'Weekend plans' --expect 'New messages' \
 		--expect '[file: lattice-0.2.0.tar.xz' --expect 'not sent' --expect '(edited)' \
 		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \
