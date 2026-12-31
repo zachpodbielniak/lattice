@@ -1518,7 +1518,15 @@ timeline_items_changed(
 
 	rb = user_data;
 	n_old = rb->mirror->len;
-	if (position + removed > n_old)
+	/* A change to a message that is in the timeline, but not announced yet
+	 * (its session was verified, or its key came, while the batch was taken
+	 * in).  The announcement follows, and brings it as it is by then.
+	 * Taking the timeline over here would add the batch twice: the copies
+	 * stayed at the end, and the room list showed the last of them for
+	 * good, whatever came after. */
+	if (removed > 0 && removed == added && position >= n_old)
+		return;
+	if (position + removed > n_old || n_old - removed + added > g_list_model_get_n_items(model))
 	{
 		/* out of step: start over from the model */
 		g_ptr_array_set_size(rb->mirror, 0);
