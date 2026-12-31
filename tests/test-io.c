@@ -399,8 +399,8 @@ test_config_followed(void)
 	for (;;)
 	{
 		g_clear_pointer(&text, g_free);
-		text = read_all(path);
-		if (strstr(text, "tab_width: 2") != NULL)
+		/* Windows opens no file that is just being replaced */
+		if (g_file_get_contents(path, &text, NULL, NULL) && strstr(text, "tab_width: 2") != NULL)
 			break;
 		g_assert_cmpint(g_get_monotonic_time(), <, until);
 		g_main_context_iteration(NULL, TRUE);
