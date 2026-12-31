@@ -76,6 +76,7 @@ typedef struct
 	gboolean        hold_posts;    /* keep the next POST /rooms/... back, then refuse it (th_release_post()) */
 	SoupServerMessage *held_post;  /* that request, paused, answered 403 */
 	guint           fail_account_data; /* answer this many account data writes with 403 */
+	const gchar    *refuse_account_data; /* answer writes of this type with 403 */
 	gboolean        hold_account_data; /* keep the next one's answer back (th_release_account_data()) */
 	SoupServerMessage *held_account_data; /* that write, paused */
 	GPtrArray      *delayed;       /* MSC4140: delay ids the server holds */
@@ -547,6 +548,11 @@ th_user_put_handler(
 	gboolean ours = strstr(request->path, "/account_data/org.lattice.") != NULL;
 
 	(void)mock;
+	if (th->refuse_account_data != NULL && g_str_has_suffix(request->path, th->refuse_account_data))
+	{
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"not that one\"}");
+		return;
+	}
 	if (ours && th->fail_account_data > 0)
 	{
 		th->fail_account_data--;

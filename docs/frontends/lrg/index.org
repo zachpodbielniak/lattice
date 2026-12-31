@@ -110,7 +110,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-viewer.c= | the picture viewer | yes |
 | =lattice-gtk-code.c= | inline code in pills, code blocks in boxes (=ui.code_style=) | no: code keeps its one look, monospace on a tinted ground, whatever the option says |
 | =lattice-gtk-emote.c= | custom emoji as pictures | yes; packs are published, removed and offered everywhere on a page ([[file:conversation.org::*Emoji, stickers, reactions][stickers]]) |
-| =lattice-gtk-emoji.c= | adding and removing custom emoji | =M-x add-emoji= and =M-x remove-emoji= |
+| =lattice-gtk-emoji.c= | adding, sharing, removing and cleaning up custom emoji | =M-x add-emoji=, =share-emoji=, =remove-emoji= and =clean-up-emoji= |
 | =lattice-gtk-people.c= | people to choose from under a field that names one | in the composer: =/invite @= and =/dm @=; the pages' own fields take ids only |
 | =lattice-gtk-room-addresses.c= | a room's addresses | =M-x room-address= (add, remove, main, publish, unpublish NAME) |
 | =lattice-gtk-share.c= | what another app shares on Android | no: Android only |

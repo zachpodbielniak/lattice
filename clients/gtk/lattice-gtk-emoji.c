@@ -5,8 +5,11 @@
  *
  * GTK's emoji chooser knows Unicode only.  Its popover gets a strip at the
  * bottom with the room's custom emoji (a click writes ":name:") and a
- * button that opens the dialog: pictures, each with its name, for whom, and
- * under them the emoji there are, each with a button that removes it.  What
+ * button that opens the dialog: pictures, each with its name, and under
+ * them the emoji there are, each with a button that removes it.  What is
+ * added is for everyone in the room, where the user may change its emoji;
+ * their own from before can be shared with the room, and their copies of
+ * what the room has, too, be removed.  What
  * a picture may be, what a name may be and who may change a room's emoji is
  * the library's (lattice_account_add_emojis_async()).
  */
@@ -24,6 +27,8 @@
 /* looked through for them: some have no picture on the server */
 #define STRIP_SEARCH_MAX (500)
 #define ROWS_MAX  (300)
+/* the names a question lists before "and N more" */
+#define NAMES_MAX (12)
 
 #define THUMB_SIZE   (24)
 #define PREVIEW_SIZE (48)
@@ -62,17 +67,19 @@ typedef struct
 	gboolean           closed;
 	gboolean           busy;
 	gboolean           adding;      /* busy with lattice_account_add_emojis_async() */
+	gboolean           comparing;   /* busy with lattice_account_compare_emoji_async() */
 	GHashTable        *open;        /* the packs whose list was opened or closed by hand: id -> GINT */
 	AdwDialog         *dialog;
 	GtkWidget         *choose;
 	GtkWidget         *names;       /* AdwPreferencesGroup: the rows of @chosen */
-	GtkWidget         *whom;        /* AdwComboRow */
+	GtkWidget         *add_group;   /* its description says for whom */
 	GtkWidget         *add;
 	GtkWidget         *taken;       /* a box: names that are taken, and a way out */
 	GtkWidget         *taken_text;
 	GtkWidget         *progress;
 	GtkWidget         *status;
 	GtkWidget         *lists;       /* a box of AdwPreferencesGroup */
+	AdwDialog         *question;    /* weak: ask_names()'s, for make gui-smoke */
 } EmojiView;
 
 static void
@@ -91,6 +98,7 @@ view_free(
 ){
 	EmojiView *view = data;
 
+	g_clear_weak_pointer(&view->question);
 	g_object_unref(view->backend);
 	g_object_unref(view->account);
 	g_free(view->room_id);
@@ -144,12 +152,12 @@ name_chosen(
 	return FALSE;
 }
 
-/* Whether the emoji are for the room, not for the user. */
+/* Whether the emoji are for the room: always, where the user may. */
 static gboolean
 for_room(
 	EmojiView *view
 ){
-	return gtk_widget_get_visible(view->whom) && adw_combo_row_get_selected(ADW_COMBO_ROW(view->whom)) == 1;
+	return view->room_id != NULL && lattice_account_can_publish_room_pack(view->account, view->room_id);
 }
 
 /* The pack the pictures go into, as far as it is known here, or NULL when
@@ -211,7 +219,12 @@ update_add(
 	gtk_widget_set_sensitive(view->add, good && !view->busy);
 	gtk_widget_set_sensitive(view->choose, !view->busy);
 	gtk_widget_set_sensitive(view->names, !view->busy);
-	gtk_widget_set_sensitive(view->whom, !view->busy);
+	gtk_widget_set_sensitive(view->lists, !view->busy);
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(view->add_group),
+		for_room(view) ? "For everyone in this room. You can use them in all your rooms."
+		: view->room_id != NULL ? "For you alone, in every room: you are not allowed to change this room's emoji. "
+		                          "Everyone sees them when you send them."
+		: "For you, in every room. Everyone sees them when you send them.");
 	gtk_widget_set_visible(view->names, view->chosen->len > 0);
 	if (taken > 0)
 	{
@@ -280,16 +293,6 @@ on_leave_out_clicked(
 	for (i = view->chosen->len; pack != NULL && i > 0; i--)
 		if (lattice_sticker_pack_lookup(pack, chosen_name(g_ptr_array_index(view->chosen, i - 1))) != NULL)
 			drop_chosen(view, i - 1);
-	update_add(view);
-}
-
-static void
-on_whom_changed(
-	EmojiView *view
-){
-	adw_action_row_set_subtitle(ADW_ACTION_ROW(view->whom), for_room(view)
-	                            ? "Everyone here can use them, only in this room"
-	                            : "Everyone sees them when you send them");
 	update_add(view);
 }
 
@@ -479,10 +482,12 @@ on_progress(
 	g_autofree gchar *text = NULL;
 
 	(void)account;
-	if (view == NULL || !view->adding || total == 0)
+	if (view == NULL || (!view->adding && !view->comparing) || total == 0)
 		return;
 	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(view->progress), (gdouble)MIN(done, total) / total);
-	if (done < total)
+	if (view->comparing)
+		text = g_strdup_printf("Compared %u of %u pictures\xe2\x80\xa6", MIN(done, total), total);
+	else if (done < total)
 		text = g_strdup_printf("Uploading %u of %u\xe2\x80\xa6", done + 1, total);
 	say(view, text != NULL ? text : "Saving\xe2\x80\xa6");
 }
@@ -679,6 +684,255 @@ list_new(
 	return row;
 }
 
+/* ── the user's emoji and the room's ─────────────────────────────────── */
+
+/* ":cat:, :dog: and 3 more" */
+static gchar *
+names_text(
+	gchar **names
+){
+	GString *text = g_string_new(NULL);
+	guint n = g_strv_length(names);
+	guint shown = n > NAMES_MAX + 1 ? NAMES_MAX : n;
+	guint i;
+
+	for (i = 0; i < shown; i++)
+		g_string_append_printf(text, "%s:%s:", i == 0 ? "" : i + 1 == n ? " and " : ", ", names[i]);
+	if (shown < n)
+		g_string_append_printf(text, " and %u more", n - shown);
+	return g_string_free(text, FALSE);
+}
+
+/* The dialog is busy with the user's and the room's emoji, or no more. */
+static void
+set_working(
+	EmojiView   *view,
+	gboolean     working,
+	const gchar *text
+){
+	view->busy = working;
+	if (!working)
+	{
+		view->comparing = FALSE;
+		gtk_widget_set_visible(view->progress, FALSE);
+	}
+	say(view, text);
+	update_add(view);
+}
+
+/* A question with one thing to do, answered to @callback; it carries
+ * @names. */
+static void
+ask_names(
+	EmojiView    *view,
+	const gchar  *title,
+	const gchar  *body,
+	const gchar  *label,
+	gboolean      destructive,
+	gchar       **names,
+	GCallback     callback
+){
+	AdwDialog *question = adw_alert_dialog_new(title, body);
+
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(question), "cancel", "Cancel", "do", label, NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(question), "do",
+	                                         destructive ? ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(question), "cancel");
+	g_object_set_data_full(G_OBJECT(question), "lattice-names", names, (GDestroyNotify)g_strfreev);
+	g_signal_connect_object(question, "response", callback, view->dialog, 0);
+	g_set_weak_pointer(&view->question, question);
+	adw_dialog_present(question, view->backend->window);
+}
+
+static void
+on_shared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AdwDialog) dialog = user_data;
+	EmojiView *view = view_of(dialog);
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_account_change_emoji_finish(LATTICE_ACCOUNT(source), result, &error);
+
+	if (view != NULL)
+		set_working(view, FALSE, ok ? "Everyone in this room can use your emoji now." : error->message);
+}
+
+static void
+on_share_response(
+	AdwAlertDialog *question,
+	const gchar    *response,
+	gpointer        user_data
+){
+	EmojiView *view = view_of(user_data);
+
+	if (view == NULL || view->busy || g_strcmp0(response, "do") != 0)
+		return;
+	set_working(view, TRUE, "Sharing the emoji\xe2\x80\xa6");
+	lattice_account_share_emoji_async(view->account, view->room_id,
+	                                  g_object_get_data(G_OBJECT(question), "lattice-names"), NULL, on_shared,
+	                                  g_object_ref(view->dialog));
+}
+
+static void
+on_share_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	EmojiView *view = user_data;
+	gchar **names = lattice_account_list_emoji_to_share(view->account, view->room_id);
+	g_autofree gchar *list = names_text(names);
+	g_autofree gchar *body = NULL;
+
+	(void)button;
+	if (names[0] == NULL)
+	{
+		g_strfreev(names);
+		return;
+	}
+	body = g_strdup_printf("Everyone in this room will be able to use %s. You keep your own.", list);
+	ask_names(view, "Share your emoji?", body, "Share", FALSE, names, G_CALLBACK(on_share_response));
+}
+
+static void
+on_cleaned(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AdwDialog) dialog = user_data;
+	EmojiView *view = view_of(dialog);
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_account_change_emoji_finish(LATTICE_ACCOUNT(source), result, &error);
+
+	if (view != NULL)
+		set_working(view, FALSE, ok ? "Your copies are removed. The room's emoji work in all your rooms."
+		                            : error->message);
+}
+
+static void
+on_clean_response(
+	AdwAlertDialog *question,
+	const gchar    *response,
+	gpointer        user_data
+){
+	EmojiView *view = view_of(user_data);
+
+	if (view == NULL || view->busy || g_strcmp0(response, "do") != 0)
+		return;
+	/* they are compared once more before they go */
+	view->comparing = TRUE;
+	set_working(view, TRUE, "Removing your copies\xe2\x80\xa6");
+	lattice_account_remove_doubled_emoji_async(view->account, view->room_id,
+	                                           g_object_get_data(G_OBJECT(question), "lattice-names"), NULL,
+	                                           on_cleaned, g_object_ref(view->dialog));
+}
+
+static void
+on_compared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(AdwDialog) dialog = user_data;
+	EmojiView *view = view_of(dialog);
+	g_auto(GStrv) same = NULL;
+	g_auto(GStrv) different = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *others = NULL;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *title = NULL;
+	g_autofree gchar *body = NULL;
+	gboolean ok = lattice_account_compare_emoji_finish(LATTICE_ACCOUNT(source), result, &same, &different, &error);
+
+	if (view == NULL)
+		return;
+	if (!ok)
+	{
+		set_working(view, FALSE, error->message);
+		return;
+	}
+	if (different[0] != NULL)
+	{
+		g_autofree gchar *text = names_text(different);
+
+		others = g_strdup_printf("Not the same picture as the room's, so they stay: %s.", text);
+	}
+	if (same[0] == NULL)
+	{
+		set_working(view, FALSE, others != NULL ? others : "There are no duplicates any more.");
+		return;
+	}
+	set_working(view, FALSE, NULL);
+	list = names_text(same);
+	title = g_strdup_printf("Remove %u duplicates?", g_strv_length(same));
+	body = g_strdup_printf("You and this room both have %s, with the same picture. Yours are removed, and the room's "
+	                       "work in all your rooms, for as long as you are in this one. Messages that have them keep "
+	                       "them.%s%s", list, others != NULL ? "\n\n" : "", others != NULL ? others : "");
+	ask_names(view, title, body, "Remove mine", TRUE, g_steal_pointer(&same), G_CALLBACK(on_clean_response));
+}
+
+static void
+on_clean_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	EmojiView *view = user_data;
+
+	(void)button;
+	view->comparing = TRUE;
+	gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(view->progress), 0);
+	gtk_widget_set_visible(view->progress, TRUE);
+	set_working(view, TRUE, "Comparing the pictures\xe2\x80\xa6");
+	lattice_account_compare_emoji_async(view->account, view->room_id, NULL, on_compared, g_object_ref(view->dialog));
+}
+
+static void
+add_action(
+	EmojiView   *view,
+	GtkWidget   *group,
+	const gchar *title,
+	const gchar *subtitle,
+	const gchar *label,
+	GCallback    clicked
+){
+	GtkWidget *row = adw_action_row_new();
+	GtkWidget *button = gtk_button_new_with_label(label);
+
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+	g_signal_connect(button, "clicked", clicked, view);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), button);
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
+}
+
+/* What there is to do between the user's emoji and the room's. */
+static void
+add_room_actions(
+	EmojiView *view,
+	GtkWidget *group
+){
+	g_auto(GStrv) to_share = lattice_account_list_emoji_to_share(view->account, view->room_id);
+	g_auto(GStrv) doubled = lattice_account_list_doubled_emoji(view->account, view->room_id);
+	guint n = g_strv_length(to_share);
+
+	if (n > 0)
+	{
+		g_autofree gchar *text = g_strdup_printf("%u of your emoji %s not in this room yet", n, n == 1 ? "is" : "are");
+
+		add_action(view, group, "Share with this room", text, "Share\xe2\x80\xa6", G_CALLBACK(on_share_clicked));
+	}
+	n = g_strv_length(doubled);
+	if (n > 0)
+	{
+		g_autofree gchar *text = g_strdup_printf("%u name%s both yours and this room's", n, n == 1 ? " is" : "s are");
+
+		add_action(view, group, "Duplicates", text, "Clean up\xe2\x80\xa6", G_CALLBACK(on_clean_clicked));
+	}
+}
+
 static void
 fill_lists(
 	EmojiView *view
@@ -706,6 +960,7 @@ fill_lists(
 		return;
 	group = adw_preferences_group_new();
 	gtk_box_append(GTK_BOX(view->lists), group);
+	add_room_actions(view, group);
 	for (i = 0; i < g_list_model_get_n_items(packs); i++)
 	{
 		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
@@ -781,19 +1036,12 @@ on_closed(
 	view->closed = TRUE;
 }
 
-/*
- * lattice_gtk_emoji_dialog:
- *
- * Adds and removes custom emoji: the user's own, and those of @chat's room
- * when the library lets the user change them.
- */
-void
-lattice_gtk_emoji_dialog(
+/* Opens the dialog; NULL without a signed-in account. */
+static EmojiView *
+emoji_dialog(
 	LatticeGtkChat *chat
 ){
-	static const gchar *const whom[] = { "Me, in every room", "Everyone in this room", NULL };
 	LatticeAccount *account = lattice_app_get_active_account(chat->backend->app);
-	g_autoptr(GtkStringList) choices = NULL;
 	EmojiView *view;
 	GtkWidget *toolbar;
 	GtkWidget *box;
@@ -804,7 +1052,7 @@ lattice_gtk_emoji_dialog(
 	if (account == NULL || !lattice_account_get_signed_in(account))
 	{
 		lattice_gtk_toast(chat->backend, "Custom emoji need a signed-in account");
-		return;
+		return NULL;
 	}
 	view = g_new0(EmojiView, 1);
 	view->backend = g_object_ref(chat->backend);
@@ -817,7 +1065,7 @@ lattice_gtk_emoji_dialog(
 	adw_dialog_set_content_width(view->dialog, 460);
 	g_object_set_data_full(G_OBJECT(view->dialog), VIEW_KEY, view, view_free);
 
-	group = adw_preferences_group_new();
+	group = view->add_group = adw_preferences_group_new();
 	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Add emoji");
 	row = adw_action_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Pictures");
@@ -827,13 +1075,6 @@ lattice_gtk_emoji_dialog(
 	g_signal_connect(view->choose, "clicked", G_CALLBACK(on_choose_clicked), view);
 	adw_action_row_add_suffix(ADW_ACTION_ROW(row), view->choose);
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
-	choices = gtk_string_list_new(whom);
-	view->whom = adw_combo_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(view->whom), "For");
-	adw_combo_row_set_model(ADW_COMBO_ROW(view->whom), G_LIST_MODEL(choices));
-	gtk_widget_set_visible(view->whom, view->room_id != NULL &&
-	                       lattice_account_can_publish_room_pack(account, view->room_id));
-	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), view->whom);
 
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 18);
 	gtk_widget_set_margin_start(box, 12);
@@ -877,14 +1118,27 @@ lattice_gtk_emoji_dialog(
 	lattice_gtk_dialog_allow_narrow(view->dialog);
 
 	say(view, NULL);
-	on_whom_changed(view);
-	g_signal_connect_swapped(view->whom, "notify::selected", G_CALLBACK(on_whom_changed), view);
 	fill_lists(view);
+	update_add(view);
 	g_signal_connect_object(account, "emoji-progress", G_CALLBACK(on_progress), view->dialog, 0);
 	g_signal_connect_object(lattice_account_get_emote_packs(account, view->room_id), "items-changed",
 	                        G_CALLBACK(on_packs_changed), view->dialog, G_CONNECT_SWAPPED);
 	g_signal_connect(view->dialog, "closed", G_CALLBACK(on_closed), view);
 	adw_dialog_present(view->dialog, chat->backend->window);
+	return view;
+}
+
+/*
+ * lattice_gtk_emoji_dialog:
+ *
+ * Adds and removes custom emoji: the user's own, and those of @chat's room
+ * when the library lets the user change them.
+ */
+void
+lattice_gtk_emoji_dialog(
+	LatticeGtkChat *chat
+){
+	(void)emoji_dialog(chat);
 }
 
 /* ── beside the emoji chooser ────────────────────────────────────────── */
@@ -1052,4 +1306,120 @@ lattice_gtk_emoji_extend_chooser(
 	if (strip->search != NULL)
 		g_signal_connect(strip->search, "changed", G_CALLBACK(on_search_changed), chat);
 	g_signal_connect(chooser, "show", G_CALLBACK(on_chooser_shown), chat);
+}
+
+/* ── make gui-smoke ──────────────────────────────────────────────────── */
+
+#define EMOJI_SMOKE_WAIT_US (15 * G_USEC_PER_SEC)
+
+typedef struct
+{
+	LatticeGtkBackend *self;
+	AdwDialog         *dialog;      /* ref */
+	GSourceFunc        next;
+	guint              step;
+	gint64             until;
+} EmojiSmoke;
+
+/* The button called @label under @widget, or NULL. */
+static GtkWidget *
+smoke_button(
+	GtkWidget   *widget,
+	const gchar *label
+){
+	GtkWidget *child;
+
+	if (GTK_IS_BUTTON(widget) && g_strcmp0(gtk_button_get_label(GTK_BUTTON(widget)), label) == 0)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = smoke_button(child, label);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+static gboolean
+emoji_smoke_step(
+	gpointer user_data
+){
+	static const gchar *const labels[] = { "Share\xe2\x80\xa6", "Share", "Clean up\xe2\x80\xa6", "Remove mine" };
+	EmojiSmoke *s = user_data;
+	EmojiView *view = view_of(s->dialog);
+	const gchar *stop = g_getenv("LATTICE_GUI_SMOKE_EMOJI");
+	GtkWidget *button = NULL;
+
+	/* a button in the dialog, the one in its question, and so on */
+	if (view != NULL && !view->busy && s->step < G_N_ELEMENTS(labels) && (s->step % 2 == 0 || view->question != NULL))
+		button = smoke_button(s->step % 2 == 0 ? view->lists : GTK_WIDGET(view->question), labels[s->step]);
+	if (view != NULL && s->step == G_N_ELEMENTS(labels) && !view->busy)
+	{
+		g_auto(GStrv) doubled = lattice_account_list_doubled_emoji(view->account, view->room_id);
+		g_auto(GStrv) to_share = lattice_account_list_emoji_to_share(view->account, view->room_id);
+
+		if ((g_strv_length(doubled) != 1 || to_share[0] != NULL) && g_get_monotonic_time() < s->until)
+			return G_SOURCE_CONTINUE;
+		g_print("gui-smoke: emoji: in the end: %u to share, %u doubled, \"%s\"\n", g_strv_length(to_share),
+		        g_strv_length(doubled), gtk_label_get_text(GTK_LABEL(view->status)));
+	}
+	else if (view != NULL && s->step < G_N_ELEMENTS(labels))
+	{
+		if (button == NULL && g_get_monotonic_time() < s->until)
+			return G_SOURCE_CONTINUE;
+		if (s->step == 0)
+			g_print("gui-smoke: emoji: %s\n",
+			        adw_preferences_group_get_description(ADW_PREFERENCES_GROUP(view->add_group)));
+		if (s->step % 2 == 1 && view->question != NULL)
+			g_print("gui-smoke: emoji: asks: %s %s\n",
+			        adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(view->question)),
+			        adw_alert_dialog_get_body(ADW_ALERT_DIALOG(view->question)));
+		g_print("gui-smoke: emoji: \"%s\": %s\n", labels[s->step], button != NULL ? "pressed" : "NOT there");
+		/* a number: a picture of what is there at that step */
+		if (button != NULL && (stop == NULL || g_ascii_strtoull(stop, NULL, 10) != s->step + 2))
+		{
+			g_signal_emit_by_name(button, "clicked");
+			s->step++;
+			s->until = g_get_monotonic_time() + EMOJI_SMOKE_WAIT_US;
+			return G_SOURCE_CONTINUE;
+		}
+	}
+	else if (view != NULL && g_get_monotonic_time() < s->until)
+		return G_SOURCE_CONTINUE;
+	g_timeout_add(600, s->next, s->self);
+	g_object_unref(s->dialog);
+	g_free(s);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * lattice_gtk_emoji_smoke:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_EMOJI=1, signed in to a mock with
+ * --emoji): the user's emoji are shared with the room, then their copies
+ * of what it has are removed, by the dialog's buttons.  2 to 5 instead of
+ * 1 stops at that step, for a picture of it.
+ */
+void
+lattice_gtk_emoji_smoke(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+){
+	EmojiSmoke *s = g_new0(EmojiSmoke, 1);
+	EmojiView *view;
+
+	s->self = self;
+	s->next = next;
+	s->until = g_get_monotonic_time() + EMOJI_SMOKE_WAIT_US;
+	view = emoji_dialog(self->chat);
+	if (view == NULL)
+	{
+		g_print("gui-smoke: emoji: no dialog\n");
+		g_free(s);
+		g_timeout_add(400, next, self);
+		return;
+	}
+	s->dialog = g_object_ref(view->dialog);
+	g_timeout_add(200, emoji_smoke_step, s);
 }

@@ -3223,6 +3223,11 @@ smoke_tick(
 				lattice_gtk_room_addresses_smoke(self, screenshot_tick);
 				return G_SOURCE_REMOVE;
 			}
+			if (g_getenv("LATTICE_GUI_SMOKE_EMOJI") != NULL)
+			{
+				lattice_gtk_emoji_smoke(self, screenshot_tick);
+				return G_SOURCE_REMOVE;
+			}
 			if (g_getenv("LATTICE_GUI_SMOKE_SPACES") != NULL)
 			{
 				lattice_gtk_sidebar_smoke_spaces(self, screenshot_tick);

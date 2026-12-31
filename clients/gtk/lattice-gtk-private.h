@@ -2395,6 +2395,13 @@ lattice_gtk_room_addresses_smoke(
 	GSourceFunc        next
 );
 
+/* lattice-gtk-emoji.c, make gui-smoke */
+void
+lattice_gtk_emoji_smoke(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+);
+
 /* lattice-gtk-timeline.c, make gui-smoke */
 void
 lattice_gtk_timeline_smoke_media(

@@ -302,6 +302,24 @@ run_export(
 	                          pending_object(call, finish_export));
 }
 
+static JsonObject *
+finish_compared(
+	gpointer       source,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_auto(GStrv) same = NULL;
+	g_auto(GStrv) different = NULL;
+	JsonObject *object;
+
+	if (!lattice_account_compare_emoji_finish(source, result, &same, &different, error))
+		return NULL;
+	object = json_object_new();
+	lattice_ipc_set_strv(object, "same", (const gchar * const *)same);
+	lattice_ipc_set_strv(object, "different", (const gchar * const *)different);
+	return object;
+}
+
 /* ── the methods ─────────────────────────────────────────────────────── */
 
 static gboolean
@@ -456,6 +474,14 @@ run_emotes(
 	else if (strcmp(method, "emotes.remove") == 0 && shortcode != NULL)
 		lattice_account_remove_emoji_async(account, room_id, state_key, shortcode, c, on_done,
 		                                   pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));
+	else if (strcmp(method, "emotes.share") == 0 && room_id != NULL)
+		lattice_account_share_emoji_async(account, room_id, (const gchar * const *)shortcodes, c, on_done,
+		                                  pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));
+	else if (strcmp(method, "emotes.compare") == 0 && room_id != NULL)
+		lattice_account_compare_emoji_async(account, room_id, c, on_done, pending_object(call, finish_compared));
+	else if (strcmp(method, "emotes.remove_doubled") == 0 && room_id != NULL && shortcodes != NULL)
+		lattice_account_remove_doubled_emoji_async(account, room_id, (const gchar * const *)shortcodes, c, on_done,
+			pending_ok(call, (BoolFinish)lattice_account_change_emoji_finish));
 	else if (strcmp(method, "emotes.delete") == 0)
 		lattice_account_delete_room_pack_async(account, room_id, state_key, c, on_done,
 		                                       pending_ok(call, (BoolFinish)lattice_account_publish_sticker_pack_finish));
