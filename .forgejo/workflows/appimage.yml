@@ -56,6 +56,14 @@ jobs:
             exit 1
           fi
 
+      # an older tag is built with the scripts of the branch the run is on
+      - name: The scripts of this branch
+        if: inputs.tag != ''
+        run: |
+          git config --global --add safe.directory '*'
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD -- ci tools/lattice-appimage.sh
+
       - name: Packages
         run: ci/lattice-ci.sh appimage-deps
 

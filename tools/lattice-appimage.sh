@@ -51,7 +51,13 @@ then
 	echo "lattice-appimage: no AppImage runtime is pinned for $arch" >&2
 	exit 1
 fi
-jobs="${1:--j$(nproc)}"
+jobs=("${1:--j$(nproc)}")
+# below a make -jN its job slots are shared; another -j would undo that,
+# with a warning
+if [[ "${MAKEFLAGS:-}" == *--jobserver* ]]
+then
+	jobs=()
+fi
 # Ubuntu puts a newer Rust beside its own, in a folder of its own
 rust="$(find /usr/lib -maxdepth 1 -name 'rust-1.*' | sort -V | tail -1)"
 export PATH="${rust:+$rust/bin:}$PATH"
@@ -66,7 +72,7 @@ mkdir -p "$work/src" "$work/dist"
 # what was built there before stays: the submodules' build folders too
 rsync -a --delete --exclude=.git --exclude=/build --exclude=/trees --exclude='/deps/**/build' ./ "$work/src/"
 rm -rf build/appimage/stage build/appimage/AppDir
-make -C "$work/src" "$jobs" RELOCATABLE=1 GIT_SHA="$sha" PREFIX=/usr LIBDIR=/usr/lib SYSCONFDIR=/etc \
+make -C "$work/src" "${jobs[@]}" RELOCATABLE=1 GIT_SHA="$sha" PREFIX=/usr LIBDIR=/usr/lib SYSCONFDIR=/etc \
 	DESTDIR="$work/stage" install
 version="$(make -s -C "$work/src" version)"
 # the program has liblattice in it; what else was installed is for building
