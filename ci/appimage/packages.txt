@@ -11,6 +11,7 @@ libarchive-dev libgdk-pixbuf-2.0-dev libglycin-2-dev libgirepository-2.0-dev lib
 libzbar-dev libseccomp-dev libfontconfig-dev libenchant-2-dev libspelling-1-dev libgtksourceview-5-dev
 libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev libxml2-dev
 # Packed beside the program: found at run time, so no library names them
+libheif-plugin-libde265
 glib-networking dconf-gsettings-backend glycin-loaders bubblewrap adwaita-icon-theme hicolor-icon-theme
 gsettings-desktop-schemas shared-mime-info ibus-gtk4 fcitx5-frontend-gtk4
 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav

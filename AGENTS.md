@@ -387,17 +387,8 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
 - **Release gate** before tagging, all with zero warnings:
 
   ```sh
-  make clean all
-  make tests
-  make DEBUG=1 ASAN=1 UBSAN=1 clean all tests
-  make GTK=0 TUI=0 clean lib
-  make layering-check
-  make docs-check
-  make gir
-  make gi-check
-  make lrg-cli-check
+  make release-check                 # everything below and more, of the last commit, in copies (docs/development/release.org)
   make LRG_BACKEND=1 clean all tests lrg-cli-check lrg-smoke lrg-drive   # when clients/lrg/, a scene or the library changed; and the ASan/UBSan build of it
-  make test-integration   # run when podman + network are available (pulls the pinned Synapse image)
   ```
 
   A fix a later run needs lands as its own micro.

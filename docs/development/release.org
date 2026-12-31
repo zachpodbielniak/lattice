@@ -24,19 +24,26 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
 
 * The release gate
 
-Run before every tag; every step must pass with *zero warnings*:
+Commit first, without the tag, then:
 
 #+begin_src sh
-make clean all
-make tests
-make DEBUG=1 ASAN=1 UBSAN=1 clean all tests
-make GTK=0 TUI=0 clean lib
-make layering-check
-make docs-check
-make gir
-make gi-check
-make test-integration   # when podman and the network are available (pulls the pinned Synapse image)
+make release-check
 #+end_src
+
+It runs =tools/lattice-release-check.sh=, which checks the commit in three copies under =~/.cache/lattice-release-check= and ends with "passed" or the names of what failed. A step fails on an error and on any *warning*. =--only NAME= repeats a part after a fix:
+
+| Step | What it runs |
+|------+--------------|
+| =tests=, =ai=, =sanitizers= | all test programs: as released, with =AI=1=, and with =DEBUG=1 ASAN=1 UBSAN=1= |
+| =symbols= | no =ai_= symbol without =AI=1=, none of ai-glib's with it |
+| =light= | =lrg-cli-check=, =layering-check=, =encoding-check=, =docs-check=, =gir=, =gi-check=, =tui-smoke=, =web-smoke=, =test-integration= |
+| =daemon= | =test-through-daemon=, =daemon-smoke= |
+| =gui= | =gui-smoke= with and without AI, =gui-drive= |
+| =options= | =GTK=0 TUI=0= (the library alone), =WEB=0=, =CALLS=0= |
+| =windows= | the Windows build, its installer, and its test programs under Wine (podman) |
+| =appimage= | the AppImage, and =gui-smoke= with it (podman) |
+
+By hand: the Android app in an emulator ([[file:android.org][android.org]]) when something changed that it shows, and iOS on a Mac.
 
 =make test-integration= is the only step that needs more than the build tree: it runs the E2EE flow against a real Synapse in a throwaway rootless podman container ([[file:integration.org][integration.org]]). Run it whenever podman and the network are available; skip it (and say so) otherwise.
 

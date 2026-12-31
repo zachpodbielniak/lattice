@@ -1254,6 +1254,10 @@ tui-smoke: $(BIN_TARGET)
 	@echo "tui-smoke: passed"
 	@rm -rf $(SMOKE_TMP)
 
+.PHONY: release-check  ## Every check a release needs, of the last commit, in copies of this tree (about an hour)
+release-check:
+	tools/lattice-release-check.sh
+
 .PHONY: test-through-daemon  ## Run the feature tests again with a lattice daemon between them and the account
 test-through-daemon: $(TEST_BINS)
 	tools/lattice-test-daemon.sh $(OUTDIR)

@@ -83,7 +83,7 @@ strip "$usr/bin/lattice"
 cp -r "$work/stage/usr/share/lattice" "$work/stage/usr/share/applications" "$work/stage/usr/share/icons" "$usr/share/"
 
 # ── what the libraries load by name, not by linking ─────────────────────
-mkdir -p "$usr/lib/gio/modules" "$usr/lib/gstreamer-1.0" "$usr/libexec/lattice/bundled" "$usr/libexec/glycin-loaders" \
+mkdir -p "$usr/lib/gio/modules" "$usr/lib/gstreamer-1.0" "$usr/lib/libheif" "$usr/libexec/lattice/bundled" "$usr/libexec/glycin-loaders" \
 	"$usr/share/glib-2.0/schemas"
 cp "$libs/gio/modules/libgiognutls.so" "$libs/gio/modules/libdconfsettings.so" "$usr/lib/gio/modules/"
 # only what lattice records and calls with, and plays: the containers and
@@ -118,6 +118,8 @@ cp "$libs/enchant-2/enchant_hunspell.so" "$usr/lib/$(basename "$libs")/enchant-2
 cp -r /usr/libexec/glycin-loaders/. "$usr/libexec/glycin-loaders/"
 cp -r /usr/share/glycin-loaders "$usr/share/"
 sed -i 's|^Exec=/usr/|Exec=/usr/../lattice-app/usr/|' "$usr"/share/glycin-loaders/*/conf.d/*.conf
+# the codecs of AVIF and HEIC (iPhone photos)
+cp "$libs"/libheif/plugins/libheif-{aomdec,libde265}.so "$usr/lib/libheif/"
 install -m 0755 data/appimage/bwrap "$usr/libexec/lattice/bwrap"
 cp /usr/bin/bwrap "$usr/libexec/lattice/bundled/"
 
@@ -166,7 +168,7 @@ for file in "${programs[@]}"
 do
 	case "$file" in
 		# the loaders run in a sandbox without /proc, which $ORIGIN needs
-		"$usr"/libexec/glycin-loaders/*) rpath=/lattice-app/usr/lib ;;
+		"$usr"/libexec/glycin-loaders/* | "$usr"/lib/libheif/*) rpath=/lattice-app/usr/lib ;;
 		*) rpath="\$ORIGIN/$(realpath --relative-to="$(dirname "$file")" "$usr/lib")" ;;
 	esac
 	patchelf --force-rpath --set-rpath "$rpath" "$file"
@@ -195,7 +197,7 @@ cp LICENSE "$usr/share/licenses/lattice.txt"
 		# dpkg knows a file by its path before or after the merge of /usr
 		dpkg -S "$file" 2> /dev/null || dpkg -S "${file#/usr}"
 	done < "$work/packed.txt" | sed 's/:.*//'
-	printf '%s\n' glib-networking dconf-gsettings-backend glycin-loaders bubblewrap adwaita-icon-theme hicolor-icon-theme \
+	printf '%s\n' glib-networking dconf-gsettings-backend glycin-loaders libheif-plugin-{aomdec,libde265} bubblewrap adwaita-icon-theme hicolor-icon-theme \
 		gsettings-desktop-schemas shared-mime-info libenchant-2-2 ibus-gtk4 fcitx5-frontend-gtk4 gstreamer1.0-plugins-{base,good,bad} \
 		gstreamer1.0-{libav,nice,pipewire,alsa,pulseaudio}
 } | sort -u > "$work/packages.txt"
