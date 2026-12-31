@@ -315,32 +315,127 @@ on_click(
 
 #define VIDEO_MAX_ZOOM (8.0)
 
-/* How a video is zoomed: a CSS transform on GtkVideo's own picture alone,
- * so its controls stay as they are. */
-typedef struct
+/* What a GtkVideo's own picture shows, drawn larger and moved: the picture
+ * cuts it off at its edges, and the video's controls stay as they are. */
+#define LATTICE_TYPE_GTK_ZOOM_PAINTABLE (lattice_gtk_zoom_paintable_get_type())
+G_DECLARE_FINAL_TYPE(LatticeGtkZoomPaintable, lattice_gtk_zoom_paintable, LATTICE, GTK_ZOOM_PAINTABLE, GObject)
+
+struct _LatticeGtkZoomPaintable
 {
-	GtkWidget      *video;       /* owns this */
-	GtkWidget      *picture;     /* in it */
-	GtkCssProvider *css;
-	gdouble         scale;       /* 1: fitted */
-	gdouble         x;           /* from the middle, in pixels */
-	gdouble         y;
-	gdouble         from_scale;  /* when the fingers came down */
-	gdouble         from_x;
-	gdouble         from_y;
-	gdouble         finger_x;
-	gdouble         finger_y;
-} VideoZoom;
+	GObject       parent_instance;
+
+	GdkPaintable *film;
+	gdouble       scale;
+	gdouble       x;           /* from the middle, in pixels */
+	gdouble       y;
+};
 
 static void
-video_zoom_free(
-	gpointer data
+zoom_paintable_snapshot(
+	GdkPaintable *paintable,
+	GdkSnapshot  *snapshot,
+	gdouble       width,
+	gdouble       height
 ){
-	VideoZoom *zoom = data;
+	LatticeGtkZoomPaintable *self = LATTICE_GTK_ZOOM_PAINTABLE(paintable);
 
-	g_object_unref(zoom->css);
-	g_free(zoom);
+	gtk_snapshot_save(snapshot);
+	if (self->scale > 1.0)
+	{
+		gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT((gfloat)(width / 2.0 + self->x),
+		                                                      (gfloat)(height / 2.0 + self->y)));
+		gtk_snapshot_scale(snapshot, (gfloat)self->scale, (gfloat)self->scale);
+		gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT((gfloat)(-width / 2.0), (gfloat)(-height / 2.0)));
+	}
+	gdk_paintable_snapshot(self->film, snapshot, width, height);
+	gtk_snapshot_restore(snapshot);
 }
+
+static gint
+zoom_paintable_get_width(
+	GdkPaintable *paintable
+){
+	return gdk_paintable_get_intrinsic_width(LATTICE_GTK_ZOOM_PAINTABLE(paintable)->film);
+}
+
+static gint
+zoom_paintable_get_height(
+	GdkPaintable *paintable
+){
+	return gdk_paintable_get_intrinsic_height(LATTICE_GTK_ZOOM_PAINTABLE(paintable)->film);
+}
+
+static gdouble
+zoom_paintable_get_aspect(
+	GdkPaintable *paintable
+){
+	return gdk_paintable_get_intrinsic_aspect_ratio(LATTICE_GTK_ZOOM_PAINTABLE(paintable)->film);
+}
+
+static void
+lattice_gtk_zoom_paintable_iface_init(
+	GdkPaintableInterface *iface
+){
+	iface->snapshot = zoom_paintable_snapshot;
+	iface->get_intrinsic_width = zoom_paintable_get_width;
+	iface->get_intrinsic_height = zoom_paintable_get_height;
+	iface->get_intrinsic_aspect_ratio = zoom_paintable_get_aspect;
+}
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeGtkZoomPaintable, lattice_gtk_zoom_paintable, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(GDK_TYPE_PAINTABLE, lattice_gtk_zoom_paintable_iface_init))
+
+static void
+lattice_gtk_zoom_paintable_finalize(
+	GObject *object
+){
+	g_object_unref(LATTICE_GTK_ZOOM_PAINTABLE(object)->film);
+	G_OBJECT_CLASS(lattice_gtk_zoom_paintable_parent_class)->finalize(object);
+}
+
+static void
+lattice_gtk_zoom_paintable_class_init(
+	LatticeGtkZoomPaintableClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = lattice_gtk_zoom_paintable_finalize;
+}
+
+static void
+lattice_gtk_zoom_paintable_init(
+	LatticeGtkZoomPaintable *self
+){
+	self->scale = 1.0;
+}
+
+/* Returns: (transfer full): @film, which it follows, not zoomed yet */
+static LatticeGtkZoomPaintable *
+zoom_paintable_new(
+	GdkPaintable *film
+){
+	LatticeGtkZoomPaintable *self = g_object_new(LATTICE_TYPE_GTK_ZOOM_PAINTABLE, NULL);
+
+	self->film = g_object_ref(film);
+	g_signal_connect_object(film, "invalidate-contents", G_CALLBACK(gdk_paintable_invalidate_contents), self,
+	                        G_CONNECT_SWAPPED);
+	g_signal_connect_object(film, "invalidate-size", G_CALLBACK(gdk_paintable_invalidate_size), self,
+	                        G_CONNECT_SWAPPED);
+	return self;
+}
+
+typedef struct
+{
+	GtkWidget  *video;       /* owns this */
+	GtkWidget  *picture;     /* in it */
+	GtkGesture *pinch;       /* the video's */
+	gdouble     scale;       /* 1: fitted */
+	gdouble     x;           /* from the middle, in pixels */
+	gdouble     y;
+	gdouble     from_scale;  /* when the fingers came down */
+	gdouble     from_x;
+	gdouble     from_y;
+	gdouble     finger_x;
+	gdouble     finger_y;
+} VideoZoom;
 
 static GtkWidget *
 find_picture(
@@ -367,21 +462,40 @@ video_zoom_apply(
 	gdouble film_height = aspect > 0.0 ? MIN(height, width / aspect) : height;
 	gdouble most_x = MAX(0.0, (film_width * zoom->scale - width) / 2.0);
 	gdouble most_y = MAX(0.0, (film_height * zoom->scale - height) / 2.0);
-	gchar x[G_ASCII_DTOSTR_BUF_SIZE];
-	gchar y[G_ASCII_DTOSTR_BUF_SIZE];
-	gchar scale[G_ASCII_DTOSTR_BUF_SIZE];
-	g_autofree gchar *css = NULL;
 
 	/* the film's edges stay outside the view, or it is in the middle: what
 	 * is black beside it is nothing to look at */
 	zoom->x = CLAMP(zoom->x, -most_x, most_x);
 	zoom->y = CLAMP(zoom->y, -most_y, most_y);
-	if (zoom->scale > 1.0)
-		css = g_strdup_printf("picture { transform: translate(%spx, %spx) scale(%s); }",
-		                      g_ascii_formatd(x, sizeof x, "%.2f", zoom->x),
-		                      g_ascii_formatd(y, sizeof y, "%.2f", zoom->y),
-		                      g_ascii_formatd(scale, sizeof scale, "%.4f", zoom->scale));
-	gtk_css_provider_load_from_string(zoom->css, css != NULL ? css : "");
+	if (LATTICE_IS_GTK_ZOOM_PAINTABLE(shown))
+	{
+		LatticeGtkZoomPaintable *zoomed = LATTICE_GTK_ZOOM_PAINTABLE(shown);
+
+		zoomed->scale = zoom->scale;
+		zoomed->x = zoom->x;
+		zoomed->y = zoom->y;
+		gdk_paintable_invalidate_contents(shown);
+	}
+}
+
+/* GtkVideo gave its picture another film: a stream moves between the dialog,
+ * fullscreen and a window of its own. */
+static void
+on_film_changed(
+	GtkPicture *picture,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	GdkPaintable *film = gtk_picture_get_paintable(picture);
+	g_autoptr(LatticeGtkZoomPaintable) zoomed = NULL;
+
+	(void)pspec;
+	/* the second time it is the one set here */
+	if (film == NULL || LATTICE_IS_GTK_ZOOM_PAINTABLE(film))
+		return;
+	zoomed = zoom_paintable_new(film);
+	gtk_picture_set_paintable(picture, GDK_PAINTABLE(zoomed));
+	video_zoom_apply(user_data);
 }
 
 static void
@@ -434,8 +548,10 @@ on_video_drag_begin(
 	VideoZoom *zoom = user_data;
 	GtkWidget *under = gtk_widget_pick(zoom->video, x, y, GTK_PICK_DEFAULT);
 
-	/* the controls have sliders, which are dragged as well */
-	if (zoom->scale <= 1.0 ||
+	/* the controls have sliders, which are dragged as well; and the second
+	 * finger of a pinch comes here after the pinch claimed it: a drag would
+	 * take it away again, and end the pinch */
+	if (zoom->scale <= 1.0 || gtk_gesture_is_recognized(zoom->pinch) ||
 	    (under != NULL && gtk_widget_get_ancestor(under, GTK_TYPE_MEDIA_CONTROLS) != NULL))
 		gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
 	zoom->from_x = zoom->x;
@@ -474,16 +590,12 @@ make_zoomable(
 	zoom->video = video;
 	zoom->picture = picture;
 	zoom->scale = 1.0;
-	zoom->css = gtk_css_provider_new();
-	/* for this one widget: one for the display would restyle every window
-	 * while the fingers move */
-G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-	gtk_style_context_add_provider(gtk_widget_get_style_context(picture), GTK_STYLE_PROVIDER(zoom->css),
-	                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-G_GNUC_END_IGNORE_DEPRECATIONS
 	gtk_widget_set_overflow(video, GTK_OVERFLOW_HIDDEN);
-	g_object_set_data_full(G_OBJECT(video), "lattice-video-zoom", zoom, video_zoom_free);
-	gesture = gtk_gesture_zoom_new();
+	g_object_set_data_full(G_OBJECT(video), "lattice-video-zoom", zoom, g_free);
+	/* gone with the picture, which the video owns */
+	g_signal_connect(picture, "notify::paintable", G_CALLBACK(on_film_changed), zoom);
+	on_film_changed(GTK_PICTURE(picture), NULL, zoom);
+	gesture = zoom->pinch = gtk_gesture_zoom_new();
 	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
 	g_signal_connect(gesture, "begin", G_CALLBACK(on_video_pinch_begin), zoom);
 	g_signal_connect(gesture, "scale-changed", G_CALLBACK(on_video_pinch), zoom);

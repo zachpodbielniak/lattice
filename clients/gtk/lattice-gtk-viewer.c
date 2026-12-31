@@ -689,6 +689,7 @@ viewer_open(
 	GtkWidget *zoom;
 	GtkEventController *controller;
 	GtkGesture *gesture;
+	GtkWidget *bin;
 	Viewer *v;
 
 	v = g_new0(Viewer, 1);
@@ -745,7 +746,7 @@ viewer_open(
 	gtk_widget_set_vexpand(v->scroller, TRUE);
 
 	/* input on the scroller: Ctrl+wheel and the pointer it zooms
-	 * around, pinch, drag to pan, double click */
+	 * around, drag to pan, double click */
 	controller = gtk_event_controller_motion_new();
 	g_signal_connect(controller, "motion", G_CALLBACK(on_motion), v);
 	gtk_widget_add_controller(v->scroller, controller);
@@ -757,7 +758,11 @@ viewer_open(
 	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(gesture), GTK_PHASE_CAPTURE);
 	g_signal_connect(gesture, "begin", G_CALLBACK(on_pinch_begin), v);
 	g_signal_connect(gesture, "scale-changed", G_CALLBACK(on_pinch), v);
-	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	/* around the scroller, not on it: the scroller's own drag took the second
+	 * finger there, after the pinch had claimed it, and ended the pinch */
+	bin = adw_bin_new();
+	adw_bin_set_child(ADW_BIN(bin), v->scroller);
+	gtk_widget_add_controller(bin, GTK_EVENT_CONTROLLER(gesture));
 	gesture = gtk_gesture_drag_new();
 	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_PRIMARY);
 	g_signal_connect(gesture, "drag-begin", G_CALLBACK(on_drag_begin), v);
@@ -781,7 +786,7 @@ viewer_open(
 	g_signal_connect(controller, "key-pressed", G_CALLBACK(on_key), v);
 	gtk_widget_add_controller(GTK_WIDGET(dialog), controller);
 
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), v->scroller);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), bin);
 	adw_dialog_set_child(dialog, view);
 	apply(v);
 	/* any image may be animated (WebP and PNG too): the viewer tries frames */
