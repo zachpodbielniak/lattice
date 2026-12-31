@@ -161,6 +161,19 @@ libreios_push_helper(
 	return answer;
 }
 
+/* lattice_ios_push_set_badge: the number on the app's icon, none with 0.  iOS
+ * refuses it when the user allowed no notifications: then there is none. */
+void
+lattice_ios_push_set_badge(
+	guint count
+){
+	[UNUserNotificationCenter.currentNotificationCenter setBadgeCount:(NSInteger)count
+	                                            withCompletionHandler:^(NSError *error) {
+		if (error != nil)
+			g_debug("push: the icon's number: %s", error.localizedDescription.UTF8String);
+	}];
+}
+
 /* lattice_ios_push_withdraw: @room_id was read */
 void
 lattice_ios_push_withdraw(
