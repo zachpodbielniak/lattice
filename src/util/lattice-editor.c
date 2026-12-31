@@ -384,6 +384,7 @@ lattice_editor_edit_sync(
 ){
 	g_autoptr(Draft) draft = NULL;
 	g_auto(GStrv) argv = NULL;
+	g_auto(GStrv) env = NULL;
 	g_autoptr(GError) spawn_error = NULL;
 	gint status;
 
@@ -397,7 +398,8 @@ lattice_editor_edit_sync(
 	argv = command_for(config, draft, error);
 	if (argv == NULL)
 		return NULL;
-	if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL, NULL,
+	env = lattice_relocate_get_child_environ();
+	if (!g_spawn_sync(NULL, argv, env, G_SPAWN_SEARCH_PATH | G_SPAWN_CHILD_INHERITS_STDIN, NULL, NULL, NULL,
 	                  NULL, &status, &spawn_error))
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start the editor: %s", spawn_error->message);
@@ -515,8 +517,8 @@ edit_job_spawn(
 		g_ptr_array_add(argv, job->argv[i]);
 	g_ptr_array_add(argv, NULL);
 	/* the terminal frontend lends its terminal: the editor gets stdin too */
-	process = g_subprocess_newv((const gchar * const *)argv->pdata,
-	                            job->foreground ? G_SUBPROCESS_FLAGS_STDIN_INHERIT : G_SUBPROCESS_FLAGS_NONE, error);
+	process = lattice_relocate_subprocess_new((const gchar * const *)argv->pdata,
+	                                          job->foreground ? G_SUBPROCESS_FLAGS_STDIN_INHERIT : G_SUBPROCESS_FLAGS_NONE, error);
 	if (process == NULL)
 		return FALSE;
 	job->started = g_get_monotonic_time();

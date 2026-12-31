@@ -1580,8 +1580,8 @@ resolve_start(
 	}
 	r->counted = TRUE;
 	resolve_running++;
-	r->process = g_subprocess_newv((const gchar * const *)r->argv,
-	                               G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
+	r->process = lattice_relocate_subprocess_new((const gchar * const *)r->argv,
+	                                             G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
 	if (r->process == NULL)
 	{
 		if (g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT))
@@ -3029,8 +3029,8 @@ on_ffmpeg_known(
 		g_task_return_error(task, g_steal_pointer(&error));
 		return;
 	}
-	d->process = g_subprocess_newv((const gchar * const *)argv,
-	                               G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
+	d->process = lattice_relocate_subprocess_new((const gchar * const *)argv,
+	                                             G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
 	if (d->process == NULL)
 	{
 		if (g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT))

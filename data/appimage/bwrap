@@ -1,0 +1,21 @@
+#!/bin/sh
+# bwrap - bubblewrap for the image loaders inside lattice's AppImage
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# glycin decodes every picture in a bubblewrap sandbox that sees the
+# system's /usr and nothing of the AppImage.  This one is first on lattice's
+# PATH and adds the AppImage's own files, read-only, as /lattice-app, where
+# the loaders are told to be.  The rest of the sandbox is glycin's, unchanged.
+usr="$(dirname "$(readlink -f "$0")")/../.."
+# the system's first: some allow only that one to make a sandbox (AppArmor)
+for real in /usr/bin/bwrap /bin/bwrap /usr/local/bin/bwrap /run/current-system/sw/bin/bwrap "$usr/libexec/lattice/bundled/bwrap"
+do
+	if [ -x "$real" ]
+	then
+		exec "$real" --ro-bind-try "$usr/.." /lattice-app "$@"
+	fi
+done
+echo 'lattice: no bubblewrap' >&2
+exit 127

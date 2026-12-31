@@ -232,6 +232,11 @@ lattice_account_manager_stop_all(
 	LatticeAccountManager *self
 );
 
+gboolean
+lattice_account_manager_wait_closed(
+	guint timeout_ms
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ACCOUNT_MANAGER_H */

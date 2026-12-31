@@ -173,6 +173,7 @@ make gi-check                            # exercise the typelib from python3-gob
 make ANDROID=1 [ANDROID_ARCH=x86_64] LIBREDROID_DIR=/path all  # the GTK frontend as an APK, build/release-android-aarch64/
 make WINDOWS=1 all | windows-package     # lattice.exe (build/release-win-x86_64/), + zip and installer; docs/development/windows.org
 make WINDOWS=1 windows-check             # its test programs under Wine, in a prefix of their own (no display, no session bus)
+make appimage | appimage-check          # one file for other distributions (build/appimage/dist/), + the GUI smoke test with it; docs/development/appimage.org
 make deps                                # build the vendored yaml-glib, matrix-glib and (SUET=1) tallow
 make config-files                        # regenerate data/default-config.yaml and docs/configuration/options.org
 make layering-check                      # library-first rules (see above)
@@ -294,9 +295,10 @@ tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c fro
 tools/lattice-install-deps.sh distro package lists / installer
 android.mk, data/android/    make ANDROID=1: libredroid's configuration and the APK (docs/development/android.org)
 ci/windows/, data/windows/   make WINDOWS=1: the toolchain image, its packages, MSYS2's signing keys; icon, manifest, installer (docs/development/windows.org)
+ci/appimage/, data/appimage/ make appimage: the image it is built in, its packages; the bwrap that shows the image loaders our files
 Formula/lattice.rb           the Homebrew formula: this repository is its own tap (docs/development/macos.org)
 ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every GitLab CI job); ci/android/: the image and release step of the Android job
-.forgejo/workflows/android.yml  Forgejo Actions: the APK of a version tag;  .forgejo/workflows/windows.yml: the Windows installer of one;  .gitlab-ci.yml: GitLab CI (the test jobs)
+.forgejo/workflows/android.yml  Forgejo Actions: the APK of a version tag;  .forgejo/workflows/windows.yml: the Windows installer of one;  .forgejo/workflows/appimage.yml: the AppImage of one;  .gitlab-ci.yml: GitLab CI (the test jobs)
 data/default-config.yaml     GENERATED: the commented default config of every system (the library renders this system's)
 data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local); .lrg2d.desktop.in: "Lattice (lrg2d)", with LRG_BACKEND=1
 data/logo.png                the logo (1024x1024, transparent); data/logo-256x256.png is the desktop icon
@@ -409,7 +411,7 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
   ```
 
 - Tag only a commit whose `config.mk` matches the tag, after its build and tests pass. **Never move or delete a pushed tag**; a broken release is fixed by the next micro.
-- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.28.0`, `deps/orm-glib` `v0.6.0`, `deps/tallow` `v0.49.1`, `deps/libre-query-language` `v0.40.0`, `deps/ai-glib` `v0.31.0`, `deps/yaml-glib` `v1.0.6`, `deps/htmx-glib` `v1.3.0`. `make check-submodules` warns when a checkout drifts from the recorded commit.
+- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.28.1`, `deps/orm-glib` `v0.6.0`, `deps/tallow` `v0.49.1`, `deps/libre-query-language` `v0.40.0`, `deps/ai-glib` `v0.31.0`, `deps/yaml-glib` `v1.0.6`, `deps/htmx-glib` `v1.3.0`. `make check-submodules` warns when a checkout drifts from the recorded commit.
 - **Upstream first.** A change lattice needs in matrix-glib (or tallow, yaml-glib, orm-glib) lands there first, following that project's rules, is tagged there, and is then pinned here. Never patch a submodule in place.
 - A version bump is always pushed together with its tag. Anything else still waits for the user to ask.
 

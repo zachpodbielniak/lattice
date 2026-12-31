@@ -1,0 +1,19 @@
+# ci/appimage/packages.txt - what `make appimage` builds and packs (Ubuntu names)
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The build.  vodozemac needs a newer Rust than the release's own.
+bash gcc g++ make pkg-config git rsync cargo-1.97 rustc-1.97 gobject-introspection libglib2.0-dev-bin
+libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev
+libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev
+libarchive-dev libgdk-pixbuf-2.0-dev libglycin-2-dev libgirepository-2.0-dev libqrencode-dev
+libzbar-dev libseccomp-dev libfontconfig-dev libenchant-2-dev libspelling-1-dev libgtksourceview-5-dev
+libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev libxml2-dev
+# Packed beside the program: found at run time, so no library names them
+glib-networking dconf-gsettings-backend glycin-loaders bubblewrap adwaita-icon-theme hicolor-icon-theme
+gsettings-desktop-schemas shared-mime-info ibus-gtk4 fcitx5-frontend-gtk4
+gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+gstreamer1.0-nice gstreamer1.0-pipewire gstreamer1.0-alsa gstreamer1.0-pulseaudio
+# The packing, and the test of the result
+patchelf squashfs-tools zstd file curl ca-certificates desktop-file-utils

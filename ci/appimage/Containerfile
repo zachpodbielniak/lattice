@@ -1,0 +1,19 @@
+# ci/appimage/Containerfile - what `make appimage` builds in
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# An AppImage uses the C library of the computer it runs on, so it runs where
+# that is as new as the one here, or newer.  Ubuntu 26.04 LTS is the oldest
+# release that has glycin 2, which decodes images in a sandbox.
+#
+#   podman build -f ci/appimage/Containerfile -t lattice-appimage ci/appimage
+
+FROM docker.io/library/ubuntu:26.04
+
+COPY packages.txt /tmp/packages.txt
+RUN apt-get update \
+ && grep -v '^#' /tmp/packages.txt | DEBIAN_FRONTEND=noninteractive xargs apt-get install -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* /tmp/packages.txt
+
+WORKDIR /src

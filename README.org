@@ -63,6 +63,10 @@ Design goals, in order:
 
 Not yet: screen sharing in calls. The phases are in [[file:roadmap.org][roadmap.org]].
 
+* AppImage
+
+One file for x86_64 Linux with glibc 2.43 or newer (Ubuntu 26.04, Fedora 44, Arch): =chmod +x lattice-X.Y.Z-x86_64.AppImage=, then run it. =make appimage= builds it in a podman container. See [[file:docs/development/appimage.org][appimage.org]].
+
 * Installing on macOS
 
 #+begin_src sh

@@ -1382,7 +1382,11 @@ EDITOR
 			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-real-drag.png")" \
 			python3 -I tests/gi/real-drag.py '303,400:403,400 403,400*2 303,400:353,400' -- \
 			"${build}/lattice" --demo --backend gtk > "${keys_log}" 2>&1 || { tail -20 "${keys_log}" >&2; exit 1; }
-		keys_expect 'gui-smoke: room list 350 px wide, ui.sidebar_width 350'
+		# where the edge is grabbed differs by a pixel between GTK versions
+		if ! grep -qE 'gui-smoke: room list (349|350|351) px wide, ui.sidebar_width \1$' "${keys_log}"
+		then
+			keys_expect 'gui-smoke: room list 350 px wide, ui.sidebar_width 350'
+		fi
 		echo 'gui-smoke: real pointer: the room list dragged by its edge, a double click in between: as expected'
 		# the steps after this one expect the default width
 		sed -i 's/^\( *sidebar_width:\).*/\1 0/' "${home}/.config/lattice/config.yaml"

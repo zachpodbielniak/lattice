@@ -415,8 +415,8 @@ spawn(
 
 	if (argv == NULL)
 		return NULL;
-	process = g_subprocess_newv((const gchar * const *)argv,
-	                            G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &local);
+	process = lattice_relocate_subprocess_new((const gchar * const *)argv,
+	                                          G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, &local);
 	if (process == NULL)
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start %s: %s", self->name, local->message);
 	return process;

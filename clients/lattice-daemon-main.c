@@ -94,7 +94,11 @@ system_program_path(void)
 static gchar *
 program_path(void)
 {
-	gchar *path = system_program_path();
+	gchar *path = lattice_relocate_get_program();
+
+	if (path != NULL)
+		return path;
+	path = system_program_path();
 
 	if (path != NULL && g_file_test(path, G_FILE_TEST_IS_EXECUTABLE))
 		return path;

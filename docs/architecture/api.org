@@ -30,6 +30,7 @@
 | =lattice-external-player.h= | =src/media/= | external video players (mpv, Clapper, ... on PATH or as Flatpaks): =lattice_external_players_detect_async()=, =lattice_external_players_choose()=, =lattice_external_player_launch()= / =_launch_at()= / =_launch_async()= (each asks before a link goes around =matrix.proxy=; =_launch_direct()= after a yes), =lattice_external_player_play_bytes_async()= (a file of a room, as a private copy that is wiped), =lattice_external_player_build_argv()= / =_build_argv_at()= (a start time) |
 | =lattice-log.h= | =src/core/= | =lattice_log_setup()= (logging.level, logging.file), =lattice_log_level_enabled()=, =lattice_log_write()=, =lattice_log_format_line()=, =lattice_log_set_stderr()=, =lattice_log_shutdown()= |
 | =lattice-net.h= | =src/util/= | address checks for local listeners (the web frontend): =lattice_net_address_is_loopback()=, =_is_wildcard()=, =lattice_net_host_is_allowed()= (the DNS-rebinding guard), =lattice_net_format_origin()= |
+| =lattice-relocate.h= | =src/util/= | lattice from an AppImage: =lattice_relocate_init()= (first in =main()=), =lattice_relocate_get_root()=, =lattice_relocate_get_program()= (what to start for another lattice), =lattice_relocate_subprocess_new()= and =lattice_relocate_get_child_environ()= (other programs, without our variables); all do nothing unless =RELOCATABLE=1= ([[file:../development/appimage.org][appimage.org]]) |
 | =lattice-desktop.h= | =src/util/= | the desktop session: =lattice_desktop_tiling_window_manager()= (which tiling window manager runs, from the compositors' sockets and the desktop names), =LatticeWindowButtons=, =lattice_window_buttons_from_string()=, =lattice_window_buttons_shown()= (=ui.window_buttons=) |
 | =lattice-key.h= | =src/keys/= | key names as Emacs prints them (=lattice_key_name()=, =LatticeKeyModifiers=, =lattice_key_sequence_is_valid()=) and orderless fuzzy matching (=lattice_fuzzy_match()=); see [[file:../keys/index.org][keys]] |
 | =lattice-keymap.h= | =src/keys/= | =LatticeKeymap=: profiles (=LatticeKeymapProfile=: =DOOM=, =EMACS=, =VIM=, =NONE= (the default); append-only), =lattice_keymap_is_modal()= / =lattice_keymap_profile_is_modal()= (doom and vim have a normal state), states, bindings, =lattice_keymap_feed()= (=LatticeKeyResult=), which-key (=lattice_keymap_get_continuations()=, =LatticeKeyHint=), =lattice_keymap_bind_from_string()=, =lattice_keymap_where_is()=; a picker's keys: =lattice_keymap_feed_picker()= (=LatticePickerAction=, append-only), =lattice_keymap_get_picker_hints()= |
@@ -1136,6 +1137,7 @@ Final =GObject= owned by =LatticeApp=. Properties: =config= (construct-only), =a
 | =_get_accounts()= | transfer none: =GListModel= of =LatticeAccount= |
 | =_lookup(user_id)=, =_get_active()=, =_set_active(user_id, error)=, =_find_room_account(room_id)= | |
 | =_save(error)= / =_stop_all()= | the account list (atomic, =0600=); stop every sync loop |
+| =_wait_closed(timeout_ms)= | the last thing =main()= does, after the app is freed: waits until the stores have written what was queued and are closed |
 
 * lattice-account-admin.h — account administration
 
