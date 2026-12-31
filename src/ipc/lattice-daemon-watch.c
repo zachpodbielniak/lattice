@@ -1085,6 +1085,22 @@ on_action_failed(
 }
 
 static void
+on_emoji_progress(
+	LatticeAccount *account,
+	guint           done,
+	guint           total,
+	gpointer        user_data
+){
+	LatticeWatch *self = user_data;
+	JsonObject *params = params_new(self);
+
+	(void)account;
+	json_object_set_int_member(params, "done", done);
+	json_object_set_int_member(params, "total", total);
+	lattice_daemon_broadcast_internal(self->daemon, "emotes.progress", params);
+}
+
+static void
 on_room_joined(
 	LatticeAccount *account,
 	const gchar    *room_id,
@@ -1462,6 +1478,7 @@ lattice_watch_new(
 	g_signal_connect(account, "rooms-changed", G_CALLBACK(on_rooms_replaced), self);
 	g_signal_connect(account, "typing-changed", G_CALLBACK(on_typing), self);
 	g_signal_connect(account, "action-failed", G_CALLBACK(on_action_failed), self);
+	g_signal_connect(account, "emoji-progress", G_CALLBACK(on_emoji_progress), self);
 	g_signal_connect(account, "room-joined", G_CALLBACK(on_room_joined), self);
 	lattice_account_set_rooms_known_func_internal(account, on_rooms_known, self);
 	g_signal_connect(lattice_account_get_held_rooms(account), "items-changed", G_CALLBACK(on_scheduled), self);

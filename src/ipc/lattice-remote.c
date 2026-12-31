@@ -1828,6 +1828,9 @@ lattice_remote_account_event(
 		                                        lattice_ipc_get_string(params, "key"));
 	else if (strcmp(event, "emotes.changed") == 0)
 		lattice_account_emotes_remote_changed_internal(self->account, params);
+	else if (strcmp(event, "emotes.progress") == 0)
+		lattice_account_emit_emoji_progress_internal(self->account, (guint)lattice_ipc_get_int(params, "done", 0),
+		                                             (guint)lattice_ipc_get_int(params, "total", 0));
 	else if (strcmp(event, "account.changed") == 0)
 		lattice_account_apply_state_internal(self->account, lattice_ipc_get_object(params, "state"));
 	else if (strcmp(event, "account.action_failed") == 0 && lattice_ipc_get_string(params, "message") != NULL)

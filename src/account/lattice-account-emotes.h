@@ -116,6 +116,56 @@ lattice_account_remove_emoji_async(
 	gpointer             user_data
 );
 
+gchar **
+lattice_account_list_emoji_to_share(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
+gchar **
+lattice_account_list_doubled_emoji(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
+void
+lattice_account_share_emoji_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar * const *shortcodes,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_account_compare_emoji_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_account_compare_emoji_finish(
+	LatticeAccount   *self,
+	GAsyncResult     *result,
+	gchar          ***same,
+	gchar          ***different,
+	GError          **error
+);
+
+void
+lattice_account_remove_doubled_emoji_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar * const *shortcodes,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
 gboolean
 lattice_account_change_emoji_finish(
 	LatticeAccount  *self,
