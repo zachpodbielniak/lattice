@@ -41,6 +41,30 @@ fixture_init(
 	lattice_account_manager_use_memory_secrets(f->manager);
 }
 
+/* Waits until no account of @manager is starting its encryption.  The start
+ * holds the account until its keys are uploaded, and stopping the sync does
+ * not end it: on a slow computer the upload would come after the server is
+ * gone, and its warning in the middle of the next test. */
+static void
+wait_for_crypto(
+	LatticeAccountManager *manager
+){
+	GListModel *accounts = lattice_account_manager_get_accounts(manager);
+	gint64 end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(accounts); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+		LatticeSecurityCenter *security = lattice_account_get_security(account);
+
+		while (security != NULL && g_get_monotonic_time() < end &&
+		       lattice_security_center_get_crypto_state(security) == LATTICE_CRYPTO_STATE_STARTING)
+			if (!g_main_context_iteration(NULL, FALSE))
+				g_usleep(1000);
+	}
+}
+
 /* Frees @th once it is quiet: what a client had under way still gets its
  * answer.  Against a server that is gone it would be a warning in the middle
  * of the next test. */
@@ -64,7 +88,10 @@ fixture_clear(
 	Fixture *f
 ){
 	if (f->manager != NULL)
+	{
+		wait_for_crypto(f->manager);
 		lattice_account_manager_stop_all(f->manager);
+	}
 	g_clear_object(&f->manager);
 	g_clear_object(&f->config);
 	g_free(f->dir);
@@ -719,6 +746,7 @@ test_restore(void)
 	g_assert_true(lattice_account_manager_set_secret_store(first, G_OBJECT(secrets), &error));
 	a = th_login(th, first, "alice", "correct horse", TH_ALICE_TOKEN);
 	g_clear_object(&a);
+	wait_for_crypto(first);
 	lattice_account_manager_stop_all(first);
 	g_object_unref(first);
 	q = g_hash_table_lookup(th->sync, TH_ALICE_TOKEN);
@@ -743,6 +771,7 @@ test_restore(void)
 	g_assert_true(lattice_account_get_signed_in(account));
 	TH_WAIT_UNTIL(q->requests > requests);
 	g_assert_cmpstr(lattice_account_get_homeserver(account), ==, th_url(th));
+	wait_for_crypto(second);
 	lattice_account_manager_stop_all(second);
 	g_object_unref(second);
 
@@ -772,6 +801,7 @@ test_restore(void)
 	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(second)), ==, 1);
 	g_assert_true(lattice_account_manager_get_active(second) == a);
 	g_clear_object(&a);
+	wait_for_crypto(second);
 	lattice_account_manager_stop_all(second);
 	g_object_unref(second);
 	settle_and_free(th);
