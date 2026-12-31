@@ -18,6 +18,7 @@
 variables:
   LATTICE_CI_IMAGE: registry.fedoraproject.org/fedora:latest
   LATTICE_WINDOWS_CI_IMAGE: registry.fedoraproject.org/fedora:45
+  LATTICE_APPIMAGE_CI_IMAGE: docker.io/library/ubuntu:26.04
   GIT_SUBMODULE_STRATEGY: none
 
 default:
@@ -128,6 +129,25 @@ windows:
     paths:
       - ci-logs/
       - build/release-win-x86_64/dist/
+
+# In the image of ci/appimage/Containerfile (LATTICE_APPIMAGE_CI_IMAGE) or in
+# the Ubuntu it starts from, where appimage-deps installs the same.
+appimage:
+  extends: .lattice
+  stage: build
+  image: $LATTICE_APPIMAGE_CI_IMAGE
+  before_script:
+    - (command -v git) > /dev/null || (apt-get update && apt-get install -y --no-install-recommends git ca-certificates)
+    - ci/lattice-ci.sh appimage-deps
+    - ci/lattice-ci.sh submodules
+  script:
+    - ci/lattice-ci.sh appimage
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - ci-logs/
+      - build/appimage/dist/
       - build/release-win-x86_64/wine/logs/
 
 integration:

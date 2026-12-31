@@ -92,6 +92,7 @@ LIB_SOURCES = \
 	src/ipc/lattice-remote.c \
 	src/ipc/lattice-remote-secrets.c \
 	src/util/lattice-file.c \
+	src/util/lattice-relocate.c \
 	src/util/lattice-io.c \
 	src/util/lattice-editor.c \
 	src/util/lattice-net.c \
@@ -259,6 +260,7 @@ PUBLIC_HEADERS = \
 	src/ipc/lattice-daemon.h \
 	src/ipc/lattice-daemon-client.h \
 	src/util/lattice-file.h \
+	src/util/lattice-relocate.h \
 	src/util/lattice-io.h \
 	src/util/lattice-editor.h \
 	src/util/lattice-net.h \
@@ -640,6 +642,14 @@ windows-package: $(BIN_TARGET)
 windows-check: windows-tests windows-package
 	tools/lattice-windows-tests.sh $(OUTDIR)
 endif
+
+.PHONY: appimage  ## One file that runs on other Linux distributions, in build/appimage/dist (built in a podman container)
+appimage:
+	+@tools/lattice-appimage.sh $(filter -j%,$(MAKEFLAGS))
+
+.PHONY: appimage-check  ## Run the GUI smoke test with the AppImage in build/appimage/dist (headless)
+appimage-check: $(OUTDIR)/tests/lattice-mock-hs
+	tools/lattice-appimage-check.sh $(OUTDIR)
 
 $(BIN_TARGET): $(CLIENT_OBJECTS) $(WINDOWS_RES) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
                $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \

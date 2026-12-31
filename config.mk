@@ -203,6 +203,11 @@ endif
 
 CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC $(DARWIN_COMPAT) $(ANDROID_COMPAT) $(WINDOWS_COMPAT)
 
+# RELOCATABLE=1: lattice finds its files beside itself, not in $(DATADIR),
+# and its libraries' modules too (src/util/lattice-relocate.c).  For
+# `make appimage` (docs/development/appimage.org), never detected.
+RELOCATABLE ?= 0
+
 DEBUG ?= 0
 ASAN  ?= 0
 UBSAN ?= 0
@@ -789,7 +794,8 @@ LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(OPT_
              -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
              -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
              -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" -DLATTICE_DATADIR=\"$(DATADIR)/lattice\" \
-             $(if $(filter 1,$(ANDROID) $(IOS) $(WINDOWS)),,-DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\") \
+             $(if $(filter 1,$(RELOCATABLE)),-DLATTICE_RELOCATABLE=1) \
+             $(if $(filter 1,$(ANDROID) $(IOS) $(WINDOWS) $(RELOCATABLE)),,-DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\") \
              -Isrc -I$(OUTDIR)
 
 # Clients see only <lattice.h> plus their toolkit; no LATTICE_COMPILATION,

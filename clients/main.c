@@ -896,6 +896,8 @@ main(
 ){
 	int status;
 
+	/* an AppImage: before there is another thread */
+	lattice_relocate_init();
 	status = run(argc, argv);
 	/* the accounts' stores write and close on threads of their own */
 	if (!lattice_account_manager_wait_closed(CLOSE_TIMEOUT_MS))

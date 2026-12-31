@@ -32,6 +32,10 @@
 #   windows       make WINDOWS=1 all windows-package windows-check: the
 #                 installer, the zip, and the test programs under Wine
 #                 (after windows-deps, not deps)
+#   appimage-deps install what the AppImage is made of (ci/appimage/packages.txt,
+#                 Ubuntu); a no-op in the image of ci/appimage/Containerfile
+#   appimage      make appimage, without a container in the container, and
+#                 start the result once (after appimage-deps, not deps)
 #   integration   make test-integration as an unprivileged user (rootless
 #                 podman inside the container; needs a runner that allows
 #                 nested user namespaces; pulls the pinned Synapse image)
@@ -66,7 +70,7 @@ readonly LRG_URL="https://gitlab.com/copyleft-games/libregnum.git"
 
 usage () {
 	echo 'lattice-ci.sh requires 1 positional argument'
-	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|web-smoke|lrg|windows-deps|windows|integration>'
+	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|web-smoke|lrg|windows-deps|windows|appimage-deps|appimage|integration>'
 	exit 2
 }
 
@@ -256,6 +260,31 @@ job_windows () {
 	make WINDOWS=1 windows-check 2>&1 | tee "${LOG_DIR}/windows-check.log"
 }
 
+# Built on Ubuntu, whose C library is older than Fedora's: the result runs on
+# both.
+job_appimage_deps () {
+	local -a packages
+
+	if command -v patchelf > /dev/null && command -v mksquashfs > /dev/null && [[ -d /usr/libexec/glycin-loaders ]]
+	then
+		echo "lattice-ci: what the AppImage is made of is already installed"
+		return 0
+	fi
+	read -r -d '' -a packages < <(grep -v '^#' ci/appimage/packages.txt; printf '\0')
+	apt-get update
+	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
+}
+
+job_appimage () {
+	local -a images
+
+	export LATTICE_APPIMAGE_NATIVE=1
+	run_logged appimage make appimage -j"$(ncpu)"
+	# unpacked, not mounted: a job container has no /dev/fuse
+	images=(build/appimage/dist/lattice-*.AppImage)
+	"${images[0]}" --appimage-extract-and-run --version
+}
+
 # The integration test refuses root podman (rootless only), so it runs
 # as an unprivileged user with its own subordinate ids.
 job_integration () {
@@ -327,6 +356,8 @@ main () {
 		lrg) job_lrg ;;
 		windows-deps) job_windows_deps ;;
 		windows) job_windows ;;
+		appimage-deps) job_appimage_deps ;;
+		appimage) job_appimage ;;
 		integration) job_integration ;;
 		*) usage ;;
 	esac

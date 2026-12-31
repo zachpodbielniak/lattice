@@ -50,7 +50,8 @@ lattice_file_resolve_link_internal(
 /*
  * Where lattice's own files are installed (its themes and plugins are in
  * folders there): $(DATADIR)/lattice, on Android the app's, on Windows
- * share\\lattice beside the folder of lattice.exe.  Never a fixed path on
+ * share\\lattice beside the folder of lattice.exe, in an AppImage the one
+ * in it (lattice-relocate.h).  Never a fixed path on
  * Windows: "/usr/share" is C:\\usr\\share there, which anybody may make.
  */
 G_GNUC_INTERNAL gchar *

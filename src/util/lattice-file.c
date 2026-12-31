@@ -6,6 +6,7 @@
 
 #include "lattice.h"
 #include "util/lattice-file-private.h"
+#include "util/lattice-relocate.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -531,6 +532,8 @@ lattice_file_installed_dir_internal(
 	if (dirs != NULL && dirs[0] != NULL)
 		return g_build_filename(dirs[0], "lattice", name, NULL);
 #endif
+	if (lattice_relocate_get_root() != NULL)
+		return g_build_filename(lattice_relocate_get_root(), "share", "lattice", name, NULL);
 	return g_build_filename(LATTICE_DATADIR, name, NULL);
 #endif
 }

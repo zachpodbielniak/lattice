@@ -368,8 +368,8 @@ run_tool(
 	g_autofree gchar *err = NULL;
 	g_autoptr(GError) local = NULL;
 
-	process = g_subprocess_newv(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE |
-	                                  G_SUBPROCESS_FLAGS_STDIN_INHERIT, error);
+	process = lattice_relocate_subprocess_new(argv, G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE |
+	                                                G_SUBPROCESS_FLAGS_STDIN_INHERIT, error);
 	if (process == NULL)
 		return NULL;
 	if (!g_subprocess_communicate_utf8(process, NULL, cancellable, &out, &err, &local))

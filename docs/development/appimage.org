@@ -1,0 +1,56 @@
+#+title: AppImage
+#+description: lattice as one file for other Linux distributions: running it, building it, what is in it, how it finds its own files
+#+created: 2026-12-31
+
+* Running it
+
+#+begin_src sh
+chmod +x lattice-X.Y.Z-x86_64.AppImage
+./lattice-X.Y.Z-x86_64.AppImage                  # the GTK frontend
+./lattice-X.Y.Z-x86_64.AppImage --backend tui    # everything else the program does, too
+#+end_src
+
+It is mounted while it runs, which needs FUSE in the kernel and =fusermount3= (Fedora: =fuse3=). Where that is not possible, =--appimage-extract-and-run= unpacks it into =/tmp= for the run. It uses the same configuration, accounts and store as an installed lattice.
+
+It runs where the C library is at least as new as Ubuntu 26.04's (glibc 2.43): that release, Fedora 44 and later, Arch. Debian 13 is older. Ubuntu 26.04 is the oldest release with glycin 2, the decoder that keeps pictures in a sandbox and plays animated ones; an older base would mean to give that up, or to build glycin too.
+
+From the computer it takes, besides the C library: the graphics driver, the X11 and Wayland client libraries, ALSA and PipeWire, fontconfig and the fonts, spelling dictionaries (=/usr/share/hunspell=), and the programs that are optional everywhere: =yt-dlp=, =ffmpeg=, a video player.
+
+* Building it
+
+#+begin_src sh
+git submodule update --init --recursive
+make appimage -j8      # build/appimage/dist/lattice-X.Y.Z-x86_64.AppImage
+make appimage-check    # then the GUI smoke test with it, headless
+#+end_src
+
+The computer needs make, git and podman; everything else is in the container (=ci/appimage/Containerfile=, its packages in =ci/appimage/packages.txt=), which is built the first time and when that folder changes. An aarch64 computer builds an aarch64 AppImage. =LATTICE_APPIMAGE_IMAGE= names another image.
+
+=tools/lattice-appimage.sh= does the work:
+
+1. It copies the sources to =build/appimage/src= and builds them there with =RELOCATABLE=1=, so your own build is neither used nor changed. A second run builds only what changed.
+2. It puts the program, its themes and plugins into =build/appimage/AppDir=, then what the libraries load by name: GLib's TLS and dconf modules, the GStreamer plugins lattice uses (a fixed list), the spelling provider, the input modules of ibus and fcitx, glycin's image loaders.
+3. It adds every library those need, as =ldd= lists them, except the ones that belong to the computer (the =system= pattern in the script). =build/appimage/packed.txt= and =system-libraries.txt= say which is which.
+4. It gives each of them an =RPATH= to the others, so no =LD_LIBRARY_PATH= is set and none is inherited.
+5. It packs the folder behind the AppImage runtime, whose release and SHA-256 are pinned in the script.
+
+The licences of everything in it are in =usr/share/licenses=, with the package versions in =packages.txt= there. =--appimage-extract= unpacks the file to look.
+
+* How lattice finds its files
+
+An AppImage is mounted at another path every time. =lattice_relocate_init()= (=src/util/lattice-relocate.c=, =lattice-relocate.h=), the first call of =main()=, finds the folder from =/proc/self/exe=. It is compiled in by =RELOCATABLE=1= only; in every other build it does nothing.
+
+- GLib reads the data folders, the settings schemas and its modules once. lattice names its own in the environment, has GLib read them, and puts the environment back.
+- GTK, GStreamer and glycin look later, so =GTK_PATH=, =GST_*= and =PATH= stay changed. Programs lattice starts itself (editor, video player, yt-dlp) get the old values. A browser or another program that the desktop opens for a link inherits them.
+- GStreamer's list of plugins is in =~/.cache/lattice/gstreamer-registry.bin=, not in the system GStreamer's.
+- The daemon outlives the window that started it, and the mount would end with that window. So lattice starts the daemon, and the daemon a window, from the AppImage file (=$APPIMAGE=).
+
+** Pictures
+
+glycin decodes each picture in a bubblewrap sandbox that sees the computer's =/usr= and nothing else, so not the loaders and libraries in the AppImage. =data/appimage/bwrap= stands before the real bubblewrap and adds one read-only mount, the AppImage's own files, as =/lattice-app=. The sandbox is otherwise the one glycin asks for. It runs the computer's =bwrap= when there is one, because AppArmor on Ubuntu lets only that one make a sandbox, else the one that is packed.
+
+When no sandbox can be made, pictures are not shown. They are never decoded without one.
+
+* The Forgejo build
+
+=.forgejo/workflows/appimage.yml= runs for a version tag and by hand. It calls =ci/lattice-ci.sh appimage=, which is =make appimage= in the job's own Ubuntu container, then starts the result once. The AppImage is an artifact of the run, =lattice-appimage-x86_64=.

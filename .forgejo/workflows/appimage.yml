@@ -1,0 +1,56 @@
+# .forgejo/workflows/appimage.yml - the AppImage, as a build artifact
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Runs for a version tag (v*) and by hand: ci/lattice-ci.sh appimage, as in
+# .gitlab-ci.yml, in the Ubuntu that ci/appimage/Containerfile starts from.
+# It is what `make appimage` does on any computer.  Details:
+# docs/development/appimage.org.
+#
+# Variable: LATTICE_APPIMAGE_CI_IMAGE, to use an image that has the packages
+# (and git and nodejs, which the actions need).
+
+name: appimage
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  appimage:
+    name: AppImage (x86_64)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_APPIMAGE_CI_IMAGE || 'docker.io/library/ubuntu:26.04' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: What the actions need
+        run: (command -v git && command -v node) > /dev/null || (apt-get update && apt-get install -y --no-install-recommends git nodejs ca-certificates)
+
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: ci/lattice-ci.sh appimage-deps
+
+      # .gitmodules names SSH addresses, which need a key even for a public
+      # repository
+      - name: Submodules over HTTPS
+        run: |
+          git config --global --add url.https://git.podbielniak.com/.insteadOf git@git-ssh.podbielniak.com:
+          git config --global --add url.https://gitlab.com/.insteadOf git@gitlab.com:
+          ci/lattice-ci.sh submodules
+
+      - name: Build and pack
+        run: ci/lattice-ci.sh appimage
+
+      - name: The AppImage as an artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: lattice-appimage-x86_64
+          path: build/appimage/dist/
+          if-no-files-found: error
