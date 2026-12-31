@@ -170,7 +170,7 @@ Desktop and terminal notifications.
 - =notifications.mentions_only= :: Only notify for mentions and direct messages.
   - Type: boolean; default =false=
 
-- =notifications.push= :: iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says "New message"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name. The homeserver and the gateway are given the ids of the rooms muted on this device, to be quiet about them here alone; that needs a gateway with lattice's filter.
+- =notifications.push= :: iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says "New message"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name. The homeserver and the gateway are given the ids of the rooms muted on this device, to be quiet about them here alone; that needs a gateway with lattice's filter. "Mentions only" does not apply to these: every message that the account's push rules notify of comes, unless its room is muted.
   - Type: boolean; default =false=
   - Security-relevant: loosening it asks for confirmation
 
