@@ -10,6 +10,11 @@
 # org.lattice.muted_rooms: rooms muted on that device alone, whose messages
 # are dropped here.  A homeserver knows mutes of a whole account only.
 #
+# org.lattice.muted_bridges: bridges muted there, as the beginning ("prefix")
+# and the server of the user ids they speak for.  A bridge makes a room when
+# somebody writes for the first time, and that room is in no list yet.  The
+# bridge's rooms in "except" are not muted.
+#
 # org.lattice.preview_key: a Curve25519 key of that device.  Who wrote and
 # what is encrypted to it, and Apple gets that instead of the text: in the
 # scheme of the Matrix key backup, m.megolm_backup.v1.curve25519-aes-sha2.
@@ -28,6 +33,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sygnal.apnspushkin import ApnsPushkin
 
 MUTED = "org.lattice.muted_rooms"
+BRIDGES = "org.lattice.muted_bridges"
 PREVIEW_KEY = "org.lattice.preview_key"
 SEALED = "org.lattice.sealed"
 # Apple takes 4096 bytes in all, and base64 makes a third more of these
@@ -39,6 +45,23 @@ MAX_BODY = 300
 def is_muted(n, device):
     muted = (device.data or {}).get(MUTED)
     return isinstance(muted, list) and n.room_id is not None and n.room_id in muted
+
+
+def is_muted_bridge(n, device):
+    bridges = (device.data or {}).get(BRIDGES)
+    if not isinstance(bridges, list) or not isinstance(n.sender, str) or n.room_id is None:
+        return False
+    for bridge in bridges:
+        if not isinstance(bridge, dict):
+            continue
+        prefix, server, heard = (bridge.get(k) for k in ("prefix", "server", "except"))
+        # "@x_" at the least: nothing shorter may silence everybody
+        if not isinstance(prefix, str) or len(prefix) < 3 or prefix[0] != "@" or not isinstance(server, str):
+            continue
+        name, _, at = n.sender.partition(":")
+        if name.startswith(prefix) and at == server and not (isinstance(heard, list) and n.room_id in heard):
+            return True
+    return False
 
 
 def b64(data):
@@ -106,7 +129,7 @@ def with_preview(n, device):
 class LatticeApnsPushkin(ApnsPushkin):
     async def dispatch_notification(self, n, device, context):
         # without an event it is only a new unread count
-        if n.event_id and is_muted(n, device):
+        if n.event_id and (is_muted(n, device) or is_muted_bridge(n, device)):
             return []
         n, device = with_preview(n, device)
         return await super().dispatch_notification(n, device, context)

@@ -539,6 +539,185 @@ apple_payload(
 /* only a gateway that encrypts knows an app by a name like this */
 #define PREVIEW_APP_ID ".preview"
 
+/* ── bridges muted on this device ────────────────────────────────────── */
+
+/* Who made @room_id; %NULL while that is not known. */
+static const gchar *
+room_creator(
+	MatrixClient *client,
+	const gchar  *room_id
+){
+	MatrixRoom *room = matrix_client_get_room(client, room_id);
+	MatrixEvent *create = room != NULL ? matrix_room_get_state_event(room, "m.room.create", "") : NULL;
+
+	return create != NULL ? matrix_event_get_sender(create) : NULL;
+}
+
+/* "@NAME_" of a bridge whose bot is @bot, "@NAMEbot:SERVER" with the
+ * account's own @server: the names that mautrix' bridges and those like them
+ * give to the people of the other network begin with it.  %NULL for another. */
+static gchar *
+bridge_prefix(
+	const gchar *bot,
+	const gchar *server
+){
+	const gchar *colon = bot != NULL ? strchr(bot, ':') : NULL;
+	gsize n;
+
+	if (colon == NULL || *bot != '@' || server == NULL || strcmp(colon + 1, server) != 0)
+		return NULL;
+	n = (gsize)(colon - bot);
+	if (n < 4 || strncmp(colon - 3, "bot", 3) != 0)
+		return NULL;
+	for (n -= 3; n > 1 && strchr("_-.", bot[n - 1]) != NULL; n--);
+	return n >= 3 ? g_strdup_printf("%.*s_", (gint)n, bot) : NULL;
+}
+
+static gboolean
+from_bridge(
+	const gchar *user_id,
+	const gchar *prefix,
+	const gchar *server
+){
+	const gchar *colon = user_id != NULL ? strchr(user_id, ':') : NULL;
+
+	return colon != NULL && g_str_has_prefix(user_id, prefix) && strcmp(colon + 1, server) == 0;
+}
+
+/* Whether somebody of the bridge made @room_id or is in it. */
+static gboolean
+bridge_room(
+	MatrixClient *client,
+	const gchar  *room_id,
+	const gchar  *prefix,
+	const gchar  *server
+){
+	MatrixRoom *room = matrix_client_get_room(client, room_id);
+	GListModel *members;
+	guint i;
+
+	if (room == NULL)
+		return FALSE;
+	if (from_bridge(room_creator(client, room_id), prefix, server))
+		return TRUE;
+	members = matrix_room_get_members(room);
+	for (i = 0; members != NULL && i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(MatrixRoomMember) member = g_list_model_get_item(members, i);
+
+		if (from_bridge(matrix_room_member_get_user_id(member), prefix, server))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Whether @space_id is one of @muted, or inside one. */
+static gboolean
+space_muted(
+	LatticeRoomListModel *rooms,
+	const gchar          *space_id,
+	const gchar * const  *muted
+){
+	guint i;
+
+	for (i = 0; muted[i] != NULL; i++)
+	{
+		if (strcmp(muted[i], space_id) == 0 || lattice_room_list_model_room_in_space(rooms, space_id, muted[i]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/**
+ * lattice_account_dup_muted_bridges:
+ * @self: a #LatticeAccount
+ * @muted_spaces: (nullable) (array zero-terminated=1): the spaces muted on
+ *   this device
+ * @muted_rooms: (nullable) (array zero-terminated=1): every room muted on
+ *   it, those of the spaces among them
+ *
+ * A bridge makes a room when somebody writes for the first time, and a
+ * device that is not running cannot name that room to the push gateway.  So
+ * where a muted space is a bridge's own, the gateway is told whom the bridge
+ * speaks for.  A space is that when a bot of the account's homeserver made
+ * it (`@NAMEbot`) and one of its rooms has somebody named `@NAME_...`.
+ *
+ * Returns: (transfer full) (nullable): for
+ *   lattice_account_add_apple_pusher_async(), a JSON array of objects with
+ *   `prefix` and `server` of the user ids and `except`, the bridge's rooms
+ *   that are not muted; %NULL when there is none
+ *
+ * Since: 0.74.0
+ */
+gchar *
+lattice_account_dup_muted_bridges(
+	LatticeAccount      *self,
+	const gchar * const *muted_spaces,
+	const gchar * const *muted_rooms
+){
+	g_autoptr(JsonArray) bridges = json_array_new();
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GListModel) spaces = NULL;
+	g_autoptr(GListModel) list = NULL;
+	LatticeRoomListModel *rooms;
+	MatrixClient *client;
+	const gchar *server;
+	guint i;
+	guint j;
+
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	rooms = lattice_account_get_rooms(self);
+	client = lattice_account_get_client_internal(self);
+	server = lattice_account_get_user_id(self);
+	server = server != NULL ? strchr(server, ':') : NULL;
+	if (muted_spaces == NULL || muted_spaces[0] == NULL || rooms == NULL || client == NULL || server == NULL)
+		return NULL;
+	server++;
+	spaces = lattice_room_list_model_list_spaces(rooms);
+	list = lattice_room_list_model_list_rooms(rooms);
+	for (i = 0; i < g_list_model_get_n_items(spaces); i++)
+	{
+		g_autoptr(LatticeRoomListItem) space = g_list_model_get_item(spaces, i);
+		const gchar *space_id = lattice_room_list_item_get_room_id(space);
+		g_autofree gchar *prefix = NULL;
+		g_autoptr(JsonArray) except = NULL;
+		gboolean found = FALSE;
+		JsonObject *bridge;
+
+		if (!space_muted(rooms, space_id, muted_spaces))
+			continue;
+		prefix = bridge_prefix(room_creator(client, space_id), server);
+		if (prefix == NULL || g_hash_table_contains(seen, prefix))
+			continue;
+		except = json_array_new();
+		for (j = 0; j < g_list_model_get_n_items(list); j++)
+		{
+			g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(list, j);
+			const gchar *room_id = lattice_room_list_item_get_room_id(item);
+
+			if ((lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_SPACE) != 0 ||
+			    !bridge_room(client, room_id, prefix, server))
+				continue;
+			found = found || lattice_room_list_model_room_in_space(rooms, room_id, space_id);
+			if (muted_rooms == NULL || !g_strv_contains(muted_rooms, room_id))
+				json_array_add_string_element(except, room_id);
+		}
+		if (!found)
+			continue;
+		bridge = json_object_new();
+		json_object_set_string_member(bridge, "prefix", prefix);
+		json_object_set_string_member(bridge, "server", server);
+		json_object_set_array_member(bridge, "except", g_steal_pointer(&except));
+		json_array_add_object_element(bridges, bridge);
+		g_hash_table_add(seen, g_steal_pointer(&prefix));
+	}
+	if (json_array_get_length(bridges) == 0)
+		return NULL;
+	node = json_node_init_array(json_node_alloc(), bridges);
+	return json_to_string(node, FALSE);
+}
+
 /**
  * lattice_account_add_apple_pusher_async: (finish-func pusher_finish)
  * @self: a #LatticeAccount
@@ -550,6 +729,8 @@ apple_payload(
  * @sound: whether a notification plays a sound
  * @muted_rooms: (nullable) (array zero-terminated=1): the rooms this device
  *   is not told of
+ * @muted_bridges: (nullable): the bridges it is not told of, from
+ *   lattice_account_dup_muted_bridges()
  * @preview_key: (nullable): this device's key, of lattice_preview_key_new()
  * @cancellable: (nullable): a #GCancellable
  * @callback: completed with lattice_account_pusher_finish()
@@ -563,6 +744,9 @@ apple_payload(
  * A homeserver mutes a room for the whole account or not at all, so
  * @muted_rooms goes along as the pusher's `org.lattice.muted_rooms`, for a
  * gateway that knows it (data/push/lattice_push.py); others ignore it.
+ * @muted_bridges is `org.lattice.muted_bridges`, for the rooms this device
+ * has not seen yet.  The gateway goes by the sender there, whom it is told
+ * only with @preview_key.
  *
  * With @preview_key the homeserver sends the gateway whole events, and the
  * gateway encrypts them to that key before they go to Apple.  One that does
@@ -582,6 +766,7 @@ lattice_account_add_apple_pusher_async(
 	const gchar         *device_display_name,
 	gboolean             sound,
 	const gchar * const *muted_rooms,
+	const gchar         *muted_bridges,
 	const gchar         *preview_key,
 	GCancellable        *cancellable,
 	GAsyncReadyCallback  callback,
@@ -628,6 +813,15 @@ lattice_account_add_apple_pusher_async(
 		for (i = 0; muted_rooms[i] != NULL; i++)
 			json_array_add_string_element(muted, muted_rooms[i]);
 		json_object_set_array_member(data, "org.lattice.muted_rooms", muted);
+	}
+	/* of no use without the senders, so not told then */
+	if (muted_bridges != NULL && preview_key != NULL)
+	{
+		JsonNode *bridges = json_from_string(muted_bridges, NULL);
+
+		if (bridges != NULL && JSON_NODE_HOLDS_ARRAY(bridges))
+			json_object_set_member(data, "org.lattice.muted_bridges", g_steal_pointer(&bridges));
+		g_clear_pointer(&bridges, json_node_unref);
 	}
 	/* another account on this device keeps its own */
 	json_object_set_boolean_member(body, "append", TRUE);

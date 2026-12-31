@@ -576,6 +576,7 @@ test_apple_pusher(void)
 	JsonObject *aps;
 	const gchar *path = "/_matrix/push/v1/notify";
 	static const gchar *const muted[] = { "!one:mock.test", "!two:mock.test", NULL };
+	static const gchar *const bridges = "[{\"prefix\":\"@chat_\",\"server\":\"mock.test\",\"except\":[]}]";
 	guint before;
 
 	fixture_init(&f);
@@ -584,7 +585,7 @@ test_apple_pusher(void)
 
 	/* no gateway there: the homeserver is not asked */
 	mock_homeserver_add_response(f.th->mock, "GET", path, 404, "{\"errcode\":\"M_UNRECOGNIZED\"}", NULL, NULL);
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL, NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL, NULL, NULL,
 	                                       mock_store_result, &result);
 	g_assert_false(pusher_await(&f, &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
@@ -593,11 +594,11 @@ test_apple_pusher(void)
 
 	/* nor for an address or a token that cannot be */
 	lattice_account_add_apple_pusher_async(f.account, "http://gateway.example/_matrix/push/v1/notify", "00ff",
-	                                       "org.example.app", NULL, TRUE, NULL, NULL, NULL, mock_store_result, &result);
+	                                       "org.example.app", NULL, TRUE, NULL, NULL, NULL, NULL, mock_store_result, &result);
 	g_assert_false(pusher_await(&f, &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
-	lattice_account_add_apple_pusher_async(f.account, gateway, "", "org.example.app", NULL, TRUE, NULL, NULL, NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "", "org.example.app", NULL, TRUE, NULL, NULL, NULL, NULL,
 	                                       mock_store_result, &result);
 	g_assert_false(pusher_await(&f, &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
@@ -610,7 +611,7 @@ test_apple_pusher(void)
 	gateway = g_strconcat(lattice_account_get_homeserver(f.account), path, NULL);
 	mock_homeserver_add_response(f.th->mock, "POST", "/_matrix/client/v3/pushers/set", 200, "{}", NULL, NULL);
 	mock_homeserver_add_response(f.th->mock, "GET", path, 405, "", NULL, NULL);
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL, NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.dev", "iPhone", TRUE, NULL, NULL, NULL, NULL,
 	                                       mock_store_result, &result);
 	g_assert_true(pusher_await(&f, &result, &error));
 	g_assert_no_error(error);
@@ -632,7 +633,7 @@ test_apple_pusher(void)
 
 	/* whole events never go to a gateway that would pass them on as they are */
 	before = th_count_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set");
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, NULL, "a key", NULL,
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, NULL, NULL, "a key", NULL,
 	                                       mock_store_result, &result);
 	g_assert_false(pusher_await(&f, &result, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
@@ -640,7 +641,7 @@ test_apple_pusher(void)
 	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"), ==, before);
 
 	/* silent, and two rooms muted on this device */
-	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.preview", NULL, FALSE, muted, "a key",
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app.preview", NULL, FALSE, muted, bridges, "a key",
 	                                       NULL, mock_store_result, &result);
 	g_assert_true(pusher_await(&f, &result, &error));
 	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
@@ -653,6 +654,72 @@ test_apple_pusher(void)
 	g_assert_cmpuint(json_array_get_length(json_object_get_array_member(data, "org.lattice.muted_rooms")), ==, 2);
 	g_assert_cmpstr(json_array_get_string_element(json_object_get_array_member(data, "org.lattice.muted_rooms"), 1), ==,
 	                "!two:mock.test");
+	g_assert_cmpstr(json_object_get_string_member(json_array_get_object_element(
+	                json_object_get_array_member(data, "org.lattice.muted_bridges"), 0), "prefix"), ==, "@chat_");
+	g_clear_pointer(&body, json_object_unref);
+
+	/* a gateway that is not told the senders is not told of bridges either */
+	lattice_account_add_apple_pusher_async(f.account, gateway, "00ff", "org.example.app", NULL, FALSE, muted, bridges, NULL,
+	                                       NULL, mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
+	g_assert_false(json_object_has_member(json_object_get_object_member(body, "data"), "org.lattice.muted_bridges"));
+	fixture_clear(&f);
+}
+
+#define ROOM(id, creator, type, more) \
+	"\"" id "\":{\"state\":{\"events\":[{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"" creator "\"," \
+	"\"event_id\":\"$c" id "\",\"origin_server_ts\":500,\"content\":{\"room_version\":\"11\"" type "}}," \
+	"{\"type\":\"m.room.member\",\"state_key\":\"@alice:mock.test\",\"sender\":\"@alice:mock.test\"," \
+	"\"event_id\":\"$m" id "\",\"origin_server_ts\":501,\"content\":{\"membership\":\"join\"}}" more "]}," \
+	"\"timeline\":{\"events\":[]}}"
+#define SPACE ",\"type\":\"m.space\""
+#define CHILD(space, id, sender) \
+	",{\"type\":\"m.space.child\",\"state_key\":\"" id "\",\"sender\":\"" sender "\",\"event_id\":\"$h" space id "\"," \
+	"\"origin_server_ts\":502,\"content\":{\"via\":[\"mock.test\"]}}"
+#define MEMBER(id, user) \
+	",{\"type\":\"m.room.member\",\"state_key\":\"" user "\",\"sender\":\"" user "\",\"event_id\":\"$u" id user "\"," \
+	"\"origin_server_ts\":503,\"content\":{\"membership\":\"join\"}}"
+
+/*
+ * The bridges whose space is muted: only where a bot of the own server made
+ * the space and somebody of the bridge is in it, by itself or inside another
+ * muted space, and with the bridge's rooms that are not muted named.
+ */
+static void
+test_muted_bridges(void)
+{
+	Fixture f;
+	g_autofree gchar *found = NULL;
+	static const gchar *const rooms[] = { "!dm:mock.test", "!group:mock.test", NULL };
+	static const gchar *const chat[] = { "!chat:mock.test", NULL };
+	static const gchar *const outer[] = { "!outer:mock.test", NULL };
+	static const gchar *const others[] = { "!mine:mock.test", "!far:mock.test", "!empty:mock.test", "!gone:mock.test", NULL };
+	static const gchar *const none[] = { NULL };
+
+	fixture_init(&f);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"b1\",\"rooms\":{\"join\":{"
+	             ROOM("!outer:mock.test", "@alice:mock.test", SPACE, CHILD("o", "!chat:mock.test", "@alice:mock.test")) ","
+	             ROOM("!chat:mock.test", "@chatbot:mock.test", SPACE, CHILD("c", "!dm:mock.test", "@chatbot:mock.test")
+	                  CHILD("c", "!group:mock.test", "@chatbot:mock.test")) ","
+	             ROOM("!dm:mock.test", "@chat_1:mock.test", "", "") ","
+	             ROOM("!group:mock.test", "@chatbot:mock.test", "", MEMBER("g", "@chat_2:mock.test")) ","
+	             ROOM("!heard:mock.test", "@chat_3:mock.test", "", "") ","
+	             ROOM("!mine:mock.test", "@alice:mock.test", SPACE, CHILD("m", "!dm:mock.test", "@alice:mock.test")) ","
+	             ROOM("!far:mock.test", "@chatbot:other.test", SPACE, CHILD("f", "!dm:mock.test", "@chatbot:other.test")) ","
+	             ROOM("!empty:mock.test", "@talbot:mock.test", SPACE, CHILD("e", "!dm:mock.test", "@talbot:mock.test"))
+	             "}}}");
+	while (lattice_room_list_model_lookup(lattice_account_get_rooms(f.account), "!empty:mock.test") == NULL)
+		g_main_context_iteration(NULL, TRUE);
+
+	found = lattice_account_dup_muted_bridges(f.account, chat, rooms);
+	g_assert_cmpstr(found, ==, "[{\"prefix\":\"@chat_\",\"server\":\"mock.test\",\"except\":[\"!heard:mock.test\"]}]");
+	g_clear_pointer(&found, g_free);
+	found = lattice_account_dup_muted_bridges(f.account, outer, rooms);
+	g_assert_cmpstr(found, ==, "[{\"prefix\":\"@chat_\",\"server\":\"mock.test\",\"except\":[\"!heard:mock.test\"]}]");
+	g_assert_null(lattice_account_dup_muted_bridges(f.account, others, rooms));
+	g_assert_null(lattice_account_dup_muted_bridges(f.account, none, rooms));
+	g_assert_null(lattice_account_dup_muted_bridges(f.account, NULL, NULL));
 	fixture_clear(&f);
 }
 
@@ -669,5 +736,6 @@ main(
 	g_test_add_func("/account-admin/devices", test_devices_via_matrix_glib);
 	g_test_add_func("/account-admin/pushers", test_pushers);
 	g_test_add_func("/account-admin/apple-pusher", test_apple_pusher);
+	g_test_add_func("/account-admin/muted-bridges", test_muted_bridges);
 	return g_test_run();
 }
