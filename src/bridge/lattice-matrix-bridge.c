@@ -5343,6 +5343,10 @@ attach_send(
 		                   a->data->body != NULL && *a->data->body != '\0' &&
 		                   strcmp(a->data->body, a->data->media_filename) != 0;
 
+		/* no caption: the name it goes out with (a HEIC became a .jpg),
+		 * or the old one would be read as a caption */
+		if (!caption && a->data->media_filename != NULL && a->upload->filename != NULL)
+			body = a->upload->filename;
 		/* the sniffed type decides: a renamed file is not an image */
 		if (a->upload->is_image)
 			msgtype = MATRIX_MSG_TYPE_IMAGE;

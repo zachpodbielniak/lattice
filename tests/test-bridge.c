@@ -16,6 +16,7 @@
  */
 
 #define _GNU_SOURCE
+#include "lattice-test-heic.h"
 #include "lattice-test-homeserver.h"
 #include "plugin-test-util.h"
 
@@ -860,6 +861,111 @@ test_attachment_stripped_unprobed(void)
 	g_assert_null(memmem(data, len, "SERIAL99", 8));
 	g_assert_nonnull(memmem(data, len, "PIXELS", 6));
 	fixture_clear(&f);
+}
+
+/* @len bytes of HEIC, and after them what a phone writes down, as @name. */
+static gchar *
+write_leaky_heic(
+	const gchar *name,
+	gsize        len
+){
+	static const gchar leak[] = "\0\0\0\x20" "freeGPS52.36N SERIAL99 home";
+	g_autoptr(GByteArray) bytes = g_byte_array_new();
+	gchar *path;
+
+	g_byte_array_append(bytes, HEIC, (guint)len);
+	g_byte_array_append(bytes, (const guint8 *)leak, 32);
+	path = g_build_filename(g_get_tmp_dir(), name, NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)bytes->data, (gssize)bytes->len, NULL));
+	return path;
+}
+
+/*
+ * An iPhone's photo goes out as a JPEG made from its pixels, named like
+ * one, or (no decoder here) not at all: never as it was.
+ */
+static void
+test_attachment_heic(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	LatticeTimelineItem *failed = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *path = NULL;
+	JsonObject *body;
+	JsonObject *info;
+	const guint8 *data;
+	gsize len;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = write_leaky_heic("IMG_5825.HEIC", sizeof(HEIC) - 1);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1 ||
+	              (failed = lattice_chat_controller_get_last_failed(controller)) != NULL);
+	if (failed != NULL)
+	{
+		g_assert_cmpuint(f.th->uploads, ==, 0);
+		g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(failed), "location"));
+		g_test_skip("no decoder for HEIC here: it was refused");
+		fixture_clear(&f);
+		return;
+	}
+	data = g_bytes_get_data(f.th->last_upload, &len);
+	g_assert_cmpuint(len, >, 3);
+	g_assert_cmpmem(data, 3, "\xFF\xD8\xFF", 3);
+	g_assert_null(memmem(data, len, "GPS52", 5));
+	g_assert_null(memmem(data, len, "SERIAL99", 8));
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	/* the old name as the body would be read as a caption */
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "IMG_5825.jpg");
+	info = json_object_get_object_member(body, "info");
+	g_assert_cmpstr(json_object_get_string_member(info, "mimetype"), ==, "image/jpeg");
+	g_assert_cmpint(json_object_get_int_member(info, "w"), ==, 128);
+	g_assert_cmpint(json_object_get_int_member(info, "h"), ==, 64);
+
+	/* a caption stays one */
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(controller, path, "our holiday", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 2);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "our holiday");
+	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "IMG_5825.jpg");
+	fixture_clear(&f);
+}
+
+/* A HEIC that cannot be converted is not sent: a damaged one, and what only
+ * its name calls one. */
+static void
+test_attachment_heic_refused(void)
+{
+	static const gchar *const names[] = { "damaged.bin", "sequence.heic" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+	{
+		Fixture f = { 0 };
+		LatticeChatController *controller;
+		LatticeTimelineItem *failed = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *path = NULL;
+
+		fixture_init(&f);
+		controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+		/* cut in its header; or no header at all */
+		path = write_leaky_heic(names[i], i == 0 ? 200 : 4);
+		g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL((failed = lattice_chat_controller_get_last_failed(controller)) != NULL);
+		g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(failed), "location"));
+		g_assert_cmpuint(f.th->uploads, ==, 0);
+		fixture_clear(&f);
+	}
 }
 
 /*
@@ -3040,6 +3146,8 @@ main(
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
 	g_test_add_func("/bridge/attachment-stripped-unprobed", test_attachment_stripped_unprobed);
+	g_test_add_func("/bridge/attachment-heic", test_attachment_heic);
+	g_test_add_func("/bridge/attachment-heic-refused", test_attachment_heic_refused);
 	g_test_add_func("/bridge/caption-received", test_caption_received);
 	g_test_add_func("/bridge/room-groups", test_room_groups);
 	g_test_add_func("/bridge/voice-message", test_voice_message);

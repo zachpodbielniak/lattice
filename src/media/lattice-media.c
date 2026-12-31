@@ -104,7 +104,7 @@ magic_image_type(
  * and the moving "hevc" and "msf1" are none.
  *
  * Kept apart from magic_image_type(): that one lists what lattice also
- * measures and strips of its metadata, which it cannot do with these.
+ * measures and strips of its metadata, which it cannot do with these (convert_heic() makes a JPEG of one that is sent).
  */
 static gboolean
 is_heic(
@@ -1500,12 +1500,104 @@ compress_image(
 #endif
 
 /*
+ * convert_heic:
+ *
+ * Makes an iPhone's photo one that can be sent without its metadata.
+ * lattice cannot take EXIF and GPS out of a HEIC, so it is decoded (by
+ * decode_heic(): never in this process) and written anew from its pixels
+ * alone, at most @max a side: as JPEG, or PNG when it is see-through.  One
+ * that cannot be converted is not sent (fail closed).
+ */
+static gboolean
+convert_heic(
+	LatticeMediaUpload  *upload,
+	guint                max,
+	GError             **error
+){
+#ifdef LATTICE_HAVE_PIXBUF
+	g_autoptr(GBytes) rgba = NULL;
+	g_autoptr(GdkPixbuf) pixbuf = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *stem = NULL;
+	const guint8 *pixels;
+	guint8 *rgb;
+	gchar *buffer;
+	gchar *dot;
+	gsize count;
+	gsize size;
+	gsize i;
+	guint width;
+	guint height;
+	gboolean alpha;
+
+	rgba = decode_heic(upload->data, max, max, &width, &height, &local);
+	if (rgba == NULL)
+	{
+		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			g_propagate_error(error, g_steal_pointer(&local));
+		else
+			g_set_error(error, LATTICE_ERROR,
+			            local->domain == LATTICE_ERROR ? local->code : LATTICE_ERROR_INVALID,
+			            "the photo was not sent, its location and other details cannot be removed: %s",
+			            local->message);
+		return FALSE;
+	}
+	pixels = g_bytes_get_data(rgba, NULL);
+	count = (gsize)width * height;
+	alpha = FALSE;
+	for (i = 0; i < count && !alpha; i++)
+		alpha = pixels[i * 4 + 3] != 0xFF;
+	if (alpha)
+		pixbuf = gdk_pixbuf_new_from_bytes(rgba, GDK_COLORSPACE_RGB, TRUE, 8, (gint)width, (gint)height,
+		                                   (gint)width * 4);
+	else
+	{
+		g_autoptr(GBytes) packed = NULL;
+
+		/* a JPEG has no fourth channel */
+		rgb = g_malloc(count * 3);
+		for (i = 0; i < count; i++)
+			memcpy(rgb + i * 3, pixels + i * 4, 3);
+		packed = g_bytes_new_take(rgb, count * 3);
+		pixbuf = gdk_pixbuf_new_from_bytes(packed, GDK_COLORSPACE_RGB, FALSE, 8, (gint)width, (gint)height,
+		                                   (gint)width * 3);
+	}
+	buffer = NULL;
+	if (!gdk_pixbuf_save_to_buffer(pixbuf, &buffer, &size, alpha ? "png" : "jpeg", error,
+	                               alpha ? NULL : "quality", alpha ? NULL : "90", NULL))
+		return FALSE;
+	g_bytes_unref(upload->data);
+	upload->data = g_bytes_new_take(buffer, size);
+	g_free(upload->mimetype);
+	upload->mimetype = g_strdup(alpha ? "image/png" : "image/jpeg");
+	/* the name says what it is now */
+	stem = g_steal_pointer(&upload->filename);
+	dot = strrchr(stem, '.');
+	if (dot != NULL && dot != stem)
+		*dot = '\0';
+	upload->filename = g_strconcat(stem, alpha ? ".png" : ".jpg", NULL);
+	upload->width = width;
+	upload->height = height;
+	upload->is_image = TRUE;
+	upload->stripped = TRUE;
+	return TRUE;
+#else
+	(void)upload;
+	(void)max;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+	                    "the photo was not sent: this lattice cannot remove the location and other details "
+	                    "from HEIC pictures");
+	return FALSE;
+#endif
+}
+
+/*
  * lattice_media_prepare_sync:
  *
  * Reads @path (a regular file of at most LATTICE_MEDIA_MAX_UPLOAD_BYTES),
  * sniffs its type and, for images, probes the size, strips metadata (all
- * but which way up the picture is), optionally compresses, and computes a BlurHash.  Runs on a worker
- * thread through lattice_media_prepare_async().
+ * but which way up the picture is; a HEIC becomes a JPEG), optionally
+ * compresses, and computes a BlurHash.  Runs on a worker thread through lattice_media_prepare_async().
  */
 LatticeMediaUpload *
 lattice_media_prepare_sync(
@@ -1557,6 +1649,14 @@ lattice_media_prepare_sync(
 	upload->filename = g_filename_display_basename(path);
 	upload->mimetype = lattice_media_sniff_mimetype(upload->data, upload->filename);
 	upload->is_image = lattice_media_probe_image(upload->data, NULL, &upload->width, &upload->height, NULL);
+	/* HEIC by its bytes, or something only its name calls one (a sequence,
+	 * a damaged photo): that cannot be converted, and is not sent */
+	magic = magic_image_type(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data));
+	if (strip_metadata && magic == NULL &&
+	    (is_heic(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data)) ||
+	     lattice_media_is_heic(NULL, upload->filename)) &&
+	    !convert_heic(upload, compress_images ? LATTICE_MEDIA_COMPRESS_MAX_DIMENSION : 4096, error))
+		return NULL;
 	is_inline_type = upload->is_image && g_strcmp0(upload->mimetype, "image/gif") != 0;
 
 	/* metadata first: a parse failure refuses the upload.  Whatever the
