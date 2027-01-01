@@ -67,6 +67,10 @@
 
 #include "lattice-gtk-private.h"
 
+#ifdef __ANDROID__
+#include <fontconfig/fontconfig.h>
+#endif
+
 #ifdef LATTICE_HAVE_LIBSPELLING
 #include <libspelling.h>
 #endif
@@ -4028,6 +4032,25 @@ gtk_backend_is_available(
 #endif
 }
 
+#ifdef __ANDROID__
+/*
+ * Android has no fontconfig rules, so nothing says which of its fonts
+ * "monospace" is: code and tables came in the proportional one.  Said here,
+ * before GTK asks for the first font.
+ */
+static void
+name_fixed_width_font(void)
+{
+	static const FcChar8 rule[] =
+		"<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
+		"<alias binding=\"same\"><family>monospace</family><prefer><family>Droid Sans Mono</family>"
+		"<family>Noto Sans Mono</family><family>Cutive Mono</family></prefer></alias></fontconfig>";
+
+	if (!FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), rule, FcFalse))
+		g_warning("fontconfig did not take the rule for the fixed-width font");
+}
+#endif
+
 static gint
 gtk_backend_run(
 	LatticeBackend  *backend,
@@ -4049,6 +4072,9 @@ gtk_backend_run(
 	 * Not -1, which would also stop GTK from freeing dead textures.
 	 */
 	g_setenv("GSK_CACHE_TIMEOUT", "28800", FALSE);
+#endif
+#ifdef __ANDROID__
+	name_fixed_width_font();
 #endif
 	/* gui-smoke only with the screenshot path, i.e. under lattice-headless.sh */
 	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;
