@@ -476,9 +476,12 @@ test_rooms(void)
 static void
 settle(void)
 {
-	gint64 end = g_get_monotonic_time() + G_USEC_PER_SEC / 4;
+	gint64 end;
 
+	/* the deadline is taken after the flush: a slow worker must not use up
+	 * the time in which its answers are delivered */
 	lattice_io_flush();
+	end = g_get_monotonic_time() + G_USEC_PER_SEC / 4;
 	while (g_get_monotonic_time() < end)
 	{
 		while (g_main_context_iteration(NULL, FALSE))
