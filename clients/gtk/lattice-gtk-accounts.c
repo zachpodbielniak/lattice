@@ -28,6 +28,10 @@
 
 #include "lattice-gtk-private.h"
 
+#ifdef LATTICE_GTK_IOS
+#include "../ios/lattice-ios.h"
+#endif
+
 /* ── the notifier ────────────────────────────────────────────────────── */
 
 #define LATTICE_TYPE_GTK_NOTIFIER (lattice_gtk_notifier_get_type ())
@@ -747,6 +751,10 @@ lattice_gtk_accounts_start(
 		lattice_account_manager_use_memory_secrets(manager);
 	lattice_gtk_held_start(self);
 #ifdef LATTICE_GTK_IOS
+	/* before the first picture */
+	lattice_media_set_heic_decoder(lattice_ios_heic_decode);
+#endif
+#if defined(LATTICE_GTK_IOS) || defined(__ANDROID__)
 	lattice_gtk_push_start(self);
 #endif
 	lattice_gtk_accounts_load(self);
@@ -758,7 +766,7 @@ lattice_gtk_accounts_stop(
 	LatticeGtkBackend *self
 ){
 	lattice_gtk_held_stop(self);
-#ifdef LATTICE_GTK_IOS
+#if defined(LATTICE_GTK_IOS) || defined(__ANDROID__)
 	lattice_gtk_push_stop(self);
 #endif
 	if (self->notifier != NULL)

@@ -199,11 +199,11 @@ static const LatticeConfigOption schema[] = {
 	{ "notifications.mentions_only", B, NF, "false", NULL, 0, 0, NULL,
 	  "Only notify for mentions and direct messages." },
 	{ "notifications.push", B, SC, "false", NULL, 0, 0, NULL,
-	  "iOS only: tell of new messages while lattice is closed, through Apple's push service. Each notification says \"New message\"; Apple and the push gateway see when one arrives, the ids of its room and event, and the unread count, never the text or a name. The homeserver and the gateway are given the ids of the rooms muted on this device, to be quiet about them here alone; that needs a gateway with lattice's filter. \"Mentions only\" does not apply to these: every message that the account's push rules notify of comes, unless its room is muted." },
+	  "iOS and Android only: tell of new messages while lattice is closed, each as \"New message\". On Android this needs a UnifiedPush app, such as ntfy; on iOS it is Apple's push service. These and the push gateway see when a message arrives, the ids of its room and event, and the unread count, never the text or a name. Rooms muted on this device stay quiet: on Android the phone leaves them out, on iOS the homeserver and the gateway are given their ids, and that needs a gateway with lattice's filter. \"Mentions only\" does not apply to these: every message that the account's push rules notify of comes." },
 	{ "notifications.push_previews", B, SC, "false", NULL, 0, 0, NULL,
 	  "iOS only: a push notification says who wrote and what, as far as this device can read it. The homeserver then gives the push gateway the names and the message as it has it; the gateway encrypts them for this device, so Apple reads neither. For encrypted rooms, copies of the room keys in use are kept outside the encrypted store, readable while the phone is locked; they open only messages newer than those lattice has read. Needs a gateway with lattice's filter." },
 	{ "notifications.push_gateway", T, CM, "", NULL, 0, 0, "https://matrix.example.org/_matrix/push/v1/notify",
-	  "iOS only: the push gateway that passes notifications to Apple. It needs the app's own key for Apple. Empty: the one at your homeserver's address." },
+	  "iOS and Android only: the push gateway, which passes on what your homeserver says. For iOS it needs the app's own key for Apple. Empty: on iOS the one at your homeserver's address, on Android the server of your UnifiedPush app." },
 	{ "notifications.muted_rooms", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
 	  "Rooms, by room id, whose messages never notify on this device, mentions and direct messages included. Incoming calls still ring, and watched smart folders still tell; other devices and unread counts are not affected." },
 	{ "notifications.muted_spaces", L, CM, "", NULL, 0, 0, "!abcdefg:example.org",
@@ -283,7 +283,7 @@ static const LatticeConfigOption schema[] = {
 	{ "media.cache_max_mb", I, NF, "512", NULL, 16, 65536, NULL,
 	  "Maximum size of the (encrypted) media cache, in MiB." },
 	{ "media.strip_metadata", B, SC, "true", NULL, 0, 0, NULL,
-	  "Remove EXIF/GPS metadata from images before upload." },
+	  "Remove the place, the time and the camera from pictures and films before upload; what cannot be cleaned is not sent." },
 	{ "media.compress_images", B, NF, "true", NULL, 0, 0, NULL,
 	  "Downscale large images before upload (the original can still be sent as a file)." },
 	{ "media.macos", S, MC, NULL, NULL, 0, 0, NULL,
@@ -980,9 +980,14 @@ lattice_config_option_is_for_this_system(
 	}
 	return TRUE;
 #else
-	/* an app of another system gets nothing from Apple's push service */
+	/* an app of another system gets nothing from Apple's push service;
+	 * Android has UnifiedPush, which knows no previews */
 	if (g_str_has_prefix(option->key, "notifications.push"))
+#ifdef __ANDROID__
+		return g_strcmp0(option->key, "notifications.push_previews") != 0;
+#else
 		return FALSE;
+#endif
 #ifdef __APPLE__
 	return TRUE;
 #else

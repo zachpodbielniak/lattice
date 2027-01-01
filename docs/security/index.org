@@ -28,7 +28,7 @@ A key backup restore is the homeserver's data arriving in bulk: matrix-glib boun
 - Protocol and crypto only through matrix-glib and its =MatrixCryptoProvider=; =clients/= never touches matrix-glib.
 - Secrets never in config files, logs, error messages or notifications; =notifications.show_content= is off by default.
 - Secrets live in libsecret or the passphrase store (=security.secret_backend=) and matrix-glib's SQLCipher store; =accounts.yaml= names accounts only. The SSO/OIDC loopback redirect is bound to 127.0.0.1, unguessable and state-checked in constant time. All traffic goes through a configured proxy, never around it; one that cannot be used blocks connecting.
-- Uploads are stripped of EXIF/GPS and other metadata (=media.strip_metadata=); unparseable images are refused.
+- Pictures and films are stripped of the place, the time and the camera before upload (=media.strip_metadata=); what cannot be cleaned is refused.
 - Strict defaults in the schema; loosening a =SECURITY= option asks for confirmation.
 - Inbound HTML through an allowlist sanitizer; no remote images, only =mxc://=.
 - Plugins sandboxed (LuaJIT without io/os/ffi/jit/debug and text-only loading; suet with sandbox and restrict-gir), with instruction, step and memory budgets and deny-by-default capabilities; a failing plugin is isolated. Sticker images checked by magic bytes, size and path; remote images =mxc://= only.

@@ -656,6 +656,108 @@ test_apple_pusher(void)
 	fixture_clear(&f);
 }
 
+/*
+ * UnifiedPush: the server of the endpoint is asked first, without the access
+ * token; the pusher has ids alone; an older endpoint of this device goes,
+ * another device's stays; the end takes ours away.
+ */
+static void
+test_unified_push(void)
+{
+	Fixture f;
+	GAsyncResult *result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autofree gchar *endpoint = NULL;
+	g_autofree gchar *gateway = NULL;
+	g_autofree gchar *app_id = NULL;
+	g_autofree gchar *pushers = NULL;
+	const gchar *path = "/_matrix/push/v1/notify";
+	const gchar *set = "/_matrix/client/v3/pushers/set";
+
+	fixture_init(&f);
+	endpoint = g_strconcat(lattice_account_get_homeserver(f.account), "/upNEW?up=1", NULL);
+	mock_homeserver_add_response(f.th->mock, "POST", set, 200, "{}", NULL, NULL);
+	mock_homeserver_add_response(f.th->mock, "GET", "/_matrix/client/v3/pushers", 200, "{\"pushers\":[]}", NULL, NULL);
+
+	/* a server that is no gateway, and addresses that are none */
+	mock_homeserver_add_response(f.th->mock, "GET", path, 200, "{\"hello\":1}", NULL, NULL);
+	lattice_account_set_unified_push_async(f.account, endpoint, NULL, "Phone", NULL, mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+	lattice_account_set_unified_push_async(f.account, "nonsense", NULL, "Phone", NULL, mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	lattice_account_set_unified_push_async(f.account, "http://push.example/upX", NULL, "Phone", NULL, mock_store_result,
+	                                       &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", set), ==, 0);
+	fixture_clear(&f);
+
+	/* one that is */
+	fixture_init(&f);
+	g_free(endpoint);
+	endpoint = g_strconcat(lattice_account_get_homeserver(f.account), "/upNEW?up=1", NULL);
+	gateway = g_strconcat(lattice_account_get_homeserver(f.account), path, NULL);
+	mock_homeserver_add_response(f.th->mock, "POST", set, 200, "{}", NULL, NULL);
+	mock_homeserver_add_response(f.th->mock, "GET", "/_matrix/client/v3/pushers", 200, "{\"pushers\":[]}", NULL, NULL);
+	mock_homeserver_add_response(f.th->mock, "GET", path, 200, "{\"unifiedpush\":{\"gateway\":\"matrix\"}}", NULL, NULL);
+	lattice_account_set_unified_push_async(f.account, endpoint, "", "Phone", NULL, mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", set), ==, 1);
+	body = body_of(th_last_prefix(f.th, "POST", set));
+	app_id = g_strdup(json_object_get_string_member(body, "app_id"));
+	g_assert_true(g_str_has_prefix(app_id, "org.lattice.android."));
+	g_assert_cmpstr(json_object_get_string_member(body, "pushkey"), ==, endpoint);
+	g_assert_cmpstr(json_object_get_string_member(body, "device_display_name"), ==, "Phone");
+	g_assert_true(json_object_get_boolean_member(body, "append"));
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "data"), "url"), ==, gateway);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "data"), "format"), ==,
+	                "event_id_only");
+	g_clear_pointer(&body, json_object_unref);
+	fixture_clear(&f);
+
+	/* it is there already, with an older one of ours and one of another device */
+	fixture_init(&f);
+	g_free(endpoint);
+	endpoint = g_strconcat(lattice_account_get_homeserver(f.account), "/upNEW?up=1", NULL);
+	pushers = g_strdup_printf("{\"pushers\":["
+	                          "{\"pushkey\":\"%s\",\"kind\":\"http\",\"app_id\":\"%s\",\"app_display_name\":\"l\","
+	                          "\"device_display_name\":\"p\",\"lang\":\"en\",\"data\":{\"format\":\"event_id_only\","
+	                          "\"url\":\"https://gateway.example/_matrix/push/v1/notify\"}},"
+	                          "{\"pushkey\":\"https://push.example/upOLD\",\"kind\":\"http\",\"app_id\":\"%s\","
+	                          "\"app_display_name\":\"l\",\"device_display_name\":\"p\",\"lang\":\"en\",\"data\":{"
+	                          "\"url\":\"https://push.example/_matrix/push/v1/notify\"}},"
+	                          "{\"pushkey\":\"https://push.example/upTHEIRS\",\"kind\":\"http\","
+	                          "\"app_id\":\"org.lattice.android.ANOTHER\",\"app_display_name\":\"l\","
+	                          "\"device_display_name\":\"p\",\"lang\":\"en\",\"data\":{"
+	                          "\"url\":\"https://push.example/_matrix/push/v1/notify\"}}]}", endpoint, app_id, app_id);
+	mock_homeserver_add_response(f.th->mock, "POST", set, 200, "{}", NULL, NULL);
+	mock_homeserver_add_response(f.th->mock, "GET", "/_matrix/client/v3/pushers", 200, pushers, NULL, NULL);
+	lattice_account_set_unified_push_async(f.account, endpoint, "https://gateway.example/_matrix/push/v1/notify", NULL,
+	                                       NULL, mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	g_assert_no_error(error);
+	/* a gateway of the option is not asked */
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", path), ==, 0);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", set), ==, 1);
+	body = body_of(th_last_prefix(f.th, "POST", set));
+	g_assert_true(json_node_is_null(json_object_get_member(body, "kind")));
+	g_assert_cmpstr(json_object_get_string_member(body, "pushkey"), ==, "https://push.example/upOLD");
+
+	/* the end: both of ours, and nothing else */
+	lattice_account_set_unified_push_async(f.account, NULL, NULL, NULL, NULL, mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", set), ==, 3);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int    argc,
@@ -669,5 +771,6 @@ main(
 	g_test_add_func("/account-admin/devices", test_devices_via_matrix_glib);
 	g_test_add_func("/account-admin/pushers", test_pushers);
 	g_test_add_func("/account-admin/apple-pusher", test_apple_pusher);
+	g_test_add_func("/account-admin/unified-push", test_unified_push);
 	return g_test_run();
 }

@@ -65,6 +65,18 @@ lattice_ios_notify_remove(
 	const gchar *id
 );
 
+/* lattice-ios-heic.m (iOS, the GTK frontend); a LatticeMediaHeicFunc */
+GBytes *
+lattice_ios_heic_decode(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	gint64   max_pixels,
+	guint   *width,
+	guint   *height,
+	GError **error
+);
+
 /* lattice-ios-push.m (iOS, the GTK frontend) */
 typedef void (*LatticeIosPushFunc)(const gchar *room_id, gpointer user_data);
 
@@ -88,6 +100,11 @@ lattice_ios_previews_read(
 gboolean
 lattice_ios_previews_write(
 	const gchar *text
+);
+
+void
+lattice_ios_push_set_badge(
+	guint count
 );
 
 void

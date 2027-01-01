@@ -128,6 +128,31 @@ open_shortcuts(
 	g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "shortcuts", NULL);
 }
 
+static GtkWidget *
+find_navigation(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	GtkWidget *found = ADW_IS_NAVIGATION_VIEW(widget) ? widget : NULL;
+
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL;
+	     child = gtk_widget_get_next_sibling(child))
+		found = find_navigation(child);
+	return found;
+}
+
+/* The page after the homeserver, with a button for each way to sign in. */
+static void
+open_login_methods(
+	LatticeGtkBackend *self
+){
+	AdwDialog *dialog;
+
+	lattice_gtk_login_show(self);
+	dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+	adw_navigation_view_push_by_tag(ADW_NAVIGATION_VIEW(find_navigation(GTK_WIDGET(dialog))), "methods");
+}
+
 static void
 open_directory(
 	LatticeGtkBackend *self
@@ -466,6 +491,7 @@ static const FitStep STEPS[] =
 	{ "locked-out", open_locked_out },
 	{ "key-gone", open_key_gone },
 	{ "login", lattice_gtk_login_show },
+	{ "login-methods", open_login_methods },
 	{ "preferences", lattice_gtk_show_preferences },
 	{ "about", open_about },
 	{ "shortcuts", open_shortcuts },

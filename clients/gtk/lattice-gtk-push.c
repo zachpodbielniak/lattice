@@ -19,6 +19,11 @@
  * the file this writes (src/account/lattice-previews.c).  These pushers have
  * an app id of their own, which only a gateway that encrypts knows.
  *
+ * The number on the app's icon is lattice's own count.  A homeserver sends one
+ * too when something is read, of what it takes for unread, and a gateway puts
+ * that on the icon; so lattice sets its own again when it comes to the front
+ * and when it leaves.
+ *
  * The token lets whoever has it and the app's key write to this device: it
  * is never logged, shown or stored.
  */
@@ -49,6 +54,7 @@ struct _LatticeGtkPush
 	gchar             *room_id;    /* touched, not opened yet */
 	gboolean           asking;     /* for the token */
 	gboolean           reading;    /* the helper's file, for the key in it */
+	gboolean           loaded;     /* the accounts are read: there is something to count */
 	gboolean           told;       /* the user changed the option: say what fails */
 	guint              mute_id;    /* a look at the mutes, soon */
 	guint              previews_id; /* the helper's file, soon */
@@ -166,6 +172,22 @@ on_touched(
 
 /* ── muted rooms ─────────────────────────────────────────────────────── */
 
+/* Whether @room_id is muted on this device, by itself or through one of @spaces. */
+static gboolean
+room_muted(
+	LatticeGtkPush       *push,
+	LatticeRoomListModel *rooms,
+	const gchar          *room_id,
+	gchar               **spaces
+){
+	gboolean muted = lattice_app_get_room_muted(push->backend->app, room_id);
+	guint i;
+
+	for (i = 0; !muted && spaces != NULL && spaces[i] != NULL; i++)
+		muted = lattice_room_list_model_room_in_space(rooms, room_id, spaces[i]);
+	return muted;
+}
+
 /* The rooms of @account that are muted on this device, by themselves or
  * through a space.  Only its own: a homeserver learns nothing of another's. */
 static gchar **
@@ -179,7 +201,6 @@ muted_rooms(
 	g_auto(GStrv) spaces = NULL;
 	gchar **found;
 	guint i;
-	guint j;
 
 	spaces = lattice_config_get_string_list(push_config(push), "notifications.muted_spaces");
 	list = rooms != NULL ? lattice_room_list_model_list_rooms(rooms) : NULL;
@@ -187,11 +208,8 @@ muted_rooms(
 	{
 		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(list, i);
 		const gchar *room_id = lattice_room_list_item_get_room_id(item);
-		gboolean muted = lattice_app_get_room_muted(push->backend->app, room_id);
 
-		for (j = 0; !muted && spaces != NULL && spaces[j] != NULL; j++)
-			muted = lattice_room_list_model_room_in_space(rooms, room_id, spaces[j]);
-		if (muted)
+		if (room_muted(push, rooms, room_id, spaces))
 			g_strv_builder_add(builder, room_id);
 	}
 	found = g_strv_builder_end(builder);
@@ -203,6 +221,59 @@ muted_rooms(
 
 static void register_account(LatticeGtkPush *push, LatticeAccount *account);
 static void for_each_account(LatticeGtkPush *push, void (*func)(LatticeGtkPush *push, LatticeAccount *account));
+
+/* ── the number on the icon ──────────────────────────────────────────── */
+
+/* The unread messages of every account, without the rooms muted here: those
+ * do not notify either.  Nothing before the accounts are read, or a start
+ * behind the app lock would take the number away. */
+static void
+update_badge(
+	LatticeGtkPush *push
+){
+	GListModel *accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(push->backend->app));
+	g_auto(GStrv) spaces = NULL;
+	guint total = 0;
+	guint i;
+	guint j;
+
+	if (!push->loaded)
+		return;
+	spaces = lattice_config_get_string_list(push_config(push), "notifications.muted_spaces");
+	for (i = 0; push_wanted(push) && i < g_list_model_get_n_items(accounts); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+		LatticeRoomListModel *rooms = lattice_account_get_rooms(account);
+		g_autoptr(GListModel) list = rooms != NULL ? lattice_room_list_model_list_rooms(rooms) : NULL;
+
+		for (j = 0; list != NULL && j < g_list_model_get_n_items(list); j++)
+		{
+			g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(list, j);
+			guint n = lattice_room_list_item_get_unread_count(item);
+
+			/* a space shows no count of its own */
+			if (n == 0 || (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_SPACE) != 0 ||
+			    room_muted(push, rooms, lattice_room_list_item_get_room_id(item), spaces))
+				continue;
+			total = (total > G_MAXUINT - n) ? G_MAXUINT : total + n;
+		}
+	}
+	lattice_ios_push_set_badge(total);
+}
+
+static void
+on_unread(
+	LatticeRoomListModel *rooms,
+	GParamSpec           *pspec,
+	gpointer              user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)rooms;
+	(void)pspec;
+	if (self->push != NULL)
+		update_badge(self->push);
+}
 
 /* ── previews ────────────────────────────────────────────────────────── */
 
@@ -421,6 +492,7 @@ on_mute_time(
 	LatticeGtkPush *push = user_data;
 
 	push->mute_id = 0;
+	update_badge(push);
 	for_each_account(push, refresh_mutes);
 	return G_SOURCE_REMOVE;
 }
@@ -548,10 +620,16 @@ on_account_changed(
 	gpointer        user_data
 ){
 	LatticeGtkBackend *self = user_data;
+	LatticeRoomListModel *rooms = lattice_account_get_rooms(account);
 
 	(void)pspec;
 	if (self->push == NULL)
 		return;
+	if (rooms != NULL)
+	{
+		g_signal_handlers_disconnect_by_func(rooms, on_unread, self);
+		g_signal_connect_object(rooms, "notify::total-unread", G_CALLBACK(on_unread), self, 0);
+	}
 	register_account(self->push, account);
 	open_touched_room(self->push);
 }
@@ -571,7 +649,10 @@ on_accounts_changed(
 		return;
 	/* the room keys of one that is gone go with it */
 	if (removed > 0)
+	{
 		on_mutes_changed(self);
+		update_badge(self->push);
+	}
 	for (i = position; i < position + added; i++)
 	{
 		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
@@ -737,6 +818,7 @@ on_option(
 	g_object_unref(push->cancellable);
 	push->cancellable = g_cancellable_new();
 	follow_previews(push);
+	update_badge(push);
 	if (!push_wanted(push))
 	{
 		push->told = FALSE;
@@ -827,8 +909,20 @@ void
 lattice_gtk_push_accounts_loaded(
 	LatticeGtkBackend *self
 ){
+	if (self->push == NULL)
+		return;
+	self->push->loaded = TRUE;
+	update_badge(self->push);
+	open_touched_room(self->push);
+}
+
+/* The window came to the front or left it. */
+void
+lattice_gtk_push_window_changed(
+	LatticeGtkBackend *self
+){
 	if (self->push != NULL)
-		open_touched_room(self->push);
+		update_badge(self->push);
 }
 
 void

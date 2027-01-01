@@ -1010,6 +1010,57 @@ on_decode_size(
 }
 #endif
 
+/* a program's own decoder (atomic), or NULL */
+static LatticeMediaHeicFunc heic_decoder;
+
+/**
+ * lattice_media_set_heic_decoder: (skip)
+ * @func: (nullable): decodes HEIC outside this process
+ *
+ * For a system whose decoder is reached through a toolkit, which the library
+ * does not use: iOS (clients/ios/lattice-ios-heic.m).  It goes before the
+ * library's own.  What @func returns is checked, but it must not decode in
+ * this process: the pictures are strangers'.
+ *
+ * Since: 0.74.0
+ */
+void
+lattice_media_set_heic_decoder(
+	LatticeMediaHeicFunc func
+){
+	g_atomic_pointer_set(&heic_decoder, func);
+}
+
+/* Asks the program's decoder, and believes neither its size nor its length. */
+static GBytes *
+decode_heic_with(
+	LatticeMediaHeicFunc  func,
+	GBytes               *data,
+	guint                 max_width,
+	guint                 max_height,
+	guint                *width,
+	guint                *height,
+	GError              **error
+){
+	g_autoptr(GBytes) rgba = NULL;
+	guint w = 0;
+	guint h = 0;
+
+	max_width = CLAMP(max_width, 1, 4096);
+	max_height = CLAMP(max_height, 1, 4096);
+	rgba = func(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, &w, &h, error);
+	if (rgba == NULL)
+		return NULL;
+	if (w < 1 || h < 1 || w > max_width || h > max_height || g_bytes_get_size(rgba) != (gsize)w * h * 4)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "this HEIC picture could not be read");
+		return NULL;
+	}
+	*width = w;
+	*height = h;
+	return g_steal_pointer(&rgba);
+}
+
 /*
  * A HEIC picture, already bounded.  A stranger's HEVC goes to a decoder in
  * a process of its own or to nobody: gdk-pixbuf may have a loader for it
@@ -1024,6 +1075,10 @@ decode_heic(
 	guint   *height,
 	GError **error
 ){
+	LatticeMediaHeicFunc func = g_atomic_pointer_get(&heic_decoder);
+
+	if (func != NULL)
+		return decode_heic_with(func, data, max_width, max_height, width, height, error);
 #ifdef __ANDROID__
 	return lattice_media_decode_still_android(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, width,
 	                                          height, error);
@@ -1600,11 +1655,52 @@ convert_heic(
 }
 
 /*
+ * clean_other:
+ *
+ * Takes the metadata out of a file that is no JPEG, PNG, GIF or WebP, if it
+ * is of a kind that has some.  A HEIC (by its bytes, or something only its
+ * name calls one: a sequence, a damaged photo) becomes a JPEG, which
+ * everybody can see; without a decoder for it, it stays one and is cleaned
+ * like the others.
+ */
+static gboolean
+clean_other(
+	LatticeMediaUpload  *upload,
+	gboolean             compress_images,
+	GError             **error
+){
+	g_autoptr(GError) local = NULL;
+	gboolean heic = is_heic(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data));
+
+	if (heic || lattice_media_is_heic(NULL, upload->filename))
+	{
+		if (convert_heic(upload, compress_images ? LATTICE_MEDIA_COMPRESS_MAX_DIMENSION : 4096, &local))
+			return TRUE;
+		if (g_error_matches(local, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		{
+			g_propagate_error(error, g_steal_pointer(&local));
+			return FALSE;
+		}
+		g_debug("media: %s", local->message);
+	}
+	if (!lattice_media_scrub_internal(&upload->data, upload->filename, &upload->stripped, error))
+		return FALSE;
+	/* so that the others know what it is, by its name too */
+	if (heic)
+	{
+		g_free(upload->mimetype);
+		upload->mimetype = g_strdup("image/heic");
+	}
+	return TRUE;
+}
+
+/*
  * lattice_media_prepare_sync:
  *
  * Reads @path (a regular file of at most LATTICE_MEDIA_MAX_UPLOAD_BYTES),
  * sniffs its type and, for images, probes the size, strips metadata (all
- * but which way up the picture is; a HEIC becomes a JPEG), optionally
+ * but which way up the picture is; a HEIC becomes a JPEG; films and other
+ * pictures are cleaned where they are, or refused), optionally
  * compresses, and computes a BlurHash.  Runs on a worker thread through
  * lattice_media_prepare_async().
  */
@@ -1658,13 +1754,10 @@ lattice_media_prepare_sync(
 	upload->filename = g_filename_display_basename(path);
 	upload->mimetype = lattice_media_sniff_mimetype(upload->data, upload->filename);
 	upload->is_image = lattice_media_probe_image(upload->data, NULL, &upload->width, &upload->height, NULL);
-	/* HEIC by its bytes, or something only its name calls one (a sequence,
-	 * a damaged photo): that cannot be converted, and is not sent */
+	/* all but JPEG, PNG and WebP, which are written anew below: films, and
+	 * other pictures.  Not sent when it cannot be done */
 	magic = magic_image_type(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data));
-	if (strip_metadata && magic == NULL &&
-	    (is_heic(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data)) ||
-	     lattice_media_is_heic(NULL, upload->filename)) &&
-	    !convert_heic(upload, compress_images ? LATTICE_MEDIA_COMPRESS_MAX_DIMENSION : 4096, error))
+	if (strip_metadata && magic == NULL && !clean_other(upload, compress_images, error))
 		return NULL;
 	is_inline_type = upload->is_image && g_strcmp0(upload->mimetype, "image/gif") != 0;
 

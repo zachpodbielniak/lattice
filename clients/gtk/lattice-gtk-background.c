@@ -389,7 +389,23 @@ lattice_gtk_background_teardown(
 	g_free(bg);
 }
 
+/* Whether lattice stays connected out of sight. */
+gboolean
+lattice_gtk_background_is_running(
+	LatticeGtkBackend *self
+){
+	return self->background != NULL && self->background->running;
+}
+
 #else /* !__ANDROID__ */
+
+gboolean
+lattice_gtk_background_is_running(
+	LatticeGtkBackend *self
+){
+	(void)self;
+	return FALSE;
+}
 
 void
 lattice_gtk_background_start(

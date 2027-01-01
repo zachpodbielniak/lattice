@@ -437,6 +437,9 @@ wide_button(
 	GtkWidget *button;
 
 	button = gtk_button_new_with_label(label);
+	/* in two lines where one does not fit: a folded phone */
+	gtk_label_set_wrap(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), TRUE);
+	gtk_label_set_justify(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), GTK_JUSTIFY_CENTER);
 	gtk_widget_add_css_class(button, "pill");
 	if (suggested)
 		gtk_widget_add_css_class(button, "suggested-action");

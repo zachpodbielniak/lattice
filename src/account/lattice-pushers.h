@@ -113,6 +113,17 @@ lattice_account_add_apple_pusher_async(
 );
 
 void
+lattice_account_set_unified_push_async(
+	LatticeAccount      *self,
+	const gchar         *endpoint,
+	const gchar         *gateway,
+	const gchar         *device_display_name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
 lattice_account_remove_pusher_async(
 	LatticeAccount      *self,
 	const gchar         *app_id,

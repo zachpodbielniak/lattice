@@ -45,6 +45,7 @@
 
 #include "lattice.h"
 #include "call/lattice-call-private.h"
+#include "call/lattice-screen-private.h"
 #include "account/lattice-account-private.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "ipc/lattice-ipc-private.h"
@@ -713,6 +714,14 @@ make_screen(
 	g_autofree gchar *node = NULL;
 	GObjectClass *klass;
 
+	if (lattice_screen_cast_has_phone_internal())
+	{
+		source = lattice_screen_feed_source_new_internal();
+		return source != NULL
+			? lattice_call_preview_bin_new_internal(source, "lattice-screen", SCREEN_PREVIEW_WIDTH, on_preview_sample,
+			                                        preview_tile_ref(self->screen_tile), preview_tile_unref)
+			: NULL;
+	}
 	source = gst_element_factory_make("pipewiresrc", NULL);
 	if (source == NULL)
 		return NULL;
@@ -2476,8 +2485,9 @@ share_media_ready(
 		g_object_unref(task);
 		return;
 	}
-	pipewire = gst_element_factory_find("pipewiresrc");
-	if (pipewire == NULL)
+	if (!lattice_screen_cast_has_phone_internal())
+		pipewire = gst_element_factory_find("pipewiresrc");
+	if (pipewire == NULL && !lattice_screen_cast_has_phone_internal())
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
 		                        "GStreamer's PipeWire source (pipewiresrc) is missing; install pipewire-gstreamer");

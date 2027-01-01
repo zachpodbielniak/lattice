@@ -573,6 +573,133 @@ test_no_portal(void)
 	g_assert_false(lattice_screen_cast_get_active(cast));
 }
 
+/* ── a phone, which has no portal ────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean refuses;   /* there is no window to ask from */
+	guint    asked;
+	guint    shown;
+	guint    stopped;
+	gint     width;
+	gint     height;
+} FakePhone;
+
+static gboolean
+phone_ask(
+	gpointer   user_data,
+	GError   **error
+){
+	FakePhone *phone = user_data;
+
+	phone->asked++;
+	if (phone->refuses)
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "no window");
+	return !phone->refuses;
+}
+
+static gboolean
+phone_show(
+	gpointer   window,
+	gint       width,
+	gint       height,
+	gpointer   user_data,
+	GError   **error
+){
+	FakePhone *phone = user_data;
+
+	(void)error;
+	g_assert_nonnull(window);
+	phone->shown++;
+	phone->width = width;
+	phone->height = height;
+	return TRUE;
+}
+
+static void
+phone_stop(
+	gpointer user_data
+){
+	((FakePhone *)user_data)->stopped++;
+}
+
+static void
+count_closed(
+	LatticeScreenCast *cast,
+	gpointer           user_data
+){
+	(void)cast;
+	(*(guint *)user_data)++;
+}
+
+/* The frontend asks Android, and what Android says arrives: allowed, turned,
+ * refused, ended from outside; one cast at a time. */
+static void
+test_phone(void)
+{
+	FakePhone phone = { 0 };
+	g_autoptr(LatticeScreenCast) cast = lattice_screen_cast_new();
+	g_autoptr(LatticeScreenCast) other = lattice_screen_cast_new();
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	guint closed = 0;
+
+	lattice_screen_cast_set_phone(phone_ask, phone_show, phone_stop, &phone);
+	g_signal_connect(cast, "closed", G_CALLBACK(count_closed), &closed);
+	/* nobody asked: nothing to answer */
+	lattice_screen_cast_phone_event(LATTICE_SCREEN_PHONE_READY, 100, 200);
+	g_assert_cmpuint(phone.shown, ==, 0);
+
+	lattice_screen_cast_start_async(cast, NULL, NULL, store_result, &result);
+	g_assert_cmpuint(phone.asked, ==, 1);
+	/* the screen is taken */
+	g_assert_false(start(other, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_clear_error(&error);
+	g_assert_cmpuint(phone.stopped, ==, 0);
+	lattice_screen_cast_phone_event(LATTICE_SCREEN_PHONE_READY, 1080, 2400);
+	spin(20);
+	g_assert_true(lattice_screen_cast_start_finish(cast, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_true(lattice_screen_cast_get_active(cast));
+	g_assert_cmpuint(phone.shown, ==, 1);
+
+	/* turned: the same cast, another place */
+	lattice_screen_cast_phone_event(LATTICE_SCREEN_PHONE_RESIZED, 2400, 1080);
+	g_assert_cmpuint(phone.shown, ==, 2);
+	g_assert_cmpint(phone.width, >, phone.height);
+	g_assert_cmpuint(closed, ==, 0);
+
+	/* ended in Android's bar */
+	lattice_screen_cast_phone_event(LATTICE_SCREEN_PHONE_ENDED, 0, 0);
+	g_assert_cmpuint(closed, ==, 1);
+	g_assert_false(lattice_screen_cast_get_active(cast));
+	g_assert_cmpuint(phone.stopped, ==, 1);
+
+	/* refused, and then the other one may */
+	lattice_screen_cast_start_async(cast, NULL, NULL, store_result, &result);
+	lattice_screen_cast_phone_event(LATTICE_SCREEN_PHONE_REFUSED, 0, 0);
+	spin(20);
+	g_assert_false(lattice_screen_cast_start_finish(cast, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_assert_cmpuint(closed, ==, 1);
+	lattice_screen_cast_start_async(other, NULL, NULL, store_result, &result);
+	lattice_screen_cast_phone_event(LATTICE_SCREEN_PHONE_READY, 0, 0);
+	spin(20);
+	/* a screen without a size */
+	g_assert_false(lattice_screen_cast_start_finish(other, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+	g_clear_error(&error);
+
+	phone.refuses = TRUE;
+	g_assert_false(start(cast, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+	lattice_screen_cast_set_phone(NULL, NULL, NULL, NULL);
+}
+
 int
 main(
 	int    argc,
@@ -587,6 +714,7 @@ main(
 	g_test_add_func("/screen-cast/cancelled", test_cancelled);
 	g_test_add_func("/screen-cast/closed-by-desktop", test_closed_by_desktop);
 	g_test_add_func("/screen-cast/hostile", test_hostile);
+	g_test_add_func("/screen-cast/phone", test_phone);
 	/* a private bus of our own; never the session's */
 	daemon = g_find_program_in_path("dbus-daemon");
 	if (daemon != NULL)

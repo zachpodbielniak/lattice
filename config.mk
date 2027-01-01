@@ -11,7 +11,7 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 73
+VERSION_MINOR = 74
 VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
@@ -727,7 +727,7 @@ ORM_GLIB_LIB       = $(ORM_GLIB_DIR)/build/release/liborm-glib-$(ORM_GLIB_API).a
 MATRIX_GLIB_A      = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.a
 MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
 MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/$(if $(filter 1,$(ANDROID) $(IOS) $(WINDOWS)),$(CARGO_BUILD_TARGET)/)release/libmvz.a
-MVZ_NATIVE_LIBS    = $(if $(filter 1,$(WINDOWS)),-lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp -lbcrypt -ladvapi32 -lsynchronization -lshell32 -lole32,$(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-ljnigraphics -lcamera2ndk -lmediandk -lnativewindow -llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc)))
+MVZ_NATIVE_LIBS    = $(if $(filter 1,$(WINDOWS)),-lkernel32 -lntdll -luserenv -lws2_32 -ldbghelp -lbcrypt -ladvapi32 -lsynchronization -lshell32 -lole32,$(if $(filter 1,$(DARWIN)),,$(if $(filter 1,$(ANDROID)),-landroid -ljnigraphics -lcamera2ndk -lmediandk -lnativewindow -llog -lm -ldl -lc,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc)))
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 # libregnum's archive carries yaml-glib (LRG_BACKEND=1, above)
 BIN_YAML_LIB       = $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LINK),$(YAML_GLIB_LIB))
@@ -768,6 +768,8 @@ ifeq ($(IOS),1)
         BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-push 2>/dev/null)
         # GtkMediaFile plays what iOS cannot with it: Matroska, WebM, Ogg
         BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-media 2>/dev/null)
+        # its process decodes HEIC (clients/ios/lattice-ios-heic.m)
+        BIN_SYSTEM_LIBS += -framework WebKit
     endif
     # the Keychain, Face ID and notifications (clients/ios/)
     BIN_SYSTEM_LIBS += -framework Foundation -framework LocalAuthentication -framework Security -framework UIKit \

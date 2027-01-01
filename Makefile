@@ -171,6 +171,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-polls.c \
 	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
+	src/media/lattice-media-scrub.c \
 	src/media/lattice-animation.c \
 	src/media/lattice-animation-darwin.c \
 	src/media/lattice-voice.c \
@@ -246,6 +247,7 @@ LIB_SOURCES = \
 	src/call/lattice-call-android.c \
 	src/call/lattice-call-demo.c \
 	src/call/lattice-call-recorder.c \
+	src/call/lattice-screen-android.c \
 	src/call/lattice-screen-cast.c \
 	$(if $(filter 1,$(WINDOWS)),src/compat/lattice-windows.c)
 
@@ -388,7 +390,8 @@ CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES))
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o) \
                  $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/ios/lattice-ios-key.o \
                  $(OBJDIR)/clients/ios/lattice-ios-notify.o \
-                 $(if $(filter 1,$(GTK)),$(OBJDIR)/clients/ios/lattice-ios-push.o))
+                 $(if $(filter 1,$(GTK)),$(OBJDIR)/clients/ios/lattice-ios-push.o \
+                 $(OBJDIR)/clients/ios/lattice-ios-heic.o))
 # test-tui-text compiles the terminal client's text helper: only with TUI=1
 # tests/test-lrgui*.c lay out the real libregnum frontend: only with LRG_BACKEND=1
 # Windows: not those of what is not built there (the daemon, plugins, the
@@ -1252,6 +1255,10 @@ tui-smoke: $(BIN_TARGET)
 		&& { echo "tui-smoke: the verification prompt interrupted typing" >&2; exit 1; } || true
 	@echo "tui-smoke: passed"
 	@rm -rf $(SMOKE_TMP)
+
+.PHONY: release-check  ## Every check a release needs, of the last commit, in copies of this tree (about an hour)
+release-check:
+	tools/lattice-release-check.sh
 
 .PHONY: test-through-daemon  ## Run the feature tests again with a lattice daemon between them and the account
 test-through-daemon: $(TEST_BINS)

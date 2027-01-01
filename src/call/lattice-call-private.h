@@ -98,6 +98,9 @@ struct _LatticeCall
 /* starts GStreamer, and on Android registers its plugins (lattice-call-android.c) */
 G_GNUC_INTERNAL gboolean lattice_call_gst_init_internal(GError **error);
 
+/* the pictures of an Android screen (lattice-screen-android.c); NULL elsewhere */
+G_GNUC_INTERNAL GstElement *lattice_screen_feed_source_new_internal(void);
+
 G_GNUC_INTERNAL LatticeCallRecorder *lattice_call_recorder_new(const gchar *path, GstElement *microphone,
                                                                GError **error);
 G_GNUC_INTERNAL LatticeCallRecorder *lattice_call_recorder_ref(LatticeCallRecorder *self);

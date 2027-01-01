@@ -15,7 +15,7 @@ build:
 # the themes and the list of file types, which GTK's runtime unpacks into XDG_DATA_DIRS
 assets: [@ASSETS@/share]
 # (microphone and camera are asked for when a call needs them, notifications once an account is signed in)
-permissions: [network, fingerprint, microphone, camera, notifications, calls, background]
+permissions: [network, fingerprint, microphone, camera, notifications, calls, background, screen, push]
 # what other apps can share with lattice (clients/gtk/lattice-gtk-share.c): text, links, any file
 share: [text/plain, '*/*']
 adapters:

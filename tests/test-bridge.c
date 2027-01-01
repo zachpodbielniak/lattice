@@ -882,14 +882,13 @@ write_leaky_heic(
 
 /*
  * An iPhone's photo goes out as a JPEG made from its pixels, named like
- * one, or (no decoder here) not at all: never as it was.
+ * one, or (no decoder here) as a HEIC without its details: never as it was.
  */
 static void
 test_attachment_heic(void)
 {
 	Fixture f = { 0 };
 	LatticeChatController *controller;
-	LatticeTimelineItem *failed = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(JsonParser) parser = json_parser_new();
 	g_autofree gchar *path = NULL;
@@ -903,23 +902,24 @@ test_attachment_heic(void)
 	path = write_leaky_heic("IMG_5825.HEIC", sizeof(HEIC) - 1);
 	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
 	g_assert_no_error(error);
-	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1 ||
-	              (failed = lattice_chat_controller_get_last_failed(controller)) != NULL);
-	if (failed != NULL)
-	{
-		g_assert_cmpuint(f.th->uploads, ==, 0);
-		g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(failed), "location"));
-		g_test_skip("no decoder for HEIC here: it was refused");
-		fixture_clear(&f);
-		return;
-	}
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1);
 	data = g_bytes_get_data(f.th->last_upload, &len);
-	g_assert_cmpuint(len, >, 3);
-	g_assert_cmpmem(data, 3, "\xFF\xD8\xFF", 3);
+	g_assert_cmpuint(len, >, 12);
 	g_assert_null(memmem(data, len, "GPS52", 5));
 	g_assert_null(memmem(data, len, "SERIAL99", 8));
 	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
 	                   parser);
+	if (memcmp(data + 4, "ftyp", 4) == 0)
+	{
+		/* the picture itself is all there */
+		g_assert_cmpmem(data, sizeof(HEIC) - 1, HEIC, sizeof(HEIC) - 1);
+		g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "info"), "mimetype"), ==,
+		                "image/heic");
+		g_test_skip("no decoder for HEIC here: it was sent as one, without its details");
+		fixture_clear(&f);
+		return;
+	}
+	g_assert_cmpmem(data, 3, "\xFF\xD8\xFF", 3);
 	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
 	/* the old name as the body would be read as a caption */
 	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "IMG_5825.jpg");
@@ -939,8 +939,8 @@ test_attachment_heic(void)
 	fixture_clear(&f);
 }
 
-/* A HEIC that cannot be converted is not sent: a damaged one, and what only
- * its name calls one. */
+/* A HEIC that can be neither converted nor cleaned is not sent: a damaged one,
+ * and what only its name calls one. */
 static void
 test_attachment_heic_refused(void)
 {
@@ -959,6 +959,353 @@ test_attachment_heic_refused(void)
 		controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
 		/* cut in its header; or no header at all */
 		path = write_leaky_heic(names[i], i == 0 ? 200 : 4);
+		g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL((failed = lattice_chat_controller_get_last_failed(controller)) != NULL);
+		g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(failed), "location"));
+		g_assert_cmpuint(f.th->uploads, ==, 0);
+		fixture_clear(&f);
+	}
+}
+
+/* ── files a camera writes ───────────────────────────────────────────── */
+
+static void
+put(
+	GByteArray   *bytes,
+	gconstpointer data,
+	gsize         n
+){
+	g_byte_array_append(bytes, data, (guint)n);
+}
+
+/* @v in @n bytes, the most significant first */
+static void
+put_be(
+	GByteArray *bytes,
+	guint       n,
+	guint64     v
+){
+	while (n-- > 0)
+	{
+		guint8 b = (guint8)(v >> (8 * n));
+
+		g_byte_array_append(bytes, &b, 1);
+	}
+}
+
+/* Begins an ISO box; box_close() writes its length. */
+static guint
+box_open(
+	GByteArray  *bytes,
+	const gchar *type
+){
+	guint at = bytes->len;
+
+	put_be(bytes, 4, 0);
+	put(bytes, type, 4);
+	return at;
+}
+
+static void
+box_close(
+	GByteArray *bytes,
+	guint       at
+){
+	guint n = bytes->len - at;
+	guint i;
+
+	for (i = 0; i < 4; i++)
+		bytes->data[at + i] = (guint8)(n >> (8 * (3 - i)));
+}
+
+static void
+put_box(
+	GByteArray  *bytes,
+	const gchar *type,
+	const gchar *text
+){
+	guint at = box_open(bytes, type);
+
+	put(bytes, text, strlen(text));
+	box_close(bytes, at);
+}
+
+/* A track of @handler with one sample of @size bytes at @place. */
+static void
+put_track(
+	GByteArray  *bytes,
+	const gchar *handler,
+	guint32      place,
+	guint32      size
+){
+	guint trak = box_open(bytes, "trak");
+	guint mdia;
+	guint minf;
+	guint stbl;
+	guint at;
+
+	at = box_open(bytes, "tkhd");
+	put_be(bytes, 4, 0);
+	put_be(bytes, 8, G_GUINT64_CONSTANT(0x4745435245544745));
+	put(bytes, "track header", 12);
+	box_close(bytes, at);
+	put_box(bytes, "meta", "LEAK of the track");
+	mdia = box_open(bytes, "mdia");
+	at = box_open(bytes, "hdlr");
+	put_be(bytes, 8, 0);
+	put(bytes, handler, 4);
+	put_be(bytes, 8, 0);
+	box_close(bytes, at);
+	minf = box_open(bytes, "minf");
+	stbl = box_open(bytes, "stbl");
+	at = box_open(bytes, "stsz");
+	put_be(bytes, 4, 0);
+	put_be(bytes, 4, 0);
+	put_be(bytes, 4, 1);
+	put_be(bytes, 4, size);
+	box_close(bytes, at);
+	at = box_open(bytes, "stsc");
+	put_be(bytes, 4, 0);
+	put_be(bytes, 4, 1);
+	put_be(bytes, 4, 1);
+	put_be(bytes, 4, 1);
+	put_be(bytes, 4, 1);
+	box_close(bytes, at);
+	at = box_open(bytes, "stco");
+	put_be(bytes, 4, 0);
+	put_be(bytes, 4, 1);
+	put_be(bytes, 4, place);
+	box_close(bytes, at);
+	box_close(bytes, stbl);
+	box_close(bytes, minf);
+	box_close(bytes, mdia);
+	box_close(bytes, trak);
+}
+
+/* A film: its picture, and what an action camera writes beside it.  The place
+ * is in a tag, in a track of its own and in a box nobody knows. */
+static GByteArray *
+film_mp4(void)
+{
+	GByteArray *b = g_byte_array_new();
+	guint moov;
+	guint at;
+
+	put_box(b, "ftyp", "isom\1\1\1\1isom");
+	/* the samples begin 8 bytes into it, at 28 */
+	put_box(b, "mdat", "THE PICTURELEAK of the GPS log");
+	moov = box_open(b, "moov");
+	at = box_open(b, "mvhd");
+	put_be(b, 4, 0);
+	put_be(b, 8, G_GUINT64_CONSTANT(0x4745435245544745));
+	put(b, "movie header", 12);
+	box_close(b, at);
+	put_track(b, "vide", 28, 11);
+	put_track(b, "meta", 39, 19);
+	put_box(b, "udta", "LEAK +52.36+004.90/");
+	box_close(b, moov);
+	put_box(b, "made", "LEAK of the maker");
+	return b;
+}
+
+/* A picture whose metadata is one of its items, beside the picture. */
+static GByteArray *
+picture_avif(void)
+{
+	GByteArray *b = g_byte_array_new();
+	guint meta;
+	guint list;
+	guint at;
+	guint places;
+
+	put_box(b, "ftyp", "avif\1\1\1\1avifmif1");
+	meta = box_open(b, "meta");
+	put_be(b, 4, 0);
+	at = box_open(b, "hdlr");
+	put_be(b, 8, 0);
+	put(b, "pict", 4);
+	put_be(b, 8, 0);
+	box_close(b, at);
+	list = box_open(b, "iinf");
+	put_be(b, 4, 0);
+	put_be(b, 2, 2);
+	at = box_open(b, "infe");
+	put_be(b, 4, 0x02000000);
+	put_be(b, 2, 1);
+	put_be(b, 2, 0);
+	put(b, "av01", 5);
+	box_close(b, at);
+	at = box_open(b, "infe");
+	put_be(b, 4, 0x02000000);
+	put_be(b, 2, 2);
+	put_be(b, 2, 0);
+	put(b, "Exif", 5);
+	box_close(b, at);
+	box_close(b, list);
+	at = box_open(b, "iloc");
+	put_be(b, 4, 0);
+	put_be(b, 2, 0x4400);
+	put_be(b, 2, 2);
+	places = b->len;
+	put_be(b, 2, 1);
+	put_be(b, 2, 0);
+	put_be(b, 2, 1);
+	put_be(b, 4, 0);
+	put_be(b, 4, 11);
+	put_be(b, 2, 2);
+	put_be(b, 2, 0);
+	put_be(b, 2, 1);
+	put_be(b, 4, 0);
+	put_be(b, 4, 27);
+	box_close(b, at);
+	box_close(b, meta);
+	/* where the box after this begins is known now */
+	b->data[places + 9] = (guint8)(b->len + 8);
+	b->data[places + 23] = (guint8)(b->len + 8 + 11);
+	put_box(b, "mdat", "THE PICTURELEAK LEAK LEAK LEAK LEAK 12");
+	return b;
+}
+
+static GByteArray *
+film_mkv(void)
+{
+	static const gchar header[] = "\x1A\x45\xDF\xA3\x87\x42\x82\x84" "webm";
+	static const gchar info[] = "\x15\x49\xA9\x66\x92" "\x7B\xA9\x8A" "LEAK title" "\x44\x61\x82" "42";
+	static const gchar tags[] = "\x12\x54\xC3\x67\x8C" "LEAK of tags";
+	static const gchar cluster[] = "\x1F\x43\xB6\x75\xFF" "\xA3\x8B" "THE PICTURE";
+	GByteArray *b = g_byte_array_new();
+
+	put(b, header, sizeof(header) - 1);
+	/* a segment and a cluster of unknown length, as in a live recording */
+	put(b, "\x18\x53\x80\x67\xFF", 5);
+	put(b, info, sizeof(info) - 1);
+	put(b, cluster, sizeof(cluster) - 1);
+	put(b, tags, sizeof(tags) - 1);
+	return b;
+}
+
+static GByteArray *
+film_avi(void)
+{
+	static const gchar avi[] =
+		"RIFF\x60\0\0\0" "AVI "
+		"LIST\x1C\0\0\0" "hdrl" "avih\4\0\0\0" "head" "IDIT\x4\0\0\0" "LEAK"
+		"LIST\x10\0\0\0" "INFO" "IGPS\4\0\0\0" "LEAK"
+		"LIST\x18\0\0\0" "movi" "00dc\x0B\0\0\0" "THE PICTURE\0";
+	GByteArray *b = g_byte_array_new();
+
+	put(b, avi, sizeof(avi) - 1);
+	return b;
+}
+
+/* One strip, and a GPS directory of its own. */
+static GByteArray *
+picture_tiff(void)
+{
+	static const gchar tiff[] =
+		"MM\0*\0\0\0\x08"
+		"\0\x03" "\x01\x0F\0\x02\0\0\0\x0C\0\0\0\x32"   /* make */
+		"\x01\x11\0\x04\0\0\0\x01\0\0\0\x5C"              /* the strip */
+		"\x88\x25\0\x04\0\0\0\x01\0\0\0\x3E" "\0\0\0\0"  /* GPS */
+		"LEAK camera\0"
+		"\0\x01" "\0\x1D\0\x02\0\0\0\x0C\0\0\0\x50" "\0\0\0\0"
+		"LEAK of day\0" "THE PICTURE";
+	GByteArray *b = g_byte_array_new();
+
+	put(b, tiff, sizeof(tiff) - 1);
+	return b;
+}
+
+/*
+ * What a camera writes beside picture and sound does not leave this computer:
+ * films, and pictures that are not written anew.  Everything else in the file
+ * stays where it is.
+ */
+static void
+test_attachment_location(void)
+{
+	static const struct
+	{
+		const gchar *name;
+		GByteArray *(*make)(void);
+	} files[] = {
+		{ "holiday.mp4", film_mp4 }, { "holiday.avif", picture_avif }, { "holiday.webm", film_mkv },
+		{ "holiday.avi", film_avi }, { "holiday.tif", picture_tiff }
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(files); i++)
+	{
+		Fixture f = { 0 };
+		LatticeChatController *controller;
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GByteArray) file = files[i].make();
+		g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), files[i].name, NULL);
+		const guint8 *data;
+		const guint8 *was;
+		const guint8 *is;
+		gsize len;
+
+		g_test_message("%s", files[i].name);
+		g_assert_nonnull(memmem(file->data, file->len, "LEAK", 4));
+		g_assert_true(g_file_set_contents(path, (const gchar *)file->data, (gssize)file->len, NULL));
+		fixture_init(&f);
+		controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+		g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL(f.th->uploads == 1 || lattice_chat_controller_get_last_failed(controller) != NULL);
+		g_assert_null(lattice_chat_controller_get_last_failed(controller));
+		data = g_bytes_get_data(f.th->last_upload, &len);
+		g_assert_cmpuint(len, ==, file->len);
+		g_assert_null(memmem(data, len, "LEAK", 4));
+		g_assert_null(memmem(data, len, "GECRET", 6));
+		was = memmem(file->data, file->len, "THE PICTURE", 11);
+		is = memmem(data, len, "THE PICTURE", 11);
+		g_assert_nonnull(is);
+		g_assert_cmpint(is - data, ==, was - file->data);
+		TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT",
+		                              "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1);
+		fixture_clear(&f);
+	}
+}
+
+/* What cannot be cleaned is not sent, and the message says why. */
+static void
+test_attachment_location_refused(void)
+{
+	static const gchar *const names[] = { "raw.dng", "camera.mts", "cut.mp4", "renamed.mov" };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(names); i++)
+	{
+		Fixture f = { 0 };
+		LatticeChatController *controller;
+		LatticeTimelineItem *failed = NULL;
+		g_autoptr(GError) error = NULL;
+		g_autoptr(GByteArray) file = NULL;
+		g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), names[i], NULL);
+
+		if (i == 0)
+			file = picture_tiff();
+		else if (i == 1)
+		{
+			file = g_byte_array_new();
+			g_byte_array_set_size(file, 188 * 4);
+			memset(file->data, 0, file->len);
+			file->data[0] = file->data[188] = file->data[376] = file->data[564] = 0x47;
+		}
+		else
+		{
+			file = film_mp4();
+			if (i == 2)
+				g_byte_array_set_size(file, file->len - 30);
+			else
+				memcpy(file->data + 4, "what", 4);
+		}
+		g_assert_true(g_file_set_contents(path, (const gchar *)file->data, (gssize)file->len, NULL));
+		fixture_init(&f);
+		controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
 		g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
 		g_assert_no_error(error);
 		TH_WAIT_UNTIL((failed = lattice_chat_controller_get_last_failed(controller)) != NULL);
@@ -3148,6 +3495,8 @@ main(
 	g_test_add_func("/bridge/attachment-stripped-unprobed", test_attachment_stripped_unprobed);
 	g_test_add_func("/bridge/attachment-heic", test_attachment_heic);
 	g_test_add_func("/bridge/attachment-heic-refused", test_attachment_heic_refused);
+	g_test_add_func("/bridge/attachment-location", test_attachment_location);
+	g_test_add_func("/bridge/attachment-location-refused", test_attachment_location_refused);
 	g_test_add_func("/bridge/caption-received", test_caption_received);
 	g_test_add_func("/bridge/room-groups", test_room_groups);
 	g_test_add_func("/bridge/voice-message", test_voice_message);

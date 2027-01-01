@@ -641,6 +641,276 @@ lattice_account_add_apple_pusher_async(
 	                              on_gateway_answered, task);
 }
 
+/* ── UnifiedPush ─────────────────────────────────────────────────────── */
+
+/* what a push gateway says of itself when it is asked with a GET */
+#define GATEWAY_PATH "/_matrix/push/v1/notify"
+/* and the id of the device: a pusher of each, not one for all of them */
+#define UNIFIED_APP_ID "org.lattice.android"
+
+typedef struct
+{
+	gchar        *app_id;
+	gchar        *endpoint;   /* NULL: no pusher any more */
+	MatrixPusher *pusher;     /* the one that is wanted, NULL with endpoint */
+	GPtrArray    *old;        /* push keys of ours to take away */
+	gboolean      there;      /* the homeserver has the wanted one already */
+} UnifiedPush;
+
+static void
+unified_push_free(
+	gpointer data
+){
+	UnifiedPush *unified = data;
+
+	g_free(unified->app_id);
+	g_free(unified->endpoint);
+	g_clear_object(&unified->pusher);
+	g_ptr_array_unref(unified->old);
+	g_free(unified);
+}
+
+static void
+on_unified_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	GError *error = NULL;
+
+	if (!matrix_client_set_pusher_finish(MATRIX_CLIENT(source), result, &error))
+		g_task_return_error(task, error);
+	else
+		g_task_return_boolean(task, TRUE);
+}
+
+static void unified_next(GTask *task, MatrixClient *client);
+
+static void
+on_unified_removed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	GError *error = NULL;
+
+	if (!matrix_client_remove_pusher_finish(MATRIX_CLIENT(source), result, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	unified_next(task, MATRIX_CLIENT(source));
+}
+
+/* Takes away an old one, and after the last of them adds the wanted one. */
+static void
+unified_next(
+	GTask        *task,
+	MatrixClient *client
+){
+	UnifiedPush *unified = g_task_get_task_data(task);
+
+	if (unified->old->len > 0)
+	{
+		g_autofree gchar *pushkey = g_ptr_array_steal_index(unified->old, unified->old->len - 1);
+
+		matrix_client_remove_pusher_async(client, unified->app_id, pushkey, g_task_get_cancellable(task),
+		                                  on_unified_removed, g_object_ref(task));
+		return;
+	}
+	if (unified->pusher == NULL || unified->there)
+	{
+		g_task_return_boolean(task, TRUE);
+		return;
+	}
+	/* appended: another account on this device has the same endpoint */
+	matrix_client_set_pusher_async(client, unified->pusher, TRUE, g_task_get_cancellable(task), on_unified_set,
+	                               g_object_ref(task));
+}
+
+static void
+on_unified_pushers(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	g_autoptr(GListModel) list = NULL;
+	UnifiedPush *unified = g_task_get_task_data(task);
+	GError *error = NULL;
+	guint i;
+
+	list = matrix_client_get_pushers_finish(MATRIX_CLIENT(source), result, &error);
+	if (list == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(MatrixPusher) item = g_list_model_get_item(list, i);
+		const gchar *pushkey = matrix_pusher_get_pushkey(item);
+
+		if (g_strcmp0(matrix_pusher_get_app_id(item), unified->app_id) != 0 || pushkey == NULL)
+			continue;
+		if (g_strcmp0(pushkey, unified->endpoint) != 0)
+			g_ptr_array_add(unified->old, g_strdup(pushkey));
+		else if (g_strcmp0(matrix_pusher_get_url(item), matrix_pusher_get_url(unified->pusher)) == 0 &&
+		         g_strcmp0(matrix_pusher_get_format(item), matrix_pusher_get_format(unified->pusher)) == 0)
+			unified->there = TRUE;
+	}
+	unified_next(task, MATRIX_CLIENT(source));
+}
+
+static void
+list_unified(
+	GTask *task
+){
+	MatrixClient *client = lattice_account_get_client_internal(g_task_get_source_object(task));
+
+	if (client == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the account was signed out");
+		return;
+	}
+	matrix_client_get_pushers_async(client, g_task_get_cancellable(task), on_unified_pushers, g_object_ref(task));
+}
+
+/* The server of the distributor: whether it passes on what a homeserver
+ * says.  A homeserver takes any address, and then nothing ever comes. */
+static void
+on_unified_gateway(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	g_autoptr(JsonNode) reply = NULL;
+	g_autoptr(GError) error = NULL;
+	JsonObject *object = NULL;
+	guint status = 0;
+
+	reply = matrix_http_request_url_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	if (status == 0)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the push server does not answer: %s",
+		                        error != NULL ? error->message : "no reply");
+		return;
+	}
+	if (reply != NULL && JSON_NODE_HOLDS_OBJECT(reply))
+		object = lattice_ipc_get_object(json_node_get_object(reply), "unifiedpush");
+	if (object == NULL || g_strcmp0(lattice_ipc_get_string(object, "gateway"), "matrix") != 0)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "the server of your push app does not take messages from Matrix: set notifications.push_gateway "
+		                        "to a gateway that does");
+		return;
+	}
+	list_unified(task);
+}
+
+/* The gateway beside @endpoint: the same server. */
+static gchar *
+gateway_beside(
+	const gchar *endpoint
+){
+	g_autoptr(GUri) uri = g_uri_parse(endpoint, G_URI_FLAGS_NONE, NULL);
+
+	if (uri == NULL || g_uri_get_host(uri) == NULL)
+		return NULL;
+	return g_uri_join(G_URI_FLAGS_NONE, g_uri_get_scheme(uri), NULL, g_uri_get_host(uri), g_uri_get_port(uri),
+	                  GATEWAY_PATH, NULL, NULL);
+}
+
+/**
+ * lattice_account_set_unified_push_async: (finish-func pusher_finish)
+ * @self: a #LatticeAccount
+ * @endpoint: (nullable): where the distributor of this device takes
+ *   messages, or %NULL to end it
+ * @gateway: (nullable): the push gateway; %NULL or empty for the one on the
+ *   server of @endpoint
+ * @device_display_name: (nullable): this device's name
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_pusher_finish()
+ * @user_data: data for @callback
+ *
+ * Has the homeserver tell this device of new messages through UnifiedPush:
+ * one pusher for it, in the place of an older one with another endpoint.
+ * The pusher asks for ids alone (`event_id_only`), so no text and no name
+ * goes to the push server.
+ *
+ * Without @gateway the server of @endpoint is asked whether it is one, with
+ * no access token.  %LATTICE_ERROR_NOT_SUPPORTED when it is none, and
+ * %LATTICE_ERROR_INVALID for an address that cannot be; nothing is
+ * registered then.  Not with a daemon: that runs on.
+ *
+ * Since: 0.74.0
+ */
+void
+lattice_account_set_unified_push_async(
+	LatticeAccount      *self,
+	const gchar         *endpoint,
+	const gchar         *gateway,
+	const gchar         *device_display_name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *beside = NULL;
+	MatrixClient *client;
+	UnifiedPush *unified;
+	const gchar *device_id;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = pusher_task(self, lattice_account_set_unified_push_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	client = lattice_account_get_client_internal(self);
+	device_id = matrix_client_get_device_id(client);
+	unified = g_new0(UnifiedPush, 1);
+	unified->old = g_ptr_array_new_with_free_func(g_free);
+	unified->endpoint = g_strdup(endpoint);
+	unified->app_id = g_strdup_printf(UNIFIED_APP_ID ".%.40s", device_id != NULL ? device_id : "");
+	g_task_set_task_data(task, unified, unified_push_free);
+	if (endpoint == NULL)
+	{
+		list_unified(task);
+		return;
+	}
+	beside = gateway_beside(endpoint);
+	if (beside == NULL)
+	{
+		g_task_return_new_error_literal(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                                "the push app gave an address that is none");
+		return;
+	}
+	if (gateway != NULL && *gateway == '\0')
+		gateway = NULL;
+	unified->pusher = matrix_pusher_new_http(endpoint, unified->app_id, "lattice",
+	                                         (device_display_name != NULL && *device_display_name != '\0')
+	                                         ? device_display_name : "lattice", NULL,
+	                                         gateway != NULL ? gateway : beside, "event_id_only", &error);
+	if (unified->pusher == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid pusher: %s", error->message);
+		return;
+	}
+	if (gateway != NULL)
+	{
+		list_unified(task);
+		return;
+	}
+	matrix_http_request_url_async(matrix_client_get_http(client), "GET", beside, NULL, NULL,
+	                              MATRIX_HTTP_FLAG_NO_AUTH | MATRIX_HTTP_FLAG_NO_RETRY, cancellable,
+	                              on_unified_gateway, g_object_ref(task));
+}
+
 /**
  * lattice_account_remove_pusher_async: (finish-func pusher_finish)
  * @self: a #LatticeAccount
@@ -688,7 +958,8 @@ lattice_account_remove_pusher_async(
  * @result: the #GAsyncResult
  * @error: return location for a #GError
  *
- * Completes lattice_account_add_pusher_async() and
+ * Completes lattice_account_add_pusher_async(),
+ * lattice_account_set_unified_push_async() and
  * lattice_account_remove_pusher_async().
  *
  * Returns: %TRUE on success

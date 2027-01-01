@@ -61,7 +61,7 @@ Design goals, in order:
 - The browser frontend (=--backend web=) matches GTK beyond calls, spaces, preferences and several accounts: the dashboard and room info with live widgets and SVG charts, the query pane and quick search, AI with the same confirmations, message actions (thread, pin, forward, copy as, source, report, remove), pins, file uploads, polls and export. See [[file:docs/frontends/web.org][web.org]].
 - The libregnum frontend (0.52.0, =lattice --lrg=, only in a build with =make LRG_BACKEND=1=): the client drawn on the graphics card, glass panels over a moving scene, with particles when you send, receive, react or are mentioned. Four scenes (deep-space glass, holographic, aurora, underwater) and your own in YAML, down to a shader; four levels of effects; the minibuffer and all key profiles. Chat, spaces, threads, pictures and GIFs, stickers, reactions, polls, files, voice messages, sign-in and the app lock work (0.54.0), and so do preferences, a scene editor with sliders, verification and recovery, accounts, room settings, the directory, spaces, plugins and export (0.56.0), several rooms beside each other, the query pane with charts, the dashboard and the AI page (0.57.0), calls, video and games (0.58.0), and the rest of what GTK does (0.59.0): [[file:docs/frontends/lrg/index.org][file by file]].
 
-Not yet: screen sharing in calls. The phases are in [[file:roadmap.org][roadmap.org]].
+The phases are in [[file:roadmap.org][roadmap.org]].
 
 * AppImage
 
@@ -82,7 +82,7 @@ Every frontend builds there, with the same =make install-deps= and =make= as on 
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all   # build/release-android-aarch64/lattice.apk
 #+end_src
 
-The GTK frontend as an app, without calls, plugins, notifications or anything in the background. See [[file:docs/development/android.org][docs/development/android.org]].
+The GTK frontend as an app, with calls, notifications and plugins. See [[file:docs/development/android.org][docs/development/android.org]].
 
 * Signing in
 
@@ -206,7 +206,7 @@ The target is feature parity with FluffyChat and Element, in both frontends:
 - Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown or org-mode out (=composer.syntax= in Settings, =/org-on= / =/org-off= per room) and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]), voice messages included.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
 - Plugin grant dialogs in both frontends (the library parts are done).
-- MatrixRTC calls (done: matrix-glib's optional RTC library, both frontends); screen sharing next.
+- MatrixRTC calls (done: matrix-glib's optional RTC library, both frontends), with screen sharing.
 
 * Build dependencies
 

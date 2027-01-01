@@ -1,4 +1,4 @@
-/* lattice-android.h - the libc call Android lacks
+/* lattice-android.h - what Android's C library and NDK need in gnu89
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -9,6 +9,11 @@
  *
  *   explicit_bzero()  a wipe the compiler may not remove: bionic has
  *                     memset_explicit() instead, from Android 14 only
+ *   ANativeWindow_clearFrameRate()
+ *                     a plain `inline` function of <android/native_window.h>:
+ *                     gnu89 also emits it, from each file that includes that,
+ *                     and the linker meets it twice.  Declared static first,
+ *                     it stays inside each file
  */
 #ifndef LATTICE_ANDROID_H
 #define LATTICE_ANDROID_H
@@ -28,6 +33,12 @@ lattice_android_explicit_bzero(
 	__asm__ __volatile__("" : : "r"(buffer) : "memory");
 }
 #define explicit_bzero(buffer, length) lattice_android_explicit_bzero((buffer), (length))
+
+struct ANativeWindow;
+static __inline__ int
+ANativeWindow_clearFrameRate(
+	struct ANativeWindow *window
+);
 
 #endif /* __ANDROID__ */
 

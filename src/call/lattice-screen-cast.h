@@ -58,6 +58,71 @@ lattice_screen_cast_stop(
 	LatticeScreenCast *self
 );
 
+/**
+ * LatticeScreenPhoneAsk: (skip)
+ * @user_data: the frontend's
+ * @error: return location for a #GError
+ *
+ * Shows Android's question whether lattice may see the screen.
+ *
+ * Returns: %TRUE when an answer will come to lattice_screen_cast_phone_event()
+ */
+typedef gboolean (*LatticeScreenPhoneAsk)(gpointer user_data, GError **error);
+
+/**
+ * LatticeScreenPhoneShow: (skip)
+ * @window: the `ANativeWindow` the pictures go to
+ * @width: their width
+ * @height: their height
+ * @user_data: the frontend's
+ * @error: return location for a #GError
+ *
+ * Returns: %FALSE when the capture is over
+ */
+typedef gboolean (*LatticeScreenPhoneShow)(gpointer window, gint width, gint height, gpointer user_data, GError **error);
+
+/**
+ * LatticeScreenPhoneStop: (skip)
+ * @user_data: the frontend's
+ *
+ * Ends the capture, or takes the question back.  No event comes after it.
+ */
+typedef void (*LatticeScreenPhoneStop)(gpointer user_data);
+
+/**
+ * LatticeScreenPhoneEvent:
+ * @LATTICE_SCREEN_PHONE_READY: the user allowed it
+ * @LATTICE_SCREEN_PHONE_REFUSED: the user did not
+ * @LATTICE_SCREEN_PHONE_RESIZED: the screen has another size now
+ * @LATTICE_SCREEN_PHONE_ENDED: the user or Android ended it
+ *
+ * What Android says about the capture of the screen.
+ *
+ * Since: 0.74.0
+ */
+typedef enum
+{
+	LATTICE_SCREEN_PHONE_READY,
+	LATTICE_SCREEN_PHONE_REFUSED,
+	LATTICE_SCREEN_PHONE_RESIZED,
+	LATTICE_SCREEN_PHONE_ENDED
+} LatticeScreenPhoneEvent;
+
+void
+lattice_screen_cast_set_phone(
+	LatticeScreenPhoneAsk  ask,
+	LatticeScreenPhoneShow show,
+	LatticeScreenPhoneStop stop,
+	gpointer               user_data
+);
+
+void
+lattice_screen_cast_phone_event(
+	LatticeScreenPhoneEvent event,
+	gint                    width,
+	gint                    height
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_SCREEN_CAST_H */
