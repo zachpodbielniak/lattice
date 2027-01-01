@@ -11,6 +11,12 @@
  * picture sends it (lattice_media_picker_choose_async()); the picker
  * closes itself then, and the dialog with it.
  *
+ * A plugin's cards (films to ask for) are drawn in the same grid, a
+ * poster with its title and its note under it.  A click on one opens a
+ * question with its description and a button per action
+ * (lattice_media_picker_act()); the picker stays open, and the card's
+ * note says how it went.
+ *
  * Nothing here fetches or decodes on its own: previews come from
  * lattice_media_picker_load_preview_async() (the plugin's approved sites,
  * checked bytes) and are decoded by lattice_media_decode_animation_async()
@@ -26,6 +32,10 @@
 #define CELL_W (160)
 #define CELL_H (120)
 #define CELL_MIN_W (110)
+
+/* a card's poster: upright, two by three */
+#define POSTER_W (150)
+#define POSTER_H (225)
 
 typedef struct
 {
@@ -179,7 +189,8 @@ on_preview(
 
 static void on_cell_clicked(GtkButton *button, gpointer user_data);
 
-/* a cell: a flat button (keyboard, screen readers) holding the picture */
+/* a cell: a flat button (keyboard, screen readers); what it holds depends
+ * on what is bound to it (cell_shape()) */
 static void
 on_setup(
 	GtkSignalListItemFactory *factory,
@@ -187,30 +198,106 @@ on_setup(
 	gpointer                  user_data
 ){
 	GtkWidget *button;
-	GtkWidget *picture;
 
 	(void)factory;
-	picture = gtk_picture_new();
-	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-	gtk_widget_add_css_class(picture, "lattice-media");
-	gtk_widget_set_overflow(picture, GTK_OVERFLOW_HIDDEN);
 	button = gtk_button_new();
 	gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
-	/* two of them side by side fit a phone */
-	gtk_button_set_child(GTK_BUTTON(button),
-	                     lattice_gtk_size_bin_new(picture, CELL_MIN_W, CELL_W, (gdouble)CELL_H / CELL_W));
 	g_signal_connect(button, "clicked", G_CALLBACK(on_cell_clicked), user_data);
 	gtk_list_item_set_child(list_item, button);
 	gtk_list_item_set_activatable(list_item, FALSE);
 }
 
-/* The picture in a cell's button (in the bin that shapes it). */
+/* a line of a card: one or two rows, cut with an ellipsis */
+static GtkWidget *
+card_line(
+	gint         lines,
+	const gchar *css
+){
+	GtkWidget *label = gtk_label_new(NULL);
+
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+	gtk_label_set_lines(GTK_LABEL(label), lines);
+	gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+	gtk_label_set_width_chars(GTK_LABEL(label), 10);
+	gtk_label_set_max_width_chars(GTK_LABEL(label), 16);
+	gtk_widget_add_css_class(label, css);
+	return label;
+}
+
+/* Gives a cell's button what @card needs: a picture, or a poster over two
+ * lines.  A recycled cell keeps what it has when that fits. */
+static void
+cell_shape(
+	GtkWidget *button,
+	gboolean   card
+){
+	GtkWidget *picture;
+	GtkWidget *bin;
+	GtkWidget *box;
+	GtkWidget *title;
+	GtkWidget *note;
+
+	if (gtk_button_get_child(GTK_BUTTON(button)) != NULL &&
+	    card == (g_object_get_data(G_OBJECT(button), "lattice-pick-note") != NULL))
+		return;
+	picture = gtk_picture_new();
+	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
+	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
+	gtk_widget_add_css_class(picture, "lattice-media");
+	gtk_widget_set_overflow(picture, GTK_OVERFLOW_HIDDEN);
+	g_object_set_data(G_OBJECT(button), "lattice-pick-picture", picture);
+	if (!card)
+	{
+		/* two of them side by side fit a phone */
+		g_object_set_data(G_OBJECT(button), "lattice-pick-title", NULL);
+		g_object_set_data(G_OBJECT(button), "lattice-pick-note", NULL);
+		gtk_button_set_child(GTK_BUTTON(button),
+		                     lattice_gtk_size_bin_new(picture, CELL_MIN_W, CELL_W, (gdouble)CELL_H / CELL_W));
+		return;
+	}
+	bin = lattice_gtk_size_bin_new(picture, CELL_MIN_W, POSTER_W, (gdouble)POSTER_H / POSTER_W);
+	gtk_widget_set_halign(bin, GTK_ALIGN_CENTER);
+	title = card_line(2, "heading");
+	note = card_line(2, "caption");
+	gtk_widget_add_css_class(note, "dim-label");
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	gtk_widget_set_valign(box, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(box), bin);
+	gtk_box_append(GTK_BOX(box), title);
+	gtk_box_append(GTK_BOX(box), note);
+	g_object_set_data(G_OBJECT(button), "lattice-pick-title", title);
+	g_object_set_data(G_OBJECT(button), "lattice-pick-note", note);
+	gtk_button_set_child(GTK_BUTTON(button), box);
+}
+
+/* The picture in a cell's button. */
 static GtkWidget *
 cell_picture(
 	GtkWidget *button
 ){
-	return gtk_widget_get_first_child(gtk_button_get_child(GTK_BUTTON(button)));
+	return g_object_get_data(G_OBJECT(button), "lattice-pick-picture");
+}
+
+/* A card's line under its title, and what a screen reader says of it. */
+static void
+card_show_note(
+	LatticeMediaPickerItem *item,
+	GtkWidget              *button
+){
+	GtkWidget *label = g_object_get_data(G_OBJECT(button), "lattice-pick-note");
+	const gchar *note = lattice_media_picker_item_get_note(item);
+	g_autofree gchar *spoken = NULL;
+
+	if (label == NULL)
+		return;
+	if (lattice_media_picker_item_get_busy(item))
+		note = "Asking\xe2\x80\xa6";
+	gtk_label_set_text(GTK_LABEL(label), note != NULL ? note : "");
+	spoken = g_strdup_printf("%s%s%s", lattice_media_picker_item_get_title(item), note != NULL ? ", " : "",
+	                         note != NULL ? note : "");
+	gtk_accessible_update_property(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_PROPERTY_LABEL, spoken, -1);
 }
 
 static void
@@ -221,14 +308,17 @@ on_bind(
 ){
 	PickerView *view = user_data;
 	GtkWidget *button = gtk_list_item_get_child(list_item);
-	GtkWidget *picture = cell_picture(button);
 	LatticeMediaPickerItem *item = gtk_list_item_get_item(list_item);
+	gboolean card = lattice_media_picker_item_get_is_card(item);
+	GtkWidget *picture;
 	g_autoptr(GCancellable) cancel = g_cancellable_new();
 	const gchar *title;
 	CellLoad *load;
 	LatticeGifAutoplay mode;
 
 	(void)factory;
+	cell_shape(button, card);
+	picture = cell_picture(button);
 	title = lattice_media_picker_item_get_title(item);
 	gtk_picture_set_paintable(GTK_PICTURE(picture), NULL);
 	gtk_widget_set_tooltip_text(picture, (title != NULL && *title != '\0') ? title : NULL);
@@ -237,6 +327,14 @@ on_bind(
 	                               (title != NULL && *title != '\0') ? title : "GIF", -1);
 	/* the store keeps the item alive while the cell shows it */
 	g_object_set_data(G_OBJECT(button), "lattice-pick-item", item);
+	if (card)
+	{
+		gtk_label_set_text(GTK_LABEL(g_object_get_data(G_OBJECT(button), "lattice-pick-title")), title);
+		card_show_note(item, button);
+		g_signal_connect_object(item, "changed", G_CALLBACK(card_show_note), button, G_CONNECT_DEFAULT);
+	}
+	if (!lattice_media_picker_item_get_has_preview(item))
+		return;
 
 	/* the picker plays as the timeline does; `click` there means still here
 	 * (a click on a cell sends it), `never` the first frame */
@@ -260,12 +358,15 @@ on_unbind(
 ){
 	GtkWidget *button = gtk_list_item_get_child(list_item);
 	GtkWidget *picture = cell_picture(button);
+	gpointer item = g_object_get_data(G_OBJECT(button), "lattice-pick-item");
 	GCancellable *cancel = g_object_get_data(G_OBJECT(picture), "lattice-pick-cancel");
 
 	(void)factory;
 	(void)user_data;
 	if (cancel != NULL)
 		g_cancellable_cancel(cancel);
+	if (item != NULL)
+		g_signal_handlers_disconnect_by_func(item, card_show_note, button);
 	g_object_set_data(G_OBJECT(picture), "lattice-pick-cancel", NULL);
 	g_object_set_data(G_OBJECT(button), "lattice-pick-item", NULL);
 	gtk_picture_set_paintable(GTK_PICTURE(picture), NULL);
@@ -299,7 +400,104 @@ on_chosen(
 	}
 }
 
-/* a click on a cell sends its picture */
+/* ── a card ──────────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkBackend      *backend;
+	LatticeMediaPicker     *picker;  /* ref */
+	LatticeMediaPickerItem *item;    /* ref */
+	gchar                 **actions; /* as the question showed them */
+} CardAsk;
+
+static void
+card_ask_free(
+	gpointer  data,
+	GClosure *closure
+){
+	CardAsk *ask = data;
+
+	(void)closure;
+	g_object_unref(ask->picker);
+	g_object_unref(ask->item);
+	g_strfreev(ask->actions);
+	g_free(ask);
+}
+
+static void
+on_card_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	CardAsk *ask = user_data;
+	const gchar * const *now = lattice_media_picker_item_get_actions(ask->item);
+	g_autoptr(GError) error = NULL;
+	guint64 i = 0;
+
+	(void)dialog;
+	if (!g_ascii_string_to_unsigned(response, 10, 0, LATTICE_MEDIA_PICKER_MAX_ACTIONS, &i, NULL) ||
+	    i >= g_strv_length(ask->actions))
+		return;
+	/* only what was read on the button is done: the card may have changed */
+	if (now == NULL || i >= g_strv_length((gchar **)now) || g_strcmp0(now[i], ask->actions[i]) != 0)
+	{
+		lattice_gtk_toast(ask->backend, "That is no longer possible");
+		return;
+	}
+	if (!lattice_media_picker_act(ask->picker, ask->item, (guint)i, &error))
+		lattice_gtk_toast(ask->backend, error->message);
+}
+
+/* A click on a card: what it is, and a button for each thing to do. */
+static void
+card_open(
+	PickerView             *view,
+	LatticeMediaPickerItem *item
+){
+	const gchar * const *actions = lattice_media_picker_item_get_actions(item);
+	const gchar *note = lattice_media_picker_item_get_note(item);
+	const gchar *detail = lattice_media_picker_item_get_detail(item);
+	g_autofree gchar *body = NULL;
+	AdwDialog *dialog;
+	CardAsk *ask;
+	guint i;
+
+	body = g_strdup_printf("%s%s%s", note != NULL ? note : "", note != NULL && detail != NULL ? "\n\n" : "",
+	                       detail != NULL ? detail : "");
+	dialog = adw_alert_dialog_new(NULL, NULL);
+	/* plain text: a plugin's words are never markup */
+	adw_alert_dialog_set_heading_use_markup(ADW_ALERT_DIALOG(dialog), FALSE);
+	adw_alert_dialog_set_body_use_markup(ADW_ALERT_DIALOG(dialog), FALSE);
+	adw_alert_dialog_set_heading(ADW_ALERT_DIALOG(dialog), lattice_media_picker_item_get_title(item));
+	adw_alert_dialog_set_body(ADW_ALERT_DIALOG(dialog), body);
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", actions != NULL ? "Cancel" : "Close");
+	for (i = 0; actions != NULL && !lattice_media_picker_item_get_busy(item) && actions[i] != NULL; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("%u", i);
+
+		adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), id, "");
+		/* not as a mnemonic: an underscore in a name is an underscore */
+		{
+			g_auto(GStrv) parts = g_strsplit(actions[i], "_", -1);
+			g_autofree gchar *label = g_strjoinv("__", parts);
+
+			adw_alert_dialog_set_response_label(ADW_ALERT_DIALOG(dialog), id, label);
+		}
+		if (i == 0)
+			adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), id, ADW_RESPONSE_SUGGESTED);
+	}
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "close");
+	ask = g_new0(CardAsk, 1);
+	ask->backend = view->backend;
+	ask->picker = g_object_ref(view->picker);
+	ask->item = g_object_ref(item);
+	ask->actions = actions != NULL ? g_strdupv((gchar **)actions) : g_new0(gchar *, 1);
+	g_signal_connect_data(dialog, "response", G_CALLBACK(on_card_response), ask, card_ask_free, G_CONNECT_DEFAULT);
+	adw_dialog_present(dialog, GTK_WIDGET(view->dialog));
+}
+
+/* a click on a cell sends its picture, or opens its card */
 static void
 on_cell_clicked(
 	GtkButton *button,
@@ -310,6 +508,11 @@ on_cell_clicked(
 
 	if (view->sending || item == NULL || lattice_media_picker_get_closed(view->picker))
 		return;
+	if (lattice_media_picker_item_get_is_card(item))
+	{
+		card_open(view, item);
+		return;
+	}
 	view->sending = TRUE;
 	lattice_gtk_toast(view->backend, "Sending\xe2\x80\xa6");
 	lattice_media_picker_choose_async(view->picker, item, NULL, on_chosen, view->backend);

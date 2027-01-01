@@ -1797,6 +1797,8 @@ web_run(
 	/* tests and captures of the demo only: the demo's media picker, open */
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_WEB_DEMO_PICKER"), "1") == 0)
 		lattice_app_open_demo_media_picker(self->app, LATTICE_DEMO_ROOM_ID);
+	else if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_WEB_DEMO_PICKER"), "cards") == 0)
+		lattice_app_open_demo_choices(self->app, LATTICE_DEMO_ROOM_ID);
 	lattice_web_accounts_start(self);
 	self->idle_id = g_timeout_add_seconds(5, check_idle, self);
 

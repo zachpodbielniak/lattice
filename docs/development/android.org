@@ -136,6 +136,8 @@ It is the GTK frontend alone; =config.mk= turns the rest off for =ANDROID=1=, wh
 | Voice messages, sound and video files | no: =GST=0= |
 | Plugins (Lua, Tallow) | the built-in ones are in the APK, all off until you turn one on (Preferences, Plugins). A =files= scope means lattice's own folder there, as an app sees no other |
 | AI, scanning a QR code, =.wasticker= archives | no |
+| Fixed-width font | Android's own (Droid Sans Mono): it has no fontconfig rules, so lattice names it at start-up |
+| PDF preview | pages drawn by Android's own =PdfRenderer=, inside lattice's process; no text of a PDF |
 | Animated images | GIF and WebP, by Android's own decoder (=AImageDecoder=); an APNG shows its first frame. All images are decoded inside lattice's process, without glycin's sandbox |
 | Stickers, GIFs and pictures from the keyboard | yes, in the message field. A PNG, GIF or WebP of at most 512 pixels a side is sent at once as a sticker; anything larger, a JPEG, and all of them in a thread are attached, to be sent by hand |
 | The daemon | no: the window does the work itself (=--standalone=), also in the background |

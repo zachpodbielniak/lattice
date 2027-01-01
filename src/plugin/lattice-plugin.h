@@ -129,15 +129,18 @@ lattice_plugin_setting_type_get_type(void) G_GNUC_CONST;
  * @LATTICE_PLUGIN_HOOK_HTTP_RESPONSE: a lattice.http_get() or http_post()
  *   answered (needs the `network` capability)
  * @LATTICE_PLUGIN_HOOK_FILE_RESULT: a lattice.file_*() call finished
+ *   (needs the `files` capability)
  * @LATTICE_PLUGIN_HOOK_WIDGET: one of the plugin's widgets is drawn (needs
  *   `widgets`); the hook returns the widget's data as JSON, or nothing and
  *   calls lattice.widget_update() later
  * @LATTICE_PLUGIN_HOOK_WIDGET_ACTION: the user activated a plugin action
  *   in one of the plugin's widgets (needs `widgets`)
  * @LATTICE_PLUGIN_HOOK_MEDIA_MORE: the user asked one of the plugin's
- *   media pickers for more of a group (needs `media`); `ev.name` the
+ *   pickers for more of a group (needs `media` or `choices`); `ev.name` the
  *   picker, `ev.args` the group, `ev.body` the group's next-page token
- *   (needs the `files` capability)
+ * @LATTICE_PLUGIN_HOOK_CHOICE: the user picked an action on a card in one
+ *   of the plugin's pickers (needs `choices`); `ev.name` the picker,
+ *   `ev.args` the card's token, `ev.body` the action's name (Since: 0.76.0)
  *
  * The typed hooks a plugin can declare in its manifest.  Each is a
  * function `on_<name>(event)` in the plugin.  New values are only ever
@@ -154,11 +157,12 @@ typedef enum
 	LATTICE_PLUGIN_HOOK_FILE_RESULT,
 	LATTICE_PLUGIN_HOOK_WIDGET,
 	LATTICE_PLUGIN_HOOK_WIDGET_ACTION,
-	LATTICE_PLUGIN_HOOK_MEDIA_MORE
+	LATTICE_PLUGIN_HOOK_MEDIA_MORE,
+	LATTICE_PLUGIN_HOOK_CHOICE
 } LatticePluginHook;
 
 /* the last hook, for loops over all of them */
-#define LATTICE_PLUGIN_HOOK_LAST LATTICE_PLUGIN_HOOK_MEDIA_MORE
+#define LATTICE_PLUGIN_HOOK_LAST LATTICE_PLUGIN_HOOK_CHOICE
 
 GType
 lattice_plugin_hook_get_type(void) G_GNUC_CONST;

@@ -23,7 +23,8 @@
  * LATTICE_SCREENSHOT_NOTIFICATIONS=1 scrolls to the push-rule groups),
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog,
  * LATTICE_SCREENSHOT_STICKERS=1 the sticker picker,
- * LATTICE_SCREENSHOT_GIF_PICKER=1 the demo's media picker (generated GIFs) and
+ * LATTICE_SCREENSHOT_GIF_PICKER=1 the demo's media picker (generated GIFs; =cards
+ * its cards, films and shows to ask for) and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy (=restore: with the
  * demo's key backup restore in progress),
@@ -65,6 +66,10 @@
  */
 
 #include "lattice-gtk-private.h"
+
+#ifdef __ANDROID__
+#include <fontconfig/fontconfig.h>
+#endif
 
 #ifdef LATTICE_HAVE_LIBSPELLING
 #include <libspelling.h>
@@ -3820,6 +3825,9 @@ on_activate(
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
 		lattice_app_open_demo_media_picker(self->app, self->chat->room_id != NULL ? self->chat->room_id
 		                                                                         : LATTICE_DEMO_ROOM_ID);
+	/* and its cards */
+	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "cards") == 0)
+		lattice_app_open_demo_choices(self->app, LATTICE_DEMO_ROOM_ID);
 	/* the sticker picker, open (screenshots, make gui-smoke) */
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_STICKERS"), "1") == 0)
 		lattice_gtk_emote_sticker_command(self->chat, NULL);
@@ -4024,6 +4032,25 @@ gtk_backend_is_available(
 #endif
 }
 
+#ifdef __ANDROID__
+/*
+ * Android has no fontconfig rules, so nothing says which of its fonts
+ * "monospace" is: code and tables came in the proportional one.  Said here,
+ * before GTK asks for the first font.
+ */
+static void
+name_fixed_width_font(void)
+{
+	static const FcChar8 rule[] =
+		"<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>"
+		"<alias binding=\"same\"><family>monospace</family><prefer><family>Droid Sans Mono</family>"
+		"<family>Noto Sans Mono</family><family>Cutive Mono</family></prefer></alias></fontconfig>";
+
+	if (!FcConfigParseAndLoadFromMemory(FcConfigGetCurrent(), rule, FcFalse))
+		g_warning("fontconfig did not take the rule for the fixed-width font");
+}
+#endif
+
 static gint
 gtk_backend_run(
 	LatticeBackend  *backend,
@@ -4045,6 +4072,9 @@ gtk_backend_run(
 	 * Not -1, which would also stop GTK from freeing dead textures.
 	 */
 	g_setenv("GSK_CACHE_TIMEOUT", "28800", FALSE);
+#endif
+#ifdef __ANDROID__
+	name_fixed_width_font();
 #endif
 	/* gui-smoke only with the screenshot path, i.e. under lattice-headless.sh */
 	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;

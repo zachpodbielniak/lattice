@@ -1972,6 +1972,8 @@ tui_run(
 	/* the demo's media picker, for make tui-smoke and the screenshots */
 	if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
 		lattice_app_open_demo_media_picker(app, self->room_id != NULL ? self->room_id : LATTICE_DEMO_ROOM_ID);
+	else if (lattice_app_get_demo(app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "cards") == 0)
+		lattice_app_open_demo_choices(app, LATTICE_DEMO_ROOM_ID);
 
 	self->loop = g_main_loop_new(NULL, FALSE);
 	self->stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
@@ -2017,6 +2019,7 @@ tui_run(
 	{
 		g_signal_handlers_disconnect_by_data(self->media_picker, self);
 		lattice_media_picker_close(self->media_picker);
+		g_clear_object(&self->picker_card);
 		g_clear_object(&self->media_picker);
 	}
 	g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);

@@ -47,6 +47,17 @@
 #define QUOTE_BAR        LATTICE_RICH_QUOTE_BAR      /* "▎ " */
 #define BULLET           "\xe2\x80\xa2 "              /* "• " */
 #define CELL_SEPARATOR   " \xe2\x94\x82 "             /* " │ " */
+/* the lines of a table.  Android's fixed-width font has none of the drawn
+ * ones, and the font that does is wider: the rule broke into two lines */
+#ifdef __ANDROID__
+#define TABLE_COLUMN " | "
+#define TABLE_LINE   "-"
+#define TABLE_CROSS  "-+-"
+#else
+#define TABLE_COLUMN " \xe2\x94\x82 "
+#define TABLE_LINE   "\xe2\x94\x80"
+#define TABLE_CROSS  "\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80"
+#endif
 #define RULE_TEXT        "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
 
 /* ── the element table ───────────────────────────────────────────────── */
@@ -1488,7 +1499,7 @@ table_line(
 		gint pad = g_array_index(widths, gint, c) - text_columns(cell);
 
 		if (c > 0)
-			g_string_append(out, " \xe2\x94\x82 ");
+			g_string_append(out, TABLE_COLUMN);
 		g_string_append(out, cell);
 		/* the last column needs no padding */
 		if (c + 1 < widths->len)
@@ -1555,9 +1566,9 @@ table_close(
 				gint w;
 
 				if (c > 0)
-					g_string_append(rule, "\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80");
+					g_string_append(rule, TABLE_CROSS);
 				for (w = 0; w < g_array_index(widths, gint, c); w++)
-					g_string_append(rule, "\xe2\x94\x80");
+					g_string_append(rule, TABLE_LINE);
 			}
 			lattice_rich_builder_request_break(s->b, 1);
 			lattice_rich_builder_append(s->b, rule->str, -1, LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_TABLE |

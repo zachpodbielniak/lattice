@@ -3452,6 +3452,46 @@ test_ai_answer(void)
 }
 
 /* A plugin's wall of pictures: chosen by key, sent once, and gone with the page. */
+/* The demo's cards: one opens over the wall, its button asks once, and the
+ * card then says so; nothing is sent to the room. */
+static void
+test_card_wall(void)
+{
+	Client c;
+	GListModel *sent;
+	LatticeLrgForm *form;
+	guint before;
+
+	if (no_font())
+		return;
+	client_up(&c, "none", "off");
+	lattice_lrg_open_room(c.self, PLAIN);
+	sent = G_LIST_MODEL(lattice_app_get_timeline(c.app, DEV));
+	before = g_list_model_get_n_items(sent);
+	lattice_app_open_demo_choices(c.app, DEV);
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "gif");
+	until_row(&c, "wall");
+	frames(&c, 1280, 800, 6);
+	press(&c, "Right");
+	press(&c, "RET");
+	form = lattice_lrg_form_top(c.self);
+	g_assert_cmpstr(form->funcs->name, ==, "card");
+	g_assert_cmpstr(form->title, ==, "The Lattice");
+	until_row(&c, "act:Request");
+	frames(&c, 1280, 800, 3);
+	form->funcs->act(form, "act:Request");
+	while (lattice_lrg_form_find(form->rows, "act:Request") != NULL)
+		frames(&c, 1280, 800, 1);
+	/* back to the wall, then away */
+	press(&c, "ESC");
+	g_assert_cmpstr(lattice_lrg_form_top(c.self)->funcs->name, ==, "gif");
+	frames(&c, 640, 400, 3);
+	press(&c, "ESC");
+	g_assert_false(lattice_lrg_form_is_open(c.self));
+	g_assert_cmpuint(g_list_model_get_n_items(sent), ==, before);
+	client_down(&c);
+}
+
 static void
 test_gif_wall(void)
 {
@@ -5879,6 +5919,7 @@ main(
 	g_test_add_func("/lrgui/room-info", test_room_info);
 	g_test_add_func("/lrgui/ai-answer", test_ai_answer);
 	g_test_add_func("/lrgui/gif-wall", test_gif_wall);
+	g_test_add_func("/lrgui/card-wall", test_card_wall);
 	g_test_add_func("/lrgui/editor", test_editor);
 	g_test_add_func("/lrgui/sends-from-its-pane", test_sends_from_its_pane);
 	g_test_add_func("/lrgui/records-in-its-pane", test_records_in_its_pane);

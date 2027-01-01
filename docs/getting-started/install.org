@@ -37,6 +37,7 @@ What they are for:
 | =openssl-devel=, =sqlcipher-devel=, =cargo=, =rust= | matrix-glib (crypto, vodozemac shim, encrypted store) | used by matrix-glib |
 | =libsecret-devel= | the default secret store (=security.secret_backend: libsecret=), through matrix-glib | used |
 | =gdk-pixbuf2-devel= | image decoding for uploads: dimensions, BlurHash, =media.compress_images= (optional: =PIXBUF=0=; metadata stripping works without it) | used |
+| =poppler-utils=, =bubblewrap= (to run only) | the pages of a PDF somebody sent, and its words in a terminal ([[file:../media/file-preview.org][file preview]]); without them lattice says what is missing | used |
 | =glycin-devel= (runs with =glycin-loaders=) | animated images: GIF, APNG and WebP playing in the GTK timeline and viewer (glycin's sandboxed loaders; optional: =GLYCIN=0= shows their first frame; [[file:../media/animated-images.org][animated images]]) | used |
 | =luajit-devel= | Lua plugins (optional: =LUA=0=) | used |
 | =libffi-devel=, =gobject-introspection-devel= (=girepository-2.0=) | Tallow plugins on suet (optional: =SUET=0=) | used |

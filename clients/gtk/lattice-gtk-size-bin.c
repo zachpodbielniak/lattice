@@ -185,7 +185,13 @@ lattice_gtk_size_bin_size_allocate(
 		}
 	}
 	if (self->child != NULL && gtk_widget_should_layout(self->child))
+	{
+		/* a ratio never asks its child for a size, and GTK warns about a
+		 * widget that gets one unasked */
+		if (self->ratio > 0.0)
+			gtk_widget_measure(self->child, GTK_ORIENTATION_HORIZONTAL, -1, NULL, NULL, NULL, NULL);
 		gtk_widget_allocate(self->child, width, height, baseline, NULL);
+	}
 	/* AdwDialog takes the height its content has at the content's natural
 	 * width: on a phone, where text and tiles wrap, a sheet that is too
 	 * low.  Ask for the height at the width it really got; it follows

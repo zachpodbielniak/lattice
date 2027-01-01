@@ -2793,6 +2793,9 @@ lattice_plugin_capability_describe(
 	if (g_strcmp0(capability, "media") == 0)
 		return "Show pictures and GIFs from these sites for you to choose from (your search goes to them); the one "
 		       "you choose is downloaded from there and sent to the room as you";
+	if (g_strcmp0(capability, "choices") == 0)
+		return "Show a window of things to choose from, with buttons; the plugin is told which button you press and "
+		       "acts on it (nothing is sent to the room)";
 	return "";
 }
 
@@ -3171,7 +3174,9 @@ hook_allowed(
 	case LATTICE_PLUGIN_HOOK_WIDGET_ACTION:
 		return lattice_plugin_has_capability(plugin, "widgets");
 	case LATTICE_PLUGIN_HOOK_MEDIA_MORE:
-		return lattice_plugin_has_capability(plugin, "media");
+		return lattice_plugin_has_capability(plugin, "media") || lattice_plugin_has_capability(plugin, "choices");
+	case LATTICE_PLUGIN_HOOK_CHOICE:
+		return lattice_plugin_has_capability(plugin, "choices");
 	case LATTICE_PLUGIN_HOOK_ROOM_OPENED:
 	case LATTICE_PLUGIN_HOOK_TIMER:
 	default:
@@ -4679,12 +4684,191 @@ lattice_plugin_manager_picker_done_internal(
 	return lattice_media_picker_done_internal(picker, name, clean, next, error);
 }
 
+/* whether @plugin has an open picker @id (lattice.media_picker_is_open()) */
+gboolean
+lattice_plugin_manager_picker_is_open_internal(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *id
+){
+	LatticeMediaPicker *picker = id != NULL ? g_hash_table_lookup(self->pickers, id) : NULL;
+
+	return picker != NULL && g_strcmp0(lattice_media_picker_get_plugin_id(picker), lattice_plugin_get_id(plugin)) == 0 &&
+	       !lattice_media_picker_get_closed(picker);
+}
+
+/* a card's token: 1 to LATTICE_MEDIA_PICKER_MAX_TOKEN printable ASCII bytes, no spaces */
+static gboolean
+choice_token_ok(
+	const gchar  *token,
+	const gchar  *function,
+	GError      **error
+){
+	const gchar *p;
+
+	for (p = token; p != NULL && *p != '\0' && (guchar)*p >= 0x21 && (guchar)*p <= 0x7e; p++)
+		;
+	if (token == NULL || *token == '\0' || *p != '\0' || p - token > LATTICE_MEDIA_PICKER_MAX_TOKEN)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		            "lattice.%s: a token is 1 to %d bytes of printable ASCII without spaces", function,
+		            LATTICE_MEDIA_PICKER_MAX_TOKEN);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * choice_actions:
+ *
+ * The actions a plugin names, one a line ("" none): each one clean line
+ * of at most 32 characters, none twice, at most
+ * LATTICE_MEDIA_PICKER_MAX_ACTIONS.  NULL with @error set when they are
+ * not that; an empty array for none.
+ */
+static gchar **
+choice_actions(
+	const gchar  *text,
+	const gchar  *function,
+	GError      **error
+){
+	g_autoptr(GStrvBuilder) builder = g_strv_builder_new();
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_auto(GStrv) lines = NULL;
+	guint i;
+
+	if (text == NULL || !g_utf8_validate(text, -1, NULL) || strlen(text) > 1024)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: actions are names of text, one a line",
+		            function);
+		return NULL;
+	}
+	lines = g_strsplit(text, "\n", -1);
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		g_autofree gchar *name = picker_clean(lines[i], 32);
+
+		if (*name == '\0')
+			continue;
+		if (g_hash_table_contains(seen, name) || g_hash_table_size(seen) >= LATTICE_MEDIA_PICKER_MAX_ACTIONS)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			            "lattice.%s: at most %d actions, each with a name of its own", function,
+			            LATTICE_MEDIA_PICKER_MAX_ACTIONS);
+			return NULL;
+		}
+		g_strv_builder_add(builder, name);
+		g_hash_table_add(seen, g_steal_pointer(&name));
+	}
+	return g_strv_builder_end(builder);
+}
+
+/*
+ * lattice_plugin_manager_choice_add_internal:
+ *
+ * lattice.choice_add(id, group, token, title, note, detail, preview_url,
+ * actions): a card.  The texts are cleaned to plain lines (title and note
+ * 200 characters, the description 1000); the poster's URL is checked as a
+ * picture's (picker_url_ok()), "" none.
+ */
+gboolean
+lattice_plugin_manager_choice_add_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	const gchar           *token,
+	const gchar           *title,
+	const gchar           *note,
+	const gchar           *detail,
+	const gchar           *preview_url,
+	const gchar           *actions,
+	GError               **error
+){
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *clean_title = NULL;
+	g_autofree gchar *clean_note = NULL;
+	g_autofree gchar *clean_detail = NULL;
+	g_auto(GStrv) names = NULL;
+	LatticeMediaPicker *picker;
+
+	picker = find_picker(self, plugin, id, "choice_add", error);
+	if (picker == NULL)
+		return FALSE;
+	name = picker_group_name(group, "choice_add", error);
+	if (name == NULL || !choice_token_ok(token, "choice_add", error))
+		return FALSE;
+	if (title == NULL || note == NULL || detail == NULL || !g_utf8_validate(title, -1, NULL) ||
+	    !g_utf8_validate(note, -1, NULL) || !g_utf8_validate(detail, -1, NULL) || strlen(title) > 4096 ||
+	    strlen(note) > 4096 || strlen(detail) > 16384)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "lattice.choice_add: a title, a note and a description of text");
+		return FALSE;
+	}
+	if (preview_url == NULL || (*preview_url != '\0' && !picker_url_ok(plugin, preview_url, "preview", error)))
+	{
+		if (preview_url == NULL)
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.choice_add: a preview URL, or \"\"");
+		return FALSE;
+	}
+	names = choice_actions(actions, "choice_add", error);
+	if (names == NULL)
+		return FALSE;
+	clean_title = picker_clean(title, 200);
+	clean_note = picker_clean(note, 200);
+	clean_detail = picker_clean(detail, 1000);
+	return lattice_media_picker_add_card_internal(picker, name, token, clean_title, clean_note, clean_detail,
+	                                              preview_url, (const gchar * const *)names, error);
+}
+
+/*
+ * lattice_plugin_manager_choice_update_internal:
+ *
+ * lattice.choice_update(id, token, note, actions): how it went with a
+ * card.  A picker the user closed meanwhile is no error: nobody looks.
+ */
+gboolean
+lattice_plugin_manager_choice_update_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *token,
+	const gchar           *note,
+	const gchar           *actions,
+	GError               **error
+){
+	g_autofree gchar *clean = NULL;
+	g_auto(GStrv) names = NULL;
+	LatticeMediaPicker *picker;
+
+	if (!choice_token_ok(token, "choice_update", error))
+		return FALSE;
+	if (note == NULL || !g_utf8_validate(note, -1, NULL) || strlen(note) > 4096)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.choice_update: a note of text");
+		return FALSE;
+	}
+	names = choice_actions(actions, "choice_update", error);
+	if (names == NULL)
+		return FALSE;
+	if (id == NULL || !g_hash_table_contains(self->pickers, id))
+		return TRUE;
+	picker = find_picker(self, plugin, id, "choice_update", error);
+	if (picker == NULL)
+		return FALSE;
+	clean = picker_clean(note, 200);
+	lattice_media_picker_update_card_internal(picker, token, clean, (const gchar * const *)names);
+	return TRUE;
+}
+
 typedef struct
 {
 	LatticePluginManager *self;    /* ref */
 	LatticeMediaPicker   *picker;  /* ref */
 	gchar                *group;
 	gchar                *token;
+	gchar                *action;  /* a card's (on_choice); NULL for more of a group */
 } PickerMore;
 
 static void
@@ -4695,6 +4879,7 @@ picker_more_free(
 	g_object_unref(m->picker);
 	g_free(m->group);
 	g_free(m->token);
+	g_free(m->action);
 	g_free(m);
 }
 
@@ -4737,6 +4922,49 @@ lattice_plugin_manager_picker_more_internal(
 	m->group = g_strdup(group);
 	m->token = g_strdup(token);
 	g_timeout_add_full(G_PRIORITY_DEFAULT, 10, on_picker_more, m, (GDestroyNotify)picker_more_free);
+}
+
+/* on_choice(ev), from the main loop; again later while a plugin runs.  It
+ * is delivered also when the window was closed right after the click: the
+ * user asked for it. */
+static gboolean
+on_picker_act(
+	gpointer data
+){
+	PickerMore *m = data;
+	GVariantDict dict;
+
+	if (m->self->depth > 0)
+		return G_SOURCE_CONTINUE;
+	g_variant_dict_init(&dict, NULL);
+	g_variant_dict_insert(&dict, "name", "s", lattice_media_picker_get_id(m->picker));
+	g_variant_dict_insert(&dict, "args", "s", m->token);
+	g_variant_dict_insert(&dict, "body", "s", m->action);
+	g_variant_dict_insert(&dict, "room_id", "s", lattice_media_picker_get_room_id(m->picker));
+	if (!deliver(m->self, lattice_media_picker_get_plugin_id(m->picker), LATTICE_PLUGIN_HOOK_CHOICE,
+	             g_variant_dict_end(&dict)))
+		/* refused or failed: the card is not left busy for ever */
+		lattice_media_picker_update_card_internal(m->picker, m->token, "The plugin could not do it", NULL);
+	return G_SOURCE_REMOVE;
+}
+
+/* lattice_media_picker_act(): the plugin's on_choice, soon */
+void
+lattice_plugin_manager_picker_act_internal(
+	LatticePluginManager *self,
+	LatticeMediaPicker   *picker,
+	const gchar          *group,
+	const gchar          *token,
+	const gchar          *action
+){
+	PickerMore *m = g_new0(PickerMore, 1);
+
+	m->self = g_object_ref(self);
+	m->picker = g_object_ref(picker);
+	m->group = g_strdup(group);
+	m->token = g_strdup(token);
+	m->action = g_strdup(action);
+	g_timeout_add_full(G_PRIORITY_DEFAULT, 10, on_picker_act, m, (GDestroyNotify)picker_more_free);
 }
 
 /* ── media fetches (pickers' pictures) ───────────────────────────────── */
@@ -4855,10 +5083,11 @@ lattice_plugin_manager_fetch_media_async_internal(
 	g_task_set_source_tag(task, lattice_plugin_manager_fetch_media_async_internal);
 	plugin = lattice_plugin_manager_lookup(self, plugin_id);
 	if (plugin == NULL || lattice_plugin_get_state(plugin) != LATTICE_PLUGIN_STATE_LOADED ||
-	    !lattice_plugin_has_capability(plugin, "media") || !lattice_plugin_has_capability(plugin, "network"))
+	    (!lattice_plugin_has_capability(plugin, "media") && !lattice_plugin_has_capability(plugin, "choices")) ||
+	    !lattice_plugin_has_capability(plugin, "network"))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED,
-		                        "the plugin is gone, or no longer holds the media and network permissions");
+		                        "the plugin is gone, or no longer holds the permissions for its pictures");
 		g_object_unref(task);
 		return;
 	}

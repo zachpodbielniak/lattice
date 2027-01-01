@@ -346,6 +346,36 @@ lattice_plugin_host_media_picker_done(
 );
 
 G_GNUC_INTERNAL gboolean
+lattice_plugin_host_media_picker_is_open(
+	LatticePlugin *plugin,
+	const gchar   *id
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_choice_add(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	const gchar    *token,
+	const gchar    *title,
+	const gchar    *note,
+	const gchar    *detail,
+	const gchar    *preview_url,
+	const gchar    *actions,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_choice_update(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *token,
+	const gchar    *note,
+	const gchar    *actions,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
 lattice_plugin_host_widget_update(
 	LatticePlugin  *plugin,
 	const gchar    *instance_id,
@@ -492,6 +522,48 @@ lattice_plugin_manager_picker_done_internal(
 	const gchar           *status,
 	const gchar           *next,
 	GError               **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_picker_is_open_internal(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *id
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_choice_add_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	const gchar           *token,
+	const gchar           *title,
+	const gchar           *note,
+	const gchar           *detail,
+	const gchar           *preview_url,
+	const gchar           *actions,
+	GError               **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_choice_update_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *token,
+	const gchar           *note,
+	const gchar           *actions,
+	GError               **error
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_manager_picker_act_internal(
+	LatticePluginManager *self,
+	LatticeMediaPicker   *picker,
+	const gchar          *group,
+	const gchar          *token,
+	const gchar          *action
 );
 
 G_GNUC_INTERNAL void

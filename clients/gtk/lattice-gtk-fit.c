@@ -277,6 +277,22 @@ open_file_preview(
 }
 
 static void
+open_file_preview_page(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_file_preview_show(self, LATTICE_DEMO_PAGE_MXC,
+	                              "release notes with quite a long name for a phone.html", "text/html");
+}
+
+static void
+open_file_preview_pdf(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_file_preview_show(self, LATTICE_DEMO_PDF_MXC,
+	                              "release notes with quite a long name for a phone.pdf", "application/pdf");
+}
+
+static void
 open_query(
 	LatticeGtkBackend *self
 ){
@@ -525,6 +541,8 @@ static const FitStep STEPS[] =
 	{ "media-picker", open_media_picker },
 	{ "widget-add", open_widget_add },
 	{ "file-preview", open_file_preview },
+	{ "file-preview-page", open_file_preview_page },
+	{ "file-preview-pdf", open_file_preview_pdf },
 	{ "query", open_query },
 	{ "player-audio", open_player_audio },
 	{ "player-video", open_player_video },

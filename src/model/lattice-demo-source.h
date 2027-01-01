@@ -63,6 +63,25 @@ G_BEGIN_DECLS
 #define LATTICE_DEMO_NOTES_MXC "mxc://lattice.demo/release-notes"
 
 /**
+ * LATTICE_DEMO_PAGE_MXC:
+ *
+ * A web page the demo has (lattice_file_preview_render_async()).
+ *
+ * Since: 0.76.0
+ */
+#define LATTICE_DEMO_PAGE_MXC "mxc://lattice.demo/release-page"
+
+/**
+ * LATTICE_DEMO_PDF_MXC:
+ *
+ * A PDF of four pages the demo has, the third one turned
+ * (lattice_document_open_async()).
+ *
+ * Since: 0.76.0
+ */
+#define LATTICE_DEMO_PDF_MXC "mxc://lattice.demo/release-pdf"
+
+/**
  * LATTICE_DEMO_CALL_ROOM_ID:
  *
  * The demo room with a call in progress ("Design sync").

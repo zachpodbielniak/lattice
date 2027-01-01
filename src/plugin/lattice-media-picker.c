@@ -31,6 +31,13 @@
  *     plain text, bidi overrides and isolates removed (picker_clean()
  *     in the manager).
  *
+ * A plugin holding `choices` fills its groups with cards instead
+ * (lattice.choice_add(): a title, a note such as "2021, available", a
+ * description, a poster and up to LATTICE_MEDIA_PICKER_MAX_ACTIONS named
+ * actions).  Nothing of a card is ever sent to the room: the action the
+ * user picks goes back to the plugin (lattice_media_picker_act(), its
+ * `choice` hook), which says how it went (lattice.choice_update()).
+ *
  * A picker is one /command's: a second one from the same plugin closes
  * the first, and choosing a picture closes it.  Closing cancels its
  * fetches.  lattice_media_picker_new_demo() is a picker with generated
@@ -66,7 +73,23 @@ struct _LatticeMediaPickerItem
 	guint    width;
 	guint    height;
 	guint    seed;        /* the demo's: which generated GIF */
+
+	/* a card's (lattice.choice_add()) */
+	gboolean card;
+	gboolean busy;        /* an action went to the plugin, no answer yet */
+	gchar   *token;       /* the plugin's name for it */
+	gchar   *note;        /* (nullable) one line */
+	gchar   *detail;      /* (nullable) a description */
+	gchar  **actions;     /* (nullable) what can be done with it */
 };
+
+enum
+{
+	ITEM_SIGNAL_CHANGED,
+	N_ITEM_SIGNALS
+};
+
+static guint item_signals[N_ITEM_SIGNALS];
 
 G_DEFINE_FINAL_TYPE(LatticeMediaPickerItem, lattice_media_picker_item, G_TYPE_OBJECT)
 
@@ -80,6 +103,10 @@ lattice_media_picker_item_finalize(
 	g_free(self->title);
 	g_free(self->preview_url);
 	g_free(self->url);
+	g_free(self->token);
+	g_free(self->note);
+	g_free(self->detail);
+	g_strfreev(self->actions);
 	G_OBJECT_CLASS(lattice_media_picker_item_parent_class)->finalize(object);
 }
 
@@ -88,6 +115,17 @@ lattice_media_picker_item_class_init(
 	LatticeMediaPickerItemClass *klass
 ){
 	G_OBJECT_CLASS(klass)->finalize = lattice_media_picker_item_finalize;
+
+	/**
+	 * LatticeMediaPickerItem::changed:
+	 * @self: a card
+	 *
+	 * Its note, its actions or whether it is busy changed.
+	 *
+	 * Since: 0.76.0
+	 */
+	item_signals[ITEM_SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                                 NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -152,6 +190,110 @@ lattice_media_picker_item_get_height(
 ){
 	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(self), 0);
 	return self->height;
+}
+
+/**
+ * lattice_media_picker_item_get_is_card:
+ * @self: a #LatticeMediaPickerItem
+ *
+ * A card is something to act on, not a picture to send: a frontend shows
+ * its title, note and description, and its actions
+ * (lattice_media_picker_act()).
+ *
+ * Returns: whether it is a card
+ *
+ * Since: 0.76.0
+ */
+gboolean
+lattice_media_picker_item_get_is_card(
+	LatticeMediaPickerItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(self), FALSE);
+	return self->card;
+}
+
+/**
+ * lattice_media_picker_item_get_has_preview:
+ * @self: a #LatticeMediaPickerItem
+ *
+ * Returns: whether there is a picture to load; a card may have none
+ *
+ * Since: 0.76.0
+ */
+gboolean
+lattice_media_picker_item_get_has_preview(
+	LatticeMediaPickerItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(self), FALSE);
+	return self->preview_url != NULL && *self->preview_url != '\0';
+}
+
+/**
+ * lattice_media_picker_item_get_note:
+ * @self: a #LatticeMediaPickerItem
+ *
+ * Returns: (transfer none) (nullable): a card's line under the title
+ *   ("2021, available"), plain text, or %NULL
+ *
+ * Since: 0.76.0
+ */
+const gchar *
+lattice_media_picker_item_get_note(
+	LatticeMediaPickerItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(self), NULL);
+	return self->note;
+}
+
+/**
+ * lattice_media_picker_item_get_detail:
+ * @self: a #LatticeMediaPickerItem
+ *
+ * Returns: (transfer none) (nullable): a card's description, plain text,
+ *   or %NULL
+ *
+ * Since: 0.76.0
+ */
+const gchar *
+lattice_media_picker_item_get_detail(
+	LatticeMediaPickerItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(self), NULL);
+	return self->detail;
+}
+
+/**
+ * lattice_media_picker_item_get_actions:
+ * @self: a #LatticeMediaPickerItem
+ *
+ * Returns: (transfer none) (nullable) (array zero-terminated=1): the names
+ *   of what can be done with a card now, at most
+ *   %LATTICE_MEDIA_PICKER_MAX_ACTIONS; %NULL when there is nothing
+ *
+ * Since: 0.76.0
+ */
+const gchar * const *
+lattice_media_picker_item_get_actions(
+	LatticeMediaPickerItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(self), NULL);
+	return (const gchar * const *)self->actions;
+}
+
+/**
+ * lattice_media_picker_item_get_busy:
+ * @self: a #LatticeMediaPickerItem
+ *
+ * Returns: whether an action went to the plugin that it has not answered
+ *
+ * Since: 0.76.0
+ */
+gboolean
+lattice_media_picker_item_get_busy(
+	LatticeMediaPickerItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(self), FALSE);
+	return self->busy;
 }
 
 /* ── the picker ──────────────────────────────────────────────────────── */
@@ -444,6 +586,104 @@ lattice_media_picker_add_internal(
 	self->count++;
 	g_list_store_append(g->items, item);
 	return TRUE;
+}
+
+/* @actions as a card keeps them: NULL for none */
+static gchar **
+actions_dup(
+	const gchar * const *actions
+){
+	return (actions != NULL && actions[0] != NULL) ? g_strdupv((gchar **)actions) : NULL;
+}
+
+/*
+ * lattice_media_picker_add_card_internal:
+ *
+ * lattice.choice_add(), everything already checked and cleaned by the
+ * manager.  @preview_url "" or NULL: no poster.  Limits and a closed
+ * picker as lattice_media_picker_add_internal().
+ */
+gboolean
+lattice_media_picker_add_card_internal(
+	LatticeMediaPicker   *self,
+	const gchar          *group,
+	const gchar          *token,
+	const gchar          *title,
+	const gchar          *note,
+	const gchar          *detail,
+	const gchar          *preview_url,
+	const gchar * const  *actions,
+	GError              **error
+){
+	g_autoptr(LatticeMediaPickerItem) item = NULL;
+	Group *g;
+
+	if (self->closed)
+		return TRUE;
+	if (self->count >= LATTICE_MEDIA_PICKER_MAX_ITEMS)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "a picker holds at most %d choices",
+		            LATTICE_MEDIA_PICKER_MAX_ITEMS);
+		return FALSE;
+	}
+	g = ensure_group(self, group, error);
+	if (g == NULL)
+		return FALSE;
+	item = g_object_new(LATTICE_TYPE_MEDIA_PICKER_ITEM, NULL);
+	item->card = TRUE;
+	item->group = g_strdup(g->name);
+	item->token = g_strdup(token);
+	item->title = g_strdup(title != NULL ? title : "");
+	item->note = (note != NULL && *note != '\0') ? g_strdup(note) : NULL;
+	item->detail = (detail != NULL && *detail != '\0') ? g_strdup(detail) : NULL;
+	item->preview_url = (preview_url != NULL && *preview_url != '\0') ? g_strdup(preview_url) : NULL;
+	item->actions = actions_dup(actions);
+	item->seed = self->count;
+	self->count++;
+	g_list_store_append(g->items, item);
+	return TRUE;
+}
+
+/*
+ * lattice_media_picker_update_card_internal:
+ *
+ * lattice.choice_update(): every card named @token gets @note and
+ * @actions, and is no longer busy.  One that is not there is no error.
+ */
+void
+lattice_media_picker_update_card_internal(
+	LatticeMediaPicker  *self,
+	const gchar         *token,
+	const gchar         *note,
+	const gchar * const *actions
+){
+	guint i;
+	guint j;
+
+	if (self->closed)
+		return;
+	for (i = 0; i < self->groups->len; i++)
+	{
+		Group *g = g_ptr_array_index(self->groups, i);
+		gboolean found = FALSE;
+
+		for (j = 0; j < g_list_model_get_n_items(G_LIST_MODEL(g->items)); j++)
+		{
+			g_autoptr(LatticeMediaPickerItem) item = g_list_model_get_item(G_LIST_MODEL(g->items), j);
+
+			if (!item->card || g_strcmp0(item->token, token) != 0)
+				continue;
+			g_free(item->note);
+			item->note = (note != NULL && *note != '\0') ? g_strdup(note) : NULL;
+			g_strfreev(item->actions);
+			item->actions = actions_dup(actions);
+			item->busy = FALSE;
+			found = TRUE;
+			g_signal_emit(item, item_signals[ITEM_SIGNAL_CHANGED], 0);
+		}
+		if (found)
+			g_signal_emit(self, signals[SIGNAL_GROUP_CHANGED], 0, g->name);
+	}
 }
 
 /*
@@ -758,6 +998,69 @@ lattice_media_picker_load_more(
 	return TRUE;
 }
 
+/**
+ * lattice_media_picker_act:
+ * @self: a #LatticeMediaPicker
+ * @item: one of its cards
+ * @action: which of lattice_media_picker_item_get_actions()
+ * @error: return location for a #GError
+ *
+ * Tells the plugin that the user picked @action on @item (its `choice`
+ * hook, from the main loop, never inside another plugin call).  The card
+ * is busy until the plugin says how it went; the picker stays open.
+ * Nothing is sent to the room.
+ *
+ * Returns: %TRUE when the plugin is told; %LATTICE_ERROR_INVALID for a
+ *   picture, an action the card does not have or a busy card,
+ *   %LATTICE_ERROR_NOT_FOUND when the picker or the plugin is gone
+ *
+ * Since: 0.76.0
+ */
+gboolean
+lattice_media_picker_act(
+	LatticeMediaPicker      *self,
+	LatticeMediaPickerItem  *item,
+	guint                    action,
+	GError                 **error
+){
+	g_autoptr(LatticePluginManager) manager = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER(self), FALSE);
+	g_return_val_if_fail(LATTICE_IS_MEDIA_PICKER_ITEM(item), FALSE);
+	if (self->closed)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the picker is closed");
+		return FALSE;
+	}
+	if (!item->card || item->actions == NULL || action >= g_strv_length(item->actions))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "this cannot be done with it");
+		return FALSE;
+	}
+	if (item->busy)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "it is being asked for already");
+		return FALSE;
+	}
+	if (self->demo)
+	{
+		/* the demo's: as if the plugin had answered at once */
+		lattice_media_picker_update_card_internal(self, item->token, "Requested", NULL);
+		return TRUE;
+	}
+	manager = g_weak_ref_get(&self->manager);
+	if (manager == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the plugin is gone");
+		return FALSE;
+	}
+	item->busy = TRUE;
+	lattice_plugin_manager_picker_act_internal(manager, self, item->group, item->token, item->actions[action]);
+	g_signal_emit(item, item_signals[ITEM_SIGNAL_CHANGED], 0);
+	g_signal_emit(self, signals[SIGNAL_GROUP_CHANGED], 0, item->group);
+	return TRUE;
+}
+
 /* ── checks on the bytes ─────────────────────────────────────────────── */
 
 /*
@@ -994,6 +1297,11 @@ lattice_media_picker_load_preview_async(
 		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "the picker is closed");
 		return;
 	}
+	if (!lattice_media_picker_item_get_has_preview(item))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "it has no picture");
+		return;
+	}
 	fetch_start(self, task);
 }
 
@@ -1118,6 +1426,12 @@ lattice_media_picker_choose_async(
 		g_object_unref(outer);
 		return;
 	}
+	if (item->card)
+	{
+		g_task_return_new_error(outer, LATTICE_ERROR, LATTICE_ERROR_INVALID, "this is not a picture to send");
+		g_object_unref(outer);
+		return;
+	}
 
 	/* the sender completes `send`; `send` completes `outer` (on_sent) */
 	send = g_task_new(self, joined, on_sent, outer);
@@ -1190,5 +1504,46 @@ lattice_media_picker_new_demo_internal(
 		                                        "demo:picture", 240, 150, NULL);
 	(void)lattice_media_picker_done_internal(self, "GifSnap", NULL, NULL, NULL);
 	(void)lattice_media_picker_done_internal(self, "GifJif", NULL, NULL, NULL);
+	return self;
+}
+
+/* the demo's cards: invented films and shows, generated pictures; an
+ * action is "done" at once and goes nowhere */
+LatticeMediaPicker *
+lattice_media_picker_new_demo_cards_internal(
+	const gchar *room_id
+){
+	static const struct
+	{
+		const gchar *group;
+		const gchar *title;
+		const gchar *note;
+		const gchar *detail;
+	} cards[] = {
+		{ "Movies", "The Lattice", "2024", "A cartographer finds a door in a map that nobody drew." },
+		{ "Movies", "Paper Lanterns", "2021 \xc2\xb7 Available", "One evening, one river, and everybody who ever left." },
+		{ "Movies", "Night Grid", "2019", "The power fails in a city that has forgotten the dark." },
+		{ "Movies", "A Long Title About a Very Small Lighthouse", "1987 \xc2\xb7 Requested", "" },
+		{ "Shows", "Moss and Rain", "2022", "Two gardeners, one wall, eleven episodes." },
+		{ "Shows", "Kite Season", "2020 \xc2\xb7 Partly available", "A village that only flies kites." },
+	};
+	static const gchar *const movie[] = { "Request", NULL };
+	static const gchar *const show[] = { "All seasons", "First season", "Latest season", NULL };
+	LatticeMediaPicker *self;
+	guint i;
+
+	self = lattice_media_picker_new_internal(NULL, "pick-cards", "demo", room_id, "Jellyseerr: lattice");
+	self->demo = TRUE;
+	for (i = 0; i < G_N_ELEMENTS(cards); i++)
+	{
+		g_autofree gchar *token = g_strdup_printf("demo:%u", i);
+		gboolean open = i != 1 && i != 3;
+
+		(void)lattice_media_picker_add_card_internal(self, cards[i].group, token, cards[i].title, cards[i].note,
+		                                             cards[i].detail, "demo:preview",
+		                                             !open ? NULL : i < 4 ? movie : show, NULL);
+	}
+	(void)lattice_media_picker_done_internal(self, "Movies", NULL, NULL, NULL);
+	(void)lattice_media_picker_done_internal(self, "Shows", NULL, NULL, NULL);
 	return self;
 }

@@ -1,32 +1,67 @@
-#+title: Reading text files
+#+title: Reading documents
 #+startup: showall
 
-A Markdown, org, plain text or code file sent to a room can be read without saving it first.
+A Markdown, org, HTML, PDF, plain text or code file sent to a room can be read without saving it first.
 
 * Using it
 
-- GTK: the file's card has a Preview button (an eye); a click on the icon or the name does the same. A dialog shows the text, with a button that saves the file.
-- Terminal: =/read= shows the newest text file of the open room in the reader (j/k scroll, y copies, Esc closes). =/read= works in GTK too.
+- GTK: the file's card has a Preview button (an eye); a click on the icon or the name does the same. A dialog shows the file, with a button that saves it. Markdown, org and HTML also have "Show source". A PDF shows its pages: the two zoom buttons, a pinch, or Ctrl with the wheel make them larger.
+- Terminal: =/read= shows the newest such file of the open room in the reader (j/k scroll, y copies, Esc closes). Of a PDF it shows the words. =/read= works in GTK too.
 - The web and libregnum frontends have no preview: the file is saved and opened elsewhere.
 
 * What is shown
 
 =lattice_file_preview_is_supported()= decides, by the name's ending first and the type the sender gave second:
 
-- =.md=, =.markdown= and =.org= are formatted as messages are: headings, lists, quotes, tables, links, code blocks;
-- plain text, logs, configuration files and source code are shown as they were written, in a code block;
-- =.html= shows its source and is never rendered;
-- anything else has no preview, and neither has a file larger than 128 KiB (=LATTICE_FILE_PREVIEW_MAX_BYTES=).
+| File | Shown as | Largest |
+|------+----------+---------|
+| =.md=, =.markdown=, =.org= | formatted as messages are: headings, lists, quotes, tables, links, code blocks | 128 KiB |
+| =.html=, =.htm= | its words with their structure, formatted the same way | 1 MiB |
+| =.pdf= | its pages as pictures, at most 300; in the terminal its words | 32 MiB |
+| plain text, logs, configuration, source code | as written, in a code block | 128 KiB |
+
+Anything else has no preview. "Show source" takes at most 128 KiB.
+
+** HTML
+
+A web page is not rendered as a browser would. =html_to_fragment()= (=src/media/lattice-file-preview.c=) drops comments, the head, scripts, styles, drawings and frames and turns sections into paragraphs, in one pass; the rest goes through the sanitizer of messages. So there are no styles and no pictures: a picture is its description. A page whose text is made by a script is empty.
+
+** PDF
+
+=LatticeDocument= (=src/media/lattice-document.c=) knows how many pages a PDF has and their shapes, and draws one page at a time. The GTK view (=clients/gtk/lattice-gtk-document.c=) asks for the pages on the screen and the ones next to them, and forgets those far away.
+
+| System | Who reads the PDF | Needs |
+|--------+-------------------+-------|
+| Linux | poppler's =pdfinfo=, =pdftoppm= and =pdftotext=, in a sandbox | =poppler-utils= and =bubblewrap= (Fedora's and Debian's names; Arch: =poppler=), found when a PDF is opened |
+| AppImage | the same, and both are in it | nothing |
+| Android | the system's =PdfRenderer= | nothing |
+| Windows, macOS, iOS | nobody: no Preview button; save the file and open it elsewhere | |
+
+Links, forms, scripts and attachments of a PDF do nothing here. One with a password is refused: save it and open it in a PDF reader. On Android there is no text of a PDF, only its pages.
 
 * Security
 
 The file is a stranger's ([[file:../security/threat-model.org][threat model]]), so:
 
 - nothing is downloaded before the user opens it; then it comes through authenticated media, decrypted in an encrypted room, like any attachment;
-- the name, type and size are only the sender's word. The downloaded file is checked again: its real size, valid UTF-8, no NUL byte. A picture named =.md= is refused in words the frontend shows;
-- Markdown and org become HTML on a worker thread, and that HTML goes through the allowlist sanitizer of messages (=lattice_html_sanitize()=, [[file:../rendering/index.org][rendering]]). Raw HTML in a file is treated like a stranger's message. Other text is escaped whole;
+- the name, type and size are only the sender's word. The downloaded file is checked again: its real size, and for text valid UTF-8 and no NUL byte. A picture named =.md= is refused in words the frontend shows;
+- Markdown, org and web pages become HTML on a worker thread, and that HTML goes through the allowlist sanitizer of messages (=lattice_html_sanitize()=, [[file:../rendering/index.org][rendering]]). Raw HTML in a file is treated like a stranger's message. Other text is escaped whole;
 - pictures in a file are never fetched;
 - the preview is never written to disk; the app lock closes the dialog in GTK and covers the reader in the terminal.
+
+** How a PDF is read on Linux
+
+lattice never parses a PDF in its own process. Every question (how many pages, one page, the words) is one short run of a poppler tool under bubblewrap (=src/media/lattice-document-sandbox.c=):
+
+- no network, no view of other processes, no capabilities, an empty environment;
+- read-only =/usr= and the font configuration, an empty =/tmp= in memory, and nothing of the user's files;
+- the PDF comes as standard input from a sealed file in memory, so it is not on the disk either;
+- at most 2 GiB of memory, 30 seconds, and an answer no longer than the page asked for; closing the dialog ends it;
+- the answer is not trusted: the numbers are checked, and a page is plain pixels (PPM) whose length must fit its header.
+
+Without bubblewrap or poppler the dialog says what is missing; a PDF is never read outside the sandbox.
+
+On Android =PdfRenderer= runs in lattice's process, as Android's picture decoder does: an app cannot make a sandbox of its own there. The reader is part of Android and updated with it, and the app is in Android's sandbox.
 
 * Tests
 

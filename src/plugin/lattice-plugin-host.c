@@ -84,6 +84,17 @@ require_capability(
 	return FALSE;
 }
 
+/* a picker holds pictures to send (`media`) or cards to act on (`choices`):
+ * its window and its groups need either */
+static gboolean
+require_picker(
+	LatticePlugin  *plugin,
+	const gchar    *function,
+	GError        **error
+){
+	return lattice_plugin_has_capability(plugin, "choices") || require_capability(plugin, "media", function, error);
+}
+
 /* text a plugin passes: present, valid UTF-8, no NUL, within @max bytes */
 static gboolean
 check_text(
@@ -962,7 +973,7 @@ loaded_manager(
 /*
  * lattice_plugin_host_media_picker_open:
  *
- * lattice.media_picker_open(title) with the `media` capability: a picker
+ * lattice.media_picker_open(title) with `media` or `choices`: a picker
  * for the room the user's /command was typed in, only inside
  * on_command.  Returns its id (the plugin's earlier picker closes).
  */
@@ -974,7 +985,7 @@ lattice_plugin_host_media_picker_open(
 ){
 	LatticePluginManager *manager;
 
-	if (!require_capability(plugin, "media", "media_picker_open", error))
+	if (!require_picker(plugin, "media_picker_open", error))
 		return NULL;
 	manager = loaded_manager(plugin, error);
 	if (manager == NULL)
@@ -992,7 +1003,7 @@ lattice_plugin_host_media_picker_group(
 ){
 	LatticePluginManager *manager;
 
-	if (!require_capability(plugin, "media", "media_picker_group", error))
+	if (!require_picker(plugin, "media_picker_group", error))
 		return FALSE;
 	manager = loaded_manager(plugin, error);
 	if (manager == NULL)
@@ -1042,10 +1053,71 @@ lattice_plugin_host_media_picker_done(
 ){
 	LatticePluginManager *manager;
 
-	if (!require_capability(plugin, "media", "media_picker_done", error))
+	if (!require_picker(plugin, "media_picker_done", error))
 		return FALSE;
 	manager = loaded_manager(plugin, error);
 	if (manager == NULL)
 		return FALSE;
 	return lattice_plugin_manager_picker_done_internal(manager, plugin, id, group, status, next, error);
+}
+
+/* lattice.media_picker_is_open(id): whether the user still has it open */
+gboolean
+lattice_plugin_host_media_picker_is_open(
+	LatticePlugin *plugin,
+	const gchar   *id
+){
+	LatticePluginManager *manager = lattice_plugin_get_manager(plugin);
+
+	return manager != NULL && lattice_plugin_manager_picker_is_open_internal(manager, plugin, id);
+}
+
+/*
+ * lattice.choice_add(id, group, token, title, note, detail, preview_url,
+ * actions) with `choices`: a card in a picker's group.  A poster needs
+ * `network` too, as its site is checked against that scope.
+ */
+gboolean
+lattice_plugin_host_choice_add(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	const gchar    *token,
+	const gchar    *title,
+	const gchar    *note,
+	const gchar    *detail,
+	const gchar    *preview_url,
+	const gchar    *actions,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "choices", "choice_add", error) ||
+	    (preview_url != NULL && *preview_url != '\0' && !require_capability(plugin, "network", "choice_add", error)))
+		return FALSE;
+	manager = loaded_manager(plugin, error);
+	if (manager == NULL)
+		return FALSE;
+	return lattice_plugin_manager_choice_add_internal(manager, plugin, id, group, token, title, note, detail,
+	                                                  preview_url, actions, error);
+}
+
+/* lattice.choice_update(id, token, note, actions): how it went with a card */
+gboolean
+lattice_plugin_host_choice_update(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *token,
+	const gchar    *note,
+	const gchar    *actions,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "choices", "choice_update", error))
+		return FALSE;
+	manager = loaded_manager(plugin, error);
+	if (manager == NULL)
+		return FALSE;
+	return lattice_plugin_manager_choice_update_internal(manager, plugin, id, token, note, actions, error);
 }

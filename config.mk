@@ -11,8 +11,8 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 75
-VERSION_MICRO = 1
+VERSION_MINOR = 76
+VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -523,7 +523,7 @@ endif
 #
 # Auto-detected; GTK=0 / TUI=0 turn one off.  A build with both off still
 # produces liblattice and is part of the release gate (layering proof).
-GTK_PKG_DEPS = gtk4 libadwaita-1 $(if $(filter 1,$(ANDROID)),libredroid-gio)
+GTK_PKG_DEPS = gtk4 libadwaita-1 $(if $(filter 1,$(ANDROID)),libredroid-gio fontconfig)
 GTK ?= $(shell pkg-config --exists $(GTK_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 TUI_PKG_DEPS = ncursesw
 TUI ?= $(shell pkg-config --exists $(TUI_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
