@@ -1721,7 +1721,7 @@ lattice_tray_new(
  *
  * Returns: (transfer full): a new #LatticeTray
  *
- * Since: 0.76.1
+ * Since: 0.77.0
  */
 LatticeTray *
 lattice_tray_new_for_frontend(
