@@ -722,7 +722,8 @@ spell_underline(
 	}
 }
 
-/* Mentions on the composer line drawn as pills, as they will be sent. */
+/* Mentions on the composer line drawn as pills, as they will be sent, and
+ * the custom emoji that will be sent as pictures in bold accent colour. */
 static void
 draw_pills(
 	LatticeTuiBackend *self,
@@ -732,6 +733,7 @@ draw_pills(
 	gint               skip
 ){
 	const gchar *text = self->line->str;
+	GListModel *packs = self->controller != NULL ? lattice_chat_controller_get_custom_emoji(self->controller) : NULL;
 	gsize from = 0;
 	gsize start;
 	gsize end;
@@ -745,6 +747,22 @@ draw_pills(
 		if (col < 0 || col >= avail)
 			continue;
 		lattice_tui_draw_text(y, x + col, avail - col, id, A_BOLD, PAIR_MENTION);
+	}
+	from = 0;
+	while (packs != NULL)
+	{
+		g_autoptr(LatticeSticker) emoji = lattice_sticker_packs_next_emoticon(packs, text, from, &start, &end);
+		g_autofree gchar *code = NULL;
+		gint col;
+
+		if (emoji == NULL)
+			break;
+		from = end;
+		col = line_cols(text, text + start) - skip;
+		if (col < 0 || col >= avail)
+			continue;
+		code = g_strndup(text + start, end - start);
+		lattice_tui_draw_text(y, x + col, avail - col, code, A_BOLD, PAIR_ACCENT);
 	}
 }
 

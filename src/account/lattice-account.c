@@ -59,6 +59,7 @@
 #include "bridge/lattice-matrix-bridge-private.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
+#include "sticker/lattice-sticker-private.h"
 #include "security/lattice-security-private.h"
 #include "account/lattice-notification-settings-private.h"
 #include "account/lattice-account-data-private.h"
@@ -5084,7 +5085,9 @@ on_media(
  * Fetches media through matrix-glib's authenticated media API and
  * encrypted cache (encrypted attachments are decrypted and hash
  * checked).  The bytes are encoded (PNG, JPEG, ...): frontends decode
- * them at display size.  Never fetches `http(s)://` URLs.
+ * them at display size.  Never fetches `http(s)://` URLs.  The emoji that
+ * come with lattice (lattice_sticker_pack_get_builtin()) are not fetched
+ * either: lattice has them.
  */
 void
 lattice_account_download_media_async(
@@ -5098,11 +5101,20 @@ lattice_account_download_media_async(
 ){
 	/* an encrypted attachment's address has more than the URI */
 	g_autofree gchar *uri = lattice_convert_media_uri(mxc_uri);
+	GBytes *builtin;
 	GTask *task;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_account_download_media_async);
+	/* a picture that comes with lattice is not asked for */
+	builtin = lattice_builtin_emoji_get_media(uri);
+	if (builtin != NULL)
+	{
+		g_task_return_pointer(task, builtin, (GDestroyNotify)g_bytes_unref);
+		g_object_unref(task);
+		return;
+	}
 	if (self->remote != NULL && uri != NULL && matrix_mxc_uri_is_valid(uri))
 	{
 		lattice_remote_account_download(self->remote, mxc_uri, thumbnail_width, thumbnail_height, task);

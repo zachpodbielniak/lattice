@@ -153,7 +153,7 @@ Every signed-in account runs matrix-glib's =MatrixCryptoMachine= as the client's
 - Sends to encrypted rooms are encrypted by matrix-glib's send queue (text, edits, reactions, redactions); attachments are uploaded with =upload_encrypted_async()= and stickers re-sent as encrypted files. Only without a running machine (it failed to start) does matrix-glib refuse with =MATRIX_ERROR_UNTRUSTED=; the row then says "Not sent: this room is end-to-end encrypted, and encryption is not running for this account".
 - Incoming =m.room.encrypted= events become the decrypted event's row with =encrypted= set and =lattice_convert_verification()='s verdict (=LatticeVerification= and a detail line for undecryptable ones); still-encrypted events are =ENCRYPTED_UNDECRYPTABLE= rows with the reason. When a key arrives later the matrix timeline re-announces the item and the row is reloaded in place.
 - Room trust: =LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED= from the members' sessions (=lattice_security_center_get_user_trust()=, cached per user until =::devices-changed=), member shields (=LatticeMember:trust=).
-- Identity resets add a =SECURITY_WARNING= row to every encrypted room shared with the user (kept across rebuilds, placed by time).
+- Identity resets add a =SECURITY_WARNING= row to every encrypted room shared with the user (kept across rebuilds, placed by time) until the new identity is acknowledged or verified.
 - =LatticeChatController::check-trust= is answered with the room's unverified sessions (=security.warn_unverified_devices=).
 - Notifications for messages that stay encrypted never carry content.
 

@@ -123,6 +123,7 @@ LIB_SOURCES = \
 	src/sticker/lattice-sticker.c \
 	src/sticker/lattice-sticker-pack.c \
 	src/sticker/lattice-sticker-store.c \
+	src/sticker/lattice-builtin-emoji.c \
 	src/render/lattice-rich-text.c \
 	src/render/lattice-html-sanitizer.c \
 	src/render/lattice-markdown.c \
@@ -172,6 +173,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
 	src/media/lattice-media-scrub.c \
+	src/media/lattice-file-preview.c \
 	src/media/lattice-animation.c \
 	src/media/lattice-animation-darwin.c \
 	src/media/lattice-voice.c \
@@ -327,6 +329,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-demo-source.h \
 	src/model/lattice-pinned-messages.h \
 	src/media/lattice-media.h \
+	src/media/lattice-file-preview.h \
 	src/media/lattice-animation.h \
 	src/media/lattice-voice.h \
 	src/media/lattice-video.h \
@@ -375,7 +378,8 @@ PUBLIC_HEADERS = \
 	src/call/lattice-call.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h \
-                    $(OUTDIR)/lattice-tallow-host.h $(OUTDIR)/lattice-scenes.h
+                    $(OUTDIR)/lattice-tallow-host.h $(OUTDIR)/lattice-scenes.h \
+                    $(OUTDIR)/lattice-builtin-emoji-data.h
 
 # ── the binary: presentation only ──────────────────────────────────────
 CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c clients/lattice-locate-client.c \
@@ -447,6 +451,11 @@ $(OUTDIR)/lattice-tallow-host.h: src/plugin/lattice-tallow-host.tlw | $(OBJ_DIRS
 SCENE_FILES = data/scenes/deep-space.yaml data/scenes/holographic.yaml data/scenes/aurora.yaml data/scenes/underwater.yaml
 $(OUTDIR)/lattice-scenes.h: $(SCENE_FILES) tools/lattice-embed-scenes.sh | $(OBJ_DIRS_STAMP)
 	@tools/lattice-embed-scenes.sh $(SCENE_FILES) > $@.tmp
+	@mv -f $@.tmp $@
+
+# data/emoji/builtin/, the custom emoji every lattice has, embedded too
+$(OUTDIR)/lattice-builtin-emoji-data.h: $(wildcard data/emoji/builtin/*) tools/lattice-embed-emoji.sh | $(OBJ_DIRS_STAMP)
+	@tools/lattice-embed-emoji.sh data/emoji/builtin/index.tsv > $@.tmp
 	@mv -f $@.tmp $@
 
 # ── dependencies ───────────────────────────────────────────────────────
@@ -1076,6 +1085,14 @@ tui-smoke: $(BIN_TARGET)
 		--keys 'j h' --expect '┃18:01 Reviews welcome' --keys 'y' --expect 'Copied as Markdown' \
 		--keys 'r' --expect 'Replying to Alice Chen: Reviews welcome' \
 		$(SMOKE_TMP)/capture.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# /read: the newest text file of a room, Markdown made readable
+	tools/lattice-tui-capture.sh --size 120x36 --keys '/' --text 'Release notes' --keys 'Enter' \
+		--expect '[file: release-notes.md' --keys 'i' --text '/read' --keys 'Enter Enter' \
+		--expect 'What is new' --expect 'The second release' --expect 'y copy' --keys 'Escape' \
+		$(SMOKE_TMP)/capture-read.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui

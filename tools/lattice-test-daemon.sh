@@ -88,6 +88,7 @@ declare -A skip=(
 	[/share/rooms]="orders by the event index, which no client has: there it is the last activity"
 	[/account-admin/unified-push]="the Android app asks for it, which has no daemon: the daemon refuses it"
 	[/account-admin/apple-pusher]="the iOS app asks for it, which has no daemon: the daemon refuses it"
+	[/account-admin/muted-bridges]="the iOS app asks for it, which has no daemon: a client has no members of every room to look at"
 	[/e2ee/previews]="exports room keys for the iOS notification helper: the daemon gives a client none"
 )
 

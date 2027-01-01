@@ -146,6 +146,15 @@ lattice_sticker_packs_find_image(
 	const gchar *url
 );
 
+LatticeSticker *
+lattice_sticker_packs_next_emoticon(
+	GListModel  *packs,
+	const gchar *text,
+	gsize        from,
+	gsize       *start,
+	gsize       *end
+);
+
 gchar *
 lattice_sticker_packs_render_emoticons(
 	GListModel  *packs,

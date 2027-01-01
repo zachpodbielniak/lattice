@@ -192,6 +192,7 @@ static const struct
 	{ "thread", BUILTIN_ROOM, "Reply in a thread on the newest message (terminal; elsewhere: the message's own menu)" },
 	{ "voice", BUILTIN_ROOM, "Record a voice message (terminal; GTK: the microphone button)" },
 	{ "play", BUILTIN_ROOM, "Play the newest voice message, or stop (terminal)" },
+	{ "read", BUILTIN_ROOM, "Read the newest text file sent here: Markdown, org, plain text, code" },
 	{ "acl", BUILTIN_ROOM, "Edit the room's server ACL (terminal; GTK: Room settings)" },
 	{ "restricted", BUILTIN_ROOM, "Let members of spaces join this room (terminal; GTK: Room settings)" },
 	{ "upgrade", BUILTIN_ROOM, "Upgrade this room to a new version (terminal; GTK: Room settings)" },
@@ -1676,7 +1677,7 @@ lattice_chat_controller_send_text(
 		case BUILTIN_ROOM_ARG:
 		case BUILTIN_ROOM:
 		{
-			static const gchar *const views[] = { "directory", "export", "sticker", "thread", "threads", NULL };
+			static const gchar *const views[] = { "directory", "export", "read", "sticker", "thread", "threads", NULL };
 			gboolean handled;
 
 			if (lookup_builtin(name) == BUILTIN_ROOM_ARG && *args == '\0')
@@ -1698,7 +1699,7 @@ lattice_chat_controller_send_text(
 				            name);
 				return FALSE;
 			}
-			/* the frontend draws the directory, the threads, the sticker picker, runs
+			/* the frontend draws the directory, the threads, the sticker picker, a text file, runs
 			 * exports and the call commands (lattice_call_run_command())
 			 * itself; the rest wait on the server */
 			if (feedback != NULL && !g_strv_contains(views, name) && !lattice_call_is_command(name))

@@ -342,6 +342,7 @@ Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device home
 |-----------+--------|
 | =/emotes/sanitize= | =data-mx-emoticon= with an mxc:// source: kept in the HTML, one =EMOTE= run with the image as its link, no =<a>= in the markup, the object markup has U+FFFC; an =https= source: the shortcode as words, no =img=, nothing fetched; a huge height and any width dropped, =onerror= gone; no alt: =:emoji:=; two identical emoji stay two runs; inside a link; a hostile alt escaped; an ordinary =img= unchanged |
 | =/emotes/render-outgoing= | =:shortcode:= to =<img data-mx-emoticon>= in plain text (escaped, =<br>=) and in Markdown output; code and unknown shortcodes left alone; local-only and sticker-only images never sent inline; the result reads back as an emoji |
+| =/emotes/next-emoticon= | what a composer shows as pictures: several, side by side, after other colons, byte offsets after accents; not unknown, local-only or sticker-only ones, nor inside backticks; unclosed backticks are text; 100000 colons or backticks |
 | =/emotes/completion= | custom emoji first (kind, replacement, image), then Unicode; local-only and sticker-only images not offered; none without packs |
 | =/emotes/controller= | the controller's packs reach completion; sending with an emoji (plain, Markdown), without one; the upload limit refuses an attachment and a local sticker with =LATTICE_ERROR_TOO_LARGE= before anything is queued; =lattice_media_check_upload_size()= |
 | =/emotes/reactors= | who reacted with what: names and packs that come after the reaction, the user first, markup in a name stays text, a name sent with a picture no pack has (the first valid one), an emoji by its name, more than eleven counted |
@@ -361,7 +362,7 @@ Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device home
 
 ** test-account-admin — account administration
 
-Alice against the scripted mock (=tests/lattice-test-homeserver.h=, with =/account/3pid*=, =/account/password= and =/account/deactivate= behind a scripted user-interactive auth): the request each call makes, one password prompt per operation, a cancelled prompt cancels, malformed input refused before any request, deactivation only with the typed user id (then signed out and removed), sessions renamed and signed out through matrix-glib's device API, no password in any file.
+Alice against the scripted mock (=tests/lattice-test-homeserver.h=, with =/account/3pid*=, =/account/password= and =/account/deactivate= behind a scripted user-interactive auth): the request each call makes, one password prompt per operation, a cancelled prompt cancels, malformed input refused before any request, deactivation only with the typed user id (then signed out and removed), sessions renamed and signed out through matrix-glib's device API, no password in any file. The pusher for Apple: the gateway is looked for first, what the homeserver is told, and the bridges muted with their space (=/account-admin/muted-bridges=: only a bot's of the own server with somebody of the bridge in it; the bridge's other rooms are named).
 
 ** test-app-lock — the app lock
 
@@ -402,6 +403,10 @@ Org, JSON, HTML and text exports of the offline demo's rooms with hostile events
 ** test-media — attachment preparation
 
 JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes and a restart marker, a comment after the scan), PNG (=tEXt=, =eXIf=, =iTXt=, =tIME=, =zTXt=, trailing bytes) and WebP (=EXIF=, =XMP=, =VP8X= flags) built in the test: metadata gone, image data and colour profile kept, idempotent; every truncation of the JPEG and PNG either fails or keeps no metadata (truncated PNGs always fail); lying lengths fail; magic bytes beat file names when sniffing; a name never makes a file an image. =/media/heic=: a HEIC picture decoded, scaled, and turned the way up its =irot= says (skipped without a decoder, whose refusal is checked); =/media/heic-hostile=: lying and cut =ftyp= boxes, AVIF, sequences and videos are none; a cut or overwritten one is refused in lattice's words; =/media/is-heic=: the type before the name. =/bridge/attachment-heic= (test-bridge): a HEIC is uploaded as a JPEG without what stood in the file, named =.jpg= (skipped without a decoder, whose refusal is checked); =/bridge/attachment-heic-refused=: a damaged one, and what only its name calls one, are never uploaded. =/bridge/photo-orientation= (test-bridge): a photo that lies on its side keeps its orientation and nothing else of its EXIF (JPEG, PNG, WebP), has the size people see, and comes out upright when it is compressed.
+
+** test-file-preview — reading text files
+
+Which names, types and sizes have a preview; Markdown and org formatted, other text as it was written (HTML shown as its source); hostile files (scripts, event handlers, =javascript:= links, =http(s)= images, markup, control characters, deep nesting); files that are not text (a PNG named =.md=, NUL bytes, invalid UTF-8) and ones past the limit refused; the largest allowed ones in the shapes that nest or grow the most; the newest text file of a room, passing over others. =make tui-smoke= reads the demo's release notes with =/read=; =make gui-smoke= opens the dialog at a phone's size.
 
 ** test-media-animation — animated images
 

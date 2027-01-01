@@ -3156,6 +3156,8 @@ screenshot_tick(
 		if (!gdk_texture_save_to_png(texture, path))
 			g_printerr("lattice: could not write %s\n", path);
 	}
+	if (g_getenv("LATTICE_SCREENSHOT_COMPOSER") != NULL)
+		lattice_gtk_composer_emoji_smoke(self->chat);
 	/* the send run checks a paste outlives its pane, then quits */
 	if (paste_outlives_pane_start(self))
 		return G_SOURCE_REMOVE;
@@ -3821,6 +3823,9 @@ on_activate(
 	/* the sticker picker, open (screenshots, make gui-smoke) */
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_STICKERS"), "1") == 0)
 		lattice_gtk_emote_sticker_command(self->chat, NULL);
+	/* text in the composer, its emoji as pictures (screenshots, make gui-smoke) */
+	if (lattice_app_get_demo(self->app) && g_getenv("LATTICE_SCREENSHOT_COMPOSER") != NULL)
+		lattice_gtk_composer_set_text(self->chat, g_getenv("LATTICE_SCREENSHOT_COMPOSER"));
 	if (self->smoke)
 	{
 		lattice_gtk_login_autopilot(self);

@@ -602,6 +602,11 @@ on_room_command(
 		lattice_gtk_export_show(self, lattice_chat_controller_get_room_id(controller));
 		return TRUE;
 	}
+	if (g_strcmp0(command, "read") == 0)
+	{
+		lattice_gtk_file_preview_show_newest(self, G_LIST_MODEL(lattice_chat_controller_get_timeline(controller)));
+		return TRUE;
+	}
 	if (g_strcmp0(command, "threads") == 0)
 	{
 		lattice_gtk_threads_open_list(self);
@@ -1786,6 +1791,8 @@ lattice_gtk_chat_free(
 	if (chat == NULL)
 		return;
 	close_room(chat);
+	if (!chat->widgets_gone)
+		lattice_gtk_composer_emoji_stop(chat);
 	/* the toolbar may outlive the chat: it must not write here then */
 	if (chat->msg_toolbar != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(chat->msg_toolbar), (gpointer *)&chat->msg_toolbar);

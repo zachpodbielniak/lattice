@@ -219,6 +219,30 @@ muted_rooms(
 	return found;
 }
 
+/* The bridges of @account whose space is muted on this device: they make rooms
+ * while lattice is closed, and @rooms cannot name those. */
+static gchar *
+muted_bridges(
+	LatticeGtkPush *push,
+	LatticeAccount *account,
+	gchar         **rooms
+){
+	g_auto(GStrv) spaces = lattice_config_get_string_list(push_config(push), "notifications.muted_spaces");
+
+	return lattice_account_dup_muted_bridges(account, (const gchar * const *)spaces, (const gchar * const *)rooms);
+}
+
+/* All that is muted, to tell whether it changed. */
+static gchar *
+mutes_line(
+	gchar      **rooms,
+	const gchar *bridges
+){
+	g_autofree gchar *lines = g_strjoinv("\n", rooms);
+
+	return g_strconcat(lines, "\n", bridges, NULL);
+}
+
 static void register_account(LatticeGtkPush *push, LatticeAccount *account);
 static void for_each_account(LatticeGtkPush *push, void (*func)(LatticeGtkPush *push, LatticeAccount *account));
 
@@ -473,12 +497,14 @@ refresh_mutes(
 ){
 	const gchar *registered = g_object_get_data(G_OBJECT(account), REGISTERED);
 	g_auto(GStrv) rooms = NULL;
+	g_autofree gchar *bridges = NULL;
 	g_autofree gchar *now = NULL;
 
 	if (registered == NULL || *registered == '\0')
 		return;
 	rooms = muted_rooms(push, account);
-	now = g_strjoinv("\n", rooms);
+	bridges = muted_bridges(push, account, rooms);
+	now = mutes_line(rooms, bridges);
 	if (g_strcmp0(now, g_object_get_data(G_OBJECT(account), MUTED)) == 0)
 		return;
 	g_object_set_data(G_OBJECT(account), REGISTERED, NULL);
@@ -586,6 +612,7 @@ register_account(
 	g_autofree gchar *gateway = NULL;
 	g_autofree gchar *device = NULL;
 	g_autofree gchar *app_id = NULL;
+	g_autofree gchar *bridges = NULL;
 
 	if (push->token == NULL || push->app_id == NULL || push->reading || !push_wanted(push) || !lattice_account_get_signed_in(account) ||
 	    lattice_account_get_sync_state(account) != LATTICE_SYNC_STATE_ONLINE ||
@@ -595,7 +622,8 @@ register_account(
 	device = lattice_ios_push_dup_device_name();
 	g_object_set_data_full(G_OBJECT(account), REGISTERED, g_strdup(""), g_free);
 	muted = muted_rooms(push, account);
-	g_object_set_data_full(G_OBJECT(account), MUTED, g_strjoinv("\n", muted), g_free);
+	bridges = muted_bridges(push, account, muted);
+	g_object_set_data_full(G_OBJECT(account), MUTED, mutes_line(muted, bridges), g_free);
 	rooms = lattice_account_get_rooms(account);
 	if (rooms != NULL)
 	{
@@ -610,7 +638,8 @@ register_account(
 	app_id = pusher_app_id(push, push->preview_public != NULL);
 	lattice_account_add_apple_pusher_async(account, gateway, push->token, app_id, device,
 	                                       lattice_config_get_boolean(push_config(push), "notifications.sound"),
-	                                       (const gchar * const *)muted, push->preview_public, push->cancellable, on_registered, registering);
+	                                       (const gchar * const *)muted, bridges, push->preview_public, push->cancellable,
+	                                       on_registered, registering);
 }
 
 static void

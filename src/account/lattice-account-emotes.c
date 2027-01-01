@@ -199,11 +199,28 @@ convert_pack(
 }
 
 /*
+ * add_builtin:
+ *
+ * lattice's own emoji, last: a name the user's or the room's have too
+ * stays theirs.
+ */
+static void
+add_builtin(
+	GPtrArray *packs
+){
+	LatticeStickerPack *pack = lattice_sticker_pack_get_builtin();
+
+	if (pack != NULL)
+		g_ptr_array_add(packs, g_object_ref(pack));
+}
+
+/*
  * refresh_model:
  *
  * Rebuilds one room's list in place: the user's pack, then (when
  * stickers.show_room_packs is on) the room's packs and the packs enabled
- * everywhere, in matrix-glib's order and de-duplicated by it.
+ * everywhere, in matrix-glib's order and de-duplicated by it, then
+ * lattice's own.
  */
 static void
 refresh_model(
@@ -242,6 +259,7 @@ refresh_model(
 			if (pack != NULL)
 				g_ptr_array_add(packs, pack);
 		}
+		add_builtin(packs);
 	}
 	g_list_store_splice(store, 0, g_list_model_get_n_items(G_LIST_MODEL(store)), packs->pdata, packs->len);
 }
@@ -385,6 +403,7 @@ take_packs(
 			lattice_ipc_get_string(o, "room"), lattice_ipc_get_string(o, "state_key"));
 		g_ptr_array_add(packs, pack);
 	}
+	add_builtin(packs);
 	/* before the list: who hears of it asks at once */
 	g_object_set_data(G_OBJECT(store), PUBLISH_KEY, GINT_TO_POINTER(lattice_ipc_get_bool(params, "can_publish")));
 	g_object_set_data_full(G_OBJECT(store), ENABLED_KEY, lattice_ipc_get_strv(params, "enabled"),
@@ -465,9 +484,13 @@ lattice_account_emotes_describe_internal(
 	for (i = 0; i < g_list_model_get_n_items(packs); i++)
 	{
 		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
-		g_autofree gchar *content = lattice_sticker_pack_to_msc2545_json(pack, NULL);
+		g_autofree gchar *content = NULL;
 		JsonObject *o;
 
+		/* the client has its own */
+		if (lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_BUILTIN)
+			continue;
+		content = lattice_sticker_pack_to_msc2545_json(pack, NULL);
 		if (content == NULL)
 			continue;
 		o = json_object_new();

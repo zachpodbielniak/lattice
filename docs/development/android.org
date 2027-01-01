@@ -114,7 +114,7 @@ The job runs in =git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid all        # makes the toolchain image, when there is none
 make ANDROID=1 LIBREDROID_DIR=/path/to/libredroid ci-image
 podman login git.podbielniak.com                             # a token with the write:package scope
-podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.14.0
+podman push git.podbielniak.com/zachpodbielniak/lattice-android:libredroid-0.14.1
 #+end_src
 
 - =ci-image= takes libredroid and yaml-glib as they are committed, and records libredroid's commit in the label =org.lattice.libredroid.commit=.

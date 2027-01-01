@@ -549,6 +549,13 @@ test_room_commands(void)
 	g_assert_cmpuint(seen->len, ==, 5);
 	g_assert_cmpstr(seen->pdata[3], ==, "threads|");
 	g_assert_cmpstr(seen->pdata[4], ==, "thread|");
+
+	/* so is a text file: the frontend opens it, or says that there is none */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/read", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_null(feedback);
+	g_assert_cmpuint(seen->len, ==, 6);
+	g_assert_cmpstr(seen->pdata[5], ==, "read|");
 	g_assert_cmpuint(f.sent->len, ==, 0);
 	fixture_clear(&f);
 }

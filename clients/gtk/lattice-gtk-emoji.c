@@ -23,7 +23,10 @@
 
 /* what the strip and the dialog show at most; ":" completion and M-x
  * remove-emoji have them all */
-#define STRIP_MAX (60)
+#define STRIP_MAX (300)
+/* how tall they get before they scroll: three lines and a bit of the
+ * next, so that it shows there is more */
+#define STRIP_HEIGHT_MAX (124)
 /* looked through for them: some have no picture on the server */
 #define STRIP_SEARCH_MAX (500)
 #define ROWS_MAX  (300)
@@ -1187,7 +1190,7 @@ fill_strip(
 	guint i;
 
 	while ((child = gtk_widget_get_first_child(strip->box)) != NULL)
-		gtk_box_remove(GTK_BOX(strip->box), child);
+		adw_wrap_box_remove(ADW_WRAP_BOX(strip->box), child);
 	if (chat->room_id != NULL)
 		packs = lattice_app_get_sticker_packs(chat->backend->app, chat->room_id, LATTICE_STICKER_USAGE_EMOTICON);
 	if (packs != NULL)
@@ -1210,7 +1213,7 @@ fill_strip(
 		gtk_accessible_update_property(GTK_ACCESSIBLE(item), GTK_ACCESSIBLE_PROPERTY_LABEL, name, -1);
 		g_object_set_data_full(G_OBJECT(item), "lattice-emoji", g_object_ref(sticker), g_object_unref);
 		g_signal_connect(item, "clicked", G_CALLBACK(on_strip_clicked), chat);
-		gtk_box_append(GTK_BOX(strip->box), item);
+		adw_wrap_box_append(ADW_WRAP_BOX(strip->box), item);
 		shown++;
 	}
 	gtk_widget_set_visible(gtk_widget_get_ancestor(strip->box, GTK_TYPE_SCROLLED_WINDOW), shown > 0);
@@ -1283,10 +1286,15 @@ lattice_gtk_emoji_extend_chooser(
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	strip = g_new0(Strip, 1);
 	strip->picked = picked;
-	strip->box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	/* lines that scroll up and down, as the chooser's own do */
+	strip->box = lattice_gtk_wrap_row_new(0);
+	adw_wrap_box_set_align(ADW_WRAP_BOX(strip->box), 0.0f);
+	gtk_widget_set_valign(strip->box, GTK_ALIGN_START);
 	strip->search = find_search(own);
 	scroller = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), STRIP_HEIGHT_MAX);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), strip->box);
 	button = gtk_button_new_with_label("Add emoji\xe2\x80\xa6");
 	gtk_widget_add_css_class(button, "flat");

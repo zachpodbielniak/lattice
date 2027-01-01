@@ -1329,6 +1329,87 @@ emoticon_code_char(
 	       !g_ascii_isspace(c);
 }
 
+/* Past the code span that the backticks at @p open, or past them when
+ * nothing closes them (then they are text). */
+static const gchar *
+skip_code(
+	const gchar *p
+){
+	gsize ticks = strspn(p, "`");
+	const gchar *q = p + ticks;
+
+	while ((q = strchr(q, '`')) != NULL)
+	{
+		gsize n = strspn(q, "`");
+
+		q += n;
+		if (n == ticks)
+			return q;
+	}
+	return p + ticks;
+}
+
+/**
+ * lattice_sticker_packs_next_emoticon:
+ * @packs: a #GListModel of #LatticeStickerPack
+ * @text: composer text (UTF-8, Markdown)
+ * @from: byte offset to start at: 0, or where the last one ended
+ * @start: (out): byte offset of the first colon
+ * @end: (out): byte offset just past the last colon
+ *
+ * The next `:shortcode:` in @text that
+ * lattice_sticker_packs_render_emoticons() will send as a picture, so that
+ * a composer can show it as one.  Code between backticks is passed over.
+ *
+ * Returns: (transfer full) (nullable): the custom emoji, or %NULL when
+ *   there is none (@start and @end are not set then)
+ *
+ * Since: 0.75.0
+ */
+LatticeSticker *
+lattice_sticker_packs_next_emoticon(
+	GListModel  *packs,
+	const gchar *text,
+	gsize        from,
+	gsize       *start,
+	gsize       *end
+){
+	const gchar *p;
+
+	g_return_val_if_fail(G_IS_LIST_MODEL(packs), NULL);
+	g_return_val_if_fail(start != NULL && end != NULL, NULL);
+
+	if (text == NULL || from >= strlen(text) || g_list_model_get_n_items(packs) == 0)
+		return NULL;
+	p = text + from;
+	while (*p != '\0')
+	{
+		const gchar *q = p + 1;
+
+		if (*p == '`')
+		{
+			p = skip_code(p);
+			continue;
+		}
+		while (*p == ':' && emoticon_code_char(*q) && (gsize)(q - p) <= 100)
+			q++;
+		if (*p == ':' && *q == ':' && q > p + 1)
+		{
+			g_autofree gchar *code = g_strndup(p + 1, (gsize)(q - p - 1));
+			LatticeSticker *sticker = find_emoticon(packs, code);
+
+			if (sticker != NULL)
+			{
+				*start = (gsize)(p - text);
+				*end = (gsize)(q + 1 - text);
+				return g_object_ref(sticker);
+			}
+		}
+		p++;
+	}
+	return NULL;
+}
+
 /**
  * lattice_sticker_packs_render_emoticons:
  * @packs: a #GListModel of #LatticeStickerPack

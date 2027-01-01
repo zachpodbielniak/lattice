@@ -1014,6 +1014,14 @@ fill_rooms(
 	                 "and quote rendering as the GTK and terminal frontends.\n\nFair, that matches the roadmap.",
 	                 FALSE));
 	/* a link with a preview (shown when security.url_previews is on) */
+	{
+		LatticeEventData *notes;
+
+		notes = message("$rel-1f", &user_ci, yesterday - 592 * min, LATTICE_TIMELINE_ITEM_KIND_FILE, NULL, FALSE);
+		lattice_event_data_set_body(notes, "release-notes.md", NULL);
+		lattice_event_data_set_media(notes, LATTICE_DEMO_NOTES_MXC, "text/markdown", 620, 0, 0, NULL);
+		post(tl, notes);
+	}
 	post(tl, message("$rel-2", &user_ci, yesterday - 590 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
 	                 "Release notes: https://lattice.demo/releases/0.2.0", FALSE));
 	publish_room(self, "!releases:lattice.demo", yesterday - 590 * min,
@@ -1521,6 +1529,20 @@ lattice_demo_source_get_media(
 
 		return demo_wav((guint)CLAMP(seconds, 1, 60), 3);
 	}
+	if (g_strcmp0(mxc_uri, LATTICE_DEMO_NOTES_MXC) == 0)
+	{
+		static const gchar demo_notes[] =
+			"# Lattice 0.2.0\n\nThe **second** release, with *themes* and a terminal frontend.\n\n"
+			"## What is new\n\n- Themes: `ui.theme` takes a name\n- A terminal frontend\n"
+			"- Links: [the documentation](https://example.org/docs)\n\n"
+			"> Back up your configuration first.\n\n"
+			"## Try it\n\n```sh\nmake GTK=0 TUI=1 clean all install-local LOCAL_BINDIR=$HOME/bin "
+			"LOCAL_DATADIR=$HOME/.local/share\nlattice --backend tui   # in a terminal\n```\n\n"
+			"| Part | State |\n|---|---|\n| Themes | done |\n| Calls | later |\n\n"
+			"a_long_word_that_no_line_of_a_phone_can_ever_hold_without_being_cut_somewhere\n";
+
+		return g_bytes_new_static(demo_notes, sizeof demo_notes - 1);
+	}
 	if (g_strcmp0(mxc_uri, "mxc://lattice.demo/lattice-0.2.0") == 0)
 	{
 		static const gchar demo_tarball[] = "\xfd" "7zXZ" "\n(the lattice demo has no real release here)\n";
@@ -1619,7 +1641,8 @@ post_own_media(
 	LatticeEventData *data = message(event_id, &user_you, ts, kind, NULL, FALSE);
 
 	lattice_event_data_set_body(data, filename, NULL);
-	lattice_event_data_set_media(data, mxc, mimetype, 2812345, width, height, NULL);
+	lattice_event_data_set_media(data, mxc, mimetype, g_str_has_prefix(mimetype, "text/") ? 2645 : 2812345, width,
+	                             height, NULL);
 	lattice_event_data_set_media_filename(data, filename);
 	lattice_event_data_set_reply(data, "$w-1v", NULL);
 	post(tl, data);
@@ -1677,6 +1700,8 @@ lattice_demo_source_add_own_previews(
 	post_own_media(tl, "$own-file", ts + 7000, LATTICE_TIMELINE_ITEM_KIND_FILE, "mxc://lattice.demo/lattice-0.2.0",
 	               "application/x-xz", 0, 0, long_name);
 	post(tl, demo_voice("$own-voice", &user_you, ts + 8000, 3605000, 5));
+	post_own_media(tl, "$own-notes", ts + 9000, LATTICE_TIMELINE_ITEM_KIND_FILE, LATTICE_DEMO_NOTES_MXC,
+	               "text/markdown", 0, 0, "release-notes.md");
 }
 
 /**

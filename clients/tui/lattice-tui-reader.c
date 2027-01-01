@@ -19,6 +19,9 @@
  *                 byte of it reaches the terminal as a control
  *                 character.
  *
+ * /read is the third: the newest text file somebody sent, which the
+ * library makes safe (lattice_file_preview_render_async()).
+ *
  * Every string goes through lattice_tui_draw_text(), which drops
  * control characters.
  */
@@ -77,6 +80,117 @@ lattice_tui_reader_open(
 	self->reader_title = g_strdup(title != NULL ? title : "");
 	self->reader_text = g_strdup(text != NULL ? text : "");
 	lattice_tui_overlay_open(self, TUI_OVERLAY_TEXT);
+}
+
+/* ── /read: a text file somebody sent ────────────────────────────────── */
+
+typedef struct
+{
+	LatticeTuiBackend   *self;
+	LatticeTimelineItem *item;
+	GListModel          *timeline;  /* the room it was asked for in */
+} ReadJob;
+
+static void
+read_job_free(
+	ReadJob *job
+){
+	g_object_unref(job->self);
+	g_object_unref(job->item);
+	g_object_unref(job->timeline);
+	g_free(job);
+}
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(ReadJob, read_job_free)
+
+/* Whether the file is still wanted: same room, nothing over it, unlocked. */
+static gboolean
+read_wanted(
+	ReadJob *job
+){
+	return job->self->timeline != NULL && G_LIST_MODEL(job->self->timeline) == job->timeline &&
+	       job->self->overlay == TUI_OVERLAY_NONE &&
+	       !lattice_app_lock_get_locked(lattice_app_get_app_lock(job->self->app));
+}
+
+static void
+on_read_rendered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(ReadJob) job = user_data;
+	g_autoptr(LatticeRichText) rich = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *name = lattice_timeline_item_get_media_filename(job->item);
+
+	(void)source;
+	rich = lattice_file_preview_render_finish(result, NULL, &error);
+	if (!read_wanted(job))
+		return;
+	if (rich == NULL)
+	{
+		lattice_tui_set_status(job->self, error->message);
+		return;
+	}
+	lattice_tui_set_status(job->self, "");
+	text = g_strconcat(lattice_rich_text_get_text(rich),
+	                   lattice_rich_text_get_truncated(rich) ? "\n\n(There is more in the file than is shown here.)" : "",
+	                   NULL);
+	lattice_tui_reader_open(job->self, name != NULL ? name : "File", text);
+}
+
+static void
+on_read_bytes(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(ReadJob) job = user_data;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineItem *item = job->item;
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	if (!read_wanted(job))
+		return;
+	if (bytes == NULL)
+	{
+		lattice_tui_set_status(job->self, error->message);
+		return;
+	}
+	lattice_file_preview_render_async(bytes, lattice_timeline_item_get_media_filename(item),
+	                                  lattice_timeline_item_get_media_mimetype(item), NULL, on_read_rendered,
+	                                  g_steal_pointer(&job));
+}
+
+/*
+ * lattice_tui_reader_read_file:
+ *
+ * /read: downloads the newest text file of the open room and shows what
+ * it says.
+ */
+void
+lattice_tui_reader_read_file(
+	LatticeTuiBackend *self
+){
+	g_autoptr(LatticeTimelineItem) item = NULL;
+	ReadJob *job;
+
+	if (self->timeline != NULL)
+		item = lattice_file_preview_find_newest(G_LIST_MODEL(self->timeline));
+	if (item == NULL)
+	{
+		lattice_tui_set_status(self, "No text file to read here");
+		return;
+	}
+	job = g_new0(ReadJob, 1);
+	job->self = g_object_ref(self);
+	job->item = g_object_ref(item);
+	job->timeline = g_object_ref(G_LIST_MODEL(self->timeline));
+	lattice_tui_set_status(self, "Loading the file\xe2\x80\xa6");
+	lattice_app_download_media_async(self->app, lattice_timeline_item_get_media_mxc(item), 0, 0, NULL, on_read_bytes,
+	                                 job);
 }
 
 /* @text cut into rows at most @width columns wide */

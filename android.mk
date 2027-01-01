@@ -23,7 +23,7 @@
 
 LIBREDROID_DIR    ?=
 LIBREDROID        ?= $(if $(LIBREDROID_DIR),$(LIBREDROID_DIR)/build/release/libredroid,libredroid)
-LIBREDROID_MIN     = 0.14.0
+LIBREDROID_MIN     = 0.14.1
 ANDROID_TOOLCHAIN ?= container
 ANDROID_ABI        = $(if $(filter aarch64,$(ANDROID_ARCH)),arm64-v8a,x86_64)
 ANDROID_YAML       = $(OUTDIR)/libredroid.yaml

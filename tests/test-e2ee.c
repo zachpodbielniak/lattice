@@ -388,6 +388,26 @@ count_kind(
 	return n;
 }
 
+/* Whom the identity-reset row in @room_id is about, as its buttons ask. */
+static const gchar *
+warned_user(
+	Party       *p,
+	const gchar *room_id
+){
+	GListModel *model = G_LIST_MODEL(lattice_account_get_timeline(p->account, room_id));
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(model); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(model, i);
+
+		/* the item outlives this frame: the model holds it */
+		if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING)
+			return lattice_timeline_item_get_sender_id(item);
+	}
+	return NULL;
+}
+
 static LatticeRoomFlags
 room_flags(
 	Party       *p,
@@ -1447,11 +1467,33 @@ test_identity_reset(void)
 	g_assert_cmpint(lattice_security_center_get_user_trust(alice->security, TH_BOB), ==,
 	                LATTICE_TRUST_LEVEL_IDENTITY_CHANGED);
 
-	/* acknowledging clears the shield; the row stays */
+	/* "Verify..." on the row: bob is asked in the room, and answers */
+	{
+		g_autoptr(LatticeVerificationSession) outgoing = NULL;
+		g_autoptr(LatticeVerificationSession) incoming = NULL;
+
+		g_signal_connect(bob->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
+		outgoing = lattice_security_center_verify_user(alice->security, E2_ROOM,
+		                                               warned_user(alice, E2_ROOM), &error);
+		g_assert_no_error(error);
+		g_assert_nonnull(outgoing);
+		g_assert_cmpint(lattice_verification_session_get_state(outgoing), ==, LATTICE_VERIFICATION_STATE_REQUESTED);
+		TH_WAIT_UNTIL(incoming != NULL);
+		g_assert_true(lattice_verification_session_accept(incoming, &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_READY);
+		lattice_verification_session_cancel(outgoing);
+		TH_WAIT_UNTIL(lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_CANCELLED);
+		g_signal_handlers_disconnect_by_data(bob->security, &incoming);
+		/* nothing came of it: the row stays */
+		g_assert_cmpuint(count_kind(alice, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING), ==, 1);
+	}
+
+	/* "I understand" clears the shield, and the row goes */
 	g_assert_true(lattice_security_center_acknowledge_identity(alice->security, TH_BOB, &error));
 	g_assert_no_error(error);
 	TH_WAIT_UNTIL(!(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_IDENTITY_CHANGED));
-	g_assert_cmpuint(count_kind(alice, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING), ==, 1);
+	TH_WAIT_UNTIL(count_kind(alice, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING) == 0);
 
 	/* a cancelled password prompt fails cleanly */
 	g_clear_pointer(&bob->prompt->answer, g_free);

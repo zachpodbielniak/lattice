@@ -40,6 +40,11 @@ lattice_sticker_pack_set_source_internal(
 	const gchar              *state_key
 );
 
+G_GNUC_INTERNAL GBytes *
+lattice_builtin_emoji_get_media(
+	const gchar *mxc_uri
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_STICKER_PRIVATE_H */

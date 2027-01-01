@@ -176,7 +176,7 @@ Desktop and terminal notifications.
 - =notifications.mentions_only= :: Only notify for mentions and direct messages.
   - Type: boolean; default =false=
 
-- =notifications.push= :: iOS and Android only: tell of new messages while lattice is closed, each as "New message". On Android this needs a UnifiedPush app, such as ntfy; on iOS it is Apple's push service. These and the push gateway see when a message arrives, the ids of its room and event, and the unread count, never the text or a name. Rooms muted on this device stay quiet: on Android the phone leaves them out, on iOS the homeserver and the gateway are given their ids, and that needs a gateway with lattice's filter. "Mentions only" does not apply to these: every message that the account's push rules notify of comes.
+- =notifications.push= :: iOS and Android only: tell of new messages while lattice is closed, each as "New message". On Android this needs a UnifiedPush app, such as ntfy; on iOS it is Apple's push service. These and the push gateway see when a message arrives, the ids of its room and event, and the unread count, never the text or a name. Rooms muted on this device stay quiet: on Android the phone leaves them out, on iOS the homeserver and the gateway are given their ids, and with push_previews the bridges whose space is muted, and that needs a gateway with lattice's filter. "Mentions only" does not apply to these: every message that the account's push rules notify of comes.
   - Type: boolean; default =false=
   - Security-relevant: loosening it asks for confirmation
 
