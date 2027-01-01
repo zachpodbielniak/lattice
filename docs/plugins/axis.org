@@ -46,7 +46,7 @@ The address is part of what you approve: changing it asks again, and forgets the
 
 * Limits
 
-- *Covers of albums, and most of books, are missing.* Cover Art Archive and Open Library answer with a redirect to =archive.org=, and lattice follows no redirect of a plugin's: a site that you approved could otherwise send it to one that you did not. Those titles have no picture.
+- *Covers of albums, and most of books, are missing.* Cover Art Archive and Open Library answer with a redirect to =archive.org=, and lattice follows no redirect of a plugin's: a site that you approved could otherwise send it to one that you did not. Those titles show an icon instead.
 - Axis counts for each token: 100 titles and 400 searches in 24 hours, 300 calls a minute. One =/axis= is a search for each tab, and a slow one of music counts for more.
 - At most four requests run at a time; a fifth is refused on its card, to be tried again.
 
