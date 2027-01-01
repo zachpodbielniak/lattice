@@ -201,7 +201,7 @@ The bridge computes each encrypted room's trust from its joined and invited memb
 
 ** Identity resets
 
-When a user's master key changes (=MatrixCryptoMachine::identity-changed=), the bridge adds a =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING= row to every encrypted room shared with them (it survives timeline rebuilds), and their shields turn red. =lattice_security_center_acknowledge_identity()= clears the shield ("I understand"); verification does not come back by itself.
+When a user's master key changes (=MatrixCryptoMachine::identity-changed=), the bridge adds a =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING= row to every encrypted room shared with them (it survives timeline rebuilds), and their shields turn red. =lattice_security_center_acknowledge_identity()= ("I understand") clears the shields and takes the row away in every room; so does verifying them again. An attempt to verify that comes to nothing leaves the row. Verification does not come back by itself.
 
 * Sending
 
@@ -329,7 +329,7 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 | =/e2ee/sas-mismatch= | "they don't match" cancels with a reason, nothing trusted |
 | =/e2ee/lazy-members= | a room whose member list is not complete is never shown as verified; a message sent without a composer waits for the list and the members' sessions, and is held back for one of them |
 | =/e2ee/own-trust= | contacts become verified in a second session when it is unlocked, and unverified when the own identity is reset; the own reset is no "identity changed" for oneself |
-| =/e2ee/identity-reset= | recovery setup with the password prompt, then a reset: the warning row, the red shield, acknowledging; a cancelled prompt fails cleanly |
+| =/e2ee/identity-reset= | recovery setup with the password prompt, then a reset: the warning row, the red shield, "Verify…" from the row, acknowledging, which takes the row away; a cancelled prompt fails cleanly |
 | =/e2ee/recovery= | set up with a passphrase (backup on), a second session is untrusted, a wrong key is refused, the recovery key restores cross-signing and the backup, uploads a signature for the session, the first session then lists it verified through cross-signing (not a local mark), and the old message decrypts as =UNTRUSTED_FORWARDED=; the passphrase works on a third session |
 | =/e2ee/recovery-key-shown= | the new recovery key is returned also when the key backup cannot be made (and it opens the account) and when the backup's key cannot be stored; =recovery-warning= and =backup-key-storage= say so, =store_backup_key= mends it |
 | =/e2ee/backup-after-restart= | recovery from an earlier run, no backup: turning it on asks for the recovery key; cancelled, nothing is made; answered, a new session reads a new message with the recovery key alone |

@@ -2082,6 +2082,27 @@ on_check_trust(
 	lattice_chat_controller_set_unverified(controller, key, description);
 }
 
+/* The identity-reset rows of @user_id go: the user said they saw it, or
+ * verified them again. */
+static void
+withdraw_warnings(
+	RoomBridge  *rb,
+	const gchar *user_id
+){
+	guint i;
+
+	for (i = rb->warnings != NULL ? rb->warnings->len : 0; i > 0; i--)
+	{
+		LatticeEventData *data = rb->warnings->pdata[i - 1];
+
+		if (g_strcmp0(data->sender, user_id) != 0)
+			continue;
+		if (rb->timeline != NULL)
+			lattice_timeline_model_remove_event(rb->timeline, data->event_id);
+		g_ptr_array_remove_index(rb->warnings, i - 1);
+	}
+}
+
 /* Someone's sessions or trust changed: shields of the rooms they are in. */
 static void
 on_trust_changed(
@@ -2093,11 +2114,14 @@ on_trust_changed(
 	GHashTableIter iter;
 	gpointer value;
 	gboolean own;
+	gboolean settled;
 	guint i;
 
 	self = LATTICE_MATRIX_BRIDGE(user_data);
 	if (self->shut_down)
 		return;
+	settled = lattice_security_center_get_crypto_state(security) == LATTICE_CRYPTO_STATE_READY &&
+	          lattice_security_center_get_user_trust(security, user_id) != LATTICE_TRUST_LEVEL_IDENTITY_CHANGED;
 	/* everybody we verified is trusted through our own identity: with it,
 	 * the trust of them all changes */
 	own = g_strcmp0(user_id, own_user_id(self)) == 0;
@@ -2110,6 +2134,8 @@ on_trust_changed(
 	{
 		RoomBridge *rb = value;
 
+		if (settled)
+			withdraw_warnings(rb, user_id);
 		if (!matrix_room_is_encrypted(rb->room) || (!own && !room_has_member(rb, user_id)))
 			continue;
 		refresh_member_trust(rb);
@@ -2125,7 +2151,8 @@ on_trust_changed(
  * on_identity_changed:
  *
  * An identity reset: a warning row in every encrypted room shared with
- * the user (kept across timeline rebuilds), then the shields.
+ * the user (kept across timeline rebuilds, until on_trust_changed() finds
+ * the matter settled), then the shields.
  */
 /*
  * lattice_matrix_bridge_retry_decryption:
