@@ -362,7 +362,7 @@ Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device home
 
 ** test-account-admin — account administration
 
-Alice against the scripted mock (=tests/lattice-test-homeserver.h=, with =/account/3pid*=, =/account/password= and =/account/deactivate= behind a scripted user-interactive auth): the request each call makes, one password prompt per operation, a cancelled prompt cancels, malformed input refused before any request, deactivation only with the typed user id (then signed out and removed), sessions renamed and signed out through matrix-glib's device API, no password in any file.
+Alice against the scripted mock (=tests/lattice-test-homeserver.h=, with =/account/3pid*=, =/account/password= and =/account/deactivate= behind a scripted user-interactive auth): the request each call makes, one password prompt per operation, a cancelled prompt cancels, malformed input refused before any request, deactivation only with the typed user id (then signed out and removed), sessions renamed and signed out through matrix-glib's device API, no password in any file. The pusher for Apple: the gateway is looked for first, what the homeserver is told, and the bridges muted with their space (=/account-admin/muted-bridges=: only a bot's of the own server with somebody of the bridge in it; the bridge's other rooms are named).
 
 ** test-app-lock — the app lock
 

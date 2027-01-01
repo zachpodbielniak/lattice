@@ -473,7 +473,8 @@ Sending: =lattice_chat_controller_send_voice(path, duration_ms, waveform, n)= (a
 | =lattice_pusher_check(url, pushkey, app_id, error)= | matrix-glib's rules (=matrix_pusher_new_http()=): https ending in =/_matrix/push/v1/notify= (http only to loopback), no credentials, a key |
 | =lattice_account_get_pushers_async()= / =_finish()= | a =GListModel= of =LatticePusher= |
 | =lattice_account_add_pusher_async(url, pushkey, app_id, device)= / =_remove_pusher_async(app_id, pushkey)= | complete with =lattice_account_pusher_finish()=; =INVALID= before anything is sent |
-| =lattice_account_add_apple_pusher_async(url, token, app_id, device, sound, muted_rooms, preview_key)= | this device through Apple: ids alone (=event_id_only=), or whole events with a =preview_key=; =NOT_SUPPORTED= where no gateway answers; the same =_finish()= |
+| =lattice_account_add_apple_pusher_async(url, token, app_id, device, sound, muted_rooms, muted_bridges, preview_key)= | this device through Apple: ids alone (=event_id_only=), or whole events with a =preview_key=; =NOT_SUPPORTED= where no gateway answers; the same =_finish()= |
+| =lattice_account_dup_muted_bridges(muted_spaces, muted_rooms)= | the bridges whose own space is muted on this device, for =muted_bridges= above: whose user ids, and the rooms that are not muted; =NULL= when there is none |
 | =lattice_account_set_unified_push_async(endpoint, gateway, device)= | this device through UnifiedPush: one pusher with ids alone, in the place of an older one; =NULL= as the endpoint ends it; =NOT_SUPPORTED= when the endpoint's server is no Matrix gateway; the same =_finish()= |
 
 * lattice-plugin.h — LatticePlugin

@@ -97,6 +97,13 @@ lattice_account_add_pusher_async(
 	gpointer             user_data
 );
 
+gchar *
+lattice_account_dup_muted_bridges(
+	LatticeAccount      *self,
+	const gchar * const *muted_spaces,
+	const gchar * const *muted_rooms
+);
+
 void
 lattice_account_add_apple_pusher_async(
 	LatticeAccount      *self,
@@ -106,6 +113,7 @@ lattice_account_add_apple_pusher_async(
 	const gchar         *device_display_name,
 	gboolean             sound,
 	const gchar * const *muted_rooms,
+	const gchar         *muted_bridges,
 	const gchar         *preview_key,
 	GCancellable        *cancellable,
 	GAsyncReadyCallback  callback,
