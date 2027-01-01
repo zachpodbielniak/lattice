@@ -244,6 +244,8 @@ static const gchar structure_css[] =
 	/* a theme's swatch in the preferences */
 	".lattice-theme-swatch { border-radius: 5px; box-shadow: 0 0 0 1px alpha(currentColor, 0.25); }\n"
 	".lattice-media { border-radius: 12px; background-color: @card_bg_color; }\n"
+	/* paper is white in every theme */
+	".lattice-page { background-color: white; box-shadow: 0 1px 4px alpha(black, 0.35); }\n"
 	".lattice-media-badge { background-color: alpha(black, 0.45); color: white; border-radius: 999px;"
 	" padding: 2px 8px; font-size: smaller; }\n"
 	".lattice-file-card { background-color: @card_bg_color; color: @card_fg_color; border-radius: 12px; padding: 8px 12px;"

@@ -2136,6 +2136,18 @@ lattice_gtk_media_save_mxc(
 	const gchar       *filename
 );
 
+/* lattice-gtk-document.c: the pages of a PDF */
+GtkWidget *
+lattice_gtk_document_new(
+	LatticeDocument *document
+);
+
+void
+lattice_gtk_document_zoom(
+	GtkWidget *widget,
+	gdouble    factor
+);
+
 /* lattice-gtk-file-preview.c: reading a text file somebody sent */
 void
 lattice_gtk_file_preview_show_newest(

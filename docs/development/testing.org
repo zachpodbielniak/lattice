@@ -413,7 +413,7 @@ JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes a
 
 ** test-file-preview — reading text files
 
-Which names, types and sizes have a preview; Markdown and org formatted, other text as it was written (HTML shown as its source); hostile files (scripts, event handlers, =javascript:= links, =http(s)= images, markup, control characters, deep nesting); files that are not text (a PNG named =.md=, NUL bytes, invalid UTF-8) and ones past the limit refused; the largest allowed ones in the shapes that nest or grow the most; the newest text file of a room, passing over others. =make tui-smoke= reads the demo's release notes with =/read=; =make gui-smoke= opens the dialog at a phone's size.
+Which names, types and sizes have a preview; Markdown, org and web pages formatted, each also as its source, other text as it was written; web pages with parts that never end, scripts, frames and more style than text; hostile files (scripts, event handlers, =javascript:= links, =http(s)= images, markup, control characters, deep nesting); files that are not text (a PNG named =.md=, NUL bytes, invalid UTF-8) and ones past the limit refused; the largest allowed ones in the shapes that nest or grow the most; the newest text file of a room, passing over others. The demo's PDF: its pages, their shapes (one is turned), a drawn page, its words; what is no PDF, a broken, a too large and a cancelled one; and wrong answers of the reader (=/file-preview/pdf-answers=). The two that need poppler and bubblewrap are skipped without them. =make tui-smoke= reads the demo's release notes with =/read=; =make gui-smoke= opens the dialog at a phone's size.
 
 ** test-media-animation — animated images
 

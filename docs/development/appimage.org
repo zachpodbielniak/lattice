@@ -49,6 +49,8 @@ An AppImage is mounted at another path every time. =lattice_relocate_init()= (=s
 
 glycin decodes each picture in a bubblewrap sandbox that sees the computer's =/usr= and nothing else, so not the loaders and libraries in the AppImage. =data/appimage/bwrap= stands before the real bubblewrap and adds one read-only mount, the AppImage's own files, as =/lattice-app=. The sandbox is otherwise the one glycin asks for. It runs the computer's =bwrap= when there is one, because AppArmor on Ubuntu lets only that one make a sandbox, else the one that is packed. The same script tells libheif in there where its codecs are: aom for AVIF, and libde265 for HEIC (iPhone photos).
 
+lattice reads a PDF in such a sandbox too, with poppler's tools from =usr/libexec/poppler= ([[file:../media/file-preview.org][file preview]]).
+
 When no sandbox can be made, pictures are not shown. They are never decoded without one.
 
 * The Forgejo build

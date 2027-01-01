@@ -174,6 +174,9 @@ LIB_SOURCES = \
 	src/media/lattice-media.c \
 	src/media/lattice-media-scrub.c \
 	src/media/lattice-file-preview.c \
+	src/media/lattice-document.c \
+	src/media/lattice-document-sandbox.c \
+	src/media/lattice-document-android.c \
 	src/media/lattice-animation.c \
 	src/media/lattice-animation-darwin.c \
 	src/media/lattice-voice.c \
@@ -330,6 +333,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-pinned-messages.h \
 	src/media/lattice-media.h \
 	src/media/lattice-file-preview.h \
+	src/media/lattice-document.h \
 	src/media/lattice-animation.h \
 	src/media/lattice-voice.h \
 	src/media/lattice-video.h \

@@ -12,7 +12,7 @@ libzbar-dev libseccomp-dev libfontconfig-dev libenchant-2-dev libspelling-1-dev 
 libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev libxml2-dev
 # Packed beside the program: found at run time, so no library names them
 libheif-plugin-libde265
-glib-networking dconf-gsettings-backend glycin-loaders bubblewrap adwaita-icon-theme hicolor-icon-theme
+glib-networking dconf-gsettings-backend glycin-loaders poppler-utils bubblewrap adwaita-icon-theme hicolor-icon-theme
 gsettings-desktop-schemas shared-mime-info ibus-gtk4 fcitx5-frontend-gtk4
 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 gstreamer1.0-nice gstreamer1.0-pipewire gstreamer1.0-alsa gstreamer1.0-pulseaudio

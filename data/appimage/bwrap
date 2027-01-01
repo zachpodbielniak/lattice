@@ -1,5 +1,5 @@
 #!/bin/sh
-# bwrap - bubblewrap for the image loaders inside lattice's AppImage
+# bwrap - bubblewrap for the image loaders and PDF readers inside lattice's AppImage
 #
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
@@ -10,6 +10,7 @@
 # the loaders are told to be.  The rest of the sandbox is glycin's, unchanged.
 # They start with an empty environment, and libheif has to be told where its
 # codecs are: set right before the loader, after what glycin clears.
+# lattice reads a PDF the same way, with poppler's tools from the AppImage.
 for word in "$@"
 do
 	shift

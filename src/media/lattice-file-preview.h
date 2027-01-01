@@ -27,6 +27,21 @@ G_BEGIN_DECLS
  */
 #define LATTICE_FILE_PREVIEW_MAX_BYTES (128 * 1024)
 
+/**
+ * LATTICE_FILE_PREVIEW_MAX_HTML_BYTES:
+ *
+ * The same for a web page, most of which is not text.
+ *
+ * Since: 0.76.0
+ */
+#define LATTICE_FILE_PREVIEW_MAX_HTML_BYTES (1024 * 1024)
+
+gboolean
+lattice_file_preview_is_formatted(
+	const gchar *filename,
+	const gchar *mimetype
+);
+
 gboolean
 lattice_file_preview_is_supported(
 	const gchar *filename,
@@ -41,6 +56,16 @@ lattice_file_preview_find_newest(
 
 void
 lattice_file_preview_render_async(
+	GBytes              *data,
+	const gchar         *filename,
+	const gchar         *mimetype,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_file_preview_render_source_async(
 	GBytes              *data,
 	const gchar         *filename,
 	const gchar         *mimetype,

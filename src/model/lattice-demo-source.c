@@ -1017,6 +1017,15 @@ fill_rooms(
 	{
 		LatticeEventData *notes;
 
+		/* before the Markdown one, which /read opens */
+		notes = message("$rel-1p", &user_ci, yesterday - 594 * min + 20000, LATTICE_TIMELINE_ITEM_KIND_FILE, NULL, FALSE);
+		lattice_event_data_set_body(notes, "release-notes.pdf", NULL);
+		lattice_event_data_set_media(notes, LATTICE_DEMO_PDF_MXC, "application/pdf", 7400, 0, 0, NULL);
+		post(tl, notes);
+		notes = message("$rel-1h", &user_ci, yesterday - 594 * min + 40000, LATTICE_TIMELINE_ITEM_KIND_FILE, NULL, FALSE);
+		lattice_event_data_set_body(notes, "release-notes.html", NULL);
+		lattice_event_data_set_media(notes, LATTICE_DEMO_PAGE_MXC, "text/html", 1100, 0, 0, NULL);
+		post(tl, notes);
 		notes = message("$rel-1f", &user_ci, yesterday - 592 * min, LATTICE_TIMELINE_ITEM_KIND_FILE, NULL, FALSE);
 		lattice_event_data_set_body(notes, "release-notes.md", NULL);
 		lattice_event_data_set_media(notes, LATTICE_DEMO_NOTES_MXC, "text/markdown", 620, 0, 0, NULL);
@@ -1493,6 +1502,60 @@ paint_avatar(
 }
 #endif
 
+/* One object of the PDF below; where it begins goes into @offsets. */
+static void
+pdf_object(
+	GString     *pdf,
+	GArray      *offsets,
+	const gchar *text
+){
+	gsize at = pdf->len;
+
+	g_array_append_val(offsets, at);
+	g_string_append_printf(pdf, "%u 0 obj\n%s\nendobj\n", offsets->len, text);
+}
+
+/* A small PDF: four pages with a title, some lines and a coloured box. */
+static GBytes *
+demo_pdf(void)
+{
+	static const gchar * const titles[] = { "Lattice 0.2.0", "What is new", "A page on its side", "Thanks" };
+	GString *pdf = g_string_new("%PDF-1.4\n");
+	g_autoptr(GArray) offsets = g_array_new(FALSE, FALSE, sizeof(gsize));
+	gsize table;
+	guint i;
+
+	pdf_object(pdf, offsets, "<< /Type /Catalog /Pages 2 0 R >>");
+	pdf_object(pdf, offsets, "<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R 10 0 R] /Count 4 >>");
+	pdf_object(pdf, offsets, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+	for (i = 0; i < G_N_ELEMENTS(titles); i++)
+	{
+		g_autoptr(GString) content = g_string_new(NULL);
+		g_autofree gchar *page = NULL;
+		g_autofree gchar *stream = NULL;
+		guint line;
+
+		g_string_append_printf(content, "0.%u 0.45 0.6 rg 60 690 475 6 re f\n0 g BT /F 28 Tf 60 715 Td (%s) Tj ET\n",
+		                       i * 2, titles[i]);
+		for (line = 0; line < 20; line++)
+			g_string_append_printf(content, "BT /F 12 Tf 60 %u Td (Page %u, line %u of the release notes.) Tj ET\n",
+			                       660 - line * 24, i + 1, line + 1);
+		page = g_strdup_printf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Rotate %d /Contents %u 0 R "
+		                       "/Resources << /Font << /F 3 0 R >> >> >>", i == 2 ? 90 : 0, offsets->len + 2);
+		pdf_object(pdf, offsets, page);
+		stream = g_strdup_printf("<< /Length %" G_GSIZE_FORMAT " >>\nstream\n%s\nendstream", content->len,
+		                         content->str);
+		pdf_object(pdf, offsets, stream);
+	}
+	table = pdf->len;
+	g_string_append_printf(pdf, "xref\n0 %u\n0000000000 65535 f \n", offsets->len + 1);
+	for (i = 0; i < offsets->len; i++)
+		g_string_append_printf(pdf, "%010" G_GSIZE_FORMAT " 00000 n \n", g_array_index(offsets, gsize, i));
+	g_string_append_printf(pdf, "trailer\n<< /Size %u /Root 1 0 R >>\nstartxref\n%" G_GSIZE_FORMAT "\n%%%%EOF\n",
+	                       offsets->len + 1, table);
+	return g_string_free_to_bytes(pdf);
+}
+
 /**
  * lattice_demo_source_get_media:
  * @self: a #LatticeDemoSource
@@ -1528,6 +1591,26 @@ lattice_demo_source_get_media(
 		guint64 seconds = g_ascii_strtoull(mxc_uri + strlen("mxc://lattice.demo/voice-note-"), NULL, 10);
 
 		return demo_wav((guint)CLAMP(seconds, 1, 60), 3);
+	}
+	if (g_strcmp0(mxc_uri, LATTICE_DEMO_PDF_MXC) == 0)
+		return demo_pdf();
+	if (g_strcmp0(mxc_uri, LATTICE_DEMO_PAGE_MXC) == 0)
+	{
+		static const gchar demo_page[] =
+			"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Lattice 0.2.0</title>\n"
+			"<style>body { font-family: serif; } .new { color: teal; }</style>\n"
+			"<script>document.title = \"never run\";</script>\n</head>\n<body>\n"
+			"<header><h1>Lattice 0.2.0</h1></header>\n<main>\n"
+			"<section><h2>What is new</h2>\n<ul>\n<li>Themes: <code>ui.theme</code> takes a name</li>\n"
+			"<li>A <strong>terminal</strong> frontend</li>\n</ul></section>\n"
+			"<section><h2>State</h2>\n<table><tr><th>Part</th><th>State</th></tr>\n"
+			"<tr><td>Themes</td><td>done</td></tr>\n<tr><td>Calls</td><td>later</td></tr></table></section>\n"
+			"<figure><img src=\"https://example.org/screenshot.png\" alt=\"a screenshot\">"
+			"<figcaption>The room list</figcaption></figure>\n"
+			"<p>More in <a href=\"https://example.org/docs\">the documentation</a>.</p>\n"
+			"</main>\n<footer>AGPL-3.0-or-later</footer>\n</body>\n</html>\n";
+
+		return g_bytes_new_static(demo_page, sizeof demo_page - 1);
 	}
 	if (g_strcmp0(mxc_uri, LATTICE_DEMO_NOTES_MXC) == 0)
 	{
@@ -1702,6 +1785,10 @@ lattice_demo_source_add_own_previews(
 	post(tl, demo_voice("$own-voice", &user_you, ts + 8000, 3605000, 5));
 	post_own_media(tl, "$own-notes", ts + 9000, LATTICE_TIMELINE_ITEM_KIND_FILE, LATTICE_DEMO_NOTES_MXC,
 	               "text/markdown", 0, 0, "release-notes.md");
+	post_own_media(tl, "$own-html", ts + 10000, LATTICE_TIMELINE_ITEM_KIND_FILE, LATTICE_DEMO_PAGE_MXC,
+	               "text/html", 0, 0, "release-notes.html");
+	post_own_media(tl, "$own-pdf", ts + 11000, LATTICE_TIMELINE_ITEM_KIND_FILE, LATTICE_DEMO_PDF_MXC,
+	               "application/pdf", 0, 0, "release-notes.pdf");
 }
 
 /**
