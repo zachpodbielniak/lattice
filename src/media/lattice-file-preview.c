@@ -85,7 +85,7 @@ kind_of(
  *
  * Returns: %TRUE for a file that may be previewed
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 gboolean
 lattice_file_preview_is_supported(
@@ -105,7 +105,7 @@ lattice_file_preview_is_supported(
  *
  * Returns: (transfer full) (nullable): the message, or %NULL
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 LatticeTimelineItem *
 lattice_file_preview_find_newest(
@@ -225,7 +225,7 @@ preview_thread(
  * %LATTICE_FILE_PREVIEW_MAX_BYTES is refused (%LATTICE_ERROR_TOO_LARGE),
  * and one that is not UTF-8 text (%LATTICE_ERROR_INVALID).
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 void
 lattice_file_preview_render_async(
@@ -261,7 +261,7 @@ lattice_file_preview_render_async(
  *   message is (lattice_rich_text_get_truncated() when it was cut), or
  *   %NULL
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 LatticeRichText *
 lattice_file_preview_render_finish(

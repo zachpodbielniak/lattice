@@ -647,7 +647,7 @@ space_muted(
  *   `prefix` and `server` of the user ids and `except`, the bridge's rooms
  *   that are not muted; %NULL when there is none
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 gchar *
 lattice_account_dup_muted_bridges(

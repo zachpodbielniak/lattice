@@ -23,7 +23,7 @@ G_BEGIN_DECLS
  *
  * The largest file lattice_file_preview_render_async() takes.
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 #define LATTICE_FILE_PREVIEW_MAX_BYTES (128 * 1024)
 

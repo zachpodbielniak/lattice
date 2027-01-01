@@ -58,7 +58,7 @@ G_BEGIN_DECLS
  *
  * A Markdown file the demo has (lattice_file_preview_render_async()).
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 #define LATTICE_DEMO_NOTES_MXC "mxc://lattice.demo/release-notes"
 

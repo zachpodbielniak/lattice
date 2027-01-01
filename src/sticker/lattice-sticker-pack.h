@@ -70,7 +70,7 @@ G_BEGIN_DECLS
  *   state); lattice_sticker_pack_get_room_id() and
  *   lattice_sticker_pack_get_state_key() say which
  * @LATTICE_STICKER_PACK_SOURCE_BUILTIN: the emoji that come with lattice
- *   (lattice_sticker_pack_get_builtin()); since 0.74.0
+ *   (lattice_sticker_pack_get_builtin()); since 0.75.0
  *
  * Where a #LatticeStickerPack comes from.  Values are append-only.
  */

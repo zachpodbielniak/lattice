@@ -16,7 +16,7 @@ lattice offers images from three kinds of pack:
    - =im.ponies.emote_rooms= (=LATTICE_STICKER_EVENT_EMOTE_ROOMS=) in account data: rooms whose packs the user enabled everywhere.
    matrix-glib parses and validates them (=MatrixEmotePack=, de-duplicated, filtered by usage); the account converts each into a =LatticeStickerPack= (=lattice_account_get_emote_packs(account, room_id)=, see below). Room packs are offered when =stickers.show_room_packs= is true (default); with it off, only the user's personal pack is.
 2. *Local packs*: directories under =$XDG_DATA_HOME/lattice/stickers/= (usually =~/.local/share/lattice/stickers/=), then each entry of =stickers.dirs=. Loaded lazily (=lattice_sticker_store_load()=, or the first search); the first pack with a given id wins. Local packs are never published unless the user uploads them into a Matrix pack.
-3. *The emoji that come with lattice* (=lattice_sticker_pack_get_builtin()=, since 0.74.0): the pictures of =data/emoji/builtin/=, compiled in, for text and reactions in every room. They come last, so a name the user or the room has too stays theirs. See [[*The built-in emoji][below]].
+3. *The emoji that come with lattice* (=lattice_sticker_pack_get_builtin()=, since 0.75.0): the pictures of =data/emoji/builtin/=, compiled in, for text and reactions in every room. They come last, so a name the user or the room has too stays theirs. See [[*The built-in emoji][below]].
 
 Each image has a shortcode and a usage: =sticker= (sent as an =m.sticker= event), =emoticon= (inline custom emoji in a formatted body), or both (=LatticeStickerUsage=). An image's own usage overrides the pack's; =lattice_sticker_pack_get_sticker_usage()= gives the effective one.
 

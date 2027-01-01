@@ -75,7 +75,7 @@ make_pack(void)
  *   (%LATTICE_STICKER_PACK_SOURCE_BUILTIN), or %NULL when none of its
  *   pictures is on a server yet
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 LatticeStickerPack *
 lattice_sticker_pack_get_builtin(void)

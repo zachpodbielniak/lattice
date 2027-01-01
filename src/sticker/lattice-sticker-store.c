@@ -1364,7 +1364,7 @@ skip_code(
  * Returns: (transfer full) (nullable): the custom emoji, or %NULL when
  *   there is none (@start and @end are not set then)
  *
- * Since: 0.74.0
+ * Since: 0.75.0
  */
 LatticeSticker *
 lattice_sticker_packs_next_emoticon(
