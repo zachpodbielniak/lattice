@@ -1,0 +1,33 @@
+#+title: Reading text files
+#+startup: showall
+
+A Markdown, org, plain text or code file sent to a room can be read without saving it first.
+
+* Using it
+
+- GTK: the file's card has a Preview button (an eye); a click on the icon or the name does the same. A dialog shows the text, with a button that saves the file.
+- Terminal: =/read= shows the newest text file of the open room in the reader (j/k scroll, y copies, Esc closes). =/read= works in GTK too.
+- The web and libregnum frontends have no preview: the file is saved and opened elsewhere.
+
+* What is shown
+
+=lattice_file_preview_is_supported()= decides, by the name's ending first and the type the sender gave second:
+
+- =.md=, =.markdown= and =.org= are formatted as messages are: headings, lists, quotes, tables, links, code blocks;
+- plain text, logs, configuration files and source code are shown as they were written, in a code block;
+- =.html= shows its source and is never rendered;
+- anything else has no preview, and neither has a file larger than 128 KiB (=LATTICE_FILE_PREVIEW_MAX_BYTES=).
+
+* Security
+
+The file is a stranger's ([[file:../security/threat-model.org][threat model]]), so:
+
+- nothing is downloaded before the user opens it; then it comes through authenticated media, decrypted in an encrypted room, like any attachment;
+- the name, type and size are only the sender's word. The downloaded file is checked again: its real size, valid UTF-8, no NUL byte. A picture named =.md= is refused in words the frontend shows;
+- Markdown and org become HTML on a worker thread, and that HTML goes through the allowlist sanitizer of messages (=lattice_html_sanitize()=, [[file:../rendering/index.org][rendering]]). Raw HTML in a file is treated like a stranger's message. Other text is escaped whole;
+- pictures in a file are never fetched;
+- the preview is never written to disk; the app lock closes the dialog in GTK and covers the reader in the terminal.
+
+* Tests
+
+=tests/test-file-preview.c= ([[file:../development/testing.org][testing]]).

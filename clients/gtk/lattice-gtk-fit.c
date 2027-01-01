@@ -242,6 +242,15 @@ open_text(
 	                      "and a line of words that is longer than any phone is wide, which has to wrap\n");
 }
 
+/* a text file: a long word and a wide code block have to wrap */
+static void
+open_file_preview(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_file_preview_show(self, LATTICE_DEMO_NOTES_MXC,
+	                              "release notes with quite a long name for a phone.md", "text/markdown");
+}
+
 static void
 open_query(
 	LatticeGtkBackend *self
@@ -489,6 +498,7 @@ static const FitStep STEPS[] =
 	{ "custom-emoji", open_custom_emoji },
 	{ "media-picker", open_media_picker },
 	{ "widget-add", open_widget_add },
+	{ "file-preview", open_file_preview },
 	{ "query", open_query },
 	{ "player-audio", open_player_audio },
 	{ "player-video", open_player_video },
