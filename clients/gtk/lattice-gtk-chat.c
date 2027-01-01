@@ -1786,6 +1786,8 @@ lattice_gtk_chat_free(
 	if (chat == NULL)
 		return;
 	close_room(chat);
+	if (!chat->widgets_gone)
+		lattice_gtk_composer_emoji_stop(chat);
 	/* the toolbar may outlive the chat: it must not write here then */
 	if (chat->msg_toolbar != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(chat->msg_toolbar), (gpointer *)&chat->msg_toolbar);

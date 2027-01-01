@@ -33,6 +33,7 @@
  *                           session" banner, the unverified-send dialog
  *   lattice-gtk-media.c     thumbnails, avatars, the image viewer,
  *                           downloads and playback
+ *   lattice-gtk-composer-emoji.c  custom emoji as pictures in the composer
  *   lattice-gtk-animation.c animated images: a GdkPaintable over the
  *                           library's frames, played only while on screen
  *   lattice-gtk-media-picker.c  a plugin's media picker (/gif-search): a
@@ -2338,6 +2339,28 @@ lattice_gtk_composer_attach_texture(
 	LatticeGtkChat  *chat,
 	GdkTexture      *texture,
 	GError         **error
+);
+
+/* lattice-gtk-composer-emoji.c: custom emoji as pictures while typing */
+void
+lattice_gtk_composer_emoji_update(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_emoji_stop(
+	LatticeGtkChat *chat
+);
+
+gboolean
+lattice_gtk_composer_emoji_delete(
+	LatticeGtkChat *chat,
+	gboolean        forward
+);
+
+void
+lattice_gtk_composer_emoji_smoke(
+	LatticeGtkChat *chat
 );
 
 void

@@ -48,6 +48,15 @@ configured_zoom(
 	return (gint)CLAMP(lattice_config_get_int(lattice_app_get_config(self->app), "ui.zoom"), ZOOM_MIN, ZOOM_MAX);
 }
 
+/* A transcript and the emoji in its composer, at the new zoom. */
+static void
+redraw_chat(
+	LatticeGtkChat *chat
+){
+	lattice_gtk_chat_reload(chat);
+	lattice_gtk_composer_emoji_update(chat);
+}
+
 /*
  * apply_zoom:
  *
@@ -74,7 +83,7 @@ apply_zoom(
 	 * the transcripts */
 	if (self->room_sections != NULL)
 		lattice_gtk_sidebar_bind(self);
-	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_reload);
+	lattice_gtk_tiles_foreach(self, redraw_chat);
 }
 
 static void

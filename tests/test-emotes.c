@@ -221,6 +221,68 @@ test_render_outgoing(void)
 	g_assert_cmpuint(count_emote_spans(back, "mxc://mock.test/party"), ==, 1);
 }
 
+/* What a composer shows as pictures is what goes out as pictures. */
+static void
+test_next_emoticon(void)
+{
+	static const struct
+	{
+		const gchar *text;
+		guint        n;
+		gsize        start;  /* of the last one */
+	} cases[] = {
+		{ "", 0, 0 },
+		{ ":party:", 1, 0 },
+		{ "\xc3\xa9 :party: and:party:", 2, 14 },
+		{ ":party::party:", 2, 7 },
+		{ "a:party:party:", 1, 1 },
+		{ "10:30:party:", 1, 5 },
+		{ ":party", 0, 0 },
+		{ ": party:", 0, 0 },
+		{ "::", 0, 0 },
+		{ ":unknown: :local: :bigcat:", 0, 0 },
+		{ "`:party:` ``a ` :party:`` :party:", 1, 26 },
+		{ "```\n:party:\n```", 0, 0 },
+		{ "it`s :party:", 1, 5 },
+		{ "`` ` :party:", 1, 5 },
+	};
+	g_autoptr(LatticeStickerPack) pack = emoticon_pack();
+	g_autoptr(GListModel) packs = packs_of(pack);
+	g_autoptr(GListStore) nothing = g_list_store_new(LATTICE_TYPE_STICKER_PACK);
+	g_autofree gchar *colons = g_strnfill(100000, ':');
+	g_autofree gchar *ticks = g_strnfill(100000, '`');
+	gsize s = 0;
+	gsize e = 0;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		gsize from = 0;
+		guint n = 0;
+
+		for (;;)
+		{
+			g_autoptr(LatticeSticker) emoji = lattice_sticker_packs_next_emoticon(packs, cases[i].text, from, &s, &e);
+
+			if (emoji == NULL)
+				break;
+			g_assert_cmpstr(lattice_sticker_get_shortcode(emoji), ==, "party");
+			g_assert_cmpuint(e - s, ==, strlen(":party:"));
+			g_assert_cmpuint(s, >=, from);
+			from = e;
+			n++;
+		}
+		g_assert_cmpuint(n, ==, cases[i].n);
+		if (n > 0)
+			g_assert_cmpuint(s, ==, cases[i].start);
+	}
+	g_assert_null(lattice_sticker_packs_next_emoticon(packs, NULL, 0, &s, &e));
+	g_assert_null(lattice_sticker_packs_next_emoticon(packs, ":party:", 7, &s, &e));
+	g_assert_null(lattice_sticker_packs_next_emoticon(G_LIST_MODEL(nothing), ":party:", 0, &s, &e));
+	g_assert_null(lattice_sticker_packs_next_emoticon(packs, colons, 0, &s, &e));
+	g_assert_null(lattice_sticker_packs_next_emoticon(packs, ticks, 0, &s, &e));
+}
+
 /* ── completion ──────────────────────────────────────────────────────── */
 
 static void
@@ -1876,6 +1938,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/emotes/sanitize", test_sanitize);
 	g_test_add_func("/emotes/render-outgoing", test_render_outgoing);
+	g_test_add_func("/emotes/next-emoticon", test_next_emoticon);
 	g_test_add_func("/emotes/completion", test_completion);
 	g_test_add_func("/emotes/controller", test_controller);
 	g_test_add_func("/emotes/account-sources", test_account_sources);
