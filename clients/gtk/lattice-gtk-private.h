@@ -1399,6 +1399,11 @@ lattice_gtk_file_dialog_photos(
 	gboolean       videos
 );
 
+void
+lattice_gtk_file_dialog_avatar(
+	GtkFileDialog *dialog
+);
+
 gint
 lattice_gtk_timeline_margin(
 	LatticeGtkChat *chat

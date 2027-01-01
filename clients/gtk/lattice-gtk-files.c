@@ -438,3 +438,34 @@ lattice_gtk_file_dialog_photos(
 	g_list_store_append(filters, filter);
 	gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
 }
+
+/**
+ * lattice_gtk_file_dialog_avatar:
+ * @dialog: a file dialog
+ *
+ * Only what can be a profile's, a room's or a space's picture can be chosen
+ * in @dialog: the types the library takes, not every image (it refuses an
+ * SVG).  A HEIC photo is among them, it is sent as a JPEG.  On iOS the
+ * photos of the phone.
+ */
+void
+lattice_gtk_file_dialog_avatar(
+	GtkFileDialog *dialog
+){
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_file_dialog_photos(dialog, FALSE);
+#else
+	static const gchar * const types[] = {
+		"image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif"
+	};
+	g_autoptr(GListStore) filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+	g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
+	guint i;
+
+	gtk_file_filter_set_name(filter, "Pictures");
+	for (i = 0; i < G_N_ELEMENTS(types); i++)
+		gtk_file_filter_add_mime_type(filter, types[i]);
+	g_list_store_append(filters, filter);
+	gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+#endif
+}
