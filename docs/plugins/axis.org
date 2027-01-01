@@ -1,0 +1,71 @@
+#+title: axis
+#+description: The built-in Axis plugin: /axis dune, request a movie, a show, a book or an album from a conversation
+#+authors: Zach Podbielniak
+#+created: 2027-01-01
+#+updated: 2027-01-01
+
+=axis= (=data/plugins/builtin/axis/=, Tallow) finds movies, shows, books and music on your own [[https://github.com/averagenative/axis][Axis]] and requests them, without leaving the conversation somebody mentioned them in. It is a built-in plugin, off until you turn it on (Preferences > Plugins, or =/plugins= in the terminal) and approve what it asks for. It needs Axis's API 1.3 or later (=search_titles=, =list_request_kinds=).
+
+The window is the one of [[file:jellyseerr.org][jellyseerr]], with up to four tabs.
+
+* Setting it up
+
+1. In Axis: *System > API access*, a new token with the scope *Read and add titles*. Requests need a default folder and profile for each kind (*Media > Requests > Defaults*).
+2. Turn =Axis requests= on and approve it.
+3. Set *Axis server* to its address, with the port if it has one and no path behind it: =https://axis.example.org:8749=. Plain =http://= is taken for a server on this computer only.
+4. Set *API token*.
+5. Optional: *Requests are for*, your Matrix ID or any name (at most 100 characters). Axis writes it into the history of each title you add; without it only the token's name is there.
+
+The address is part of what you approve: changing it asks again, and forgets the token.
+
+* Using it
+
+- =/axis dune= in any room: a window with a tab for each kind that your Axis searches: *Movies*, *Shows*, *Books*, *Music*. A module that is switched off in Axis has no tab (Movies and Shows then say so).
+- Each title has its year and where it stands: nothing, =Requested=, =Downloading=, =Partly available=, =Available=, =Waits for approval= (asked for on Axis's own portal; you can still add it), =Declined before= or =Not available to request=.
+- Choosing one shows its description and what can be requested: a title, or a show's *All seasons*, *First season* or *Latest season*. Of a show that Axis has already, *All seasons* asks for those that are not complete.
+- A kind without a default folder and profile shows what it finds, without buttons, and says why.
+- "More" loads a tab's second and last page. Music has one page.
+- Music can take up to ten seconds: Axis asks MusicBrainz in the background, and the plugin asks Axis again every three seconds, four times at most.
+- The window stays open, and the title then says =Requested= or why not. Closed before the answer came, a failure is shown in a window of its own.
+- Nothing is sent to the room: the others do not see that you searched or requested.
+
+* What it asks for
+
+| Capability | Why |
+|------------+-----|
+| =commands= | =/axis= |
+| =network= | your server, and =image.tmdb.org=, =artworks.thetvdb.com= and =covers.openlibrary.org= for the posters |
+| =choices= | the window: titles with buttons, and which button you press |
+| =storage= | the words of the open search and what each running request is for |
+
+* Privacy
+
+- What you search for, what you request and the name under *Requests are for* go to your Axis, which asks its details providers for the words.
+- Posters come from the providers' own sites, which see which posters are fetched and your address (or your proxy's: =matrix.proxy=). They never get the token.
+- The token is kept in lattice's secret store and added by lattice, as =Authorization: Bearer=, to requests to your server only; the plugin never sees it. With the scope above it can read and add titles, and change nothing else.
+
+* Limits
+
+- *Covers of albums, and most of books, are missing.* Cover Art Archive and Open Library answer with a redirect to =archive.org=, and lattice follows no redirect of a plugin's: a site that you approved could otherwise send it to one that you did not. Those titles have no picture.
+- Axis counts for each token: 100 titles and 400 searches in 24 hours, 300 calls a minute. One =/axis= is a search for each tab, and a slow one of music counts for more.
+- At most four requests run at a time; a fifth is refused on its card, to be tried again.
+
+* Troubleshooting
+
+| It says | Meaning |
+|---------+---------|
+| Set your Axis server / API token | the setting is empty, or the server was changed (which forgets the token) |
+| Axis refused the token | wrong, revoked, or its maker may not use Axis now |
+| The token may not add titles | its scope is only reading |
+| This Axis is too old to be searched from here | its API is older than 1.3 |
+| No answer from the Axis server | the address, the network, the proxy or the certificate |
+| The server answered HTTP … / The answer could not be read | something else answers there: a login page of a reverse proxy, say |
+| Axis is not set up for this yet | no default folder and profile (*Media > Requests > Defaults*) |
+| Axis thinks it is the same as another book | only a person can decide that, on Axis's pages |
+| Axis says: … | its own words |
+
+* How it works
+
+=GET /api/v1/titles/kinds= says which tabs there are; each is then searched with =GET /api/v1/titles?kind=&query=&page==. A button becomes =POST /api/v1/movies=, =series=, =books= or =albums=; for a show =GET /api/v1/titles/ID= says first which seasons there are and which are missing. When Axis is too busy and says how long (at most 30 seconds), the request is made once more after that; adding the same title twice changes nothing. The window is a picker with cards: [[file:index.org][plugins]], "Cards".
+
+Tests: =tests/test-axis-plugin.c= runs the shipped plugin against a mock server: not set up, the tabs, a search of each kind, albums that take their time, a kind that is not ready, every kind of request, refusals, a busy and a broken server, a closed window, an old Axis and a server that is not one. The mock follows the pages under =docs/api/= in Axis's source.

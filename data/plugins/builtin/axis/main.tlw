@@ -1,0 +1,600 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - axis: find a movie, a show, a book or an album and request it
+ *
+ * Copyright (C) 2027 Zach Podbielniak
+ *
+ *   /axis dune     what Axis finds, a tab for each kind it has
+ *
+ * The command opens a picker (media_picker_open) and asks Axis which kinds
+ * it has (titles/kinds).  Movies and Shows are there from the start; Books
+ * and Music come when Axis says that it searches them.  Then each kind is
+ * searched on its own.  A title is a card (choice_add); a button on it
+ * comes back as on_choice, the title is POSTed, and the card says how it
+ * went (choice_update).
+ *
+ * A card's token is "KIND:TITLE:TMDB:YEAR": Axis's word for the kind, its
+ * number for the title, TMDB's (0 for a book or an album) and the year.
+ * What a request was for is kept under its id ("req:<id>") until its
+ * answer, one thing a line:
+ *
+ *   kinds, picker                         which tabs
+ *   find, picker, kind, page, try         a page of results
+ *   seasons, picker, token, button        a show's seasons
+ *   ask, picker, token, path, body, try   a title requested
+ *
+ * The same lines under "later:<n>" wait for the timer of that name: an
+ * album search that Axis is still asking MusicBrainz for, and a request
+ * that Axis was too busy for.
+ *
+ * lattice lets a plugin have four requests running ("inflight" counts
+ * them); a fifth is not queued, the card says to try again.
+ */
+import lattice;
+
+/* MusicBrainz answers Axis in the background: asked again this often */
+let ALBUM_TRIES = 4;
+let ALBUM_WAIT = 3;
+/* the longest that a card waits for a busy Axis */
+let BUSY_WAIT_MAX = 30;
+let TOO_MANY = "Too many requests at once: try again in a moment.";
+
+/* ── small helpers ────────────────────────────────────────────────────── */
+
+/* a setting's value, "" when not set */
+fn opt(key: str) -> own str {
+	return setting(key) ?? "".dup();
+}
+
+/* a JSON value as text, "" when missing or null */
+fn val(body: str, path: str) -> own str {
+	return json_get(body, path) ?? "".dup();
+}
+
+fn num(body: str, path: str) -> i64 {
+	return val(body, path).parse_i64() ?? 0;
+}
+
+fn stored(key: str) -> own str {
+	return storage_get(key) ?? "".dup();
+}
+
+fn inflight() -> i64 {
+	return stored("inflight").parse_i64() ?? 0;
+}
+
+fn set_inflight(n: i64) {
+	var m = n;
+	if m < 0 {
+		m = 0;
+	}
+	storage_set("inflight", "${m}");
+}
+
+/* a request is on its way: @state says what for */
+fn sent(id: str, state: str) {
+	set_inflight(inflight() + 1);
+	storage_set("req:${id}", state);
+}
+
+/* does what @state says in @seconds */
+fn later(state: str, seconds: i64) {
+	let n = (stored("timers").parse_i64() ?? 0) + 1;
+	storage_set("timers", "${n}");
+	storage_set("later:${n}", state);
+	set_timer("later:${n}", seconds, false);
+}
+
+/* part @i of a token: the kind, the title's number, TMDB's, the year */
+fn part(token: str, i: i64) -> own str {
+	let parts = token.split(":");
+	if i < parts.len() {
+		return parts[i].dup();
+	}
+	return "".dup();
+}
+
+/* a tab's name, "" for a kind this plugin does not know */
+fn group_of(kind: str) -> own str {
+	if kind == "movie" {
+		return "Movies".dup();
+	}
+	if kind == "series" {
+		return "Shows".dup();
+	}
+	if kind == "book" {
+		return "Books".dup();
+	}
+	if kind == "album" {
+		return "Music".dup();
+	}
+	return "".dup();
+}
+
+/* what can be asked for: a title, or some of a show's seasons */
+fn actions_of(token: str) -> own str {
+	if part(token, 0) == "series" {
+		return "All seasons\nFirst season\nLatest season".dup();
+	}
+	return "Request".dup();
+}
+
+/* the line under a title: its year, and @text */
+fn note_of(token: str, text: str) -> own str {
+	let year = part(token, 3);
+	if year == "" {
+		return text.dup();
+	}
+	if text == "" {
+		return year.dup();
+	}
+	return "${year} · ${text}".dup();
+}
+
+/* @text in a JSON string; a setting is one line already */
+fn quoted(text: str) -> own str {
+	let slashes = text.replace("\\", "\\\\");
+	let quotes = slashes.replace("\"", "\\\"");
+	return "\"${quotes}\"".dup();
+}
+
+/* ── what Axis says ───────────────────────────────────────────────────── */
+
+/* why an answer failed; "" when it did not.  Axis has a stable word for
+ * it in "error" and a sentence in "message". */
+fn problem(status: str, body: str) -> own str {
+	if status == "0" {
+		return "No answer from the Axis server.".dup();
+	}
+	if status.starts_with("2") {
+		return "".dup();
+	}
+	let word = val(body, "error");
+	if word == "unauthorized" {
+		return "Axis refused the token.".dup();
+	}
+	if word == "token-expired" {
+		return "The token has expired: make a new one in Axis.".dup();
+	}
+	if word == "scope" {
+		return "The token may not add titles: it needs the scope Read and add titles.".dup();
+	}
+	if word == "needs-placement" {
+		return "Axis is not set up for this yet: it has no default folder and profile.".dup();
+	}
+	if word == "closed" {
+		return "Not available to request.".dup();
+	}
+	if word == "refused" {
+		return "Axis could not add it: its log says why.".dup();
+	}
+	if word == "looks-alike" {
+		return "Axis thinks it is the same as another book: an administrator has to decide.".dup();
+	}
+	if word == "daily-limit" {
+		return "The token has added all it may for now.".dup();
+	}
+	let said = val(body, "message");
+	if word != "" && said != "" {
+		return "Axis says: ${said}".dup();
+	}
+	return "The server answered HTTP ${status}. Is this an Axis server?".dup();
+}
+
+/* why titles of a kind cannot be requested, from Axis's word for it */
+fn hint_of(reason: str) -> own str {
+	if reason == "module-off" {
+		return "This is switched off in Axis.".dup();
+	}
+	if reason == "requests-off" {
+		return "Requests are switched off in Axis.".dup();
+	}
+	if reason == "needs-placement" {
+		return "Nothing can be requested here yet: Axis has no default folder and profile for it.".dup();
+	}
+	if reason == "needs-provider-key" {
+		return "Axis has no key for the site it takes the details from.".dup();
+	}
+	return "Axis takes no requests for this now.".dup();
+}
+
+/* ── searching ────────────────────────────────────────────────────────── */
+
+/* asks for page @page of @kind for @picker's words, for the @attempt-th time */
+fn find(picker: str, kind: str, page: i64, attempt: i64) {
+	if inflight() >= 4 {
+		media_picker_done(picker, group_of(kind), TOO_MANY, "${kind}:${page}");
+		return;
+	}
+	let query = uri_escape(stored("query"));
+	let id = http_get("${opt("server")}/api/v1/titles?kind=${kind}&query=${query}&page=${page}");
+	sent(id, "find\n${picker}\n${kind}\n${page}\n${attempt}");
+}
+
+fn plugin_register() {
+	register_command("axis", "Find a movie, a show, a book or an album and request it: /axis dune");
+	/* a plugin starts with no request running: a count left by the last run would hold slots for good */
+	set_inflight(0);
+}
+
+fn on_command(ev: Event) -> own ?str {
+	let query = ev.args.trim();
+
+	if opt("server") == "" {
+		return some "Set your Axis server in the plugin's settings (Preferences, Plugins).".dup();
+	}
+	if opt("token") != "saved" {
+		return some "Set your Axis API token in the plugin's settings (Preferences, Plugins).".dup();
+	}
+	if query == "" {
+		return some "What should Axis look for? /axis dune".dup();
+	}
+	if inflight() >= 4 {
+		return some TOO_MANY.dup();
+	}
+	/* a picker in this room; an earlier one of ours closes */
+	let picker = media_picker_open("Axis: ${query}");
+	storage_set("query", query);
+	media_picker_group(picker, "Movies");
+	media_picker_group(picker, "Shows");
+	sent(http_get("${opt("server")}/api/v1/titles/kinds"), "kinds\n${picker}");
+	return none;
+}
+
+/* "More" in a tab, or a page tried again: "KIND:PAGE" */
+fn on_media_more(ev: Event) -> own ?str {
+	if group_of(part(ev.body, 0)) != "" {
+		find(ev.name, part(ev.body, 0), part(ev.body, 1).parse_i64() ?? 1, 1);
+	}
+	return none;
+}
+
+/* both tabs that are there from the start say @why */
+fn no_tabs(picker: str, why: str) {
+	media_picker_done(picker, "Movies", why, "");
+	media_picker_done(picker, "Shows", why, "");
+}
+
+/* Axis said which kinds it has: a tab and a search for each */
+fn on_kinds(picker: str, status: str, body: str) {
+	if status == "404" && val(body, "error") == "not-found" {
+		no_tabs(picker, "This Axis is too old to be searched from here: it needs API 1.3.");
+		return;
+	}
+	let why = problem(status, body);
+	if why != "" {
+		no_tabs(picker, why);
+		return;
+	}
+	let n = json_count(body, "kinds");
+	if n < 0 {
+		no_tabs(picker, "The answer could not be read. Is this an Axis server?");
+		return;
+	}
+	var movies = false;
+	var shows = false;
+	for i in 0..n {
+		let kind = val(body, "kinds.${i}.kind");
+		let group = group_of(kind);
+		var hint = "".dup();
+		if val(body, "kinds.${i}.ready") != "true" {
+			hint = hint_of(val(body, "kinds.${i}.reason"));
+		}
+		if group != "" {
+			storage_set("hint:${kind}", hint);
+		}
+		if group != "" && val(body, "kinds.${i}.searchable") == "true" {
+			media_picker_group(picker, group);
+			find(picker, kind, 1, 1);
+			if kind == "movie" {
+				movies = true;
+			} else if kind == "series" {
+				shows = true;
+			}
+		}
+	}
+	if !movies {
+		media_picker_done(picker, "Movies", stored("hint:movie"), "");
+	}
+	if !shows {
+		media_picker_done(picker, "Shows", stored("hint:series"), "");
+	}
+}
+
+/* ── results ──────────────────────────────────────────────────────────── */
+
+/* a poster's URL, "" for one that is not at a site of the manifest's.
+ * Album covers are left out: their site redirects to others, and lattice
+ * follows no redirect. */
+fn poster(url: str) -> own str {
+	if url.len() > 1024 || url.split("{").len() > 1 {
+		return "".dup();
+	}
+	if url.starts_with("https://image.tmdb.org/") || url.starts_with("https://artworks.thetvdb.com/") ||
+	    url.starts_with("https://covers.openlibrary.org/") {
+		return url.dup();
+	}
+	return "".dup();
+}
+
+/* adds result @i of @kind to its tab */
+fn add(picker: str, kind: str, body: str, i: i64) {
+	let b = "titles.${i}.";
+	let id = num(body, "${b}title_id");
+	let tmdb = num(body, "${b}tmdb_id");
+	if id <= 0 || (tmdb <= 0 && (kind == "movie" || kind == "series")) {
+		return;
+	}
+	let token = "${kind}:${id}:${tmdb}:${val(body, "${b}year")}";
+
+	/* a book's authors, an album's artist */
+	var title = val(body, "${b}name");
+	var by = val(body, "${b}authors");
+	if by == "" {
+		by = val(body, "${b}artist");
+	}
+	if by != "" {
+		title = "${title} by ${by}".dup();
+	}
+
+	/* where it stands; a word that is new to us is shown, without a button */
+	let state = val(body, "${b}state");
+	var text = state.replace("_", " ");
+	var actions = "".dup();
+	if state == "absent" {
+		text = "".dup();
+		actions = actions_of(token);
+	} else if state == "partly_available" {
+		text = "Partly available".dup();
+		actions = actions_of(token);
+	} else if state == "requested" {
+		text = "Waits for approval".dup();
+		actions = actions_of(token);
+	} else if state == "declined" {
+		text = "Declined before".dup();
+		actions = actions_of(token);
+	} else if state == "wanted" {
+		text = "Requested".dup();
+	} else if state == "downloading" {
+		text = "Downloading".dup();
+	} else if state == "available" {
+		text = "Available".dup();
+	} else if state == "closed" {
+		text = "Not available to request".dup();
+	}
+	if stored("hint:${kind}") != "" {
+		actions = "".dup();
+	}
+	choice_add(picker, group_of(kind), token, title, note_of(token, text), val(body, "${b}overview"),
+	    poster(val(body, "${b}poster")), actions);
+}
+
+/* a page of results arrived */
+fn on_page(picker: str, kind: str, page: i64, attempt: i64, status: str, body: str) {
+	let group = group_of(kind);
+	let again = "${kind}:${page}";
+	var why = problem(status, body);
+	let n = json_count(body, "titles");
+	if why == "" && n < 0 {
+		why = "The answer could not be read. Is this an Axis server?".dup();
+	}
+	if why != "" {
+		media_picker_done(picker, group, why, again);
+		return;
+	}
+	let stale = val(body, "stale") == "true";
+	if stale && kind == "album" && attempt < ALBUM_TRIES {
+		later("find\n${picker}\n${kind}\n${page}\n${attempt + 1}", ALBUM_WAIT);
+		return;
+	}
+	for i in 0..n {
+		add(picker, kind, body, i);
+	}
+	var next = "".dup();
+	if val(body, "more") == "true" {
+		next = "${kind}:${page + 1}".dup();
+	}
+	/* why nothing can be requested goes before how the search went */
+	var line = stored("hint:${kind}");
+	if line == "" && stale && n > 0 {
+		line = "The results may be incomplete.".dup();
+	}
+	if n == 0 && stale {
+		line = "No answer in time from the site that Axis asks: try again with More.".dup();
+		next = again.dup();
+	} else if n == 0 && page == 1 {
+		line = "Nothing found.".dup();
+	}
+	media_picker_done(picker, group, line, next);
+}
+
+/* ── requesting ───────────────────────────────────────────────────────── */
+
+/* it did not work: the card says why, and can be tried again.  With the
+ * window closed it is said in one of its own, or nobody would know. */
+fn failed(picker: str, token: str, why: str) {
+	if media_picker_is_open(picker) {
+		choice_update(picker, token, note_of(token, why), actions_of(token));
+	} else {
+		show("Axis", "The request was not made. ${why}");
+	}
+}
+
+/* POSTs @body to @path for the card @token, for the @attempt-th time */
+fn post(picker: str, token: str, path: str, body: str, attempt: i64) {
+	if inflight() >= 4 {
+		failed(picker, token, TOO_MANY);
+		return;
+	}
+	let id = http_post("${opt("server")}/api/v1/${path}", body, "");
+	sent(id, "ask\n${picker}\n${token}\n${path}\n${body}\n${attempt}");
+}
+
+/* requests @token; @seasons is "" or a JSON list */
+fn request(picker: str, token: str, seasons: str) {
+	let kind = part(token, 0);
+	var path = "movies".dup();
+	var body = "{\"tmdb_id\":${part(token, 2)}".dup();
+	if kind == "series" {
+		path = "series".dup();
+	} else if kind == "book" {
+		path = "books".dup();
+		body = "{\"title_id\":${part(token, 1)}".dup();
+	} else if kind == "album" {
+		path = "albums".dup();
+		body = "{\"title_id\":${part(token, 1)}".dup();
+	}
+	if seasons != "" {
+		body = "${body},\"seasons\":${seasons}".dup();
+	}
+	let who = opt("asked_by").trim();
+	if who != "" {
+		body = "${body},\"for\":${quoted(who)}".dup();
+	}
+	post(picker, token, path, "${body}}", 1);
+}
+
+/* a button on a card */
+fn on_choice(ev: Event) -> own ?str {
+	if inflight() >= 4 {
+		failed(ev.name, ev.args, TOO_MANY);
+		return none;
+	}
+	if part(ev.args, 0) != "series" {
+		request(ev.name, ev.args, "");
+		return none;
+	}
+	/* which seasons there are, and which of them are missing */
+	let id = http_get("${opt("server")}/api/v1/titles/${part(ev.args, 1)}");
+	sent(id, "seasons\n${ev.name}\n${ev.args}\n${ev.body}");
+	return none;
+}
+
+/* A show's seasons: requests those that @button means.  Axis takes the
+ * numbers it listed; none at all means every season of a show it does not
+ * have, and nothing of one it has. */
+fn on_seasons(picker: str, token: str, button: str, body: str) {
+	let n = json_count(body, "title.seasons");
+	var first = 0;
+	var missing = "".dup();
+	for i in 0..n {
+		let number = num(body, "title.seasons.${i}.number");
+		if number > 0 {
+			if first == 0 || number < first {
+				first = number;
+			}
+			if val(body, "title.seasons.${i}.state") != "available" {
+				if missing == "" {
+					missing = "${number}".dup();
+				} else {
+					missing = "${missing},${number}".dup();
+				}
+			}
+		}
+	}
+	if button == "All seasons" && val(body, "title.state") == "absent" {
+		request(picker, token, "");
+		return;
+	}
+	if first == 0 {
+		failed(picker, token, "Axis knows no season of it yet.");
+		return;
+	}
+	if button == "All seasons" {
+		if missing == "" {
+			failed(picker, token, "Every season is there already.");
+			return;
+		}
+		request(picker, token, "[${missing}]");
+		return;
+	}
+	var wanted = first;
+	if button == "Latest season" {
+		wanted = num(body, "title.latest_season");
+	}
+	/* ",1,2," has ",2," when season 2 is missing */
+	if ",${missing},".split(",${wanted},").len() < 2 {
+		failed(picker, token, "Season ${wanted} is there already.");
+		return;
+	}
+	request(picker, token, "[${wanted}]");
+}
+
+/* a title was POSTed */
+fn on_asked(picker: str, token: str, path: str, sent_body: str, attempt: i64, status: str, body: str) {
+	let wait = num(body, "wait");
+	if val(body, "error") == "busy" && attempt == 1 && wait > 0 && wait <= BUSY_WAIT_MAX {
+		later("ask\n${picker}\n${token}\n${path}\n${sent_body}\n2", wait);
+		return;
+	}
+	let why = problem(status, body);
+	if why != "" {
+		failed(picker, token, why);
+		return;
+	}
+	/* Axis had it, and no season was switched on either */
+	var what = "title";
+	if path == "books" {
+		what = "book";
+	} else if path == "albums" {
+		what = "album";
+	}
+	var text = "Requested";
+	if val(body, "${what}.added") == "false" && json_count(body, "${what}.seasons") <= 0 {
+		text = "Axis has it already";
+	}
+	choice_update(picker, token, note_of(token, text), "");
+}
+
+/* ── answers and timers ───────────────────────────────────────────────── */
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = stored("req:${ev.name}");
+	if state == "" {
+		return none;
+	}
+	storage_delete("req:${ev.name}");
+	set_inflight(inflight() - 1);
+	let lines = state.lines();
+	let what = lines[0].dup();
+	let picker = lines[1].dup();
+
+	if what == "ask" {
+		on_asked(picker, lines[2], lines[3], lines[4], lines[5].parse_i64() ?? 2, ev.args, ev.body);
+		return none;
+	}
+	if what == "seasons" {
+		let why = problem(ev.args, ev.body);
+		if why != "" {
+			failed(picker, lines[2], why);
+		} else {
+			on_seasons(picker, lines[2], lines[3], ev.body);
+		}
+		return none;
+	}
+	/* a search for a window that is closed */
+	if !media_picker_is_open(picker) {
+		return none;
+	}
+	if what == "kinds" {
+		on_kinds(picker, ev.args, ev.body);
+	} else if what == "find" {
+		on_page(picker, lines[2], lines[3].parse_i64() ?? 1, lines[4].parse_i64() ?? ALBUM_TRIES, ev.args, ev.body);
+	}
+	return none;
+}
+
+fn on_timer(ev: Event) -> own ?str {
+	let state = stored(ev.name);
+	if state == "" {
+		return none;
+	}
+	storage_delete(ev.name);
+	let lines = state.lines();
+	if lines[0] == "ask" {
+		post(lines[1], lines[2], lines[3], lines[4], lines[5].parse_i64() ?? 2);
+	} else if media_picker_is_open(lines[1]) {
+		find(lines[1], lines[2], lines[3].parse_i64() ?? 1, lines[4].parse_i64() ?? ALBUM_TRIES);
+	}
+	return none;
+}
