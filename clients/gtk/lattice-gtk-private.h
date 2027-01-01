@@ -894,6 +894,11 @@ lattice_gtk_push_accounts_loaded(
 	LatticeGtkBackend *self
 );
 
+void
+lattice_gtk_push_window_changed(
+	LatticeGtkBackend *self
+);
+
 gboolean
 lattice_gtk_push_active(
 	LatticeGtkBackend *self,

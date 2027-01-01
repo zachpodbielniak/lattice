@@ -91,6 +91,11 @@ lattice_ios_previews_write(
 );
 
 void
+lattice_ios_push_set_badge(
+	guint count
+);
+
+void
 lattice_ios_push_withdraw(
 	const gchar *room_id
 );

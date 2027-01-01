@@ -3575,6 +3575,9 @@ on_window_active(
 	lattice_app_set_user_active(self->app, active);
 	if (active)
 		lattice_gtk_mark_all_seen(self);
+#ifdef LATTICE_GTK_IOS
+	lattice_gtk_push_window_changed(self);
+#endif
 }
 
 static void
