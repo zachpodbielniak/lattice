@@ -107,6 +107,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-cursor.c= | the message cursor | yes |
 | =lattice-gtk-message-actions.c= | the message menu and toolbar | yes |
 | =lattice-gtk-media.c= | pictures and avatars | yes, larger ones on a click (=media.auto_download_max_mb=) |
+| =lattice-gtk-file-preview.c= | reading a text file somebody sent ([[file:../../media/file-preview.org][file preview]]) | no: the file can be saved and opened |
 | =lattice-gtk-animation.c= | GIFs that play | yes, by =ui.gif_autoplay=, only while on screen |
 | =lattice-gtk-viewer.c= | the picture viewer | yes |
 | =lattice-gtk-code.c= | inline code in pills, code blocks in boxes (=ui.code_style=) | no: code keeps its one look, monospace on a tinted ground, whatever the option says |

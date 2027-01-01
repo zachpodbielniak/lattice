@@ -192,6 +192,7 @@ static const struct
 	{ "thread", BUILTIN_ROOM, "Reply in a thread on the newest message (terminal; elsewhere: the message's own menu)" },
 	{ "voice", BUILTIN_ROOM, "Record a voice message (terminal; GTK: the microphone button)" },
 	{ "play", BUILTIN_ROOM, "Play the newest voice message, or stop (terminal)" },
+	{ "read", BUILTIN_ROOM, "Read the newest text file sent here: Markdown, org, plain text, code" },
 	{ "acl", BUILTIN_ROOM, "Edit the room's server ACL (terminal; GTK: Room settings)" },
 	{ "restricted", BUILTIN_ROOM, "Let members of spaces join this room (terminal; GTK: Room settings)" },
 	{ "upgrade", BUILTIN_ROOM, "Upgrade this room to a new version (terminal; GTK: Room settings)" },

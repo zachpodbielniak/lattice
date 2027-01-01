@@ -54,6 +54,15 @@ G_BEGIN_DECLS
 #define LATTICE_DEMO_ROOM_ID "!lattice-dev:lattice.demo"
 
 /**
+ * LATTICE_DEMO_NOTES_MXC:
+ *
+ * A Markdown file the demo has (lattice_file_preview_render_async()).
+ *
+ * Since: 0.74.0
+ */
+#define LATTICE_DEMO_NOTES_MXC "mxc://lattice.demo/release-notes"
+
+/**
  * LATTICE_DEMO_CALL_ROOM_ID:
  *
  * The demo room with a call in progress ("Design sync").

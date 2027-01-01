@@ -192,6 +192,23 @@ rich_blocks(
 	return box;
 }
 
+/**
+ * lattice_gtk_rich_text_new:
+ * @rich: sanitized text
+ *
+ * @rich drawn as a message's is, outside of a transcript.
+ *
+ * Returns: (transfer floating): a label, or a box of blocks
+ */
+GtkWidget *
+lattice_gtk_rich_text_new(
+	LatticeRichText *rich
+){
+	if (lattice_rich_text_get_n_blocks(rich) > 0)
+		return rich_blocks(rich, FALSE);
+	return lattice_gtk_markup_label(lattice_rich_text_get_markup(rich), lattice_rich_text_get_text(rich));
+}
+
 /* Every message label under @widget at most @chars wide, and as wide as
  * its bubble, which would otherwise keep an empty side (an own bubble). */
 static void
@@ -747,7 +764,56 @@ on_play_clicked(
 		lattice_gtk_media_play(chat->backend, item);
 }
 
-/* A file: icon from its type, name, size, a download button. */
+static void
+show_preview(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	lattice_gtk_file_preview_show(chat->backend, lattice_timeline_item_get_media_mxc(item),
+	                              lattice_timeline_item_get_media_filename(item),
+	                              lattice_timeline_item_get_media_mimetype(item));
+}
+
+static void
+on_preview_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	show_preview(user_data, g_object_get_data(G_OBJECT(button), "lattice-item"));
+}
+
+/* A click on the card beside its buttons. */
+static void
+on_card_released(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+
+	if (n_press == 1 && gtk_widget_contains(widget, x, y))
+		show_preview(user_data, g_object_get_data(G_OBJECT(widget), "lattice-item"));
+}
+
+/* A click on @part of a card shows the file, too. */
+static void
+preview_on_click(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *part
+){
+	GtkGesture *click = gtk_gesture_click_new();
+
+	g_object_set_data_full(G_OBJECT(part), "lattice-item", g_object_ref(item), g_object_unref);
+	g_signal_connect(click, "released", G_CALLBACK(on_card_released), chat);
+	gtk_widget_add_controller(part, GTK_EVENT_CONTROLLER(click));
+	gtk_widget_set_cursor_from_name(part, "pointer");
+}
+
+/* A file: icon from its type, name, size, a download button, and a preview
+ * of text. */
 static GtkWidget *
 file_card(
 	LatticeGtkChat      *chat,
@@ -789,6 +855,22 @@ file_card(
 	gtk_box_append(GTK_BOX(text), caption(size, "lattice-meta"));
 	gtk_box_append(GTK_BOX(card), text);
 
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_FILE &&
+	    lattice_timeline_item_get_media_mxc(item) != NULL &&
+	    lattice_file_preview_is_supported(lattice_timeline_item_get_media_filename(item), mime,
+	                                      lattice_timeline_item_get_media_size(item)))
+	{
+		preview_on_click(chat, item, icon);
+		preview_on_click(chat, item, text);
+		button = gtk_button_new_from_icon_name("view-reveal-symbolic");
+		gtk_widget_add_css_class(button, "flat");
+		gtk_widget_add_css_class(button, "circular");
+		gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+		gtk_widget_set_tooltip_text(button, "Preview");
+		g_object_set_data_full(G_OBJECT(button), "lattice-item", g_object_ref(item), g_object_unref);
+		g_signal_connect(button, "clicked", G_CALLBACK(on_preview_clicked), chat);
+		gtk_box_append(GTK_BOX(card), button);
+	}
 	button = gtk_button_new_from_icon_name("folder-download-symbolic");
 	gtk_widget_add_css_class(button, "flat");
 	gtk_widget_add_css_class(button, "circular");

@@ -34,6 +34,7 @@
  *   lattice-gtk-media.c     thumbnails, avatars, the image viewer,
  *                           downloads and playback
  *   lattice-gtk-composer-emoji.c  custom emoji as pictures in the composer
+ *   lattice-gtk-file-preview.c  a text file's contents in a dialog
  *   lattice-gtk-animation.c animated images: a GdkPaintable over the
  *                           library's frames, played only while on screen
  *   lattice-gtk-media-picker.c  a plugin's media picker (/gif-search): a
@@ -1730,6 +1731,11 @@ lattice_gtk_markup_label(
 	const gchar *plain
 );
 
+GtkWidget *
+lattice_gtk_rich_text_new(
+	LatticeRichText *rich
+);
+
 gboolean
 lattice_gtk_markup_parses(
 	const gchar *markup
@@ -2128,6 +2134,21 @@ lattice_gtk_media_save_mxc(
 	LatticeGtkBackend *self,
 	const gchar       *mxc,
 	const gchar       *filename
+);
+
+/* lattice-gtk-file-preview.c: reading a text file somebody sent */
+void
+lattice_gtk_file_preview_show_newest(
+	LatticeGtkBackend *self,
+	GListModel        *timeline
+);
+
+void
+lattice_gtk_file_preview_show(
+	LatticeGtkBackend *self,
+	const gchar       *mxc,
+	const gchar       *filename,
+	const gchar       *mimetype
 );
 
 void

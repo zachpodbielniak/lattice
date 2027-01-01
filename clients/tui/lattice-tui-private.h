@@ -643,6 +643,12 @@ lattice_tui_reader_open(
 	const gchar       *text
 );
 
+/* /read: the newest text file of the open room */
+void
+lattice_tui_reader_read_file(
+	LatticeTuiBackend *self
+);
+
 void
 lattice_tui_reader_draw(
 	LatticeTuiBackend *self

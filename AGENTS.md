@@ -51,6 +51,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - Media from strangers is size-bounded before decode and decoded at display size (`media.auto_download_max_mb`, `stickers.max_size_kb`).
 - Animated images are decoded only by the library (`lattice_media_decode_animation()`, glycin's sandboxed loaders): input capped and sniffed, the source size checked from the header before any frame, every returned frame's format, size and length checked, at most `LATTICE_ANIMATION_MAX_FRAMES` frames and `LATTICE_ANIMATION_MAX_BYTES` decoded (refused whole, never cut short), delays floored. Never use gdk-pixbuf's (deprecated) animation API, never select glycin's unsandboxed loader, and never show glycin's error text. macOS has no glycin: there ImageIO decodes, only in the loader process of `lattice-animation-darwin.c`, which denies itself everything before it reads the image; never decode frames there without that sandbox, and frontends ask `lattice_app_can_animate_in_room()` first (`media.macos.animate_encrypted` is off and `SECURITY`). Frontends play frames only while one is on screen (`docs/media/animated-images.org`).
 - HEIC (iPhone photos) is decoded only by glycin's sandboxed loader, Android's decoder or WebKit's process on iOS (`clients/ios/lattice-ios-heic.m`), never by a gdk-pixbuf loader in this process; without one it is refused in words the frontend shows (`docs/media/animated-images.org`, "HEIC photos").
+- Text files are previewed only when the user opens one (`src/media/lattice-file-preview.c`, `docs/media/file-preview.org`): at most `LATTICE_FILE_PREVIEW_MAX_BYTES`, valid UTF-8 without NUL bytes, and always through the sanitizer; never draw a file's text another way, and never render `.html` as HTML.
 - Custom emoji (`<img data-mx-emoticon>`) survive the sanitizer only with an `mxc://` source; their height is bounded (256 px) and a width is never kept. Any other source falls back to the shortcode as text; every newly allowed attribute gets negative tests in `test-render-sanitizer` / `test-emotes`.
 - Locations never load a map: coordinates are text, and the OpenStreetMap or `geo:` link opens only on the user's click. `geo:` URIs go through matrix-glib's parser before anything is drawn. The location portal is asked only on "Use my location" and is never auto-started.
 - Room previews and space hierarchies are a stranger's data: names and topics are cleaned to one line, avatars are `mxc://` only, `via` lists hold server names only (at most `LATTICE_SPACE_MAX_VIA`), and a space can only pull rooms the account already holds into its room-list filter.
@@ -240,6 +241,7 @@ src/model/                   timeline and room list models, runs, LatticeFollow,
 src/media/                   lattice-media: type sniffing, EXIF/GPS stripping, upload preparation (gdk-pixbuf optional);
                              lattice-animation: LatticeAnimation (GIF/WebP/APNG frames through glycin, bounded),
                              ui.gif_autoplay (lattice_media_gif_autoplay_effective());
+                             lattice-file-preview: a text file somebody sent, as sanitized LatticeRichText;
                              lattice-voice: waveforms, the recording pipeline description, recording paths
 src/account/                 LatticeAccount, LatticeAccountManager, LatticeRoom, LatticeHomeserver, LatticeNotifier,
                              LatticeSecretPrompt, the SSO/OIDC loopback listener (lattice-loopback.c, private);
@@ -270,7 +272,7 @@ clients/lattice-video-client.c  playing video, clients/lattice-scan-client.c a Q
 clients/lattice-locate-client.c  "Use my location" from the location portal: shared by GTK and libregnum
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
                              accounts,account-admin,login,room-settings,directory,prefs,security,media,animation,export,scan,
-                             notifications,threads,poll,game,spaces,moderation,emote,lock,voice,plugins,pushers,composer-emoji,
+                             notifications,threads,poll,game,spaces,moderation,emote,lock,voice,plugins,pushers,composer-emoji,file-preview,
                              call,media-picker,stickers,people,room-addresses,code}.c
 clients/web/                 LatticeWebBackend (htmx-glib): lattice-web-{backend (server, guard, sessions, SSE),render,routes,picker}.c
 clients/lrg/                 LatticeLrgBackend (libregnum, LRG_BACKEND=1): lattice-lrg-{backend,surface (window, frame loop),scene,shaders,view,
