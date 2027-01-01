@@ -1,0 +1,18 @@
+#+title: Built-in emoji: provenance
+#+description: Where the custom emoji compiled into lattice come from
+#+authors: averagenative
+#+created: 2026-12-31
+
+* What is here
+
+89 custom emoji made and chosen by averagenative, a contributor, and given to lattice. =index.tsv= lists them; =docs/stickers/index.org= says how they are used. Text chunks and dates were taken out of the PNG files; the pixels are unchanged.
+
+* What is not settled
+
+Most are lettering and signs. These show, or seem to be based on, somebody else's photograph, drawing, character or name, and no licence for that is on record:
+
+- People: =acarl_runq=, =dan-no=, =hidethepain=, =hidethepain-2=, =nice-transparent=, =plz-help-me=, =question-face=, =sweater-gate=. By the contributor's account the real people among them are the contributor and the maintainer; =hidethepain=, =hidethepain-2= and =question-face= look like known memes and should be looked at.
+- Characters: =yikes_sign=.
+- Pictures: =air_conditioner=, =awk2=, =dumpster-fire-blue=, =frog-wow-exciting=, =mapossum=, =opossum=, =possum_bobble=, =sametbh=, =small_computer=, =tater-tot=, =tire-fire=.
+
+To leave one out, delete its picture and its line in =index.tsv= before the release that would bring it.

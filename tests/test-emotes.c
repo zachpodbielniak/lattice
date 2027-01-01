@@ -618,6 +618,90 @@ pack_at(
 	return pack;
 }
 
+/* The packs an account has besides its own and its rooms': lattice's, once
+ * its pictures are on a server. */
+static guint
+n_builtin(void)
+{
+	return lattice_sticker_pack_get_builtin() != NULL ? 1 : 0;
+}
+
+/*
+ * The emoji that come with lattice: in every room, after everyone's own,
+ * sent by their address, and shown without asking a server for them.
+ */
+static void
+test_builtin(void)
+{
+	Fixture f = { 0 };
+	LatticeStickerPack *pack = lattice_sticker_pack_get_builtin();
+	LatticeChatController *controller;
+	GListModel *stickers;
+	GListModel *packs;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *last = NULL;
+	guint i;
+
+	if (pack == NULL)
+	{
+		g_test_skip("the built-in emoji are on no server yet");
+		return;
+	}
+	g_assert_true(lattice_sticker_pack_get_builtin() == pack);
+	g_assert_cmpint(lattice_sticker_pack_get_source(pack), ==, LATTICE_STICKER_PACK_SOURCE_BUILTIN);
+	stickers = lattice_sticker_pack_get_stickers(pack);
+
+	fixture_init(&f, FALSE, 0);
+	packs = lattice_account_get_emote_packs(f.account, PLAIN_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(packs) == 3);
+	g_assert_cmpint(lattice_sticker_pack_get_source(pack_at(packs, 0)), ==, LATTICE_STICKER_PACK_SOURCE_USER);
+	g_assert_true(pack_at(packs, 2) == pack);
+	{
+		/* they are for text and reactions, and nobody's to change */
+		g_autoptr(GListModel) picker = lattice_app_get_sticker_packs(f.app, PLAIN_ROOM, LATTICE_STICKER_USAGE_STICKER);
+		g_autoptr(GListModel) own = lattice_account_list_own_emoji(f.account, PLAIN_ROOM);
+
+		for (i = 0; i < g_list_model_get_n_items(picker); i++)
+			g_assert_true(pack_at(picker, i) != pack);
+		for (i = 0; i < g_list_model_get_n_items(own); i++)
+			g_assert_true(pack_at(own, i) != pack);
+	}
+
+	/* every picture is here, is one, and no server was asked */
+	for (i = 0; i < g_list_model_get_n_items(stickers); i++)
+	{
+		g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, i);
+		g_autoptr(GBytes) bytes = NULL;
+		g_autofree gchar *mimetype = NULL;
+		GAsyncResult *result = NULL;
+
+		last = lattice_sticker_get_url(sticker);
+		lattice_account_download_media_async(f.account, last, 64, 64, NULL, mock_store_result, &result);
+		mock_await(&result);
+		bytes = lattice_account_download_media_finish(f.account, result, &mimetype, &error);
+		g_object_unref(result);
+		g_assert_no_error(error);
+		g_assert_cmpint((gint64)g_bytes_get_size(bytes), ==, lattice_sticker_get_size(sticker));
+		g_assert_cmpstr(mimetype, ==, lattice_sticker_get_mimetype(sticker));
+		if (text == NULL)
+			text = g_strdup_printf("look :%s:", lattice_sticker_get_shortcode(sticker));
+		if (i == 0)
+			g_object_set_data_full(G_OBJECT(f.account), "test-first", g_strdup(last), g_free);
+	}
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v1/media/download/"), ==, 0);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v1/media/thumbnail/"), ==, 0);
+
+	/* a message carries the address, for the clients that have no such emoji */
+	controller = lattice_app_get_chat_controller(f.app, PLAIN_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, text, NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" PLAIN_ROOM "/send/m.room.message/") == 1);
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" PLAIN_ROOM "/send/")->body,
+	                        g_object_get_data(G_OBJECT(f.account), "test-first")));
+	fixture_clear(&f);
+}
+
 static void
 test_account_sources(void)
 {
@@ -635,7 +719,7 @@ test_account_sources(void)
 	fixture_init(&f, FALSE, 0);
 	packs = lattice_account_get_emote_packs(f.account, EMO_ROOM);
 	/* the user's pack, the room's two, the enabled room's: four */
-	TH_WAIT_UNTIL(g_list_model_get_n_items(packs) == 4);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(packs) == 4 + n_builtin());
 	pack = pack_at(packs, 0);
 	g_assert_cmpint(lattice_sticker_pack_get_source(pack), ==, LATTICE_STICKER_PACK_SOURCE_USER);
 	g_assert_cmpstr(lattice_sticker_pack_get_display_name(pack), ==, "Mine");
@@ -657,7 +741,7 @@ test_account_sources(void)
 
 	/* another room: the user's and the enabled pack only */
 	plain = lattice_account_get_emote_packs(f.account, PLAIN_ROOM);
-	g_assert_cmpuint(g_list_model_get_n_items(plain), ==, 2);
+	g_assert_cmpuint(g_list_model_get_n_items(plain), ==, 2 + n_builtin());
 	g_assert_true(lattice_account_get_emote_room_enabled(f.account, OTHER_ROOM, ""));
 	g_assert_false(lattice_account_get_emote_room_enabled(f.account, EMO_ROOM, ""));
 	g_assert_true(lattice_account_can_publish_room_pack(f.account, EMO_ROOM));
@@ -705,7 +789,7 @@ test_account_sources(void)
 		TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
 		th_spin(30);
 	}
-	g_assert_cmpuint(g_list_model_get_n_items(packs), ==, 1);
+	g_assert_cmpuint(g_list_model_get_n_items(packs), ==, 1 + n_builtin());
 	g_assert_cmpint(lattice_sticker_pack_get_source(pack_at(packs, 0)), ==, LATTICE_STICKER_PACK_SOURCE_USER);
 	g_assert_false(lattice_account_get_emote_room_enabled(f.account, OTHER_ROOM, ""));
 	fixture_clear(&f);
@@ -1795,6 +1879,7 @@ main(
 	g_test_add_func("/emotes/completion", test_completion);
 	g_test_add_func("/emotes/controller", test_controller);
 	g_test_add_func("/emotes/account-sources", test_account_sources);
+	g_test_add_func("/emotes/builtin", test_builtin);
 	g_test_add_func("/emotes/reactors", test_reactors);
 	g_test_add_func("/emotes/reaction-names", test_reaction_names);
 	g_test_add_func("/emotes/publish", test_publish);

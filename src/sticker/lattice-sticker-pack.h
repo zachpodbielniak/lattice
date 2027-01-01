@@ -69,6 +69,8 @@ G_BEGIN_DECLS
  * @LATTICE_STICKER_PACK_SOURCE_ROOM: a room's pack (`im.ponies.room_emotes`
  *   state); lattice_sticker_pack_get_room_id() and
  *   lattice_sticker_pack_get_state_key() say which
+ * @LATTICE_STICKER_PACK_SOURCE_BUILTIN: the emoji that come with lattice
+ *   (lattice_sticker_pack_get_builtin()); since 0.74.0
  *
  * Where a #LatticeStickerPack comes from.  Values are append-only.
  */
@@ -76,7 +78,8 @@ typedef enum
 {
 	LATTICE_STICKER_PACK_SOURCE_LOCAL,
 	LATTICE_STICKER_PACK_SOURCE_USER,
-	LATTICE_STICKER_PACK_SOURCE_ROOM
+	LATTICE_STICKER_PACK_SOURCE_ROOM,
+	LATTICE_STICKER_PACK_SOURCE_BUILTIN
 } LatticeStickerPackSource;
 
 GType
@@ -99,6 +102,9 @@ lattice_sticker_pack_new(
 	const gchar  *display_name,
 	GError      **error
 );
+
+LatticeStickerPack *
+lattice_sticker_pack_get_builtin(void);
 
 LatticeStickerPack *
 lattice_sticker_pack_new_from_dir(
