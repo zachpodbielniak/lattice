@@ -128,7 +128,7 @@ ui:
   # one of: dashboard|first-room, default: dashboard
   start_page: dashboard
 
-  # Show an icon with the unread count in the desktop's tray (GTK). The desktop needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks first: the unread total, encrypted rooms included, is then readable by the panel and any program on the session bus, whatever notifications.show_content says.
+  # Show an icon with the unread count in the desktop's tray, on macOS in the menu bar (GTK). A Linux desktop needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks first: the unread total, encrypted rooms included, is then readable by who sees the screen, and on Linux by the panel and any program on the session bus, whatever notifications.show_content says.
   # type: boolean, default: false
   tray: false
 
@@ -140,7 +140,7 @@ ui:
   # type: boolean, default: true
   background: true
 
-  # Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit.
+  # Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); without one, closing quits (GTK). Ctrl+Q (Cmd+Q on macOS) and Quit in the icon's menu always quit.
   # type: boolean, default: false
   close_to_tray: false
 

@@ -49,6 +49,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-poll.c= | the poll card (answer buttons with the library's labels and bars, the summary, "End poll"), the location card ("Open map", "Copy geo: link"), the live-location bar above the transcript, the "New poll" and "Share location" dialogs and their composer buttons |
 | =lattice-gtk-game.c= | the GAME row's card (chess board, Battleship seas, card table), the pop-out window, the promotion and resignation dialogs, "New game" |
 | =lattice-gtk-tray.c= | the window shown, hidden in the tray and quit, the tray's signals, one window per account store, the notice on the two tray options in the preferences |
+| =lattice-gtk-menu-bar.m= | macOS: the icon in the menu bar and its menu (AppKit), in the tray's place |
 | =lattice-gtk-tray-icon.c= | the tray icon's pictures (cairo): a hexagon of the logo on a dark tile, with the count in a red badge |
 | =lattice-gtk-notifications.c= | the account's notification rules (switches and keywords) on the Notifications page, and a room's notification level in its settings |
 
@@ -341,6 +342,7 @@ With an account signed in and no room open, the main pane shows the dashboard in
 Two options, both off by default: =ui.tray= puts an icon in the desktop's tray, and =ui.close_to_tray= makes closing the window hide it there while lattice keeps running. Both apply at once.
 
 - *The icon* is a StatusNotifierItem (the library's =LatticeTray=; the desktop needs a tray: KDE has one, GNOME with the AppIndicator extension). It shows how many messages are unread in all rooms of every signed-in account (=1= to =99=, then =99+=), and its tooltip says the number; it never carries a message, a room or a person, and no count while the app lock is closed. Its menu has *Show lattice*, *Hide lattice* (while the window is shown) and *Quit lattice*. On a desktop without a tray everything works as before, and the two rows in the preferences say that there is no icon.
+- *On macOS* the icon is in the menu bar (=lattice-gtk-menu-bar.m=): the hexagon in one colour, which macOS picks, and the count beside it. A click opens the menu, which has one entry for *Show lattice* and *Hide lattice*. The window shows it, also as a client of the daemon, which has no icon there: it is gone once lattice quits, while the daemon runs on. A click on the Dock's icon brings a hidden window back too, and Cmd+Q quits like Ctrl+Q.
 - *Closing* hides the window only while the icon is really shown (=lattice_tray_get_close_hides()=); otherwise it quits. Should the icon go while the window is hidden, the window comes back by itself: five seconds later, or once the screen is unlocked (GNOME turns extensions off behind its lock screen). A tray that restarts within that time just gets the icon again.
 - *Quitting* is Ctrl+Q, =M-x quit= and the menu's Quit, also while the lock page is up. It ends lattice with its pop-out windows (a video, a game); before, a pop-out left open kept a lattice without its window running. A recovery key that is not confirmed as saved still holds the window: it is shown then.
 - *Hidden is not read*: messages that arrive stay unread and notify, for the room that was open too, and your presence goes idle. Every draft is saved. The microphone and the camera close (what was recorded waits in the preview), and what plays in the window pauses; a pop-out plays on. A call you are in goes on, and a notification says so; a call that comes in is a notification that says neither who nor where. A thread, like a room, is marked read only while the window has the focus; coming back marks what is on screen.
@@ -376,7 +378,7 @@ The AI features ([[file:../ai/index.org][docs/ai]]) are the library's; GTK draws
 | Escape | close completion, else leave reply or edit mode |
 | Tab, Up, Down | in completion: accept, move |
 | Ctrl+, | preferences |
-| Ctrl+Q | quit (also with =ui.close_to_tray= on) |
+| Ctrl+Q (macOS: Cmd+Q too) | quit (also with =ui.close_to_tray= on) |
 
 The main menu's "Keyboard Shortcuts" lists them.
 
