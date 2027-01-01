@@ -460,6 +460,16 @@ open_react(
 			lattice_timeline_item_get_event_id(g_object_get_data(G_OBJECT(row), "lattice-item")), row, 60, 10);
 }
 
+/* The same with as many custom emoji as a busy room has. */
+static void
+open_react_many(
+	LatticeGtkBackend *self
+){
+	open_react(self);
+	if (fit.other != NULL)
+		lattice_gtk_emoji_chooser_smoke(fit.other, 90);
+}
+
 /*
  * show_locked_out:
  *
@@ -551,6 +561,7 @@ static const FitStep STEPS[] =
 	{ "message-menu", open_message_menu },
 	{ "completion", open_completion },
 	{ "react", open_react },
+	{ "react-many", open_react_many },
 	{ "chess", open_chess },
 	{ "battleship", open_battleship },
 	{ "blackjack", open_blackjack },
