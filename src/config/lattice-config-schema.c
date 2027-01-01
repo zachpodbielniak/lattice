@@ -125,10 +125,10 @@ static const LatticeConfigOption schema[] = {
 	  "What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or "
 	  "`first-room` (the first room of the list)." },
 	{ "ui.tray", B, SC, "false", NULL, 0, 0, NULL,
-	  "Show an icon with the unread count in the desktop's tray (GTK). The desktop needs a tray: KDE has one, "
-	  "GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks "
-	  "first: the unread total, encrypted rooms included, is then readable by the panel and any program on the "
-	  "session bus, whatever notifications.show_content says." },
+	  "Show an icon with the unread count in the desktop's tray, on macOS in the menu bar (GTK). A Linux desktop "
+	  "needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks "
+	  "first: the unread total, encrypted rooms included, is then readable by who sees the screen, and on Linux "
+	  "by the panel and any program on the session bus, whatever notifications.show_content says." },
 	{ "ui.share_rooms", B, NF, "true", NULL, 0, 0, NULL,
 	  "Offer the rooms you wrote in last in Android's share sheet, and on a long press on lattice's icon (GTK on "
 	  "Android). Android then keeps the names and pictures of up to eight rooms outside of lattice, and shows them "
@@ -139,7 +139,7 @@ static const LatticeConfigOption schema[] = {
 	  "switched off, or Android ended lattice, open it once. Off, messages come in when you open lattice." },
 	{ "ui.close_to_tray", B, NF, "false", NULL, 0, 0, NULL,
 	  "Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); "
-	  "without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit." },
+	  "without one, closing quits (GTK). Ctrl+Q (Cmd+Q on macOS) and Quit in the icon's menu always quit." },
 	{ "ui.tui", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Terminal backend settings." },
 	{ "ui.tui.keymap", E, NF, "vi", "vi|emacs", 0, 0, NULL,

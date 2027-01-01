@@ -90,6 +90,13 @@ typedef struct _LatticeGtkBackground LatticeGtkBackground;
 #define LATTICE_GTK_ANDROID (0)
 #endif
 
+/* the tray is macOS's menu bar (lattice-gtk-menu-bar.m) */
+#if defined(__APPLE__) && !defined(LATTICE_GTK_IOS)
+#define LATTICE_GTK_MENU_BAR (1)
+#else
+#define LATTICE_GTK_MENU_BAR (0)
+#endif
+
 /* Transcript geometry, in pixels. */
 #define LATTICE_GTK_AVATAR      (36)
 #define LATTICE_GTK_MAX_PANES   (6)
@@ -1399,6 +1406,11 @@ lattice_gtk_file_dialog_photos(
 	gboolean       videos
 );
 
+void
+lattice_gtk_file_dialog_avatar(
+	GtkFileDialog *dialog
+);
+
 gint
 lattice_gtk_timeline_margin(
 	LatticeGtkChat *chat
@@ -2416,6 +2428,12 @@ lattice_gtk_composer_type(
 	LatticeGtkChat *chat
 );
 
+/* make gui-smoke: what the completion list shows (lattice-gtk-composer.c) */
+void
+lattice_gtk_composer_completion_smoke(
+	LatticeGtkChat *chat
+);
+
 void
 lattice_gtk_composer_set_text(
 	LatticeGtkChat *chat,
@@ -2590,6 +2608,12 @@ lattice_gtk_room_addresses_smoke(
 );
 
 /* lattice-gtk-emoji.c, make gui-smoke */
+void
+lattice_gtk_emoji_chooser_smoke(
+	GtkWidget *chooser,
+	guint      n
+);
+
 void
 lattice_gtk_emoji_smoke(
 	LatticeGtkBackend *self,
@@ -3160,6 +3184,22 @@ lattice_gtk_touch_smoke(
 GVariant *
 lattice_gtk_tray_icon_new(
 	const gchar *count
+);
+
+/* lattice-gtk-menu-bar.m (LATTICE_GTK_MENU_BAR) */
+void
+lattice_gtk_menu_bar_update(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_menu_bar_leave_full_screen(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_menu_bar_stop(
+	void
 );
 
 #endif /* LATTICE_GTK_PRIVATE_H */

@@ -190,7 +190,7 @@ struct _LatticeTray
 	GObject          parent_instance;
 
 	LatticeApp      *app;
-	GDBusConnection *bus;
+	GDBusConnection *bus;              /* NULL: the frontend shows the icon itself */
 	gboolean         daemon;           /* the daemon's icon, not a window's */
 
 	/* the desktop's side */
@@ -203,6 +203,7 @@ struct _LatticeTray
 	guint            retries;
 
 	/* our side, while ui.tray is on */
+	gboolean         published;        /* without a bus: that is all there is */
 	gchar           *service;          /* org.kde.StatusNotifierItem-PID-N */
 	guint            name_id;
 	gboolean         name_owned;
@@ -1221,7 +1222,8 @@ publish(
 	g_autoptr(GDBusNodeInfo) menu = NULL;
 	g_autoptr(GError) error = NULL;
 
-	if (self->name_id != 0)
+	self->published = TRUE;
+	if (self->bus == NULL || self->name_id != 0)
 		return;
 	item = g_dbus_node_info_new_for_xml(item_xml, NULL);
 	menu = g_dbus_node_info_new_for_xml(menu_xml, NULL);
@@ -1249,6 +1251,7 @@ static void
 unpublish(
 	LatticeTray *self
 ){
+	self->published = FALSE;
 	if (self->registering != NULL)
 		g_cancellable_cancel(self->registering);
 	g_clear_object(&self->registering);
@@ -1274,8 +1277,8 @@ static void
 update_shown(
 	LatticeTray *self
 ){
-	gboolean available = self->watcher != NULL && self->host;
-	gboolean shown = available && self->registered && self->item_id != 0;
+	gboolean available = self->bus == NULL || (self->watcher != NULL && self->host);
+	gboolean shown = self->bus == NULL ? self->published : available && self->registered && self->item_id != 0;
 	gboolean available_changed = available != self->available;
 	gboolean shown_changed = shown != self->shown;
 
@@ -1481,7 +1484,10 @@ on_grace_over(
 	LatticeTray *self = LATTICE_TRAY(user_data);
 
 	self->grace_id = 0;
-	ask_saver(self, 0);
+	if (self->bus != NULL)
+		ask_saver(self, 0);
+	else if (!self->shown && !self->window_visible)
+		ask_show(self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -1494,12 +1500,9 @@ lattice_tray_dispose(
 	LatticeTray *self = LATTICE_TRAY(object);
 
 	g_clear_handle_id(&self->refresh_id, g_source_remove);
-	if (self->bus != NULL)
-	{
-		lost_end(self);
-		unpublish(self);
-		watcher_gone(self);
-	}
+	lost_end(self);
+	unpublish(self);
+	watcher_gone(self);
 	g_clear_handle_id(&self->watch_id, g_bus_unwatch_name);
 	if (self->app != NULL)
 	{
@@ -1652,7 +1655,7 @@ tray_new(
 
 	self = g_object_new(LATTICE_TYPE_TRAY, NULL);
 	self->app = g_object_ref(app);
-	self->bus = g_object_ref(bus);
+	self->bus = bus != NULL ? g_object_ref(bus) : NULL;
 	self->daemon = daemon;
 	g_signal_connect(lattice_app_get_config(app), "changed::ui.tray", G_CALLBACK(on_option_changed), self);
 	if (daemon)
@@ -1665,6 +1668,11 @@ tray_new(
 	refresh(self);
 	if (wanted(self))
 		publish(self);
+	if (bus == NULL)
+	{
+		update_shown(self);
+		return self;
+	}
 	self->watch_id = g_bus_watch_name_on_connection(bus, WATCHER_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
 	                                                on_watcher_appeared, on_watcher_vanished, self, NULL);
 	return self;
@@ -1698,6 +1706,29 @@ lattice_tray_new(
 	g_return_val_if_fail(LATTICE_IS_APP(app), NULL);
 	g_return_val_if_fail(G_IS_DBUS_CONNECTION(bus), NULL);
 	return tray_new(app, bus, FALSE);
+}
+
+/**
+ * lattice_tray_new_for_frontend:
+ * @app: the app
+ *
+ * The same without a session bus, for a desktop whose icons only its own
+ * toolkit can show: the menu bar of macOS.  There always is a tray then, and
+ * the icon is in it as long as ui.tray is on: the frontend shows one while
+ * #LatticeTray:shown, with #LatticeTray:count-label and
+ * #LatticeTray:tooltip, and does by itself what its menu says.
+ * lattice_tray_set_icon() is not needed.
+ *
+ * Returns: (transfer full): a new #LatticeTray
+ *
+ * Since: 0.77.0
+ */
+LatticeTray *
+lattice_tray_new_for_frontend(
+	LatticeApp *app
+){
+	g_return_val_if_fail(LATTICE_IS_APP(app), NULL);
+	return tray_new(app, NULL, FALSE);
 }
 
 /**

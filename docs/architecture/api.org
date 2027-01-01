@@ -261,6 +261,7 @@ The KDE StatusNotifierItem interface and its menu (=com.canonical.dbusmenu=) ove
 | Function | Meaning |
 |----------+---------|
 | =lattice_tray_new(app, bus)= | follows =ui.tray=, the desktop's tray, every account's unread messages (or the demo's) and the app lock |
+| =lattice_tray_new_for_frontend(app)= | the same without a session bus, for an icon the frontend shows itself while =shown= (macOS's menu bar) |
 | =lattice_tray_get_available(self)= / =_get_shown(self)= | the desktop has a tray with something that draws icons; ours is in it now |
 | =lattice_tray_get_close_hides(self)= | what closing the window does: =TRUE= to hide it (=ui.close_to_tray= and =shown=), =FALSE= to quit |
 | =lattice_tray_get_count_label(self)= / =_get_tooltip(self)= | "" / "3" / "99+" to draw into the icon; "3 unread messages"; both empty while locked |

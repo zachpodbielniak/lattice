@@ -159,6 +159,16 @@ fit_phone () {
 			failed=1
 		fi
 	done
+	# many custom emoji have half of the emoji chooser at least
+	for name in upright touch
+	do
+		if ! grep -qE '^gui-smoke: emoji chooser: its own [0-9]+ px, custom [0-9]+ px: half at least$' "${build}/gui-smoke-fit-${name}.log"
+		then
+			grep '^gui-smoke: emoji chooser' "${build}/gui-smoke-fit-${name}.log" >&2 || true
+			echo "gui-smoke: fit (${name}): the custom emoji have too little of the emoji chooser" >&2
+			failed=1
+		fi
+	done
 	# messages that wrap were among them, or that check saw nothing
 	for name in rooms-upright rooms-text rooms-side rooms-unfolded rooms-desktop
 	do
@@ -1421,6 +1431,24 @@ EDITOR
 		keys_expect 'in the thread, row marked'
 		keys_expect 'gui-smoke: composer "abc", keyboard in the transcript'
 		echo 'gui-smoke: real keys: Escape in a thread composer, then j / k in the thread: as expected'
+		# the completion list: what Down chooses past the last row in sight
+		# is scrolled to, and Up from the first goes to the last
+		rm -rf "${home}/completion"
+		mkdir -p "${home}/completion"
+		for keys in 'Shift : s m Down Down Down Down Down Down Down Down Down Down Down Down|12' 'Shift : s m Up|34'
+		do
+			tools/lattice-headless.sh env HOME="${home}/completion" XDG_CONFIG_HOME="${home}/completion/config" \
+				XDG_DATA_HOME="${home}/completion/data" XDG_STATE_HOME="${home}/completion/state" \
+				XDG_CACHE_HOME="${home}/completion/cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
+				LATTICE_GUI_SMOKE_REPORT_MS=14000 LATTICE_SCREENSHOT_WAIT_MS=15000 \
+				LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-completion-${keys#*|}.png")" \
+				python3 -I tests/gi/real-keys.py "${keys%|*}" -- \
+				"${build}/lattice" --demo --backend gtk > "${keys_log}" 2>&1 || { tail -20 "${keys_log}" >&2; exit 1; }
+			keys_expect "gui-smoke: completion: 35 offered, ${keys#*|} chosen, in sight"
+			rm -rf "${home}/completion"
+			mkdir -p "${home}/completion"
+		done
+		echo 'gui-smoke: real keys: the completion list scrolls to what Up and Down choose: as expected'
 		# a real pointer (tests/gi/real-drag.py): the room list's edge,
 		# dragged wider, put back with a double click, dragged again
 		tools/lattice-headless.sh --size 1100x720 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \

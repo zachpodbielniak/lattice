@@ -396,6 +396,7 @@ CLIENT_SOURCES = clients/main.c clients/lattice-daemon-main.c clients/lattice-lo
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o) \
+                 $(if $(filter 110,$(DARWIN)$(GTK)$(IOS)),$(OBJDIR)/clients/gtk/lattice-gtk-menu-bar.o) \
                  $(if $(filter 1,$(IOS)),$(OBJDIR)/clients/ios/lattice-ios-key.o \
                  $(OBJDIR)/clients/ios/lattice-ios-notify.o \
                  $(if $(filter 1,$(GTK)),$(OBJDIR)/clients/ios/lattice-ios-push.o \
@@ -584,6 +585,10 @@ $(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEAD
 
 # the iOS Keychain and Face ID (IOS=1)
 $(OBJDIR)/clients/ios/%.o: clients/ios/%.m $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
+	$(CC) $(CLIENT_ALL_CFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
+
+# the menu bar of macOS
+$(OBJDIR)/clients/gtk/%.o: clients/gtk/%.m $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	$(CC) $(CLIENT_ALL_CFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 
 # ── libregnum (LRG_BACKEND=1) ──────────────────────────────────────────
