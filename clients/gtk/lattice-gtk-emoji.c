@@ -24,9 +24,9 @@
 /* what the strip and the dialog show at most; ":" completion and M-x
  * remove-emoji have them all */
 #define STRIP_MAX (300)
-/* how tall they get before they scroll: three lines and a bit of the
- * next, so that it shows there is more */
-#define STRIP_HEIGHT_MAX (124)
+/* how tall the chooser's own emoji and these get before they scroll: the
+ * same for both.  What few custom ones leave, the chooser's own get. */
+#define HALF_HEIGHT (222)
 /* looked through for them: some have no picture on the server */
 #define STRIP_SEARCH_MAX (500)
 #define ROWS_MAX  (300)
@@ -41,6 +41,8 @@ typedef struct
 {
 	GtkWidget             *box;     /* the custom emoji */
 	GtkWidget             *add;     /* "Add emoji" */
+	GtkWidget             *own;     /* the chooser's own content */
+	GtkWidget             *stock;   /* what its own emoji scroll in, or NULL */
 	GtkWidget             *search;  /* the chooser's own search field, or NULL */
 	LatticeGtkEmojiPicked  picked;
 } Strip;
@@ -1175,6 +1177,28 @@ on_add_clicked(
 	lattice_gtk_emoji_dialog(user_data);
 }
 
+/*
+ * share_height:
+ *
+ * Half of the chooser for the custom emoji, or what they need when that is
+ * less; the rest for its own, so the chooser stays as tall as it was.
+ */
+static void
+share_height(
+	Strip *strip
+){
+	gint width;
+	gint height = 0;
+
+	if (strip->stock == NULL)
+		return;
+	gtk_widget_measure(strip->own, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &width, NULL, NULL);
+	if (gtk_widget_get_first_child(strip->box) != NULL)
+		gtk_widget_measure(strip->box, GTK_ORIENTATION_VERTICAL, width, NULL, &height, NULL, NULL);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(strip->stock),
+	                                           2 * HALF_HEIGHT - MIN(height, HALF_HEIGHT));
+}
+
 /* The custom emoji whose names have what is searched for (all when nothing
  * is): GTK's search knows its own only. */
 static void
@@ -1217,6 +1241,7 @@ fill_strip(
 		shown++;
 	}
 	gtk_widget_set_visible(gtk_widget_get_ancestor(strip->box, GTK_TYPE_SCROLLED_WINDOW), shown > 0);
+	share_height(strip);
 }
 
 /* The chooser opens: the packs may have changed since, and the room. */
@@ -1263,6 +1288,22 @@ find_search(
 	return NULL;
 }
 
+/* The first scrolled window in @widget, or NULL. */
+static GtkWidget *
+find_scroller(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	GtkWidget *found = NULL;
+
+	if (GTK_IS_SCROLLED_WINDOW(widget))
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL && found == NULL;
+	     child = gtk_widget_get_next_sibling(child))
+		found = find_scroller(child);
+	return found;
+}
+
 /*
  * lattice_gtk_emoji_extend_chooser:
  *
@@ -1291,10 +1332,12 @@ lattice_gtk_emoji_extend_chooser(
 	adw_wrap_box_set_align(ADW_WRAP_BOX(strip->box), 0.0f);
 	gtk_widget_set_valign(strip->box, GTK_ALIGN_START);
 	strip->search = find_search(own);
+	strip->own = own;
+	strip->stock = find_scroller(own);
 	scroller = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
-	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), STRIP_HEIGHT_MAX);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), HALF_HEIGHT);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), strip->box);
 	button = gtk_button_new_with_label("Add emoji\xe2\x80\xa6");
 	gtk_widget_add_css_class(button, "flat");
@@ -1317,6 +1360,59 @@ lattice_gtk_emoji_extend_chooser(
 }
 
 /* ── make gui-smoke ──────────────────────────────────────────────────── */
+
+/* How the chooser's height is shared, once it is laid out. */
+static gboolean
+chooser_smoke_report(
+	gpointer user_data
+){
+	GWeakRef *ref = user_data;
+	g_autoptr(GtkWidget) chooser = g_weak_ref_get(ref);
+	Strip *strip = chooser != NULL ? g_object_get_data(G_OBJECT(chooser), STRIP_KEY) : NULL;
+
+	if (strip != NULL && strip->stock != NULL && gtk_widget_get_mapped(chooser))
+	{
+		gint own = gtk_widget_get_height(strip->stock);
+		gint custom = gtk_widget_get_height(gtk_widget_get_ancestor(strip->box, GTK_TYPE_SCROLLED_WINDOW));
+
+		g_print("gui-smoke: emoji chooser: its own %d px, custom %d px: %s\n", own, custom,
+		        custom > 0 && custom >= own - 1 ? "half at least" : "too little");
+	}
+	g_weak_ref_clear(ref);
+	g_free(ref);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * lattice_gtk_emoji_chooser_smoke:
+ *
+ * make gui-smoke: @n more custom emoji (without a picture) in the open
+ * @chooser, and how its height is shared then.
+ */
+void
+lattice_gtk_emoji_chooser_smoke(
+	GtkWidget *chooser,
+	guint      n
+){
+	Strip *strip = g_object_get_data(G_OBJECT(chooser), STRIP_KEY);
+	GtkWidget *child = strip != NULL ? gtk_widget_get_first_child(strip->box) : NULL;
+	GWeakRef *ref;
+	guint i;
+
+	if (child == NULL)
+		return;
+	for (i = 0; i < n; i++)
+	{
+		GtkWidget *item = gtk_button_new();
+
+		gtk_button_set_child(GTK_BUTTON(item), lattice_gtk_stickers_thumbnail(NULL, NULL, THUMB_SIZE));
+		adw_wrap_box_append(ADW_WRAP_BOX(strip->box), item);
+	}
+	share_height(strip);
+	ref = g_new0(GWeakRef, 1);
+	g_weak_ref_init(ref, chooser);
+	g_timeout_add(150, chooser_smoke_report, ref);
+}
 
 #define EMOJI_SMOKE_WAIT_US (15 * G_USEC_PER_SEC)
 

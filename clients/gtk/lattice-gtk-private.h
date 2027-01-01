@@ -2416,6 +2416,12 @@ lattice_gtk_composer_type(
 	LatticeGtkChat *chat
 );
 
+/* make gui-smoke: what the completion list shows (lattice-gtk-composer.c) */
+void
+lattice_gtk_composer_completion_smoke(
+	LatticeGtkChat *chat
+);
+
 void
 lattice_gtk_composer_set_text(
 	LatticeGtkChat *chat,
@@ -2590,6 +2596,12 @@ lattice_gtk_room_addresses_smoke(
 );
 
 /* lattice-gtk-emoji.c, make gui-smoke */
+void
+lattice_gtk_emoji_chooser_smoke(
+	GtkWidget *chooser,
+	guint      n
+);
+
 void
 lattice_gtk_emoji_smoke(
 	LatticeGtkBackend *self,

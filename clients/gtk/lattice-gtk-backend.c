@@ -975,6 +975,8 @@ smoke_keys_report(
 		g_string_append_printf(first, "%s%s", i > 0 ? ", " : "",
 		                       lattice_candidate_get_label(lattice_minibuffer_get_match(mb, i)));
 	g_print("gui-smoke: room %s\n", self->chat != NULL && self->chat->room_id != NULL ? self->chat->room_id : "-");
+	if (self->chat != NULL)
+		lattice_gtk_composer_completion_smoke(self->chat);
 	g_print("gui-smoke: room list %d px wide, ui.sidebar_width %d\n",
 	        gtk_widget_get_width(adw_overlay_split_view_get_sidebar(self->split)),
 	        (gint)lattice_config_get_int(lattice_app_get_config(self->app), "ui.sidebar_width"));

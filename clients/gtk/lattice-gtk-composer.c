@@ -46,7 +46,8 @@
 
 /* the composer grows to this and scrolls from there */
 #define TEXT_MAX_PX (200)
-#define COMPLETION_ROWS (8)
+/* as many as the library gives: the list scrolls */
+#define COMPLETION_ROWS LATTICE_COMPLETION_MAX_RESULTS
 /* a custom emoji's picture in the completion list */
 #define COMPLETION_IMAGE_SIZE (20)
 
@@ -220,21 +221,34 @@ completion_visible(
 	       chat->completion_items != NULL && g_list_model_get_n_items(chat->completion_items) > 0;
 }
 
-/* Highlights row @index (the keyboard's choice, not a selection). */
+/* Highlights row @index (the keyboard's choice, not a selection) and
+ * scrolls it into sight.  The rows never have the focus, so the list does
+ * not scroll by itself. */
 static void
 completion_set_active(
 	LatticeGtkChat *chat,
 	gint            index
 ){
+	GtkWidget *scroller = gtk_widget_get_ancestor(GTK_WIDGET(chat->completion_list), GTK_TYPE_SCROLLED_WINDOW);
 	GtkListBoxRow *row;
+	graphene_rect_t box;
 
 	row = gtk_list_box_get_row_at_index(chat->completion_list, chat->completion_active);
 	if (row != NULL)
 		gtk_widget_remove_css_class(GTK_WIDGET(row), "lattice-completion-active");
 	chat->completion_active = index;
 	row = gtk_list_box_get_row_at_index(chat->completion_list, index);
-	if (row != NULL)
-		gtk_widget_add_css_class(GTK_WIDGET(row), "lattice-completion-active");
+	if (row == NULL)
+		return;
+	gtk_widget_add_css_class(GTK_WIDGET(row), "lattice-completion-active");
+	/* from where it is seen, not from the list: that leaves out its padding */
+	if (scroller != NULL && gtk_widget_compute_bounds(GTK_WIDGET(row), scroller, &box))
+	{
+		GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller));
+		gdouble top = gtk_adjustment_get_value(adj) + box.origin.y;
+
+		gtk_adjustment_clamp_page(adj, top, top + box.size.height);
+	}
 }
 
 /* Inserts candidate @index through lattice_composer_completion_apply(). */
@@ -343,7 +357,36 @@ completion_update(
 	}
 	chat->completion_active = -1;
 	completion_set_active(chat, 0);
+	/* other candidates: from the top (the new rows have no place yet) */
+	gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(
+	                             gtk_widget_get_ancestor(GTK_WIDGET(chat->completion_list), GTK_TYPE_SCROLLED_WINDOW))), 0);
 	gtk_revealer_set_reveal_child(GTK_REVEALER(chat->completion_revealer), TRUE);
+}
+
+/*
+ * lattice_gtk_composer_completion_smoke:
+ *
+ * make gui-smoke: how many the list offers, which is chosen, and whether
+ * that one can be seen.
+ */
+void
+lattice_gtk_composer_completion_smoke(
+	LatticeGtkChat *chat
+){
+	GtkWidget *scroller = gtk_widget_get_ancestor(GTK_WIDGET(chat->completion_list), GTK_TYPE_SCROLLED_WINDOW);
+	GtkListBoxRow *row;
+	graphene_rect_t box;
+	gboolean seen = FALSE;
+
+	if (!completion_visible(chat))
+		return;
+	row = gtk_list_box_get_row_at_index(chat->completion_list, chat->completion_active);
+	if (row != NULL && scroller != NULL && gtk_widget_compute_bounds(GTK_WIDGET(row), scroller, &box))
+		seen = box.size.height > 0 && box.origin.y >= -1 &&
+		       box.origin.y + box.size.height <= (gfloat)gtk_widget_get_height(scroller) + 1;
+	g_print("gui-smoke: completion: %u offered, %d chosen, %s; scrolled to %.0f\n",
+	        g_list_model_get_n_items(chat->completion_items), chat->completion_active, seen ? "in sight" : "out of sight",
+	        gtk_adjustment_get_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller))));
 }
 
 /* ── the reply/edit banner ───────────────────────────────────────────── */
