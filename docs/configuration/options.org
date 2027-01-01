@@ -90,7 +90,7 @@ User interface settings shared by every backend.
 - =ui.start_page= :: What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or `first-room` (the first room of the list).
   - One of =dashboard|first-room=; default =dashboard=
 
-- =ui.tray= :: Show an icon with the unread count in the desktop's tray (GTK). The desktop needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks first: the unread total, encrypted rooms included, is then readable by the panel and any program on the session bus, whatever notifications.show_content says.
+- =ui.tray= :: Show an icon with the unread count in the desktop's tray, on macOS in the menu bar (GTK). A Linux desktop needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks first: the unread total, encrypted rooms included, is then readable by who sees the screen, and on Linux by the panel and any program on the session bus, whatever notifications.show_content says.
   - Type: boolean; default =false=
   - Security-relevant: loosening it asks for confirmation
 
@@ -100,7 +100,7 @@ User interface settings shared by every backend.
 - =ui.background= :: Stay connected while lattice is not on the screen, so that messages arrive and are notified at once (GTK on Android). Android shows a quiet notification meanwhile, and it takes some battery. After the phone was switched off, or Android ended lattice, open it once. Off, messages come in when you open lattice.
   - Type: boolean; default =true=
 
-- =ui.close_to_tray= :: Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit.
+- =ui.close_to_tray= :: Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); without one, closing quits (GTK). Ctrl+Q (Cmd+Q on macOS) and Quit in the icon's menu always quit.
   - Type: boolean; default =false=
 
 ** =ui.tui=

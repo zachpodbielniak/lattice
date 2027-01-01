@@ -157,6 +157,10 @@ lattice_gtk_window_hide(
 
 	if (!lattice_gtk_window_is_shown(self) || self->closing)
 		return;
+#if LATTICE_GTK_MENU_BAR
+	if (lattice_gtk_menu_bar_leave_full_screen(self))
+		return;
+#endif
 	/* on disk, should the computer be switched off before it is back */
 	lattice_gtk_tiles_foreach(self, lattice_gtk_composer_save_draft);
 	/* nothing records or films behind a window nobody sees */
@@ -175,7 +179,9 @@ lattice_gtk_window_hide(
 		lattice_gtk_tray_call_rings(self, TRUE);
 	/* Android has one for the call itself */
 	else if (call != NULL && !LATTICE_GTK_ANDROID)
-		notify_call(self, "Your call goes on", "lattice is in the tray. Open it to leave the call.", FALSE);
+		notify_call(self, "Your call goes on", LATTICE_GTK_MENU_BAR
+		            ? "lattice is in the menu bar. Open it to leave the call."
+		            : "lattice is in the tray. Open it to leave the call.", FALSE);
 }
 
 /*
@@ -275,8 +281,12 @@ static void
 draw_icon(
 	LatticeGtkBackend *self
 ){
+#if LATTICE_GTK_MENU_BAR
+	lattice_gtk_menu_bar_update(self);
+#else
 	if (lattice_tray_get_shown(self->tray))
 		lattice_tray_set_icon(self->tray, lattice_gtk_tray_icon_new(lattice_tray_get_count_label(self->tray)));
+#endif
 }
 
 static void
@@ -348,14 +358,18 @@ lattice_gtk_tray_start(
 		{ "quit", on_action_quit, NULL, NULL, NULL, { 0 } },
 		{ "show-window", on_action_show_window, NULL, NULL, NULL, { 0 } },
 	};
+#if LATTICE_GTK_MENU_BAR
+	static const gchar *quit_accels[] = { "<Meta>q", "<Control>q", NULL };
+#else
 	static const gchar *quit_accels[] = { "<Control>q", NULL };
+#endif
 	GDBusConnection *bus;
 
 	g_action_map_add_action_entries(G_ACTION_MAP(self->adw_app), actions, G_N_ELEMENTS(actions), self);
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "app.quit", quit_accels);
 
 	bus = g_application_get_dbus_connection(G_APPLICATION(self->adw_app));
-	if (bus == NULL)
+	if (bus == NULL && !LATTICE_GTK_MENU_BAR)
 		return;
 	/*
 	 * The desktop answers a click on a notification by calling the
@@ -365,19 +379,21 @@ lattice_gtk_tray_start(
 	 * the main loop ran): another profile's copy would otherwise get the
 	 * clicks on this one's notifications, with room ids it does not know.
 	 */
-	if (!lattice_app_get_demo(self->app) && self->default_store && self->app_name_id == 0)
+	if (bus != NULL && !lattice_app_get_demo(self->app) && self->default_store && self->app_name_id == 0)
 		self->app_name_id = g_bus_own_name_on_connection(bus, g_application_get_application_id(G_APPLICATION(self->adw_app)),
 		                                                 G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
 
 	/* the daemon has an icon of its own, and closing the window leaves
-	 * lattice running there: one icon is enough */
+	 * lattice running there: one icon is enough.  Not on macOS, where the
+	 * daemon has nothing to do with the desktop */
 	if (lattice_app_get_daemon_client(self->app) != NULL)
 	{
 		g_signal_connect_object(lattice_app_get_daemon_client(self->app), "show-window", G_CALLBACK(on_daemon_show),
 		                        self, 0);
-		return;
+		if (!LATTICE_GTK_MENU_BAR)
+			return;
 	}
-	self->tray = lattice_tray_new(self->app, bus);
+	self->tray = LATTICE_GTK_MENU_BAR ? lattice_tray_new_for_frontend(self->app) : lattice_tray_new(self->app, bus);
 	g_signal_connect(self->tray, "show-window", G_CALLBACK(on_tray_show), self);
 	g_signal_connect(self->tray, "hide-window", G_CALLBACK(on_tray_hide), self);
 	g_signal_connect(self->tray, "quit", G_CALLBACK(on_tray_quit), self);
@@ -385,6 +401,11 @@ lattice_gtk_tray_start(
 	g_signal_connect(self->tray, "notify::count-label", G_CALLBACK(on_tray_changed), self);
 	g_signal_connect(self->window, "notify::visible", G_CALLBACK(on_window_state), self);
 	g_signal_connect(self->window, "notify::is-active", G_CALLBACK(on_window_state), self);
+#if LATTICE_GTK_MENU_BAR
+	/* there as soon as the option is on: nobody has to take it first */
+	g_signal_connect(self->tray, "notify::tooltip", G_CALLBACK(on_tray_changed), self);
+	draw_icon(self);
+#endif
 }
 
 /* At the end of run(): the icon goes with the window. */
@@ -394,6 +415,9 @@ lattice_gtk_tray_stop(
 ){
 	if (self->tray != NULL)
 		g_signal_handlers_disconnect_by_data(self->tray, self);
+#if LATTICE_GTK_MENU_BAR
+	lattice_gtk_menu_bar_stop();
+#endif
 	g_clear_object(&self->tray);
 	g_clear_handle_id(&self->app_name_id, g_bus_unown_name);
 }

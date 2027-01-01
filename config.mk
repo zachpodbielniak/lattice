@@ -749,8 +749,9 @@ BIN_SYSTEM_LIBS   := $(MATRIX_GLIB_SYSTEM_LIBS) \
                      $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) $(if $(filter 1,$(ANDROID)),gst-webrtc-plugins) 2>/dev/null)) \
                      $(AI_LIBS) $(LRG_SYS_LIBS)
 ifeq ($(DARWIN),1)
-    # GTK: whether this login has the desktop (gtk_backend_is_available())
-    BIN_SYSTEM_LIBS += $(if $(filter 1,$(GTK)),-framework Security)
+    # GTK: whether this login has the desktop (gtk_backend_is_available()),
+    # and the icon in the menu bar
+    BIN_SYSTEM_LIBS += $(if $(filter 1,$(GTK)),-framework Security $(if $(filter 1,$(IOS)),,-framework Cocoa))
 endif
 ifeq ($(WINDOWS),1)
     # a program with a window: no terminal opens beside it

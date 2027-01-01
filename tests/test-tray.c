@@ -23,6 +23,8 @@
  *     window stays hidden when that is quick
  *   - /tray/lost: the window comes back when the tray does not; not while
  *     the screen is locked
+ *   - /tray/frontend: without a bus (macOS) the icon is there with ui.tray
+ *     alone, counts, and gives the window back when it is turned off
  *   - /tray/hostile-watcher: one that refuses, never answers, answers the
  *     wrong type, has no host, or sends nonsense signals
  */
@@ -985,6 +987,66 @@ test_live(void)
 	fixture_clear(&f);
 }
 
+/* lattice_tray_new_for_frontend(): nobody to register with, no bus. */
+static void
+test_frontend(void)
+{
+	Fixture f = { 0 };
+	GWeakRef gone;
+
+	f.config = th_config_new();
+	f.app = lattice_app_new(f.config);
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(f.app));
+	lattice_app_activate_demo(f.app);
+	f.tray = lattice_tray_new_for_frontend(f.app);
+	lattice_tray_set_grace(f.tray, GRACE_MS);
+	lattice_tray_set_window_state(f.tray, TRUE, TRUE);
+	g_signal_connect(f.tray, "show-window", G_CALLBACK(on_show), &f);
+	/* off by default; the desktop could show it */
+	g_assert_true(lattice_tray_get_available(f.tray));
+	g_assert_false(lattice_tray_get_shown(f.tray));
+	g_assert_null(lattice_tray_get_option_notice(f.tray, "ui.tray"));
+	set_option(&f, "ui.close_to_tray", TRUE);
+	g_assert_false(lattice_tray_get_close_hides(f.tray));
+	g_assert_nonnull(lattice_tray_get_option_notice(f.tray, "ui.close_to_tray"));
+	spin(300);
+	g_assert_cmpstr(lattice_tray_get_count_label(f.tray), ==, "");
+	/* there at once, with the count */
+	set_option(&f, "ui.tray", TRUE);
+	g_assert_true(lattice_tray_get_shown(f.tray));
+	g_assert_true(lattice_tray_get_close_hides(f.tray));
+	g_assert_null(lattice_tray_get_option_notice(f.tray, "ui.close_to_tray"));
+	TH_WAIT_UNTIL(*lattice_tray_get_count_label(f.tray) != '\0');
+	g_assert_nonnull(strstr(lattice_tray_get_tooltip(f.tray), "unread message"));
+	/* hidden, the window stays so as long as the icon is there */
+	lattice_tray_set_window_state(f.tray, FALSE, FALSE);
+	spin(3 * GRACE_MS);
+	g_assert_cmpuint(f.shows, ==, 0);
+	set_option(&f, "ui.tray", FALSE);
+	g_assert_cmpuint(f.shows, ==, 1);
+	g_assert_false(lattice_tray_get_shown(f.tray));
+	/* hidden without an icon to bring it back: it comes by itself */
+	lattice_tray_set_window_state(f.tray, TRUE, TRUE);
+	lattice_tray_set_window_state(f.tray, FALSE, FALSE);
+	TH_WAIT_UNTIL(f.shows == 2);
+	g_weak_ref_init(&gone, f.tray);
+	g_clear_object(&f.tray);
+	g_assert_null(g_weak_ref_get(&gone));
+	g_weak_ref_clear(&gone);
+	g_object_unref(f.app);
+	g_object_unref(f.config);
+	g_free(f.token);
+	/* one that starts with the option on */
+	f.config = th_config_new();
+	set_option(&f, "ui.tray", TRUE);
+	f.app = lattice_app_new(f.config);
+	f.tray = lattice_tray_new_for_frontend(f.app);
+	g_assert_true(lattice_tray_get_shown(f.tray));
+	g_object_unref(f.tray);
+	g_object_unref(f.app);
+	g_object_unref(f.config);
+}
+
 static void
 push_unread(
 	ThServer    *th,
@@ -1342,6 +1404,7 @@ main(
 	g_test_add_func("/tray/restart", test_restart);
 	g_test_add_func("/tray/lost", test_lost);
 	g_test_add_func("/tray/daemon-icon", test_daemon_icon);
+	g_test_add_func("/tray/frontend", test_frontend);
 	g_test_add_func("/tray/hostile-watcher", test_hostile_watcher);
 	/* a private bus of our own; never the session's */
 	daemon = g_find_program_in_path("dbus-daemon");

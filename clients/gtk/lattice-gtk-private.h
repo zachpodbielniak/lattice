@@ -90,6 +90,13 @@ typedef struct _LatticeGtkBackground LatticeGtkBackground;
 #define LATTICE_GTK_ANDROID (0)
 #endif
 
+/* the tray is macOS's menu bar (lattice-gtk-menu-bar.m) */
+#if defined(__APPLE__) && !defined(LATTICE_GTK_IOS)
+#define LATTICE_GTK_MENU_BAR (1)
+#else
+#define LATTICE_GTK_MENU_BAR (0)
+#endif
+
 /* Transcript geometry, in pixels. */
 #define LATTICE_GTK_AVATAR      (36)
 #define LATTICE_GTK_MAX_PANES   (6)
@@ -3177,6 +3184,22 @@ lattice_gtk_touch_smoke(
 GVariant *
 lattice_gtk_tray_icon_new(
 	const gchar *count
+);
+
+/* lattice-gtk-menu-bar.m (LATTICE_GTK_MENU_BAR) */
+void
+lattice_gtk_menu_bar_update(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_menu_bar_leave_full_screen(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_menu_bar_stop(
+	void
 );
 
 #endif /* LATTICE_GTK_PRIVATE_H */

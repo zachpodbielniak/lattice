@@ -150,7 +150,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-warmup.c= | macOS: compiles GTK's shaders early | no: about GTK's renderer |
 | =lattice-gtk-files.c= | choosing files, also Android's documents | yes, with paths |
 | =lattice-gtk-plugins.c= | plugins | yes |
-| =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c= | the tray icon | the daemon has one; a =--standalone= window its own |
+| =lattice-gtk-tray.c=, =lattice-gtk-tray-icon.c=, =lattice-gtk-menu-bar.m= | the tray icon | the daemon has one; a =--standalone= window its own |
 | =lattice-gtk-tiles.c= | several panes | [[file:workspace.org::*Several rooms at once][yes]] |
 | =lattice-gtk-query.c= | the search pane | [[file:workspace.org::*The query pane][yes]] |
 | =lattice-gtk-dashboard.c=, =lattice-gtk-widget-view.c=, =lattice-gtk-chart.c= | the dashboard and widgets | [[file:workspace.org::*The dashboard][yes]] |

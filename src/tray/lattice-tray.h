@@ -36,6 +36,11 @@ lattice_tray_new(
 );
 
 LatticeTray *
+lattice_tray_new_for_frontend(
+	LatticeApp *app
+);
+
+LatticeTray *
 lattice_tray_new_for_daemon(
 	LatticeApp      *app,
 	GDBusConnection *bus
