@@ -1,0 +1,53 @@
+# axis - /axis dune: films, shows, books and music to ask your own Axis
+# for, without leaving the conversation.
+#
+# Copyright (C) 2027 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Where your data goes: the words you search for, what you request and the
+# name you set below go to the Axis server you name; the posters are
+# fetched from the sites under network:, which see which posters and your
+# address (or your proxy's: matrix.proxy).  Nothing is sent to the room.
+# The token is kept in lattice's secret store and added by lattice to
+# requests to that server only; the plugin never sees it.  Details:
+# docs/plugins/axis.org.
+id: "axis"
+name: "Axis requests"
+version: "1.0.0"
+description: "/axis dune: find a movie, a show, a book or an album and request it on your Axis."
+runtime: "tallow"
+entry: "main.tlw"
+capabilities:
+  - "commands"
+  - "network"
+  - "choices"
+  - "storage"
+hooks:
+  - "command"
+  - "http_response"
+  - "media_more"
+  - "choice"
+  - "timer"
+network:
+  - "https://image.tmdb.org"
+  - "https://artworks.thetvdb.com"
+  - "https://covers.openlibrary.org"
+settings:
+  - key: "server"
+    type: "text"
+    label: "Axis server"
+    description: "Your Axis: https://axis.example.org, with its port if it has one, or http:// for one on this computer. Changing it forgets the token."
+    placeholder: "https://axis.example.org"
+    origin: true
+  - key: "token"
+    type: "secret"
+    label: "API token"
+    description: "From Axis's System, API access, with the scope Read and add titles. Kept in lattice's secret store and sent to the server above only; the plugin never sees it."
+    for: "server"
+    header: "Authorization"
+    scheme: "Bearer"
+  - key: "asked_by"
+    type: "text"
+    label: "Requests are for"
+    description: "Written into a title's history in Axis, so that it says who asked: your Matrix ID, say. Empty: only the token's name is there."
+    placeholder: "@you:example.org"

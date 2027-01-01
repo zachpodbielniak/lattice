@@ -234,6 +234,8 @@ cell_shape(
 	gboolean   card
 ){
 	GtkWidget *picture;
+	GtkWidget *blank;
+	GtkWidget *poster;
 	GtkWidget *bin;
 	GtkWidget *box;
 	GtkWidget *title;
@@ -257,7 +259,19 @@ cell_shape(
 		                     lattice_gtk_size_bin_new(picture, CELL_MIN_W, CELL_W, (gdouble)CELL_H / CELL_W));
 		return;
 	}
-	bin = lattice_gtk_size_bin_new(picture, CELL_MIN_W, POSTER_W, (gdouble)POSTER_H / POSTER_W);
+	/* what shows where a title has no poster, or none came: the picture
+	 * lies over it, and is see-through as long as it is empty */
+	blank = gtk_image_new_from_icon_name("image-x-generic-symbolic");
+	gtk_image_set_pixel_size(GTK_IMAGE(blank), 32);
+	gtk_widget_add_css_class(blank, "dim-label");
+	gtk_accessible_update_state(GTK_ACCESSIBLE(blank), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
+	gtk_widget_remove_css_class(picture, "lattice-media");
+	poster = gtk_overlay_new();
+	gtk_widget_add_css_class(poster, "lattice-media");
+	gtk_widget_set_overflow(poster, GTK_OVERFLOW_HIDDEN);
+	gtk_overlay_set_child(GTK_OVERLAY(poster), blank);
+	gtk_overlay_add_overlay(GTK_OVERLAY(poster), picture);
+	bin = lattice_gtk_size_bin_new(poster, CELL_MIN_W, POSTER_W, (gdouble)POSTER_H / POSTER_W);
 	gtk_widget_set_halign(bin, GTK_ALIGN_CENTER);
 	title = card_line(2, "heading");
 	note = card_line(2, "caption");
@@ -648,6 +662,7 @@ lattice_gtk_media_picker_present(
 	GtkWidget *view_widget;
 	GtkWidget *header;
 	GtkWidget *switcher;
+	AdwBreakpoint *narrow;
 	AdwDialog *dialog;
 	PickerView *view;
 	guint i;
@@ -674,6 +689,13 @@ lattice_gtk_media_picker_present(
 	adw_view_switcher_set_stack(ADW_VIEW_SWITCHER(switcher), view->stack);
 	adw_view_switcher_set_policy(ADW_VIEW_SWITCHER(switcher), ADW_VIEW_SWITCHER_POLICY_WIDE);
 	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), switcher);
+	/* on a phone the tabs' names go under their icons, or four of them
+	 * are cut to two letters each */
+	gtk_widget_set_size_request(GTK_WIDGET(dialog), 300, 200);
+	narrow = adw_breakpoint_new(adw_breakpoint_condition_new_length(ADW_BREAKPOINT_CONDITION_MAX_WIDTH, 500,
+	                                                                ADW_LENGTH_UNIT_SP));
+	adw_breakpoint_add_setters(narrow, G_OBJECT(switcher), "policy", ADW_VIEW_SWITCHER_POLICY_NARROW, NULL);
+	adw_dialog_add_breakpoint(dialog, narrow);
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view_widget), header);
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view_widget), GTK_WIDGET(view->stack));
 	adw_dialog_set_child(dialog, view_widget);

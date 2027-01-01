@@ -69,6 +69,7 @@ lattice --list-plugins
 | =feed= | Lua | =network= (the feed sites you set), =widgets= | widgets: the headlines of an RSS or Atom feed on one of up to four sites you name |
 | =gif-search= | Tallow | =commands=, =network= (the GIF providers and their picture sites), =media=, =storage= | =/gif-search penguins=: a wall of GIFs from the providers you turn on (GifSnap, GifJif, urGIF; GIPHY and Klipy with a key); a click sends one ([[file:gif-search.org][gif-search]]) |
 | =jellyseerr= | Tallow | =commands=, =network= (your Jellyseerr and TMDB's posters), =choices=, =storage= | =/jellyseerr dune=: movies and shows on your Jellyseerr (Overseerr, Seerr), with a button that requests one ([[file:jellyseerr.org][jellyseerr]]) |
+| =axis= | Tallow | =commands=, =network= (your Axis and three poster sites), =choices=, =storage= | =/axis dune=: movies, shows, books and music on your Axis, with a button that requests one ([[file:axis.org][axis]]) |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it; a watched [[file:../search/smart-folders.org][smart folder]] does the same with real filters (rooms, senders, kinds) and needs no plugin |
 | =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages=, =widgets= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest, and twelve widgets; see [[file:venture.org][venture.org]] |
 
@@ -500,7 +501,7 @@ The demo has a picker of its own (=lattice_media_picker_new_demo()=, generated G
 
 ** Cards
 
-With =choices= a picker holds things to act on instead of pictures to send: the films and shows of =jellyseerr=. The plugin opens it and fills its groups as above, with =choice_add= in place of =media_picker_add=. Then:
+With =choices= a picker holds things to act on instead of pictures to send: the titles of =jellyseerr= and =axis=. The plugin opens it and fills its groups as above, with =choice_add= in place of =media_picker_add=. Then:
 
 1. The frontend shows each card with its poster, title and note. Choosing one shows its description and a button per action.
 2. A button calls =lattice_media_picker_act()=. The card is busy ("Asking…") until the plugin answers, so a second press asks nothing twice; the plugin's =on_choice= gets the card's token and the button's name, from the main loop.

@@ -96,6 +96,20 @@ inside () {
 	kill "${pid}" 2> /dev/null || true
 	wait "${pid}" 2> /dev/null || true
 
+	# and with Preferences > Plugins open, a plugin with settings turned on
+	mkdir -p "${scratch}/home/.local/share/lattice/plugins"
+	cp -rT "${ROOT}/data/plugins/builtin/axis" "${scratch}/home/.local/share/lattice/plugins/axis"
+	printf 'plugins:\n  enable: [axis]\n' > "${scratch}/home/.config/lattice/config.yaml"
+	LATTICE_SCREENSHOT_PREFS=1 LATTICE_SCREENSHOT_PREFS_PAGE=plugins LATTICE_SCREENSHOT="${scratch}/plugins.png" \
+		LATTICE_SCREENSHOT_WAIT_MS=90000 HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/.config" \
+		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
+		XDG_CACHE_HOME="${scratch}/home/.cache" \
+		"${binary}" --demo --backend gtk >> "${scratch}/lattice.log" 2>&1 &
+	pid=$!
+	python3 -I "${ROOT}/tests/gi/gui-drive.py" --plugin-settings || rc=$?
+	kill "${pid}" 2> /dev/null || true
+	wait "${pid}" 2> /dev/null || true
+
 	# the registry does not end with its bus: it stayed behind, with every
 	# file it had inherited open (a lock of the caller's too)
 	kill "${helpers[@]}" 2> /dev/null || true

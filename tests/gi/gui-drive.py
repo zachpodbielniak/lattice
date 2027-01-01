@@ -452,6 +452,44 @@ class Drive(object):
                    find(grid, "button", lambda s: s == "The Lattice, Requested", 8.0) is not None)
         self.check("the window stays open", find(self.app, "table", lambda s: s == "Movies") is not None)
 
+    def box(self, title: str, wait: float = WAIT_S) -> Optional[Atspi.Accessible]:
+        """The text box of the preferences row whose title starts with @title."""
+        end: float = time.monotonic() + wait
+        while time.monotonic() < end:
+            for role, name, node in nodes(self.app):
+                if role != "list item" or not any(r == "label" and n.startswith(title) for r, n, _ in nodes(node)):
+                    continue
+                boxes: list[Atspi.Accessible] = [n for r, _, n in nodes(node) if r in ("text", "password text", "entry")]
+                # the plugin's own row holds its settings' rows: take the innermost
+                if len(boxes) == 1:
+                    return boxes[0]
+            time.sleep(0.3)
+        return None
+
+    def plugin_settings(self) -> None:
+        """A change to a plugin saved: it stays unfolded, and what was typed into its boxes and not applied stays."""
+        token: Optional[Atspi.Accessible] = self.box("API token", 12.0)
+        who: Optional[Atspi.Accessible] = self.box("Requests are for")
+        if not self.check("the plugin's boxes show", token is not None and who is not None):
+            return
+        review: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Review")
+        if not self.check("it asks for more than was approved", review is not None):
+            return
+        Atspi.EditableText.set_text_contents(token, "not-a-token")
+        Atspi.EditableText.set_text_contents(who, "@sam:example.org")
+        press(review)
+        allow: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Turn on and allow")
+        if not self.check("and says what it may do", allow is not None):
+            return
+        press(allow)
+        self.check("the plugin runs", shows(self.app, "axis \u00b7 tallow \u00b7 On", 10.0) and
+                   self.wait_gone(lambda: find(self.app, "button", lambda s: s == "Review", 0.3) is not None))
+        token, who = self.box("API token"), self.box("Requests are for")
+        if not self.check("it is still unfolded", token is not None and who is not None):
+            return
+        self.check("the token typed before is still there", Atspi.Text.get_character_count(token) == len("not-a-token"))
+        self.check("so is the name", Atspi.Text.get_text(who, 0, -1) == "@sam:example.org")
+
     def picker_playing(self, grid: Atspi.Accessible, wait: float = 10.0) -> bool:
         """Whether some picture in the picker's grid says it is playing."""
         end: float = time.monotonic() + wait
@@ -494,6 +532,11 @@ def main() -> int:
     # the fourth run (the demo's cards open from the start)
     if "--choices" in sys.argv[1:]:
         drive.choices()
+        print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)
+        return 0 if drive.failed == 0 else 1
+    # the fifth run (Preferences > Plugins open from the start)
+    if "--plugin-settings" in sys.argv[1:]:
+        drive.plugin_settings()
         print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)
         return 0 if drive.failed == 0 else 1
     # the second run (ui.gif_autoplay: click): the GIF checks only
