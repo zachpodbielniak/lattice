@@ -1310,6 +1310,22 @@ describe_picker(
 			lattice_ipc_set_string(e, "title", lattice_media_picker_item_get_title(item));
 			json_object_set_int_member(e, "width", lattice_media_picker_item_get_width(item));
 			json_object_set_int_member(e, "height", lattice_media_picker_item_get_height(item));
+			if (lattice_media_picker_item_get_is_card(item))
+			{
+				const gchar * const *actions = lattice_media_picker_item_get_actions(item);
+				JsonArray *names_now = json_array_new();
+				guint k;
+
+				/* something to act on (picker.act), not a picture to send */
+				json_object_set_boolean_member(e, "card", TRUE);
+				lattice_ipc_set_string(e, "note", lattice_media_picker_item_get_note(item));
+				lattice_ipc_set_string(e, "detail", lattice_media_picker_item_get_detail(item));
+				json_object_set_boolean_member(e, "preview", lattice_media_picker_item_get_has_preview(item));
+				json_object_set_boolean_member(e, "busy", lattice_media_picker_item_get_busy(item));
+				for (k = 0; actions != NULL && actions[k] != NULL; k++)
+					json_array_add_string_element(names_now, actions[k]);
+				json_object_set_array_member(e, "actions", names_now);
+			}
 			json_array_add_object_element(items, e);
 		}
 		json_object_set_string_member(g, "name", names[i]);
@@ -1461,6 +1477,24 @@ run_picker(
 		lattice_media_picker_load_preview_async(picker, item, lattice_ipc_call_get_cancellable(call), on_preview, call);
 	else if (strcmp(method, "picker.choose") == 0)
 		lattice_media_picker_choose_async(picker, item, NULL, on_chosen, call);
+	else if (strcmp(method, "picker.act") == 0)
+	{
+		const gchar * const *actions = lattice_media_picker_item_get_actions(item);
+		const gchar *name = lattice_ipc_get_string(params, "name");
+		guint i;
+
+		/* by name: the card may have changed since the client drew it */
+		for (i = 0; name != NULL && actions != NULL && actions[i] != NULL && strcmp(actions[i], name) != 0; i++)
+			;
+		if (name == NULL || actions == NULL || actions[i] == NULL)
+			refuse(call, LATTICE_ERROR_INVALID, "this cannot be done with it");
+		else
+		{
+			gboolean ok = lattice_media_picker_act(picker, item, i, &error);
+
+			answer(call, ok, error);
+		}
+	}
 	else
 		refuse(call, LATTICE_ERROR_INVALID, "no such method");
 }

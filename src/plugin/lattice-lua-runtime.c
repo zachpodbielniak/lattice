@@ -1380,6 +1380,56 @@ api_media_picker_done(
 	return 0;
 }
 
+static int
+api_media_picker_is_open(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+
+	lua_pushboolean(L, lattice_plugin_host_media_picker_is_open(self->plugin, luaL_checkstring(L, 1)));
+	return 1;
+}
+
+static int
+api_choice_add(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const gchar *text[8];
+	GError *error = NULL;
+	gint i;
+
+	/* id, group, token and title; note, description, poster and actions may be left out */
+	self = runtime_from_state(L);
+	for (i = 0; i < 8; i++)
+		text[i] = i < 4 ? luaL_checkstring(L, i + 1) : luaL_optstring(L, i + 1, "");
+	if (!lattice_plugin_host_choice_add(self->plugin, text[0], text[1], text[2], text[3], text[4], text[5], text[6],
+	                                    text[7], &error))
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
+static int
+api_choice_update(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const gchar *id;
+	const gchar *token;
+	const gchar *note;
+	const gchar *actions;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	id = luaL_checkstring(L, 1);
+	token = luaL_checkstring(L, 2);
+	note = luaL_optstring(L, 3, "");
+	actions = luaL_optstring(L, 4, "");
+	if (!lattice_plugin_host_choice_update(self->plugin, id, token, note, actions, &error))
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
 static void
 open_api(
 	lua_State *L
@@ -1415,6 +1465,9 @@ open_api(
 		{ "media_picker_group", api_media_picker_group },
 		{ "media_picker_add", api_media_picker_add },
 		{ "media_picker_done", api_media_picker_done },
+		{ "media_picker_is_open", api_media_picker_is_open },
+		{ "choice_add", api_choice_add },
+		{ "choice_update", api_choice_update },
 		{ NULL, NULL }
 	};
 	guint i;

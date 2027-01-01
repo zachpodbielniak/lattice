@@ -293,6 +293,8 @@ struct _LatticeTuiBackend
 	gint                    ov_sel;        /* selected row */
 	LatticeMediaPicker     *media_picker;  /* the one shown (ref), or NULL (lattice-tui-media-picker.c) */
 	guint                   picker_tab;    /* its group shown */
+	LatticeMediaPickerItem *picker_card;   /* its card that is open (ref), or NULL */
+	gint                    picker_action; /* the card's action selected */
 	gint                    ov_top;        /* first row shown */
 	GString                *ov_edit;       /* inline editor / search text */
 	gboolean                ov_editing;    /* the editor has the keys */

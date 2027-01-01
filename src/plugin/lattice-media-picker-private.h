@@ -56,6 +56,27 @@ lattice_media_picker_add_internal(
 );
 
 G_GNUC_INTERNAL gboolean
+lattice_media_picker_add_card_internal(
+	LatticeMediaPicker   *self,
+	const gchar          *group,
+	const gchar          *token,
+	const gchar          *title,
+	const gchar          *note,
+	const gchar          *detail,
+	const gchar          *preview_url,
+	const gchar * const  *actions,
+	GError              **error
+);
+
+G_GNUC_INTERNAL void
+lattice_media_picker_update_card_internal(
+	LatticeMediaPicker  *self,
+	const gchar         *token,
+	const gchar         *note,
+	const gchar * const *actions
+);
+
+G_GNUC_INTERNAL gboolean
 lattice_media_picker_done_internal(
 	LatticeMediaPicker  *self,
 	const gchar         *group,
@@ -98,6 +119,11 @@ lattice_media_picker_filename_internal(
 G_GNUC_INTERNAL GBytes *
 lattice_demo_gif_internal(
 	guint seed
+);
+
+G_GNUC_INTERNAL LatticeMediaPicker *
+lattice_media_picker_new_demo_cards_internal(
+	const gchar *room_id
 );
 
 G_GNUC_INTERNAL LatticeMediaPicker *

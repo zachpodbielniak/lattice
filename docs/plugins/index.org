@@ -68,6 +68,7 @@ lattice --list-plugins
 | =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify=, =widgets= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own); widgets: a repository's issues and pull requests; private ones with an access token |
 | =feed= | Lua | =network= (the feed sites you set), =widgets= | widgets: the headlines of an RSS or Atom feed on one of up to four sites you name |
 | =gif-search= | Tallow | =commands=, =network= (the GIF providers and their picture sites), =media=, =storage= | =/gif-search penguins=: a wall of GIFs from the providers you turn on (GifSnap, GifJif, urGIF; GIPHY and Klipy with a key); a click sends one ([[file:gif-search.org][gif-search]]) |
+| =jellyseerr= | Tallow | =commands=, =network= (your Jellyseerr and TMDB's posters), =choices=, =storage= | =/jellyseerr dune=: movies and shows on your Jellyseerr (Overseerr, Seerr), with a button that requests one ([[file:jellyseerr.org][jellyseerr]]) |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it; a watched [[file:../search/smart-folders.org][smart folder]] does the same with real filters (rooms, senders, kinds) and needs no plugin |
 | =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages=, =widgets= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest, and twelve widgets; see [[file:venture.org][venture.org]] |
 
@@ -282,6 +283,7 @@ Deny by default. A plugin holds a capability only when its manifest requests it 
 | =network= | =lattice.http_get()= and =http_post()= to the sites in the manifest's =network:= list and in its =origin= settings, and the =http_response= hook |
 | =files= | =lattice.file_read/write/append/list()= inside the folders in the manifest's =files:= list (writing only where =access: write=), and the =file_result= hook |
 | =media= | media pickers: =lattice.media_picker_open/group/add/done()= and the =media_more= hook; lattice fetches, checks and sends the picture the user picks, from the sites =network= reaches, to the room the command was typed in (needs =network= and =commands=; see Media pickers) |
+| =choices= | cards in a picker, to act on instead of pictures to send: =lattice.choice_add/update()=, =media_picker_open/group/done()= and the =choice= and =media_more= hooks; the plugin is told which button the user pressed, and nothing is sent to the room (needs =commands=, and =network= for posters; see Cards) |
 | =widgets= | the widgets in the manifest's =widgets:= list on dashboards and in room sidebars: the =widget= and =widget_action= hooks and =lattice.widget_update()=; data is plain text, links are confirmed by the user, no commands (see [[file:../widgets/plugin-widgets.org][plugin-widgets.org]]) |
 
 ** Scoped capabilities: files and network
@@ -329,10 +331,13 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =widget_update(instance, data)= | =widgets= | a widget's data: Lua a table (sent as JSON) or JSON text; Tallow JSON text. For one of this plugin's widgets only (another's is ignored); checked like any widget data |
 | =json_decode(text)= | none | Lua only: JSON text (at most 256 KiB, nested at most 16 deep) as a table, or =nil= and a reason |
 | =feed_parse(text)= | none | an RSS or Atom document as ={title, truncated, items = {{title, link, time, summary}}}= (Lua a table, Tallow JSON text); at most 512 KiB, a cut feed gives its complete items (=lattice_feed_parse()=) |
-| =media_picker_open(title)= | =media= | only inside =on_command=: opens a picker for the room the command was typed in (the plugin cannot name another) and returns its id; the plugin's earlier picker closes. The frontends show it once the call returned (=LatticeApp::plugin-media-picker=) |
-| =media_picker_group(id, group)= | =media= | a group (a tab: one provider) shown at once, loading; at most 16 per picker; the name is cleaned to one line of at most 32 characters |
+| =media_picker_open(title)= | =media= or =choices= | only inside =on_command=: opens a picker for the room the command was typed in (the plugin cannot name another) and returns its id; the plugin's earlier picker closes. The frontends show it once the call returned (=LatticeApp::plugin-media-picker=) |
+| =media_picker_group(id, group)= | =media= or =choices= | a group (a tab: one provider) shown at once, loading; at most 16 per picker; the name is cleaned to one line of at most 32 characters |
 | =media_picker_add(id, group, title, preview_url, url, width, height)= | =media=, =network= | a picture: both URLs checked like a request's (https, http only to this computer, no credentials, no ={key}=, at most 2048 bytes, an origin in the network scope), the title cleaned to one line (controls, line breaks, bidi overrides gone; 200 characters), the size 0 (unknown) to 65535; at most 200 per picker. Lua: =width= and =height= optional |
-| =media_picker_done(id, group, status, next)= | =media= | the group is done: =status= one line (an error, "No GIFs found."; =""= none), =next= the token =on_media_more= gets back (printable ASCII without spaces, at most 256 bytes; =""= no more). Lua: =status= and =next= optional |
+| =media_picker_done(id, group, status, next)= | =media= or =choices= | the group is done: =status= one line (an error, "No GIFs found."; =""= none), =next= the token =on_media_more= gets back (printable ASCII without spaces, at most 256 bytes; =""= no more). Lua: =status= and =next= optional |
+| =media_picker_is_open(id)= | none | whether the user still has that picker of the plugin open |
+| =choice_add(id, group, token, title, note, detail, preview_url, actions)= | =choices= (=network= for a poster) | a card: =token= the plugin's own name for it (printable ASCII without spaces, at most 256 bytes), =title= and =note= (the line under it) cleaned to one line of 200 characters, =detail= a description of at most 1000, =preview_url= a poster checked like a picture's (=""= none), =actions= up to four button names, one a line, each at most 32 characters and named once (=""= none). Lua: everything after =title= optional |
+| =choice_update(id, token, note, actions)= | =choices= | how it went with a card: its new note and its buttons now; it is no longer waiting. A picker that is closed meanwhile is no error |
 
 Storage is one JSON object per plugin in =$XDG_DATA_HOME/lattice/plugin-data/<id>.json=, written atomically, mode =0600= in a =0700= directory, at most 256 KiB (=LATTICE_PLUGIN_STORAGE_MAX_BYTES=). A write that would exceed the cap is refused (=LATTICE_ERROR_IO=) and the old file kept; a corrupt file is an error, never silently replaced. The daemon and its clients each run the plugins and follow the directory for each other's writes, usually at once; the first data ever stored, which makes the directory, is heard of within a few seconds.
 
@@ -355,6 +360,7 @@ A plugin declares the hooks it handles in its manifest and defines one function 
 | =file_result= | =on_file_result(ev)= | a =lattice.file_*()= call finished | =files= | ignored |
 | =widget= | =on_widget(ev)= | one of the plugin's widgets is drawn: =ev.name= the widget id, =ev.args= the placed widget's id, =ev.room_id= its room (=""= on a dashboard), =ev.body= its settings as JSON (Lua also =ev.config=, a table) | =widgets= | the data as JSON text, or nothing and =lattice.widget_update()= later (within 60 s) |
 | =media_more= | =on_media_more(ev)= | the user asked one of the plugin's media pickers for more of a group: =ev.name= the picker, =ev.args= the group, =ev.body= the token =media_picker_done= gave, =ev.room_id= the picker's room | =media= | ignored |
+| =choice= | =on_choice(ev)= | the user pressed a button of a card: =ev.name= the picker, =ev.args= the card's token, =ev.body= the button's name, =ev.room_id= the room the command was typed in; delivered also when the picker was closed right after |
 | =widget_action= | =on_widget_action(ev)= | the user activated a plugin action of one of its widgets: =ev.command= the action id, =ev.body= its payload | =widgets= | ignored |
 
 The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's name), =room_id=, =sender=, =event_id=, =body=, =command=, =args= (the command line after the name; a request's status; a file call's ="ok"= or ="error"=), =name= (a timer's name; a request's or file call's id).
@@ -491,6 +497,32 @@ What lattice checks:
 Previews are decoded by the frontends through the library's bounded decoders (=lattice_media_decode_animation_async()=, at cell size; see [[file:../media/animated-images.org][animated images]]); the web page gets them same-origin from =/picker/preview=, never from the provider. Tests: =tests/test-media-picker.c= (every refusal above, hostile text, untrusted bytes, sending to the demo room), =tests/test-gif-search-plugin.c=.
 
 The demo has a picker of its own (=lattice_media_picker_new_demo()=, generated GIFs, no network), opened with =LATTICE_SCREENSHOT_GIF_PICKER=1= (GTK, terminal) for screenshots and =make gui-drive= / =make tui-smoke=.
+
+** Cards
+
+With =choices= a picker holds things to act on instead of pictures to send: the films and shows of =jellyseerr=. The plugin opens it and fills its groups as above, with =choice_add= in place of =media_picker_add=. Then:
+
+1. The frontend shows each card with its poster, title and note. Choosing one shows its description and a button per action.
+2. A button calls =lattice_media_picker_act()=. The card is busy ("Asking…") until the plugin answers, so a second press asks nothing twice; the plugin's =on_choice= gets the card's token and the button's name, from the main loop.
+3. The plugin does what it is for (an =http_post=, say) and says how it went with =choice_update=: a new note, and the buttons that make sense now. The picker stays open.
+
+#+begin_src lua
+function on_command(ev)
+  local id = lattice.media_picker_open("Tea or coffee?")
+  lattice.choice_add(id, "Drinks", "tea", "Tea", "3 left", "Green, from the top shelf.", "", "Take one")
+  lattice.media_picker_done(id, "Drinks")
+end
+
+function on_choice(ev)
+  lattice.choice_update(ev.name, ev.args, "Yours", "")
+end
+#+end_src
+
+- A card is never sent to the room (=lattice_media_picker_choose_async()= refuses it), and =choices= alone cannot add pictures: that is =media=.
+- What is done is what the button said: the frontends, the web page and the daemon's =picker.act= name the action, and one that the card no longer has is refused.
+- Every text is the plugin's or a stranger's: cleaned to plain lines, never markup.
+
+The demo's cards (=lattice_app_open_demo_choices()=, invented films, nothing is asked anywhere) open with =LATTICE_SCREENSHOT_GIF_PICKER=cards= (GTK, terminal, libregnum) and =LATTICE_WEB_DEMO_PICKER=cards= (web).
 
 * Failure isolation
 

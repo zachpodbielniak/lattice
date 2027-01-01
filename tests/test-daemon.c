@@ -1932,16 +1932,19 @@ test_host_picker(void)
 {
 	static const gchar manifest[] =
 		"id: pick-test\nname: Pick\nversion: \"1.0.0\"\ndescription: For the test\nruntime: lua\nentry: main.lua\n"
-		"capabilities:\n  - commands\n  - network\n  - media\nhooks:\n  - command\n  - http_response\n"
-		"network:\n  - https://pictures.invalid\n";
+		"capabilities:\n  - commands\n  - network\n  - media\n  - choices\nhooks:\n  - command\n  - http_response\n"
+		"  - choice\nnetwork:\n  - https://pictures.invalid\n";
 	static const gchar script[] =
 		"lattice.register_command('pick', 'x')\n"
 		"local open\n"
 		"function on_http_response(ev) end\n"
 		"function on_command(ev)\n"
 		"  if ev.args == 'tab' then lattice.media_picker_group(open, 'Tab one') return nil end\n"
+		"  if ev.args == 'card' then lattice.choice_add(open, 'Films', 'f1', 'A film', '2021', 'Sand.', '', 'Request')\n"
+		"    lattice.media_picker_done(open, 'Films') return nil end\n"
 		"  open = lattice.media_picker_open('Pictures')\n"
-		"end\n";
+		"end\n"
+		"function on_choice(ev) lattice.choice_update(ev.name, ev.args, ev.body .. ': done') end\n";
 	Side side;
 	Raw raw;
 	ThServer *th;
@@ -1954,6 +1957,7 @@ test_host_picker(void)
 	g_autoptr(GError) error = NULL;
 	LatticePluginManager *manager;
 	guint id = 1;
+	guint told;
 
 	if (!lattice_plugin_runtime_is_supported("lua"))
 	{
@@ -1997,10 +2001,20 @@ test_host_picker(void)
 	g_assert_cmpuint(raw_count(&raw, "\"closed\":true"), ==, 1);
 	raw_refuses(&raw, &id, "picker.more", "{\"id\":\"pick-1\"}", "this picker is closed");
 	raw_refuses(&raw, &id, "picker.preview", "{\"id\":\"pick-2\",\"group\":\"x\"}", "no such picture");
+	/* a card: what it says, one thing to do by its name, and how it went */
+	g_assert_true(lattice_plugin_manager_run_command(manager, ROOM, "/pick card", NULL, &error));
+	TH_WAIT_UNTIL(raw_count(&raw, "\"card\":true") > 0);
+	g_assert_nonnull(strstr(raw.seen->str, "\"actions\":[\"Request\"]"));
+	g_assert_nonnull(strstr(raw.seen->str, "\"detail\":\"Sand.\""));
+	raw_refuses(&raw, &id, "picker.act", "{\"id\":\"pick-2\",\"group\":\"Films\",\"name\":\"Other\"}", "cannot be done");
+	raw_says(&raw, &id, "picker.act", "{\"id\":\"pick-2\",\"group\":\"Films\",\"name\":\"Request\"}", NULL);
+	TH_WAIT_UNTIL(strstr(raw.seen->str, "Request: done") != NULL);
+	raw_refuses(&raw, &id, "picker.act", "{\"id\":\"pick-2\",\"group\":\"Films\",\"name\":\"Request\"}", "cannot be done");
+	told = raw_count(&raw, "picker.changed");
 	/* the client closes it: no word of what it knows */
 	raw_says(&raw, &id, "picker.close", "{\"id\":\"pick-2\"}", NULL);
 	raw_refuses(&raw, &id, "picker.close", "{\"id\":\"pick-2\"}", "this picker is closed");
-	g_assert_cmpuint(raw_count(&raw, "picker.changed"), ==, 4);
+	g_assert_cmpuint(raw_count(&raw, "picker.changed"), ==, told);
 
 	raw_close(&raw);
 	th_spin(20);

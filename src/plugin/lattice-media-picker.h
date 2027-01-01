@@ -53,6 +53,15 @@ G_BEGIN_DECLS
  */
 #define LATTICE_MEDIA_PICKER_MAX_TOKEN (256)
 
+/**
+ * LATTICE_MEDIA_PICKER_MAX_ACTIONS:
+ *
+ * The most actions a card offers.
+ *
+ * Since: 0.76.0
+ */
+#define LATTICE_MEDIA_PICKER_MAX_ACTIONS (4)
+
 #define LATTICE_TYPE_MEDIA_PICKER_ITEM (lattice_media_picker_item_get_type ())
 
 G_DECLARE_FINAL_TYPE(LatticeMediaPickerItem, lattice_media_picker_item, LATTICE, MEDIA_PICKER_ITEM, GObject)
@@ -74,6 +83,36 @@ lattice_media_picker_item_get_width(
 
 guint
 lattice_media_picker_item_get_height(
+	LatticeMediaPickerItem *self
+);
+
+gboolean
+lattice_media_picker_item_get_is_card(
+	LatticeMediaPickerItem *self
+);
+
+gboolean
+lattice_media_picker_item_get_has_preview(
+	LatticeMediaPickerItem *self
+);
+
+const gchar *
+lattice_media_picker_item_get_note(
+	LatticeMediaPickerItem *self
+);
+
+const gchar *
+lattice_media_picker_item_get_detail(
+	LatticeMediaPickerItem *self
+);
+
+const gchar * const *
+lattice_media_picker_item_get_actions(
+	LatticeMediaPickerItem *self
+);
+
+gboolean
+lattice_media_picker_item_get_busy(
 	LatticeMediaPickerItem *self
 );
 
@@ -145,6 +184,14 @@ lattice_media_picker_load_more(
 	LatticeMediaPicker  *self,
 	const gchar         *group,
 	GError             **error
+);
+
+gboolean
+lattice_media_picker_act(
+	LatticeMediaPicker      *self,
+	LatticeMediaPickerItem  *item,
+	guint                    action,
+	GError                 **error
 );
 
 void

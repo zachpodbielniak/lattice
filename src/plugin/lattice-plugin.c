@@ -82,6 +82,7 @@ static const GEnumValue hook_values[] = {
 	{ LATTICE_PLUGIN_HOOK_WIDGET, "LATTICE_PLUGIN_HOOK_WIDGET", "widget" },
 	{ LATTICE_PLUGIN_HOOK_WIDGET_ACTION, "LATTICE_PLUGIN_HOOK_WIDGET_ACTION", "widget-action" },
 	{ LATTICE_PLUGIN_HOOK_MEDIA_MORE, "LATTICE_PLUGIN_HOOK_MEDIA_MORE", "media-more" },
+	{ LATTICE_PLUGIN_HOOK_CHOICE, "LATTICE_PLUGIN_HOOK_CHOICE", "choice" },
 	{ 0, NULL, NULL }
 };
 
@@ -117,6 +118,7 @@ static const struct
 	{ "widget", "on_widget" },
 	{ "widget_action", "on_widget_action" },
 	{ "media_more", "on_media_more" },
+	{ "choice", "on_choice" },
 };
 
 /**
@@ -181,7 +183,8 @@ lattice_plugin_hook_from_string(
 }
 
 static const gchar * const known_capabilities[] = {
-	"read_messages", "send_messages", "notify", "storage", "network", "commands", "files", "widgets", "media", NULL
+	"read_messages", "send_messages", "notify", "storage", "network", "commands", "files", "widgets", "media",
+	"choices", NULL
 };
 
 /**
@@ -189,7 +192,8 @@ static const gchar * const known_capabilities[] = {
  * @capability: a capability name
  *
  * The capabilities are `read_messages`, `send_messages`, `notify`,
- * `storage`, `network`, `commands`, `files`, `widgets` and `media`.
+ * `storage`, `network`, `commands`, `files`, `widgets`, `media` and
+ * `choices`.
  * `network` and `files` are scoped: the manifest lists the origins and
  * paths they reach; `media` reaches only what `network` does.
  *
@@ -2032,11 +2036,27 @@ parse_manifest(
 		                    "(what opens a picker)");
 		return FALSE;
 	}
-	if ((self->hooks & (1u << LATTICE_PLUGIN_HOOK_MEDIA_MORE)) != 0 &&
-	    !g_strv_contains((const gchar * const *)self->requested, "media"))
+	/* cards are opened by a command too; what they ask for goes somewhere */
+	if (g_strv_contains((const gchar * const *)self->requested, "choices") &&
+	    !g_strv_contains((const gchar * const *)self->requested, "commands"))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
-		                    "manifest: the media_more hook needs the media capability");
+		                    "manifest: the choices capability needs commands (what opens a picker)");
+		return FALSE;
+	}
+	if ((self->hooks & (1u << LATTICE_PLUGIN_HOOK_MEDIA_MORE)) != 0 &&
+	    !g_strv_contains((const gchar * const *)self->requested, "media") &&
+	    !g_strv_contains((const gchar * const *)self->requested, "choices"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the media_more hook needs the media or the choices capability");
+		return FALSE;
+	}
+	if ((self->hooks & (1u << LATTICE_PLUGIN_HOOK_CHOICE)) != 0 &&
+	    !g_strv_contains((const gchar * const *)self->requested, "choices"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the choice hook needs the choices capability");
 		return FALSE;
 	}
 	if (self->widget_types->len > 0 && (self->hooks & (1u << LATTICE_PLUGIN_HOOK_WIDGET)) == 0)

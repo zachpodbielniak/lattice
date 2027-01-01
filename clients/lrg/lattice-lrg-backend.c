@@ -742,6 +742,8 @@ lattice_lrg_setup(
 	{
 		lattice_app_open_demo_media_picker(app, LATTICE_DEMO_ROOM_ID);
 	}
+	else if (self->shot_path != NULL && lattice_app_get_demo(app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "cards") == 0)
+		lattice_app_open_demo_choices(app, LATTICE_DEMO_ROOM_ID);
 
 	/* what needs the disk, once there is something to look at */
 	lattice_lrg_look_load_scenes(self);

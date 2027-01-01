@@ -432,6 +432,26 @@ class Drive(object):
         self.check("Lattice Dev selected in the room list", open_room(self.app, "Lattice Dev"))
         self.check("the GIF shows in the room", shows(self.app, "lattice-drift.gif", 8.0))
 
+    def choices(self) -> None:
+        """A plugin's cards (the demo's): a card opens its question, a button there asks, the card says how it went."""
+        grid: Optional[Atspi.Accessible] = find(self.app, "table", lambda s: s == "Movies", 10.0)
+        if not self.check("the Movies cards show", grid is not None):
+            return
+        self.check("the Shows tab shows", find(self.app, "page tab", lambda s: s == "Shows") is not None)
+        # a card is a button named by its title and its note
+        card: Optional[Atspi.Accessible] = find(grid, "button", lambda s: s == "The Lattice, 2024")
+        if not self.check("The Lattice is among them, with its year", card is not None):
+            return
+        press(card)
+        self.check("its description shows", shows(self.app, "a map that nobody drew"))
+        ask: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Request")
+        if not self.check("and a Request button", ask is not None):
+            return
+        press(ask)
+        self.check("the card says Requested",
+                   find(grid, "button", lambda s: s == "The Lattice, Requested", 8.0) is not None)
+        self.check("the window stays open", find(self.app, "table", lambda s: s == "Movies") is not None)
+
     def picker_playing(self, grid: Atspi.Accessible, wait: float = 10.0) -> bool:
         """Whether some picture in the picker's grid says it is playing."""
         end: float = time.monotonic() + wait
@@ -469,6 +489,11 @@ def main() -> int:
     # the third run (the demo's media picker open from the start)
     if "--gif-picker" in sys.argv[1:]:
         drive.gif_picker()
+        print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)
+        return 0 if drive.failed == 0 else 1
+    # the fourth run (the demo's cards open from the start)
+    if "--choices" in sys.argv[1:]:
+        drive.choices()
         print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)
         return 0 if drive.failed == 0 else 1
     # the second run (ui.gif_autoplay: click): the GIF checks only

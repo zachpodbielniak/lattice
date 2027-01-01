@@ -308,7 +308,7 @@ data/logo.png                the logo (1024x1024, transparent); data/logo-256x25
 data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night, Christmas Dark/Light), installed to $(DATADIR)/lattice/themes
 data/scenes/                 the libregnum frontend's four scenes, commented as templates, compiled into the library
 data/web/                    the web frontend's static files (htmx.min.js 2.0.4, lattice.js, lattice.css; PROVENANCE.org), compiled in
-data/plugins/builtin/        built-in plugins (installed, all off until turned on): the issue lookups, org-capture, reminder, keyword-alert, shout, gif-search; hello-lua and hello-tallow check that plugins work
+data/plugins/builtin/        built-in plugins (installed, all off until turned on): the issue lookups, org-capture, reminder, keyword-alert, shout, gif-search, jellyseerr; hello-lua and hello-tallow check that plugins work
 data/stickers/examples/      an example local sticker pack
 data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org; builtin/: the custom emoji compiled in (docs/stickers/index.org), whose addresses never change once released
 tests/test-*.c               GTest suites (picked up automatically)

@@ -1,0 +1,45 @@
+# jellyseerr - /jellyseerr dune: films and shows to ask your own Jellyseerr
+# (Overseerr, Seerr) for, without leaving the conversation.
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Where your data goes: the words you search for and what you request go to
+# the Jellyseerr server you name below; the posters are fetched from TMDB
+# (image.tmdb.org), which sees which posters and your address (or your
+# proxy's: matrix.proxy).  Nothing is sent to the room.  The API key is
+# kept in lattice's secret store and added by lattice to requests to that
+# server only; the plugin never sees it.  Details:
+# docs/plugins/jellyseerr.org.
+id: "jellyseerr"
+name: "Jellyseerr requests"
+version: "1.0.0"
+description: "/jellyseerr dune: find a movie or a show and request it on your Jellyseerr."
+runtime: "tallow"
+entry: "main.tlw"
+capabilities:
+  - "commands"
+  - "network"
+  - "choices"
+  - "storage"
+hooks:
+  - "command"
+  - "http_response"
+  - "media_more"
+  - "choice"
+network:
+  - "https://image.tmdb.org"
+settings:
+  - key: "server"
+    type: "text"
+    label: "Jellyseerr server"
+    description: "Your Jellyseerr, Overseerr or Seerr: https://requests.example.org, or http:// for one on this computer. Changing it forgets the key."
+    placeholder: "https://requests.example.org"
+    origin: true
+  - key: "api_key"
+    type: "secret"
+    label: "API key"
+    description: "From Jellyseerr's Settings, General. Kept in lattice's secret store and sent to the server above only; the plugin never sees it. Requests made with it are the owner's, so they are approved at once."
+    for: "server"
+    header: "X-Api-Key"
+    scheme: ""

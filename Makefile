@@ -1123,6 +1123,15 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null || stat -f %Lp $(SMOKE_TMP)/smoke-export.org)" = 600 \
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
+	# a plugin's cards (the demo's films): the list, a card with what can be
+	# done with it, its number does it, and the list says so
+	tools/lattice-tui-capture.sh --size 120x36 --expect 'The Lattice' --expect '2021 · Available' --expect 'Enter open' \
+		--keys 'Enter' --expect 'a map that nobody drew' --expect '1  Request' --keys '1' --expect 'Requested' \
+		--keys 'Escape' --keys 'Tab' --expect 'Kite Season' --keys 'Enter' --expect '3  Latest season' --keys 'Escape Escape' \
+		$(SMOKE_TMP)/capture-cards.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		LATTICE_SCREENSHOT_GIF_PICKER=cards $(abspath $(BIN_TARGET)) --demo --backend tui
 	# the app lock and the mouse: a PIN (in memory: no keyring in tmux),
 	# /lock, a click on Matrix HQ's row, then the PIN.  The click must be
 	# dropped while locked: unlocked, Lattice Dev is still the open room

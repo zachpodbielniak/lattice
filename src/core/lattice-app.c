@@ -623,11 +623,12 @@ lattice_app_class_init(
 	 * @self: the app
 	 * @picker: a #LatticeMediaPicker
 	 *
-	 * A plugin holding `media` opened a picker from one of its commands
-	 * (a GIF search): frontends show its groups and pictures
-	 * (lattice_media_picker_load_preview_async()), send the one the user
-	 * picks (lattice_media_picker_choose_async()), and close what shows
-	 * it on #LatticeMediaPicker::closed.  Not emitted while the app lock
+	 * A plugin holding `media` or `choices` opened a picker from one of
+	 * its commands (a GIF search, films to request): frontends show its
+	 * groups and pictures (lattice_media_picker_load_preview_async()),
+	 * send the one the user picks (lattice_media_picker_choose_async())
+	 * or do what a card's button says (lattice_media_picker_act()), and
+	 * close what shows it on #LatticeMediaPicker::closed.  Not emitted while the app lock
 	 * is closed (the picker is closed instead).
 	 */
 	signals[SIGNAL_PLUGIN_MEDIA_PICKER] = g_signal_new("plugin-media-picker", G_TYPE_FROM_CLASS(klass),
@@ -1542,6 +1543,31 @@ lattice_app_open_demo_media_picker(
 	g_return_if_fail(room_id != NULL);
 	picker = lattice_media_picker_new_demo_internal(room_id);
 	lattice_media_picker_set_sender_internal(picker, pick_send, self, NULL);
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_MEDIA_PICKER], 0, picker);
+}
+
+/**
+ * lattice_app_open_demo_choices:
+ * @self: a #LatticeApp
+ * @room_id: the room it is for
+ *
+ * Opens a picker of cards as if a plugin had (invented films and shows,
+ * no network, an action answered at once and sent nowhere):
+ * #LatticeApp::plugin-media-picker is emitted.  For the demo and the
+ * screenshots.
+ *
+ * Since: 0.76.0
+ */
+void
+lattice_app_open_demo_choices(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	g_autoptr(LatticeMediaPicker) picker = NULL;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	g_return_if_fail(room_id != NULL);
+	picker = lattice_media_picker_new_demo_cards_internal(room_id);
 	g_signal_emit(self, signals[SIGNAL_PLUGIN_MEDIA_PICKER], 0, picker);
 }
 

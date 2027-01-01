@@ -652,6 +652,12 @@ lattice_app_add_demo_previews(
 );
 
 void
+lattice_app_open_demo_choices(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+void
 lattice_app_open_demo_media_picker(
 	LatticeApp  *self,
 	const gchar *room_id

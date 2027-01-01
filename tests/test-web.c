@@ -172,6 +172,9 @@ runtime_dir(void)
 	return g_build_filename(g_get_tmp_dir(), "web-test-run", NULL);
 }
 
+/* which of the demo's pickers is open from the start ("1", "cards") */
+static const gchar *demo_picker = "1";
+
 /* Reads the printed address and token (bounded: 20 s); @extra is more
  * config (YAML sections the base config does not have), or NULL. */
 static gboolean
@@ -214,7 +217,7 @@ start_server(
 	/* the demo's Alice asks to verify us at start (/web/security) */
 	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_VERIFY_REQUEST", "1", TRUE);
 	/* the demo's media picker is open from the start (/web/picker) */
-	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_DEMO_PICKER", "1", TRUE);
+	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_DEMO_PICKER", demo_picker, TRUE);
 	/* the AI pane's answers come from the echo backend, never a model */
 	g_subprocess_launcher_setenv(launcher, "LATTICE_AI_SMOKE_ECHO", "1", TRUE);
 	/* slow enough (6 pieces, 1.2 s) that /web/ai-stop can press Stop mid-answer */
@@ -3152,6 +3155,53 @@ count_of(
 }
 
 /*
+ * The demo's cards (films to ask for): their words and a button per action,
+ * none on one that has nothing to do; an action needs the CSRF token and
+ * must still be the one the button said; the card then says how it went.
+ * Restarts the server; runs with the last.
+ */
+static void
+test_picker_cards(void)
+{
+	static const gchar ask[] = "id=pick-cards&group=Movies&i=0&action=0&name=Request";
+	g_autoptr(Reply) pane = NULL;
+	g_autoptr(Reply) forged = NULL;
+	g_autoptr(Reply) other = NULL;
+	g_autoptr(Reply) done = NULL;
+	g_autoptr(Reply) again = NULL;
+	g_autoptr(Reply) shows = NULL;
+
+	REQUIRE_SERVER();
+	stop_server();
+	demo_picker = "cards";
+	g_assert_true(start_server(NULL));
+	demo_picker = "1";
+	ensure_session();
+	pane = request("GET", "/picker", NULL, TRUE, NULL);
+	g_assert_cmpuint(pane->status, ==, 200);
+	g_assert_nonnull(strstr(pane->body, "The Lattice"));
+	g_assert_nonnull(strstr(pane->body, "a map that nobody drew"));
+	g_assert_nonnull(strstr(pane->body, "src=\"/picker/preview?id=pick-cards&amp;group=Movies&amp;i=0\""));
+	/* four films, two of them there or asked for */
+	g_assert_cmpuint(count_of(pane->body, "hx-post=\"/picker/act\""), ==, 2);
+	g_assert_null(strstr(pane->body, "/picker/choose"));
+
+	forged = request("POST", "/picker/act", ask, TRUE, NULL);
+	g_assert_cmpuint(forged->status, ==, 403);
+	other = post_csrf("/picker/act", "id=pick-cards&group=Movies&i=0&action=0&name=Delete");
+	g_assert_cmpuint(other->status, ==, 200);
+	g_assert_cmpuint(count_of(other->body, "hx-post=\"/picker/act\""), ==, 2);
+	done = post_csrf("/picker/act", ask);
+	g_assert_cmpuint(done->status, ==, 200);
+	g_assert_cmpuint(count_of(done->body, "hx-post=\"/picker/act\""), ==, 1);
+	again = post_csrf("/picker/act", ask);
+	g_assert_cmpuint(count_of(again->body, "hx-post=\"/picker/act\""), ==, 1);
+
+	shows = request("GET", "/picker?group=Shows", NULL, TRUE, NULL);
+	g_assert_nonnull(strstr(shows->body, "Latest season"));
+}
+
+/*
  * A poll and a forward into a room with an unverified session: each asks,
  * and "Send anyway" sends it once.  Agreeing lasts, so each starts the
  * server anew; these run last.
@@ -3395,6 +3445,7 @@ main(
 	g_test_add_func("/web/logout", test_logout);
 	g_test_add_func("/web/gif-autoplay-modes", test_gif_autoplay_modes);
 	g_test_add_func("/web/code-style", test_code_style);
+	g_test_add_func("/web/picker-cards", test_picker_cards);
 	g_test_add_func("/web/send-anyway-poll", test_send_anyway_poll);
 	g_test_add_func("/web/send-anyway-forward", test_send_anyway_forward);
 	g_test_add_func("/web/upload-over-64-mib", test_upload_over_64_mib);

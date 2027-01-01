@@ -11,6 +11,10 @@
  * selected picture (lattice_media_picker_choose_async(): fetched,
  * checked and sent by the library), m asks for more, Esc closes.  The
  * picker closing (sent, or the plugin opened another) closes the overlay.
+ *
+ * A plugin's cards (films to ask for) are rows with their note.  Enter
+ * opens one: its description and its actions, each a number key or the
+ * arrows and Enter (lattice_media_picker_act()); Esc goes back.
  */
 
 #include "lattice-tui-private.h"
@@ -29,6 +33,15 @@ current_group(
 		return NULL;
 	self->picker_tab = MIN(self->picker_tab, n - 1);
 	return groups[self->picker_tab];
+}
+
+/* the open card closes: back to the list */
+static void
+card_close(
+	LatticeTuiBackend *self
+){
+	g_clear_object(&self->picker_card);
+	self->picker_action = 0;
 }
 
 static void
@@ -53,6 +66,7 @@ on_closed(
 	if (self->media_picker != picker)
 		return;
 	g_signal_handlers_disconnect_by_data(picker, self);
+	card_close(self);
 	g_clear_object(&self->media_picker);
 	if (self->overlay == TUI_OVERLAY_MEDIA_PICKER)
 		lattice_tui_overlay_close(self);
@@ -78,6 +92,7 @@ lattice_tui_media_picker_open(
 		lattice_media_picker_close(old);
 		g_object_unref(old);
 	}
+	card_close(self);
 	self->media_picker = g_object_ref(picker);
 	self->picker_tab = 0;
 	self->ov_sel = 0;
@@ -85,6 +100,48 @@ lattice_tui_media_picker_open(
 	g_signal_connect(picker, "closed", G_CALLBACK(on_closed), self);
 	lattice_tui_overlay_open(self, TUI_OVERLAY_MEDIA_PICKER);
 	lattice_tui_queue_redraw(self);
+}
+
+/* the open card, in the box at @y, @x: title, note, description, actions */
+static void
+card_draw(
+	LatticeTuiBackend *self,
+	gint               y,
+	gint               x,
+	gint               h,
+	gint               w
+){
+	LatticeMediaPickerItem *item = self->picker_card;
+	const gchar * const *actions = lattice_media_picker_item_get_actions(item);
+	const gchar *note = lattice_media_picker_item_get_busy(item) ? "Asking\xe2\x80\xa6" : lattice_media_picker_item_get_note(item);
+	const gchar *detail = lattice_media_picker_item_get_detail(item);
+	guint n = actions != NULL ? g_strv_length((gchar **)actions) : 0;
+	gint row = y + 4;
+	gint bottom = y + h - 4 - (gint)n;
+	guint i;
+
+	lattice_tui_draw_text(y + 2, x + 2, w - 4, lattice_media_picker_item_get_title(item), A_BOLD, PAIR_POPUP);
+	if (note != NULL)
+		lattice_tui_draw_text(y + 3, x + 2, w - 4, note, A_ITALIC, PAIR_POPUP_DIM);
+	if (detail != NULL)
+	{
+		g_autoptr(GPtrArray) rows = lattice_tui_wrap_rows(detail, w - 4);
+
+		for (i = 0, row = y + 5; i < rows->len && row < bottom; i++, row++)
+			lattice_tui_draw_text(row, x + 2, w - 4, g_ptr_array_index(rows, i), A_NORMAL, PAIR_POPUP);
+	}
+	self->picker_action = CLAMP(self->picker_action, 0, MAX((gint)n - 1, 0));
+	for (i = 0, row++; i < n && row < y + h - 2; i++, row++)
+	{
+		g_autofree gchar *line = g_strdup_printf(" %u  %s", i + 1, actions[i]);
+		gshort pair = ((gint)i == self->picker_action) ? PAIR_POPUP_SEL : PAIR_POPUP;
+
+		lattice_tui_fill(row, x + 1, 1, w - 2, pair);
+		lattice_tui_draw_text(row, x + 2, w - 4, line, A_NORMAL, pair);
+	}
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
+	                      n > 0 ? "\xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter or its number: do it \xc2\xb7 Esc back" : "Esc back",
+	                      A_NORMAL, PAIR_POPUP_DIM);
 }
 
 void
@@ -103,6 +160,7 @@ lattice_tui_media_picker_draw(
 	gint col;
 	gint row;
 	gint top;
+	gboolean cards = FALSE;
 	guint i;
 
 	if (self->media_picker == NULL)
@@ -110,6 +168,11 @@ lattice_tui_media_picker_draw(
 	w = MIN(100, self->cols - 2);
 	h = self->rows - 2;
 	lattice_tui_draw_box(self, &y, &x, &h, &w, lattice_media_picker_get_title(self->media_picker));
+	if (self->picker_card != NULL)
+	{
+		card_draw(self, y, x, h, w);
+		return;
+	}
 	groups = lattice_media_picker_dup_groups(self->media_picker);
 	group = current_group(self, groups);
 
@@ -147,6 +210,8 @@ lattice_tui_media_picker_draw(
 	{
 		g_autoptr(LatticeMediaPickerItem) item = g_list_model_get_item(items, i);
 		const gchar *title = lattice_media_picker_item_get_title(item);
+		const gchar *note = lattice_media_picker_item_get_busy(item) ? "Asking\xe2\x80\xa6"
+		                    : lattice_media_picker_item_get_note(item);
 		g_autofree gchar *size = NULL;
 		gboolean sel = ((gint)i == self->ov_sel);
 		gshort pair = sel ? PAIR_POPUP_SEL : PAIR_POPUP;
@@ -155,16 +220,34 @@ lattice_tui_media_picker_draw(
 			size = g_strdup_printf("%u\xc3\x97%u", lattice_media_picker_item_get_width(item),
 			                       lattice_media_picker_item_get_height(item));
 		lattice_tui_fill(row, x + 1, 1, w - 2, pair);
+		if (lattice_media_picker_item_get_is_card(item))
+		{
+			/* the note on the right, in a third of the line at most */
+			gint nw = note != NULL ? MIN(lattice_tui_text_width(note), w / 3) : 0;
+
+			lattice_tui_draw_text(row, x + 2, w - 6 - nw, title, A_NORMAL, pair);
+			if (note != NULL)
+				lattice_tui_draw_text(row, x + w - 2 - nw, nw, note, A_NORMAL, sel ? PAIR_POPUP_SEL : PAIR_POPUP_DIM);
+			cards = TRUE;
+			continue;
+		}
 		lattice_tui_draw_text(row, x + 2, w - 16, (title != NULL && *title != '\0') ? title : "(untitled)",
 		                      A_NORMAL, pair);
 		if (size != NULL)
 			lattice_tui_draw_text(row, x + w - 13, 11, size, A_NORMAL, sel ? PAIR_POPUP_SEL : PAIR_POPUP_DIM);
 	}
-	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
-	                      lattice_media_picker_get_group_has_more(self->media_picker, group)
-	                      ? "Tab provider \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter send \xc2\xb7 m more \xc2\xb7 Esc close"
-	                      : "Tab provider \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter send \xc2\xb7 Esc close",
-	                      A_NORMAL, PAIR_POPUP_DIM);
+	if (cards)
+		lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
+		                      lattice_media_picker_get_group_has_more(self->media_picker, group)
+		                      ? "Tab next list \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter open \xc2\xb7 m more \xc2\xb7 Esc close"
+		                      : "Tab next list \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter open \xc2\xb7 Esc close",
+		                      A_NORMAL, PAIR_POPUP_DIM);
+	else
+		lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
+		                      lattice_media_picker_get_group_has_more(self->media_picker, group)
+		                      ? "Tab provider \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter send \xc2\xb7 m more \xc2\xb7 Esc close"
+		                      : "Tab provider \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter send \xc2\xb7 Esc close",
+		                      A_NORMAL, PAIR_POPUP_DIM);
 }
 
 /* The picture being sent, kept for "send anyway". */
@@ -249,6 +332,41 @@ on_chosen(
 	choice_free(choice);
 }
 
+/* the card's action @i; the card shows how it goes */
+static void
+card_act(
+	LatticeTuiBackend *self,
+	guint              i
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_media_picker_act(self->media_picker, self->picker_card, i, &error))
+		lattice_tui_set_status(self, error->message);
+}
+
+/* a key while a card is open; every one is used */
+static void
+card_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	const gchar * const *actions = lattice_media_picker_item_get_actions(self->picker_card);
+	gint n = actions != NULL ? (gint)g_strv_length((gchar **)actions) : 0;
+
+	if (!function_key && ch == 27)
+		card_close(self);
+	else if ((function_key && ch == KEY_DOWN) || (!function_key && ch == 'j'))
+		self->picker_action = MIN(self->picker_action + 1, MAX(n - 1, 0));
+	else if ((function_key && ch == KEY_UP) || (!function_key && ch == 'k'))
+		self->picker_action = MAX(self->picker_action - 1, 0);
+	else if (!function_key && ch >= '1' && ch < (wint_t)('1' + n))
+		card_act(self, (guint)(ch - '1'));
+	else if (((function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n'))) && n > 0)
+		card_act(self, (guint)CLAMP(self->picker_action, 0, n - 1));
+	lattice_tui_queue_redraw(self);
+}
+
 gboolean
 lattice_tui_media_picker_key(
 	LatticeTuiBackend *self,
@@ -264,6 +382,11 @@ lattice_tui_media_picker_key(
 	if (self->media_picker == NULL)
 	{
 		lattice_tui_overlay_close(self);
+		return TRUE;
+	}
+	if (self->picker_card != NULL)
+	{
+		card_key(self, ch, function_key);
 		return TRUE;
 	}
 	if (!function_key && ch == 27)
@@ -304,7 +427,12 @@ lattice_tui_media_picker_key(
 	{
 		LatticeMediaPickerItem *item = lattice_media_picker_lookup(self->media_picker, group, (guint)self->ov_sel);
 
-		if (item != NULL)
+		if (item != NULL && lattice_media_picker_item_get_is_card(item))
+		{
+			card_close(self);
+			self->picker_card = g_object_ref(item);
+		}
+		else if (item != NULL)
 			choose(self, self->media_picker, item);
 	}
 	lattice_tui_queue_redraw(self);

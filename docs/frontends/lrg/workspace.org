@@ -55,7 +55,7 @@ A room's own widgets, files, polls and what other clients put into it are in the
 
 * A plugin's pictures
 
-A plugin like [[file:../../plugins/gif-search.org][gif-search]] opens a wall of pictures, a section per provider. A click, or the arrows and =Enter=, sends one to the room the command was typed in, even when another one has the focus by then. =ui.gif_autoplay= decides which of them move.
+A plugin like [[file:../../plugins/gif-search.org][gif-search]] opens a wall of pictures, a section per provider. A click, or the arrows and =Enter=, sends one to the room the command was typed in, even when another one has the focus by then. =ui.gif_autoplay= decides which of them move. A plugin's cards ([[file:../../plugins/jellyseerr.org][jellyseerr]]) have their title and note under the poster; one that is chosen opens a form with its description and a button per action.
 
 * The AI page
 

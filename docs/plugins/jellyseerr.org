@@ -1,0 +1,63 @@
+#+title: jellyseerr
+#+description: The built-in Jellyseerr plugin: /jellyseerr dune, request a movie or a show from a conversation
+#+authors: Zach Podbielniak
+#+created: 2026-12-31
+#+updated: 2026-12-31
+
+=jellyseerr= (=data/plugins/builtin/jellyseerr/=, Tallow) finds movies and shows on your own [[https://github.com/seerr-team/seerr][Jellyseerr]] and requests them, without leaving the conversation somebody mentioned them in. Overseerr and Seerr have the same API and work too. It is a built-in plugin, off until you turn it on (Preferences > Plugins, or =/plugins= in the terminal) and approve what it asks for.
+
+[[file:../screenshots/gtk-choices.png]]
+
+(The demo's invented films.)
+
+* Setting it up
+
+1. Turn =Jellyseerr requests= on and approve it.
+2. Set *Jellyseerr server* to its address: =https://requests.example.org=, no path behind it. Plain =http://= is taken for a server on this computer only (=http://localhost:5055=): over a network the API key would travel in the clear. A server that has only =http://192.168.…= needs a reverse proxy with a certificate in front of it.
+3. Set *API key* to the one in Jellyseerr's Settings > General.
+
+The address is part of what you approve: changing it asks again, and forgets the key.
+
+* Using it
+
+- =/jellyseerr dune= in any room: a window with the tabs *Movies* and *Shows*. =/jellyseerr= alone shows what is trending.
+- Each title has its poster, its year and what the server has of it: nothing, =Requested= (it waits for approval), =On its way=, =Partly available=, =Available= or =Blocked on the server=.
+- Choosing one shows its description and what can be requested: a movie, or a show's *All seasons*, *First season* or *Latest season*. What is there or requested already offers nothing; a show that is partly there still does, as it may lack just the season you want.
+- The window stays open, and the title then says =Requested= or why not. Closed before the answer came, a failure is shown in a window of its own.
+- "More" loads the next page, for both tabs at once (Jellyseerr answers with movies and shows mixed), up to nine pages.
+- Nothing is sent to the room: the others do not see that you searched or requested.
+
+In the terminal: Tab changes the list, Enter opens a title, a number key requests. The libregnum frontend opens a page with its buttons, the web page shows description and buttons under each poster.
+
+* What it asks for
+
+| Capability | Why |
+|------------+-----|
+| =commands= | =/jellyseerr= |
+| =network= | your server, and =https://image.tmdb.org= for the posters |
+| =choices= | the window: titles with buttons, and which button you press |
+| =storage= | the words of the open search and what each running request is for |
+
+* Privacy
+
+- What you search for and request goes to your Jellyseerr, which asks TMDB.
+- The posters come from TMDB itself (=image.tmdb.org=), which sees which posters are fetched and your address (or your proxy's: =matrix.proxy=).
+- The API key is kept in lattice's secret store and added by lattice, as =X-Api-Key=, to requests to your server only; the plugin never sees it, and TMDB never gets it.
+- *The key is the whole server's.* Jellyseerr has no keys for single users: what is requested with it is the owner's request, is approved at once and counts against no quota. Give it only to a lattice of somebody who may do that.
+
+* Troubleshooting
+
+| It says | Meaning |
+|---------+---------|
+| Set your Jellyseerr server / API key | the setting is empty, or the server was changed (which forgets the key) |
+| Jellyseerr refused the API key | wrong, or a new one was made in Jellyseerr |
+| No answer from the Jellyseerr server | the address, the network, the proxy or the certificate |
+| The answer could not be read. Is this a Jellyseerr server? | something else answers there: a login page of a reverse proxy, say |
+| It was requested before / Nothing to request | somebody was faster |
+| Jellyseerr says: … | its own words: a quota, a missing permission; "invalid csrf token" means that its *CSRF protection* is on, which stops every API key from requesting |
+
+* How it works
+
+One request fills both tabs: =GET /api/v1/search= (or =/api/v1/discover/trending=), a page of twenty. A button becomes =POST /api/v1/request=; for the latest season =GET /api/v1/tv/ID= says first how many there are (that record can be longer than the 64 KiB a plugin reads, so the number is also found in a cut one). At most four requests run at a time; a fifth is refused on its card, to be tried again. The window is a picker with cards: [[file:index.org][plugins]], "Cards".
+
+Tests: =tests/test-jellyseerr-plugin.c= runs the shipped plugin against a mock server: not set up, a search, trending and more, every kind of request, refusals, a closed window, a broken server and one that is not Jellyseerr. It was not run against a live Jellyseerr.

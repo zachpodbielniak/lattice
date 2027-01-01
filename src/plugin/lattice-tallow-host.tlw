@@ -124,3 +124,18 @@ extern fn media_picker_open(title: str) -> own str = "lattice_tlw_media_picker_o
 extern fn media_picker_group(id: str, group: str) = "lattice_tlw_media_picker_group";
 extern fn media_picker_add(id: str, group: str, title: str, preview_url: str, url: str, width: i64, height: i64) = "lattice_tlw_media_picker_add";
 extern fn media_picker_done(id: str, group: str, status: str, next: str) = "lattice_tlw_media_picker_done";
+
+/* whether the user still has one of this plugin's pickers open */
+extern fn media_picker_is_open(id: str) -> bool = "lattice_tlw_media_picker_is_open";
+
+/* cards in a picker's groups, to act on instead of pictures to send
+ * (capability `choices`, with `commands`; media_picker_open, _group and
+ * _done work with it as with `media`): `token` is the plugin's own name
+ * for it (printable ASCII, no spaces), `note` a line under the title,
+ * `detail` a description, `preview_url` a poster in the network scope
+ * ("" none), `actions` up to four button names, one a line ("" none).
+ * Pressing one calls on_choice(ev): ev.name = the picker, ev.args = the
+ * token, ev.body = the button's name; the card waits until
+ * choice_update says how it went (its new note, its buttons now). */
+extern fn choice_add(id: str, group: str, token: str, title: str, note: str, detail: str, preview_url: str, actions: str) = "lattice_tlw_choice_add";
+extern fn choice_update(id: str, token: str, note: str, actions: str) = "lattice_tlw_choice_update";

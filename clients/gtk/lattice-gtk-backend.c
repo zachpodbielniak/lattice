@@ -23,7 +23,8 @@
  * LATTICE_SCREENSHOT_NOTIFICATIONS=1 scrolls to the push-rule groups),
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog,
  * LATTICE_SCREENSHOT_STICKERS=1 the sticker picker,
- * LATTICE_SCREENSHOT_GIF_PICKER=1 the demo's media picker (generated GIFs) and
+ * LATTICE_SCREENSHOT_GIF_PICKER=1 the demo's media picker (generated GIFs; =cards
+ * its cards, films and shows to ask for) and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy (=restore: with the
  * demo's key backup restore in progress),
@@ -3820,6 +3821,9 @@ on_activate(
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
 		lattice_app_open_demo_media_picker(self->app, self->chat->room_id != NULL ? self->chat->room_id
 		                                                                         : LATTICE_DEMO_ROOM_ID);
+	/* and its cards */
+	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "cards") == 0)
+		lattice_app_open_demo_choices(self->app, LATTICE_DEMO_ROOM_ID);
 	/* the sticker picker, open (screenshots, make gui-smoke) */
 	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_STICKERS"), "1") == 0)
 		lattice_gtk_emote_sticker_command(self->chat, NULL);

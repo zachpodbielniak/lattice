@@ -245,6 +245,8 @@ Library side done; the frontend presentations remain.
 - [ ] macOS: sign-ins in the Keychain (a =MatrixSecretStore= in matrix-glib) instead of the start-up passphrase lattice uses there now.
 - [ ] Animated stickers (GIF, WebP, APNG sticker packs) through the same =LatticeAnimation= path.
 - [X] GIF search (0.47.0): plugins' media pickers (the =media= capability, =LatticeMediaPicker=; lattice fetches, checks and sends the picture) in GTK, the terminal and the web page, secret settings placed in a query parameter or the path (=as=), and the built-in =gif-search= plugin in Tallow (GifSnap, GifJif, urGIF; GIPHY and Klipy with a key) ([[file:docs/plugins/gif-search.org][gif-search]]).
+- [X] Requests from a conversation (0.76.0): cards with buttons in plugins' pickers (the =choices= capability, =lattice_media_picker_act()=) in every frontend, and the built-in =jellyseerr= plugin in Tallow ([[file:docs/plugins/jellyseerr.org][jellyseerr]]).
+- [ ] The same for Axis: its API has no title search or request yet.
 - [X] Search: saved queries as virtual rooms ("smart folders") in the room list (=docs/search/smart-folders.org=).
 - [X] Search: watches: a saved query that notifies on new matches (a keyword alert with real filters).
 - [ ] Search: an LQL filter on export (=lattice --export --query=).

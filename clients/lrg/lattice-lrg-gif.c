@@ -8,6 +8,10 @@
  * plugin's approved sites, checks them, and sends the one that is chosen to
  * the room the command was typed in; this file only draws and points.  Only
  * what is on screen is fetched, and it plays as ui.gif_autoplay says.
+ *
+ * A plugin's cards (films to ask for) are taller, with their title and note
+ * under the poster; one that is chosen opens a form over the wall with its
+ * description and a button per action (lattice_media_picker_act()).
  */
 
 #include "lattice-lrg-private.h"
@@ -18,6 +22,10 @@
 #define CELL_W (168.0f)
 #define CELL_H (126.0f)
 #define GAP    (10.0f)
+
+/* a card: its poster, and two lines under it */
+#define POSTER_H (224.0f)
+#define CARD_H   (POSTER_H + 42.0f)
 
 typedef struct
 {
@@ -80,6 +88,21 @@ on_closed(
 	lattice_lrg_close_form(form);
 }
 
+/* how high a cell of @items is, all of it and its picture: a group holds
+ * pictures or cards */
+static gfloat
+cell_height(
+	GListModel *items,
+	gfloat     *picture
+){
+	g_autoptr(LatticeMediaPickerItem) first = items != NULL ? g_list_model_get_item(items, 0) : NULL;
+	gboolean cards = first != NULL && lattice_media_picker_item_get_is_card(first);
+
+	if (picture != NULL)
+		*picture = cards ? POSTER_H : CELL_H;
+	return cards ? CARD_H : CELL_H;
+}
+
 static GListModel *
 items_of(
 	LatticeLrgForm *form
@@ -112,7 +135,7 @@ gif_fill(
 		if (n > 0)
 		{
 			row = lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_DRAWN, groups[i], "wall", NULL, NULL);
-			row->height = (gdouble)((n + columns - 1) / columns) * (CELL_H + GAP);
+			row->height = (gdouble)((n + columns - 1) / columns) * (cell_height(items, NULL) + GAP);
 		}
 		if (lattice_media_picker_get_group_has_more(g->picker, groups[i]))
 			lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, groups[i], "more", "There are more", NULL, "More")->enabled = !loading;
@@ -167,6 +190,10 @@ gif_draw(
 	LatticeGifAutoplay mode = lattice_media_gif_autoplay_effective(self->config, !self->effects.animations);
 	GrlColor empty = lattice_lrg_color(p->dim, 0.18);
 	GrlColor hot = lattice_lrg_color(p->highlight, 1.0);
+	GrlColor ink = lattice_lrg_color(p->text, 1.0);
+	GrlColor faint = lattice_lrg_color(p->dim, 1.0);
+	gfloat picture_h;
+	gfloat cell_h = cell_height(items, &picture_h);
 	gfloat clip_x;
 	gfloat clip_y;
 	gfloat clip_w;
@@ -187,17 +214,17 @@ gif_draw(
 	for (i = 0; i < n; i++)
 	{
 		gfloat cx = x + (gfloat)(i % columns) * (CELL_W + GAP);
-		gfloat cy = y + (gfloat)(i / columns) * (CELL_H + GAP);
+		gfloat cy = y + (gfloat)(i / columns) * (cell_h + GAP);
 		g_autoptr(LatticeMediaPickerItem) item = NULL;
 		g_autofree gchar *key = NULL;
 		GrlTexture *texture;
 		gboolean over;
 
-		if (cy + CELL_H < clip_y || cy > clip_y + clip_h)
+		if (cy + cell_h < clip_y || cy > clip_y + clip_h)
 			continue;
 		item = g_list_model_get_item(items, i);
 		key = key_of(item);
-		if (g_hash_table_add(g->asked, g_strdup(key)))
+		if (lattice_media_picker_item_get_has_preview(item) && g_hash_table_add(g->asked, g_strdup(key)))
 		{
 			Preview *preview = g_new0(Preview, 1);
 
@@ -205,26 +232,35 @@ gif_draw(
 			preview->key = g_strdup(key);
 			lattice_media_picker_load_preview_async(g->picker, item, form->cancel, on_preview, preview);
 		}
-		over = lattice_lrg_view_hit(view, cx, MAX(cy, clip_y), CELL_W, MIN(cy + CELL_H, clip_y + clip_h) - MAX(cy, clip_y),
+		over = lattice_lrg_view_hit(view, cx, MAX(cy, clip_y), CELL_W, MIN(cy + cell_h, clip_y + clip_h) - MAX(cy, clip_y),
 		                            LATTICE_LRG_FORM_HIT + (gint)i, NULL);
 		if (over && moved)
 		{
 			g->chosen = (gint)i;
 			g->below = FALSE;
 		}
-		lrg_paint_list_rect(list, cx, cy, CELL_W, CELL_H, 10.0f, &empty);
+		lrg_paint_list_rect(list, cx, cy, CELL_W, picture_h, 10.0f, &empty);
 		texture = lattice_lrg_media_adopted(self, key, mode == LATTICE_GIF_AUTOPLAY_ALWAYS || (mode == LATTICE_GIF_AUTOPLAY_HOVER && over));
 		if (texture != NULL)
 		{
 			gfloat w = (gfloat)grl_texture_get_width(texture);
 			gfloat h = (gfloat)grl_texture_get_height(texture);
-			gfloat fit = MIN(CELL_W / MAX(1.0f, w), CELL_H / MAX(1.0f, h));
+			gfloat fit = MIN(CELL_W / MAX(1.0f, w), picture_h / MAX(1.0f, h));
 
-			lrg_paint_list_image(list, texture, NULL, cx + (CELL_W - w * fit) * 0.5f, cy + (CELL_H - h * fit) * 0.5f, w * fit, h * fit,
+			lrg_paint_list_image(list, texture, NULL, cx + (CELL_W - w * fit) * 0.5f, cy + (picture_h - h * fit) * 0.5f, w * fit, h * fit,
 			                     8.0f, NULL);
 		}
+		if (lattice_media_picker_item_get_is_card(item))
+		{
+			const gchar *note = lattice_media_picker_item_get_busy(item) ? "Asking\xe2\x80\xa6" : lattice_media_picker_item_get_note(item);
+
+			(void)lattice_lrg_paint_label(self, list, lattice_media_picker_item_get_title(item), cx + 4.0f,
+			                              cy + picture_h + 5.0f, CELL_W - 8.0f, 13.0f, LRG_FACE_BOLD, &ink);
+			(void)lattice_lrg_paint_label(self, list, note, cx + 4.0f, cy + picture_h + 23.0f, CELL_W - 8.0f, 12.0f,
+			                              LRG_FACE_REGULAR, &faint);
+		}
 		if ((gint)i == g->chosen)
-			lrg_paint_list_border(list, cx, cy, CELL_W, CELL_H, 10.0f, 2.5f, &hot);
+			lrg_paint_list_border(list, cx, cy, CELL_W, cell_h, 10.0f, 2.5f, &hot);
 	}
 }
 
@@ -247,6 +283,112 @@ on_chosen(
 	lattice_lrg_form_unref(form);
 }
 
+/* ── a card ──────────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeMediaPicker     *picker;
+	LatticeMediaPickerItem *item;
+	gulong                  changed_id;
+	gulong                  closed_id;
+} Card;
+
+static void
+card_free(
+	gpointer data
+){
+	Card *c = data;
+
+	g_object_unref(c->picker);
+	g_object_unref(c->item);
+	g_free(c);
+}
+
+static void
+card_closed(
+	LatticeLrgForm *form
+){
+	Card *c = form->data;
+
+	g_clear_signal_handler(&c->changed_id, c->item);
+	g_clear_signal_handler(&c->closed_id, c->picker);
+}
+
+static void
+card_fill(
+	LatticeLrgForm *form
+){
+	Card *c = form->data;
+	const gchar * const *actions = lattice_media_picker_item_get_actions(c->item);
+	gboolean busy = lattice_media_picker_item_get_busy(c->item);
+	const gchar *note = busy ? "Asking\xe2\x80\xa6" : lattice_media_picker_item_get_note(c->item);
+	const gchar *detail = lattice_media_picker_item_get_detail(c->item);
+	guint i;
+
+	if (note != NULL || detail != NULL)
+		(void)lattice_lrg_form_add(form->rows, LATTICE_LRG_FORM_TEXT, NULL, NULL, note != NULL ? note : "", detail);
+	for (i = 0; actions != NULL && actions[i] != NULL; i++)
+	{
+		/* the row is named after the action: what is done is what it says */
+		g_autofree gchar *id = g_strconcat("act:", actions[i], NULL);
+
+		lattice_lrg_form_row(form->rows, LATTICE_LRG_FORM_BUTTON, NULL, id, actions[i], NULL, "Do it")->enabled = !busy;
+	}
+}
+
+static void
+card_act(
+	LatticeLrgForm *form,
+	const gchar    *id
+){
+	Card *c = form->data;
+	const gchar * const *actions = lattice_media_picker_item_get_actions(c->item);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; g_str_has_prefix(id, "act:") && actions != NULL && actions[i] != NULL; i++)
+	{
+		if (strcmp(actions[i], id + strlen("act:")) != 0)
+			continue;
+		if (!lattice_media_picker_act(c->picker, c->item, i, &error))
+			lattice_lrg_form_say(form, error->message);
+		return;
+	}
+}
+
+static void
+on_card_changed(
+	LatticeMediaPickerItem *item,
+	gpointer                user_data
+){
+	(void)item;
+	/* not at once: it may be one of its rows that did it */
+	lattice_lrg_form_update_later(user_data);
+}
+
+static const LatticeLrgFormFuncs card_funcs = {
+	.name = "card", .fill = card_fill, .act = card_act, .closed = card_closed
+};
+
+static void
+card_open(
+	LatticeLrgForm         *wall,
+	LatticeMediaPickerItem *item
+){
+	LatticeMediaPicker *picker = ((Gif *)wall->data)->picker;
+	Card *c = g_new0(Card, 1);
+	LatticeLrgForm *form;
+
+	c->picker = g_object_ref(picker);
+	c->item = g_object_ref(item);
+	form = lattice_lrg_open_form(wall->self, &card_funcs, lattice_media_picker_item_get_title(item), c, card_free);
+	if (form == NULL)
+		return;
+	form->small = TRUE;
+	c->changed_id = g_signal_connect(item, "changed", G_CALLBACK(on_card_changed), form);
+	c->closed_id = g_signal_connect(picker, "closed", G_CALLBACK(on_closed), form);
+}
+
 static void
 gif_hit(
 	LatticeLrgForm *form,
@@ -260,6 +402,11 @@ gif_hit(
 	    lattice_media_picker_get_closed(g->picker))
 		return;
 	item = g_list_model_get_item(items, (guint)index);
+	if (lattice_media_picker_item_get_is_card(item))
+	{
+		card_open(form, item);
+		return;
+	}
 	g->sending = TRUE;
 	lattice_lrg_form_say(form, "Sending\xe2\x80\xa6");
 	lattice_media_picker_choose_async(g->picker, item, NULL, on_chosen, lattice_lrg_form_ref(form));
@@ -296,7 +443,7 @@ gif_key(
 	if (step != 0 && n > 0)
 	{
 		g->chosen = CLAMP(g->chosen < 0 ? 0 : g->chosen + step, 0, n - 1);
-		form->scroll = MAX(0.0f, (gfloat)(g->chosen / columns) * (CELL_H + GAP) - CELL_H);
+		form->scroll = MAX(0.0f, (gfloat)(g->chosen / columns) * (cell_height(items, NULL) + GAP) - CELL_H);
 		lattice_lrg_wake(form->self);
 		return TRUE;
 	}

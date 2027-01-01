@@ -810,6 +810,111 @@ test_second_closes_first(void)
 }
 
 /* the manifest: media needs network and commands; media_more needs media */
+/*
+ * Cards from Lua: hostile text is cleaned, what is no card is refused, an
+ * action reaches on_choice with the card's token and the action's name,
+ * and a plugin with cards only cannot add pictures.
+ */
+static const gchar CARDS_SOURCE[] =
+	"lattice.register_command('cards', 'cards from Lua')\n"
+	"local function no(...) if pcall(...) then error('not refused') end end\n"
+	"function on_command(ev)\n"
+	"  local id = lattice.media_picker_open('Cards')\n"
+	"  lattice.choice_add(id, 'G', 'one', 'A\\tB\\226\\128\\174<b>C</b>\\nD', 'no\\nte', 'line\\none', '', 'Do <it>\\n\\nOr\\226\\128\\174 not')\n"
+	"  lattice.choice_add(id, 'G', 'two', 'Bare')\n"
+	"  no(lattice.choice_add, id, 'G', '', 'no token')\n"
+	"  no(lattice.choice_add, id, 'G', 'a b', 'a space')\n"
+	"  no(lattice.choice_add, id, 'G', string.rep('x', 257), 'long')\n"
+	"  no(lattice.choice_add, id, 'G', 'x', 'five', '', '', '', 'a\\nb\\nc\\nd\\ne')\n"
+	"  no(lattice.choice_add, id, 'G', 'x', 'twice', '', '', '', 'a\\na')\n"
+	"  no(lattice.choice_add, id, 'G', 'x', 'a poster without network', '', '', 'https://a.example/p.png')\n"
+	"  no(lattice.choice_add, 'pick-999', 'G', 'x', 'not its picker')\n"
+	"  no(lattice.media_picker_add, id, 'G', 'a picture', 'https://a.example/p.png', 'https://a.example/p.png')\n"
+	"  lattice.choice_update('pick-999', 'x', 'gone: no error')\n"
+	"  lattice.media_picker_done(id, 'G')\n"
+	"  return tostring(lattice.media_picker_is_open(id)) .. tostring(lattice.media_picker_is_open('pick-999'))\n"
+	"end\n"
+	"function on_choice(ev)\n"
+	"  lattice.choice_update(ev.name, ev.args, ev.args .. ': ' .. ev.body, 'Again')\n"
+	"end\n";
+
+static void
+on_card_changed(
+	LatticeMediaPickerItem *item,
+	gpointer                user_data
+){
+	(void)item;
+	(*(guint *)user_data)++;
+}
+
+static void
+test_cards(void)
+{
+	g_autofree gchar *root = test_plugin_root("picker-cards");
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *said = NULL;
+	g_autofree gchar *actions = NULL;
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(GPtrArray) pickers = g_ptr_array_new_with_free_func(g_object_unref);
+	g_autoptr(GError) error = NULL;
+	const gchar *enable[] = { "picker-c", NULL };
+	const gchar *path[] = { root, NULL };
+	Fixture f = { NULL, NULL, NULL, NULL, pickers, NULL };
+	LatticeMediaPicker *picker;
+	LatticeMediaPickerItem *item;
+	gint64 until;
+	guint changed = 0;
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("no Lua runtime");
+		return;
+	}
+	dir = write_plugin_extra(root, "picker-c", "lua", "[\"commands\", \"choices\"]", "[\"command\", \"choice\"]", NULL,
+	                         CARDS_SOURCE);
+	g_assert_true(lattice_config_set_string_list(config, "plugins.enable", enable, &error));
+	app = lattice_app_new(config);
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(app));
+	lattice_app_activate_demo(app);
+	g_signal_connect(app, "plugin-media-picker", G_CALLBACK(on_picker), &f);
+	f.plugins = lattice_app_get_plugins(app);
+	lattice_plugin_manager_set_search_path(f.plugins, path);
+	lattice_plugin_manager_load_all(f.plugins);
+	approve(&f, "picker-c");
+	lattice_plugin_manager_load_all(f.plugins);
+	expect_state(f.plugins, "picker-c", LATTICE_PLUGIN_STATE_LOADED);
+	g_assert_true(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/cards", &said, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(said, ==, "truefalse");
+	g_assert_cmpuint(pickers->len, ==, 1);
+	picker = g_ptr_array_index(pickers, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_media_picker_get_items(picker, "G")), ==, 2);
+
+	item = lattice_media_picker_lookup(picker, "G", 0);
+	g_assert_cmpstr(lattice_media_picker_item_get_title(item), ==, "A B <b>C</b> D");
+	g_assert_cmpstr(lattice_media_picker_item_get_note(item), ==, "no te");
+	g_assert_cmpstr(lattice_media_picker_item_get_detail(item), ==, "line one");
+	actions = g_strjoinv("|", (gchar **)lattice_media_picker_item_get_actions(item));
+	g_assert_cmpstr(actions, ==, "Do <it>|Or not");
+	g_assert_false(lattice_media_picker_item_get_has_preview(item));
+	g_assert_null(lattice_media_picker_item_get_actions(lattice_media_picker_lookup(picker, "G", 1)));
+
+	g_signal_connect(item, "changed", G_CALLBACK(on_card_changed), &changed);
+	g_assert_true(lattice_media_picker_act(picker, item, 0, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_media_picker_item_get_busy(item));
+	g_assert_cmpuint(changed, ==, 1);
+	for (until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	     lattice_media_picker_item_get_busy(item) && g_get_monotonic_time() < until; )
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_false(lattice_media_picker_item_get_busy(item));
+	g_assert_cmpuint(changed, ==, 2);
+	g_assert_cmpstr(lattice_media_picker_item_get_note(item), ==, "one: Do <it>");
+	g_assert_cmpstr(lattice_media_picker_item_get_actions(item)[0], ==, "Again");
+	g_assert_false(lattice_media_picker_get_closed(picker));
+}
+
 static void
 test_manifest(void)
 {
@@ -824,6 +929,9 @@ test_manifest(void)
 		{ "[\"commands\", \"media\"]", "[\"command\"]", NULL, FALSE },
 		{ "[\"network\", \"media\"]", "[\"command\"]", "network: [\"https://a.example\"]\n", FALSE },
 		{ "[\"commands\", \"network\"]", "[\"command\", \"media_more\"]", "network: [\"https://a.example\"]\n", FALSE },
+		{ "[\"commands\", \"choices\"]", "[\"command\", \"media_more\", \"choice\"]", NULL, TRUE },
+		{ "[\"choices\"]", "[\"room_opened\"]", NULL, FALSE },
+		{ "[\"commands\", \"network\", \"media\"]", "[\"command\", \"choice\"]", "network: [\"https://a.example\"]\n", FALSE },
 	};
 	guint i;
 
@@ -832,7 +940,8 @@ test_manifest(void)
 		g_autofree gchar *name = g_strdup_printf("media-manifest-%u", i);
 		g_autofree gchar *root = test_plugin_root(name);
 		g_autofree gchar *dir = write_plugin_extra(root, "m", "lua", cases[i].capabilities, cases[i].hooks,
-		                                           cases[i].extra, "function on_command(ev) end\n");
+		                                           cases[i].extra,
+		                                           "function on_command(ev) end\nfunction on_room_opened(ev) end\n");
 		g_autoptr(GError) error = NULL;
 		g_autoptr(LatticePlugin) plugin = lattice_plugin_new_from_dir(dir, &error);
 
@@ -849,6 +958,8 @@ test_manifest(void)
 	}
 	g_assert_true(lattice_plugin_capability_is_known("media"));
 	g_assert_cmpstr(lattice_plugin_capability_describe("media"), !=, "");
+	g_assert_true(lattice_plugin_capability_is_known("choices"));
+	g_assert_cmpstr(lattice_plugin_capability_describe("choices"), !=, "");
 }
 
 /* the demo picker: generated GIFs, no network, sendable once the app adopts it */
@@ -889,6 +1000,7 @@ main(
 	g_test_add_func("/picker/refusals", test_refusals);
 	g_test_add_func("/picker/hostile-text", test_hostile_text);
 	g_test_add_func("/picker/second-closes-first", test_second_closes_first);
+	g_test_add_func("/picker/cards", test_cards);
 	g_test_add_func("/picker/manifest", test_manifest);
 	g_test_add_func("/picker/demo", test_demo);
 	return g_test_run();

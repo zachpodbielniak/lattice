@@ -645,6 +645,63 @@ host_media_picker_done(
 	                                             arg_string(args, n_args, 3), error);
 }
 
+static gboolean
+host_media_picker_is_open(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+
+	(void)vm;
+	(void)error;
+	if (result != NULL)
+	{
+		g_value_init(result, G_TYPE_BOOLEAN);
+		g_value_set_boolean(result, lattice_plugin_host_media_picker_is_open(self->plugin, arg_string(args, n_args, 0)));
+	}
+	return TRUE;
+}
+
+static gboolean
+host_choice_add(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+
+	(void)vm;
+	(void)result;
+	return lattice_plugin_host_choice_add(self->plugin, arg_string(args, n_args, 0), arg_string(args, n_args, 1),
+	                                      arg_string(args, n_args, 2), arg_string(args, n_args, 3),
+	                                      arg_string(args, n_args, 4), arg_string(args, n_args, 5),
+	                                      arg_string(args, n_args, 6), arg_string(args, n_args, 7), error);
+}
+
+static gboolean
+host_choice_update(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+
+	(void)vm;
+	(void)result;
+	return lattice_plugin_host_choice_update(self->plugin, arg_string(args, n_args, 0), arg_string(args, n_args, 1),
+	                                         arg_string(args, n_args, 2), arg_string(args, n_args, 3), error);
+}
+
 static const struct
 {
 	const gchar        *symbol;
@@ -679,6 +736,9 @@ static const struct
 	{ "lattice_tlw_media_picker_group", host_media_picker_group },
 	{ "lattice_tlw_media_picker_add", host_media_picker_add },
 	{ "lattice_tlw_media_picker_done", host_media_picker_done },
+	{ "lattice_tlw_media_picker_is_open", host_media_picker_is_open },
+	{ "lattice_tlw_choice_add", host_choice_add },
+	{ "lattice_tlw_choice_update", host_choice_update },
 };
 
 /* print()/printerr() from a plugin go to lattice's log, never to stdout */

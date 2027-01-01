@@ -8,7 +8,10 @@
  * GET /picker into the chat pane: a tab per group, a grid of previews,
  * the group's status line and "More".  Every picture is a button that
  * POSTs /picker/choose, so a click sends it (the library fetches,
- * checks and sends it to the room the command was typed in).
+ * checks and sends it to the room the command was typed in).  A plugin's
+ * card (a film to ask for) is its poster, title, note and description with
+ * a button per action, which POSTs /picker/act with the action's place and
+ * its name: what is done is what the button said.
  *
  * The page never loads a provider's address: previews come through
  * GET /picker/preview, which asks the library
@@ -62,6 +65,50 @@ preview_url(
 	g_autofree gchar *egroup = g_uri_escape_string(group, NULL, FALSE);
 
 	return g_strdup_printf("/picker/preview?id=%s&group=%s&i=%u", eid, egroup, i);
+}
+
+/* a card: poster, title, note, description, a button per action */
+static HtmxDiv *
+render_card(
+	LatticeMediaPickerItem *item,
+	const gchar            *id,
+	const gchar            *group,
+	guint                   i
+){
+	const gchar * const *actions = lattice_media_picker_item_get_actions(item);
+	const gchar *title = lattice_media_picker_item_get_title(item);
+	gboolean busy = lattice_media_picker_item_get_busy(item);
+	const gchar *note = busy ? "Asking\xe2\x80\xa6" : lattice_media_picker_item_get_note(item);
+	const gchar *detail = lattice_media_picker_item_get_detail(item);
+	g_autofree gchar *index = g_strdup_printf("%u", i);
+	HtmxDiv *card = htmx_div_new();
+	guint k;
+
+	lattice_web_dress(card, "picker-card", NULL);
+	if (lattice_media_picker_item_get_has_preview(item))
+	{
+		g_autofree gchar *src = preview_url(id, group, i);
+		HtmxImg *img = htmx_img_new_with_src(src, "");
+
+		htmx_img_set_loading(img, "lazy");
+		lattice_web_dress(img, "picker-poster", NULL);
+		lattice_web_adopt(card, img);
+	}
+	lattice_web_adopt(card, lattice_web_span("picker-title", title));
+	if (note != NULL)
+		lattice_web_adopt(card, lattice_web_span("picker-note muted", note));
+	if (detail != NULL)
+		lattice_web_adopt(card, lattice_web_span("picker-detail", detail));
+	for (k = 0; !busy && actions != NULL && actions[k] != NULL; k++)
+	{
+		g_autofree gchar *place = g_strdup_printf("%u", k);
+		g_autofree gchar *what = g_strdup_printf("%s: %s", title, actions[k]);
+		g_autofree gchar *vals = lattice_web_vals("id", id, "group", group, "i", index, "action", place, "name",
+		                                          actions[k], NULL);
+
+		lattice_web_adopt(card, lattice_web_action_button(actions[k], "picker-action", "/picker/act", vals, "#chat", what));
+	}
+	return card;
 }
 
 /*
@@ -134,10 +181,17 @@ lattice_web_render_picker(
 		g_autofree gchar *src = preview_url(id, group, i);
 		g_autofree gchar *index = g_strdup_printf("%u", i);
 		g_autofree gchar *vals = lattice_web_vals("id", id, "group", group, "i", index, NULL);
-		HtmxButton *button = lattice_web_action_button("", "picker-item", "/picker/choose", vals, "#chat",
-		                                               (title != NULL && *title != '\0') ? title : "GIF");
-		HtmxImg *img = htmx_img_new_with_src(src, (title != NULL && *title != '\0') ? title : "GIF");
+		HtmxButton *button;
+		HtmxImg *img;
 
+		if (lattice_media_picker_item_get_is_card(item))
+		{
+			lattice_web_adopt(grid, render_card(item, id, group, i));
+			continue;
+		}
+		button = lattice_web_action_button("", "picker-item", "/picker/choose", vals, "#chat",
+		                                   (title != NULL && *title != '\0') ? title : "GIF");
+		img = htmx_img_new_with_src(src, (title != NULL && *title != '\0') ? title : "GIF");
 		htmx_img_set_loading(img, "lazy");
 		lattice_web_dress(img, "picker-image", NULL);
 		lattice_web_adopt(button, img);
@@ -389,6 +443,47 @@ handle_choose(
 	return choose(self, request, lattice_media_picker_get_room_id(self->picker), NULL, sid, FALSE, &asked);
 }
 
+/* POST /picker/act (id, group, i, action, name): a card's action, when it
+ * is still the one the button said */
+static HtmxResponse *
+handle_act(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *group = NULL;
+	LatticeMediaPickerItem *item;
+	const gchar * const *actions;
+	const gchar *index;
+	const gchar *place;
+	HtmxResponse *gate;
+	guint64 i = 0;
+	guint64 k = 0;
+
+	(void)params;
+	if ((gate = lattice_web_gated(self)) != NULL)
+		return gate;
+	index = lattice_web_param(request, "i");
+	place = lattice_web_param(request, "action");
+	if (!picker_named(self, request) || index == NULL || place == NULL ||
+	    !g_ascii_string_to_unsigned(index, 10, 0, 1000, &i, NULL) ||
+	    !g_ascii_string_to_unsigned(place, 10, 0, LATTICE_MEDIA_PICKER_MAX_ACTIONS, &k, NULL))
+		return lattice_web_not_found();
+	item = lattice_media_picker_lookup(self->picker, lattice_web_param(request, "group"), (guint)i);
+	if (item == NULL || !lattice_media_picker_item_get_is_card(item))
+		return lattice_web_not_found();
+	group = group_of(self, request);
+	actions = lattice_media_picker_item_get_actions(item);
+	if (actions == NULL || k >= g_strv_length((gchar **)actions) ||
+	    g_strcmp0(actions[k], lattice_web_param(request, "name")) != 0)
+		lattice_web_set_status(self, "That is no longer possible.");
+	else if (!lattice_media_picker_act(self->picker, item, (guint)k, &error))
+		lattice_web_set_status(self, error->message);
+	return pane(lattice_web_render_picker(self, group, NULL));
+}
+
 /* POST /picker/more (id, group): the plugin's next page */
 static HtmxResponse *
 handle_more(
@@ -526,6 +621,7 @@ lattice_web_picker_register(
 	htmx_router_get(router, "/picker", handle_picker, self);
 	htmx_router_get(router, "/picker/preview", handle_preview, self);
 	htmx_router_post(router, "/picker/choose", handle_choose, self);
+	htmx_router_post(router, "/picker/act", handle_act, self);
 	htmx_router_post(router, "/picker/more", handle_more, self);
 	htmx_router_post(router, "/picker/close", handle_close, self);
 }

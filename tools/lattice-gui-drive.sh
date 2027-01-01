@@ -86,6 +86,16 @@ inside () {
 	kill "${pid}" 2> /dev/null || true
 	wait "${pid}" 2> /dev/null || true
 
+	# and with its cards (films to ask for)
+	LATTICE_SCREENSHOT_GIF_PICKER=cards HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/.config" \
+		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
+		XDG_CACHE_HOME="${scratch}/home/.cache" \
+		"${binary}" --demo --backend gtk >> "${scratch}/lattice.log" 2>&1 &
+	pid=$!
+	python3 -I "${ROOT}/tests/gi/gui-drive.py" --choices || rc=$?
+	kill "${pid}" 2> /dev/null || true
+	wait "${pid}" 2> /dev/null || true
+
 	# the registry does not end with its bus: it stayed behind, with every
 	# file it had inherited open (a lock of the caller's too)
 	kill "${helpers[@]}" 2> /dev/null || true
