@@ -224,6 +224,48 @@ on_cursor(
 	state->cursor = offset;
 }
 
+/*
+ * on_delete_range:
+ *
+ * A phone's keyboard deletes characters of the text, not with a key that
+ * lattice_gtk_composer_emoji_delete() sees: of an emoji it would take the
+ * last colon only, and ":name" would appear.  One character at the edge
+ * of an emoji stands for all of it.  (A desktop's undo takes back single
+ * characters this way, and is left alone.)
+ */
+static void
+on_delete_range(
+	GtkTextBuffer *buffer,
+	GtkTextIter   *from,
+	GtkTextIter   *to,
+	gpointer       user_data
+){
+	State *state = g_object_get_data(user_data, "lattice-composer-emoji");
+	gint start = gtk_text_iter_get_offset(from);
+	gint end = gtk_text_iter_get_offset(to);
+	guint i;
+
+	(void)buffer;
+	if (state == NULL || !lattice_gtk_is_touch() || state->chat->widgets_gone || end - start != 1)
+		return;
+	for (i = 0; i < state->shown->len; i++)
+	{
+		Shown *shown = &g_array_index(state->shown, Shown, i);
+		GtkTextIter first;
+
+		if (shown->end != end && shown->start != start)
+			continue;
+		first = iter_at(state, shown->start);
+		/* what is known of the text is old */
+		if (!gtk_text_iter_starts_tag(&first, shown->room))
+			return;
+		/* the buffer deletes what these two say after this */
+		*from = first;
+		*to = iter_at(state, shown->end);
+		return;
+	}
+}
+
 static State *
 state_new(
 	LatticeGtkChat *chat
@@ -240,6 +282,7 @@ state_new(
 	                                         PANGO_UNDERLINE_NONE, NULL);
 	g_object_set_data_full(G_OBJECT(chat->text), "lattice-composer-emoji", state, state_free);
 	g_signal_connect_object(chat->buffer, "notify::cursor-position", G_CALLBACK(on_cursor), chat->text, 0);
+	g_signal_connect_object(chat->buffer, "delete-range", G_CALLBACK(on_delete_range), chat->text, 0);
 	g_signal_connect_object(gtk_scrollable_get_hadjustment(GTK_SCROLLABLE(chat->text)), "changed",
 	                        G_CALLBACK(on_width), chat->text, 0);
 	return state;
