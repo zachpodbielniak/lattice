@@ -768,6 +768,8 @@ ifeq ($(IOS),1)
         BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-push 2>/dev/null)
         # GtkMediaFile plays what iOS cannot with it: Matroska, WebM, Ogg
         BIN_SYSTEM_LIBS += $(shell pkg-config --libs libreios-media 2>/dev/null)
+        # its process decodes HEIC (clients/ios/lattice-ios-heic.m)
+        BIN_SYSTEM_LIBS += -framework WebKit
     endif
     # the Keychain, Face ID and notifications (clients/ios/)
     BIN_SYSTEM_LIBS += -framework Foundation -framework LocalAuthentication -framework Security -framework UIKit \

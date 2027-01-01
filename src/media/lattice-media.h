@@ -95,6 +95,32 @@ lattice_media_can_decode(void);
  */
 #define LATTICE_MEDIA_MAX_DECODE_PIXELS (G_GINT64_CONSTANT(64) * 1000 * 1000)
 
+/**
+ * LatticeMediaHeicFunc:
+ * @data: a HEIC picture from a stranger
+ * @max_width: the widest the result may be, 1 to 4096
+ * @max_height: the highest the result may be, 1 to 4096
+ * @max_pixels: a larger picture (width x height) is refused before decoding
+ * @width: (out): the result's width
+ * @height: (out): the result's height
+ * @error: return location for a #GError
+ *
+ * Decodes @data outside this process, the right way up and scaled down to
+ * fit.  Called on worker threads, several at a time.
+ *
+ * Returns: (transfer full) (nullable): @width x @height RGBA pixels, 4 bytes
+ *   each and not premultiplied, or %NULL with @error
+ *
+ * Since: 0.74.0
+ */
+typedef GBytes *(*LatticeMediaHeicFunc)(GBytes *data, guint max_width, guint max_height, gint64 max_pixels,
+                                        guint *width, guint *height, GError **error);
+
+void
+lattice_media_set_heic_decoder(
+	LatticeMediaHeicFunc func
+);
+
 GBytes *
 lattice_media_decode_image(
 	GBytes  *data,

@@ -1010,6 +1010,57 @@ on_decode_size(
 }
 #endif
 
+/* a program's own decoder (atomic), or NULL */
+static LatticeMediaHeicFunc heic_decoder;
+
+/**
+ * lattice_media_set_heic_decoder: (skip)
+ * @func: (nullable): decodes HEIC outside this process
+ *
+ * For a system whose decoder is reached through a toolkit, which the library
+ * does not use: iOS (clients/ios/lattice-ios-heic.m).  It goes before the
+ * library's own.  What @func returns is checked, but it must not decode in
+ * this process: the pictures are strangers'.
+ *
+ * Since: 0.74.0
+ */
+void
+lattice_media_set_heic_decoder(
+	LatticeMediaHeicFunc func
+){
+	g_atomic_pointer_set(&heic_decoder, func);
+}
+
+/* Asks the program's decoder, and believes neither its size nor its length. */
+static GBytes *
+decode_heic_with(
+	LatticeMediaHeicFunc  func,
+	GBytes               *data,
+	guint                 max_width,
+	guint                 max_height,
+	guint                *width,
+	guint                *height,
+	GError              **error
+){
+	g_autoptr(GBytes) rgba = NULL;
+	guint w = 0;
+	guint h = 0;
+
+	max_width = CLAMP(max_width, 1, 4096);
+	max_height = CLAMP(max_height, 1, 4096);
+	rgba = func(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, &w, &h, error);
+	if (rgba == NULL)
+		return NULL;
+	if (w < 1 || h < 1 || w > max_width || h > max_height || g_bytes_get_size(rgba) != (gsize)w * h * 4)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "this HEIC picture could not be read");
+		return NULL;
+	}
+	*width = w;
+	*height = h;
+	return g_steal_pointer(&rgba);
+}
+
 /*
  * A HEIC picture, already bounded.  A stranger's HEVC goes to a decoder in
  * a process of its own or to nobody: gdk-pixbuf may have a loader for it
@@ -1024,6 +1075,10 @@ decode_heic(
 	guint   *height,
 	GError **error
 ){
+	LatticeMediaHeicFunc func = g_atomic_pointer_get(&heic_decoder);
+
+	if (func != NULL)
+		return decode_heic_with(func, data, max_width, max_height, width, height, error);
 #ifdef __ANDROID__
 	return lattice_media_decode_still_android(data, max_width, max_height, LATTICE_MEDIA_MAX_DECODE_PIXELS, width,
 	                                          height, error);
