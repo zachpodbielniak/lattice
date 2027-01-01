@@ -2051,6 +2051,10 @@ on_key_pressed(
 		edit_externally(chat);
 		return TRUE;
 	}
+	/* an emoji shown as a picture goes whole; Ctrl deletes a word as ever */
+	if (!ctrl && (keyval == GDK_KEY_BackSpace || keyval == GDK_KEY_Delete || keyval == GDK_KEY_KP_Delete) &&
+	    lattice_gtk_composer_emoji_delete(chat, keyval != GDK_KEY_BackSpace))
+		return TRUE;
 	switch (keyval)
 	{
 	case GDK_KEY_Return:
@@ -2129,6 +2133,7 @@ on_buffer_changed(
 	if (chat->widgets_gone)
 		return;
 	retag_pills(chat);
+	lattice_gtk_composer_emoji_update(chat);
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(buffer) == 0);
 	completion_update(chat);
 	/* typing notifications: debounced and gated by the library */

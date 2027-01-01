@@ -1303,6 +1303,14 @@ EDITOR
 	keys_expect 'gui-smoke: sticker picker: closed'
 	sticker_run 'l RET' doom-send
 	keys_expect 'gui-smoke: sticker picker: closed'
+	# custom emoji in the composer: pictures over their text (also side by
+	# side and first in a line), none in code; the cursor steps over one,
+	# Backspace takes it whole
+	keys_run LATTICE_GUI_SMOKE_KEYS='' LATTICE_SCREENSHOT_COMPOSER=':party: a :lattice::party: `:party:` :ship:' \
+		LATTICE_SCREENSHOT_WAIT_MS=4000 LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-composer-emoji.png")"
+	keys_expect 'gui-smoke: composer emoji: 4 pictures, 4 over their text'
+	keys_expect 'gui-smoke: composer emoji: left of the last is 37, right of it is 43'
+	keys_expect 'gui-smoke: composer emoji: after Backspace ":party: a :lattice::party: `:party:` ", 3 pictures'
 	# C-x C-z: undefined, said so
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x C-z' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-undefined.png")"
 	keys_expect 'gui-smoke: minibuffer message'

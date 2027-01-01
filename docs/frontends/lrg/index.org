@@ -102,6 +102,7 @@ It does what the GTK frontend does; where it does it another way, or leaves some
 | =lattice-gtk-timeline.c= | messages | yes, =ui.compact= too |
 | =lattice-gtk-markup.c= | message text | yes |
 | =lattice-gtk-composer.c= | writing, replies, edits, completion | yes: spelling, sending later, files by the desktop's chooser, a drop or a paste |
+| =lattice-gtk-composer-emoji.c= | custom emoji as pictures while typing | no: =:shortcode:= stays text until it is sent |
 | =lattice-gtk-keys.c= | key sequences, minibuffer, commands | yes |
 | =lattice-gtk-cursor.c= | the message cursor | yes |
 | =lattice-gtk-message-actions.c= | the message menu and toolbar | yes |

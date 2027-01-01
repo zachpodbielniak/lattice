@@ -270,7 +270,7 @@ clients/lattice-video-client.c  playing video, clients/lattice-scan-client.c a Q
 clients/lattice-locate-client.c  "Use my location" from the location portal: shared by GTK and libregnum
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
                              accounts,account-admin,login,room-settings,directory,prefs,security,media,animation,export,scan,
-                             notifications,threads,poll,game,spaces,moderation,emote,lock,voice,plugins,pushers,
+                             notifications,threads,poll,game,spaces,moderation,emote,lock,voice,plugins,pushers,composer-emoji,
                              call,media-picker,stickers,people,room-addresses,code}.c
 clients/web/                 LatticeWebBackend (htmx-glib): lattice-web-{backend (server, guard, sessions, SSE),render,routes,picker}.c
 clients/lrg/                 LatticeLrgBackend (libregnum, LRG_BACKEND=1): lattice-lrg-{backend,surface (window, frame loop),scene,shaders,view,
