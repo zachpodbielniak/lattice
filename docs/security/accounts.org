@@ -27,7 +27,8 @@ A browser sign-in ends with the browser being sent to a URL the client chose. la
 
 - bound to =127.0.0.1= only, on a kernel-chosen port, never a wildcard or IPv6-any address;
 - the path carries 128 random bits (=/sso/<hex>=, =/oidc/<hex>=), so another local program cannot guess where to post;
-- only =GET= with a =Host= header of exactly =127.0.0.1:<port>= is answered (a page served under another name, DNS rebinding included, cannot reach it); anything else is 404 or 405;
+- only a =GET= without a body is accepted: any other method, a chunked body or a declared length other than 0 has its connection closed, unanswered, once the headers are in;
+- the =Host= header must be exactly =127.0.0.1:<port>= (a page served under another name, DNS rebinding included, cannot reach it); anything else is 404;
 - every redirect is checked before it is used: SSO compares a random 128-bit =state= lattice put into the =redirectUrl= in constant time (=matrix_secure_equal()=) and requires a =loginToken=; OIDC compares the authorization request's =state= in constant time, and matrix-glib checks it again together with the exact redirect URI before the code is exchanged (PKCE S256, and the token's device is verified with =/whoami=);
 - a forged or incomplete redirect gets 400 and the sign-in keeps waiting for the real one; after eight bad requests it fails;
 - one accepted redirect, a timeout (five minutes), a cancellation or freeing the listener ends it; afterwards nothing is answered and the socket is closed;
