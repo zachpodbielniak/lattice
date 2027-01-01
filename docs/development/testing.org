@@ -162,6 +162,13 @@ Rules for tests:
 | =/net/host-network= | a listener on one address accepts only it; a wildcard listener any IP literal, never a name |
 | =/net/origin= | =http://= origins, IPv6 in brackets, wildcards shown as loopback |
 
+** test-loopback — the browser sign-in listener
+
+| Test | Covers |
+|------+--------|
+| =/loopback/get= | a =GET= without a body (with and without =Content-Length: 0=) completes the sign-in |
+| =/loopback/chunked=, =/loopback/large-length=, =/loopback/negative-length=, =/loopback/https-uri=, =/loopback/post= | a body or another method: closed unanswered before the body is finished, no more is accepted, and the sign-in keeps waiting |
+
 ** test-web — the web frontend over HTTP
 
 Starts the real binary (=lattice --demo --backend web=, =web.port: 0=, =web.max_request_kb: 16=) and drives it with libsoup; skipped without =WEB=1=. The server dies with the test (=PR_SET_PDEATHSIG=). See [[file:../security/web-frontend.org][web-frontend security]].

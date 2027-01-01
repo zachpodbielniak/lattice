@@ -67,9 +67,10 @@ $(OUTDIR)/tests/test-voice$(TEST_EXE): TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
 # (matrix-glib first: its SQLCipher has to be loaded before anything that
 # brings plain SQLite)
 # (and what the daemon says to the desktop: its notifier is internal; and
-# how an account looks for the network: lattice-route-private.h)
+# how an account looks for the network: lattice-route-private.h; and the
+# sign-in listener, also internal)
 CALL_TESTS = $(OUTDIR)/tests/test-daemon-calls$(TEST_EXE) $(OUTDIR)/tests/test-calls$(TEST_EXE) $(OUTDIR)/tests/test-daemon-notify$(TEST_EXE) \
-             $(OUTDIR)/tests/test-account$(TEST_EXE)
+             $(OUTDIR)/tests/test-account$(TEST_EXE) $(OUTDIR)/tests/test-loopback$(TEST_EXE)
 $(CALL_TESTS): $(LIB_STATIC)
 $(CALL_TESTS): TEST_EXTRA_CFLAGS = -DLATTICE_COMPILATION -Isrc $(OPT_CFLAGS)
 $(CALL_TESTS): LINK_LATTICE = $(LIB_STATIC) $(LIB_PRIVATE_ARCHIVES) $(LINK_MATRIX) $(call link_libs,$(LIB_LDFLAGS))

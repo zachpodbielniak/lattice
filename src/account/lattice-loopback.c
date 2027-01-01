@@ -16,8 +16,11 @@
  *     redirect: a forged or replayed request is answered 400 and the
  *     login keeps waiting (after LOOPBACK_MAX_REJECTED bad attempts it
  *     fails);
- *   - only `GET` with a `Host` of exactly `127.0.0.1:<port>` is accepted
- *     (DNS rebinding cannot reach it through another name);
+ *   - only `GET` without a body is accepted: any other method, a
+ *     chunked body or a declared length other than 0 has its connection
+ *     closed once the headers are in;
+ *   - the `Host` must be exactly `127.0.0.1:<port>` (DNS rebinding cannot
+ *     reach it through another name);
  *   - the page it answers with is static, `no-store`, `no-referrer` and
  *     `default-src 'none'`, and echoes nothing from the request;
  *   - after one accepted redirect, a timeout (default five minutes) or a
@@ -155,12 +158,8 @@ on_request(
 	(void)query;
 	self = user_data;
 
-	/* GET to our host:port and our random path, while someone waits */
-	if (g_strcmp0(soup_server_message_get_method(msg), "GET") != 0)
-	{
-		respond(msg, 405, page_bad);
-		return;
-	}
+	/* our host:port and our random path, while someone waits (only a
+	 * GET without a body gets this far: on_got_headers()) */
 	host = soup_message_headers_get_one(soup_server_message_get_request_headers(msg), "Host");
 	if (g_strcmp0(host, self->host) != 0 || g_strcmp0(path, self->path) != 0)
 	{
@@ -186,6 +185,51 @@ on_request(
 	respond(msg, 200, page_ok);
 	self->result = g_steal_pointer(&url);
 	finish(self);
+}
+
+/*
+ * on_got_headers:
+ * @msg: a request whose headers have just arrived
+ * @user_data: unused
+ *
+ * The browser sends a GET without a body.  Anything else is dropped here:
+ * the connection is taken from libsoup and closed without an answer, since
+ * a status alone does not end the reading.  That includes a message which
+ * already has a status (libsoup sets one for some request URIs).
+ */
+static void
+on_got_headers(
+	SoupServerMessage *msg,
+	gpointer           user_data
+){
+	SoupMessageHeaders *headers;
+	SoupEncoding encoding;
+	g_autoptr(GIOStream) stream = NULL;
+
+	(void)user_data;
+	headers = soup_server_message_get_request_headers(msg);
+	encoding = soup_message_headers_get_encoding(headers);
+	/* a length that does not parse as 0 or more is not 0 either */
+	if (g_strcmp0(soup_server_message_get_method(msg), "GET") == 0 &&
+	    (encoding == SOUP_ENCODING_NONE ||
+	     (encoding == SOUP_ENCODING_CONTENT_LENGTH && soup_message_headers_get_content_length(headers) == 0)))
+		return;
+
+	soup_message_body_set_accumulate(soup_server_message_get_request_body(msg), FALSE);
+	stream = soup_server_message_steal_connection(msg);
+	/* the close holds the stream until it is done */
+	if (stream != NULL)
+		g_io_stream_close_async(stream, G_PRIORITY_DEFAULT, NULL, NULL, NULL);
+}
+
+static void
+on_request_started(
+	SoupServer        *server,
+	SoupServerMessage *msg,
+	gpointer           user_data
+){
+	(void)server;
+	g_signal_connect(msg, "got-headers", G_CALLBACK(on_got_headers), user_data);
 }
 
 /*
@@ -216,6 +260,7 @@ lattice_loopback_new(
 	self->path = g_strdup_printf("%s/%s", path, hex);
 	self->server = soup_server_new("server-header", NULL, NULL);
 	soup_server_add_handler(self->server, NULL, on_request, self, NULL);
+	g_signal_connect(self->server, "request-started", G_CALLBACK(on_request_started), self);
 	if (!soup_server_listen_local(self->server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, error))
 	{
 		lattice_loopback_free(self);
