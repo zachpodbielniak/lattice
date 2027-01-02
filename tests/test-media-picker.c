@@ -32,7 +32,7 @@
 
 #include <libsoup/soup.h>
 
-#define WAIT_US (8 * G_USEC_PER_SEC)
+#define WAIT_US (lattice_test_patience(8))
 
 /* ── a GIF, built here (an uncompressed LZW stream) ──────────────────── */
 
@@ -978,7 +978,7 @@ test_cards(void)
 	g_assert_no_error(error);
 	g_assert_true(lattice_media_picker_item_get_busy(item));
 	g_assert_cmpuint(changed, ==, 1);
-	for (until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	for (until = g_get_monotonic_time() + lattice_test_patience(10);
 	     lattice_media_picker_item_get_busy(item) && g_get_monotonic_time() < until; )
 		g_main_context_iteration(NULL, FALSE);
 	g_assert_false(lattice_media_picker_item_get_busy(item));
