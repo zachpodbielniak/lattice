@@ -38,7 +38,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-share.c= | what another app shares on Android: the room it goes to (picked in the share sheet, or in the "Share to…" dialog), its composer, and the rooms Android offers |
 | =lattice-gtk-background.c= | stays connected while the app is not on the screen, and Android's notifications ([[file:../development/android.org::*Running in the background][Android]]) |
 | =lattice-gtk-stickers.c= | the sticker picker: an =AdwDialog= (inside the window at any size), a search, a grid per pack, moved through with the keys =lattice_keymap_feed_picker()= names; the thumbnails, also the minibuffer's |
-| =lattice-gtk-code.c= | inline code and code blocks with =ui.code_style= =slack= or =claude-code= (=LatticeGtkCodeLabel=: a label with the pills drawn behind its text) |
+| =lattice-gtk-code.c= | inline code and code blocks with =ui.code_style= =theme=, =slack= or =claude-code= (=LatticeGtkCodeLabel=: a label with the pills drawn behind its text) |
 | =lattice-gtk-emote.c= | custom emoji drawn inline (=LatticeGtkEmoteLabel=: a label with a square reserved per emoji, the image laid over it), the sticker picker's pack actions (publish, offer everywhere), =/sticker= |
 | =lattice-gtk-emoji.c= | custom emoji under the emoji chooser's own (a click writes =:name:=; they have half of its height, or what they need when that is less), and the dialog that adds (one or several files) and removes them ([[file:../stickers/index.org::*Adding and removing emoji][adding and removing emoji]]) |
 | =lattice-gtk-people.c= | the people offered under a field that names one: New room, Invite, a direct chat, a new game |
@@ -226,9 +226,9 @@ A tab in a message (in practice: indentation in a code block) advances =ui.tab_w
 
 ** Code (=ui.code_style=, =lattice-gtk-code.c=)
 
-With =slack= or =claude-code= a message with code is drawn from its blocks (=rich_blocks()= in =lattice-gtk-timeline.c=, see [[file:../rendering/index.org][rendering]]), one widget each, so rows without code cost what they did. A change redraws the open transcripts (=LatticeRenderStyle::changed=).
+With any look but =plain= a message with code is drawn from its blocks (=rich_blocks()= in =lattice-gtk-timeline.c=, see [[file:../rendering/index.org][rendering]]), one widget each, so rows without code cost what they did. A change redraws the open transcripts (=LatticeRenderStyle::changed=).
 
-- *Code blocks*: a label in a =.lattice-code-block= box (=.slack= or =.claude-code=, styled by the structural CSS). Long lines wrap, as every message does. Text is selected within one block at a time, as with quotes.
+- *Code blocks*: a label in a =.lattice-code-block= box (=.theme=, =.slack= or =.claude-code=, styled by the structural CSS). Long lines wrap, as every message does. Text is selected within one block at a time, as with quotes.
 - *Inline code*: Pango can only put a bare rectangle behind a run, and a widget in the middle of a line would end its wrapping and its selection. So =LatticeGtkCodeLabel= holds an ordinary wrapping, selectable label and draws the pills behind it, around where Pango laid the code out: one per line it wraps onto, found when the label is allocated and only drawn after that, at most 2048.
 - *Colours* are the structural CSS's: invisible children with =.lattice-code-ink=, =.lattice-code-ground= and =.lattice-code-edge= take a colour each from it (=.dark= on them when the desktop or theme is dark), for the text, the pill and its border. Links and text the sender coloured keep their own.
 - *Copy* (Claude Code's look): the button beside a block puts its text on the clipboard and shows a tick for a moment.

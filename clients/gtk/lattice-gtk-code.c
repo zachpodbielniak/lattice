@@ -46,8 +46,17 @@
 static const gchar *
 style_class(void)
 {
-	return lattice_render_style_get_code_style(lattice_render_style_get_default()) == LATTICE_CODE_STYLE_SLACK
-	       ? "slack" : "claude-code";
+	switch (lattice_render_style_get_code_style(lattice_render_style_get_default()))
+	{
+	case LATTICE_CODE_STYLE_SLACK:
+		return "slack";
+	case LATTICE_CODE_STYLE_CLAUDE_CODE:
+		return "claude-code";
+	case LATTICE_CODE_STYLE_PLAIN:
+	case LATTICE_CODE_STYLE_THEME:
+	default:
+		return "theme";
+	}
 }
 
 /* .dark on a widget whose colours differ between light and dark in more

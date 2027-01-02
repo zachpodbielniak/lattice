@@ -129,17 +129,19 @@ A frontend that draws the whole text in one =GtkLabel= cannot put the "▎ " of 
 
 * The look of code (=ui.code_style=)
 
-Three looks, switched while running (in GTK's Preferences, or by changing the option). The library decides what is code, where it is and whether it is highlighted; the frontends draw.
+Four looks, switched while running (in GTK's Preferences, or by changing the option). The library decides what is code, where it is and whether it is highlighted; the frontends draw.
 
-| | =plain= | =slack= (default) | =claude-code= |
-|---+---+---+---|
-| inline code | the code font | a rounded, bordered pill in a grey of the view, the text red on a light theme and orange on a dark one | a rounded grey pill without a border, the text in the message's own colour |
-| code block | the code font, highlighted | a rounded, bordered, lightly filled box as wide as the message column, highlighted, with a button that copies it (GTK) | a rounded, bordered box as wide as the message column (darker than the view on a dark theme), highlighted, with a button that copies it (GTK) and the language it names over it in small dim letters |
+| | =theme= (default) | =plain= | =slack= | =claude-code= |
+|---+---+---+---+---|
+| inline code | a rounded, bordered pill in the view's colour tinted with the accent, the text in the theme's accent colour | the code font | a rounded, bordered pill in a grey of the view, the text red on a light theme and orange on a dark one | a rounded grey pill without a border, the text in the message's own colour |
+| code block | a rounded box in the view's colour with an accent-tinted border, as wide as the message column, highlighted, with a button that copies it (GTK) | the code font, highlighted | a rounded, bordered, lightly filled box as wide as the message column, highlighted, with a button that copies it (GTK) | a rounded, bordered box as wide as the message column (darker than the view on a dark theme), highlighted, with a button that copies it (GTK) and the language it names over it in small dim letters |
+
+=ui.corporate_code_style= ("Use popular closed-source corporate messaging app styling for inline code and codeblocks instead of applied theme", off) is =slack= whatever =ui.code_style= says: =lattice_code_style_from_config()= reads both.
 
 - *What is what*: a run of =CODE= in a =<pre>= also has =CODE_BLOCK=, one in a table's grid =TABLE=; =CODE= with neither is inline code. A space between two words of inline code is code as well (one pill for =git status=, and the code font's width in every look).
 - *Blocks*: with a look other than =plain=, a text with code comes in blocks as one with a quote does (above): each code block is one (=lattice_rich_text_get_block_is_code()=, =_get_block_language()=), without the list indentation before its lines, its blank lines kept; the inline code of the others is listed as ranges of the text their markup shows (=lattice_rich_text_get_block_inline_code()=). With =plain= nothing changes: no blocks but quotes.
 - *Untrusted input*: a code block's text is escaped as all text is, the language is a word of at most 32 characters out of =A-Za-z0-9_+#.-= and shown as text. At most 64 code blocks are set apart in a message (each is widgets) and 512 pieces of inline code listed per block; the rest stays in the text's flow, monospace. Inline code in a spoiler is never listed, and the browser's rules leave its colour alone: a colour of its own would show what the spoiler hides.
-- *GTK* (=lattice-gtk-code.c=): see [[file:../frontends/gtk.org][gtk.org]]. *Terminal*: a cell has no border, so Slack's pill and box are the card colour behind the text (no fill to the right edge), and Claude Code's blocks are indented two columns, without the language. *Web*: =lattice_code_style_get_web_css()=, appended to =/theme.css=; a page takes a new look when it is loaded again, and shows no language. *libregnum* has its one look and ignores the option.
+- *GTK* (=lattice-gtk-code.c=): see [[file:../frontends/gtk.org][gtk.org]]. *Terminal*: a cell has no border, so the theme's and Slack's pill and box are the card colour behind the text (no fill to the right edge), and Claude Code's blocks are indented two columns, without the language. *Web*: =lattice_code_style_get_web_css()=, appended to =/theme.css=; a page takes a new look when it is loaded again, and shows no language. *libregnum* has its one look and ignores the option.
 - *Where it differs from the originals*: the greys are the theme's; Slack's red and orange are its own (=lattice_code_slack_light=, =lattice_code_slack_dark=: a =style.css= may define them again); the terminal has the theme's error colour for both. Pango has no padding, so the characters beside a pill are spaced out instead (a letter spacing, never a character of the text: what is copied is what was sent). A long line in a block wraps.
 - Not in the chosen look (GTK): a message with custom emoji and a =/me= action, which are one label each and stay as with =plain=.
 - Tests: =/code/style/*= (=tests/test-code-highlight.c=), =/web/code-style=.

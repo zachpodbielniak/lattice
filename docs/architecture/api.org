@@ -1212,7 +1212,8 @@ One per process (=lattice_render_style_get_default()=): what message rendering t
 | =lattice_render_style_set_code_colors(self, colors)= | one "#rrggbb" per =LatticeCodeToken= from =KEYWORD= on (anything else: no colour); =NULL= for none |
 | =lattice_render_style_get_code_color(self, token)= | transfer none, nullable |
 | =lattice_render_style_set_monospace(self, font)= / =_get_monospace()= | the code font, a Pango description; =NULL= for "monospace" |
-| =lattice_render_style_set_code_style(self, style)= / =_get_code_style()= | the look of code: =LatticeCodeStyle= (=PLAIN=, =SLACK=, =CLAUDE_CODE=), set by the app from =ui.code_style= |
+| =lattice_render_style_set_code_style(self, style)= / =_get_code_style()= | the look of code: =LatticeCodeStyle= (=PLAIN=, =SLACK=, =CLAUDE_CODE=, =THEME=), set by the app from =ui.code_style= and =ui.corporate_code_style= |
+| =lattice_code_style_from_config(config)= | the look those two options ask for |
 | =lattice_code_style_from_string(value)= | the option's value; =PLAIN= for anything unknown |
 | =lattice_code_style_get_web_css(style)= | transfer none: the browser's rules for the look, "" for =PLAIN= |
 | =lattice_theme_get_code_color(theme, token)= / =lattice_theme_get_code_colors(theme)= | transfer full: the theme's =lattice_code_*= colours or its palette's (see themes) |

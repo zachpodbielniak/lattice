@@ -23,6 +23,7 @@ static const GEnumValue code_style_values[] = {
 	{ LATTICE_CODE_STYLE_PLAIN, "LATTICE_CODE_STYLE_PLAIN", "plain" },
 	{ LATTICE_CODE_STYLE_SLACK, "LATTICE_CODE_STYLE_SLACK", "slack" },
 	{ LATTICE_CODE_STYLE_CLAUDE_CODE, "LATTICE_CODE_STYLE_CLAUDE_CODE", "claude-code" },
+	{ LATTICE_CODE_STYLE_THEME, "LATTICE_CODE_STYLE_THEME", "theme" },
 	{ 0, NULL, NULL }
 };
 
@@ -58,6 +59,30 @@ lattice_code_style_from_string(
 		if (g_strcmp0(code_style_values[i].value_nick, value) == 0)
 			return (LatticeCodeStyle)code_style_values[i].value;
 	return LATTICE_CODE_STYLE_PLAIN;
+}
+
+/**
+ * lattice_code_style_from_config:
+ * @config: a #LatticeConfig
+ *
+ * The look the user chose: %LATTICE_CODE_STYLE_SLACK with
+ * `ui.corporate_code_style`, `ui.code_style` otherwise.
+ *
+ * Returns: the style
+ *
+ * Since: 0.78.0
+ */
+LatticeCodeStyle
+lattice_code_style_from_config(
+	LatticeConfig *config
+){
+	g_autofree gchar *style = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_CONFIG(config), LATTICE_CODE_STYLE_PLAIN);
+	if (lattice_config_get_boolean(config, "ui.corporate_code_style"))
+		return LATTICE_CODE_STYLE_SLACK;
+	style = lattice_config_get_string(config, "ui.code_style");
+	return lattice_code_style_from_string(style);
 }
 
 /**
@@ -102,6 +127,18 @@ lattice_code_style_get_web_css(
 		       " border: 1px solid color-mix(in srgb, var(--view-bg-color), var(--view-fg-color) 14%);"
 		       " border-radius: 12px; padding: 0.75rem 1rem; margin: 0.4rem 0; }\n"
 		       "body .body .content pre code { color: inherit; background: none; padding: 0; }\n";
+	case LATTICE_CODE_STYLE_THEME:
+		return "body .body .content code { color: var(--accent-color);"
+		       " background: color-mix(in srgb, var(--view-bg-color), var(--accent-color) 10%);"
+		       " border: 1px solid color-mix(in srgb, var(--view-bg-color), var(--accent-color) 30%);"
+		       " border-radius: 5px; padding: 0.1em 0.35em; }\n"
+		       "body .body .content a code { color: inherit; }\n"
+		       "body .body .content [data-mx-spoiler] code { color: inherit; background: none;"
+		       " border-color: transparent; }\n"
+		       "body .body .content pre { color: var(--view-fg-color); background: var(--view-bg-color);"
+		       " border: 1px solid color-mix(in srgb, var(--view-bg-color), var(--accent-color) 30%);"
+		       " border-radius: 8px; padding: 0.5rem 0.75rem; }\n"
+		       "body .body .content pre code { color: inherit; background: none; border: none; padding: 0; }\n";
 	case LATTICE_CODE_STYLE_PLAIN:
 	default:
 		return "";

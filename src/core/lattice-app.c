@@ -274,14 +274,13 @@ apply_code_font(
 	lattice_render_style_set_monospace(lattice_render_style_get_default(), mono);
 }
 
-/* ui.code_style: the look of inline code and code blocks. */
+/* ui.code_style, ui.corporate_code_style: the look of inline code and code blocks. */
 static void
 apply_code_style(
 	LatticeApp *self
 ){
-	g_autofree gchar *style = lattice_config_get_string(self->config, "ui.code_style");
-
-	lattice_render_style_set_code_style(lattice_render_style_get_default(), lattice_code_style_from_string(style));
+	lattice_render_style_set_code_style(lattice_render_style_get_default(),
+	                                    lattice_code_style_from_config(self->config));
 }
 
 static void
@@ -482,6 +481,7 @@ lattice_app_constructed(
 	g_signal_connect(self->config, "changed::ui.monospace_font", G_CALLBACK(on_code_font_changed), self);
 	apply_code_font(self);
 	g_signal_connect(self->config, "changed::ui.code_style", G_CALLBACK(on_code_style_changed), self);
+	g_signal_connect(self->config, "changed::ui.corporate_code_style", G_CALLBACK(on_code_style_changed), self);
 	apply_code_style(self);
 	self->accounts = lattice_account_manager_new(self->config);
 	g_signal_connect(self->accounts, "notify::active", G_CALLBACK(on_active_account_changed), self);

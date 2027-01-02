@@ -42,6 +42,7 @@ static const struct
 	{ "ui.font", "text size|font size|bigger text|larger text|typeface|letters|tiny text" },
 	{ "ui.monospace_font", "code font|fixed width font|programming font|terminal font" },
 	{ "ui.code_style", "code blocks|snippets|inline code" },
+	{ "ui.corporate_code_style", "slack|code blocks|inline code" },
 	{ "ui.chat_width", "message width|column width|wide" },
 	{ "ui.zoom", "scale|scaling|bigger|larger|smaller|magnify|text size|size|ui scale|dpi|tiny" },
 	{ "ui.keymap", "keyboard shortcuts|shortcuts|hotkeys|key bindings|keybindings|keys|vim|emacs|vi mode" },

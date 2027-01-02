@@ -84,6 +84,9 @@ Highlighted code blocks (see [[file:../rendering/index.org][rendering]]) take on
 
 | Name | Token | Without it |
 |------+-------+------------|
+| =lattice_code_inline_fg= | inline code (GTK, =ui.code_style: theme=) | =accent_color= |
+| =lattice_code_inline_bg= | the pill behind it (GTK) | =view_bg_color= with a tenth of the accent |
+| =lattice_code_block_bg= | a code block's box (GTK) | =view_bg_color= |
 | =lattice_code_keyword= | keywords, JSON/YAML keys, HTML tag names | =accent_color= |
 | =lattice_code_type= | type names, HTML attributes | =warning_color= |
 | =lattice_code_function= | functions | =lattice_link= |
