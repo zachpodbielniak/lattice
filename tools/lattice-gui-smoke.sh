@@ -1373,10 +1373,12 @@ EDITOR
 	cursor_run 'g g j' menu LATTICE_GUI_SMOKE_KEYS_AFTER='RET'
 	keys_expect "gui-smoke: selected \$dev-02 in the room, row marked"
 	keys_expect 'menu open'
-	# within 2 px: the rows' heights are rounded as they are measured
+	# within 6 px: the transcript grows by 3 when its last rows are
+	# measured, before a glide or after it (1451 and 1454 px here); a C-y
+	# that went missing is 27 px
 	local glide_one glide_three glide_layout
 	glide_same () {
-		[[ -n "${1}" && -n "${2}" ]] && (( ${1} - ${2} <= 2 && ${2} - ${1} <= 2 ))
+		[[ -n "${1}" && -n "${2}" ]] && (( ${1} - ${2} <= 6 && ${2} - ${1} <= 6 ))
 	}
 	cursor_run 'C-y C-y C-y' glide
 	glide_one="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of [0-9]*$/\1/p' "${keys_log}")"
