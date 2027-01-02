@@ -1275,6 +1275,22 @@ test_share_emoji(void)
 	g_clear_error(&error);
 	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/"), ==, puts);
 
+	/* out of the pickers, the room's packs are still there to change */
+	{
+		g_autoptr(GListModel) own = NULL;
+
+		g_assert_true(lattice_config_set_boolean(f.config, "stickers.show_room_packs", FALSE, NULL));
+		/* a change of the account data refreshes the lists */
+		th_push_sync(f.th, TH_ALICE_TOKEN,
+		             "{\"next_batch\":\"d1b\",\"account_data\":{\"events\":[{\"type\":\"im.ponies.emote_rooms\","
+		             "\"content\":{\"rooms\":{}}}]}}");
+		TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_account_get_emote_packs(f.account, EMO_ROOM)) ==
+		              1 + n_builtin());
+		own = lattice_account_list_own_emoji(f.account, EMO_ROOM);
+		g_assert_cmpuint(g_list_model_get_n_items(own), ==, 4);
+		g_assert_cmpstr(lattice_sticker_pack_get_room_id(pack_at(own, 1)), ==, EMO_ROOM);
+	}
+
 	/* the one it has not, beside what is there; nothing is uploaded, the
 	 * user's pack is left alone, and the room's is on everywhere */
 	g_assert_true(share_emoji(&f, EMO_ROOM, NULL, &error));

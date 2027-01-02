@@ -673,7 +673,7 @@ typedef struct
 	gboolean  animate;
 	GBytes   *bytes;   /* kept while frames are tried, for the still fallback */
 	void    (*done)(GtkWidget *picture, gpointer data);
-	void    (*failed)(GtkWidget *picture, const gchar *why, gpointer data);
+	void    (*failed)(GtkWidget *picture, gboolean arrived, const gchar *why, gpointer data);
 	gpointer  data;
 } Original;
 
@@ -709,7 +709,7 @@ on_original_decoded(
 	{
 		g_debug("media original: %s", error->message);
 		if (target != NULL && load->failed != NULL)
-			load->failed(target, error->message, load->data);
+			load->failed(target, TRUE, error->message, load->data);
 	}
 	original_free(load);
 }
@@ -765,8 +765,12 @@ on_original(
 	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
 	if (bytes == NULL)
 	{
+		g_autoptr(GtkWidget) target = g_weak_ref_get(&load->target);
+
 		if (error != NULL)
 			g_debug("media original: %s", error->message);
+		if (target != NULL && load->failed != NULL)
+			load->failed(target, FALSE, error != NULL ? error->message : "it could not be downloaded", load->data);
 		original_free(load);
 		return;
 	}
@@ -805,8 +809,8 @@ lattice_gtk_media_can_animate(
  *   frame); an animation plays whatever ui.gif_autoplay says: the viewer
  *   was opened on purpose
  * @done: (nullable) (scope async): called once the image is shown
- * @failed: (nullable) (scope async): called instead, with why, when it
- *   arrived and cannot be shown
+ * @failed: (nullable) (scope async): called instead, with whether it
+ *   arrived at all and why it cannot be shown
  * @data: for @done and @failed
  *
  * The original image (not a server thumbnail), decoded at most
@@ -820,7 +824,7 @@ lattice_gtk_media_load_original(
 	const gchar       *mxc,
 	gboolean           animate,
 	void             (*done)(GtkWidget *picture, gpointer data),
-	void             (*failed)(GtkWidget *picture, const gchar *why, gpointer data),
+	void             (*failed)(GtkWidget *picture, gboolean arrived, const gchar *why, gpointer data),
 	gpointer           data
 ){
 	Original *load;

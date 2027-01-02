@@ -30,6 +30,7 @@ typedef struct
 	gboolean        library;     /* it has liblattice: it runs what lattice-daemon-host.c does itself */
 	gboolean        locked;      /* its app lock is closed */
 	gboolean        active;      /* the user is at it */
+	gboolean        told;        /* it said so itself (client.state): @locked is known */
 	gchar          *focus;       /* "account\nroom" on its screen, or NULL */
 	GHashTable     *media;       /* handle -> GBytes, being read */
 	guint           next_media;
@@ -376,6 +377,12 @@ lattice_daemon_host_new(
 
 G_GNUC_INTERNAL void
 lattice_daemon_host_free(
+	LatticeHost *self
+);
+
+/* Whether its client follows the plugins (plugins.open) and may be told. */
+G_GNUC_INTERNAL gboolean
+lattice_daemon_host_follows_plugins(
 	LatticeHost *self
 );
 

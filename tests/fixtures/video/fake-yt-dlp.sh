@@ -10,7 +10,8 @@
 # without a video, ...slow -> never, else FIXTURE-DIR/youtube.json.  With
 # -o TEMPLATE (a download) it writes "fake video" to the file the
 # template names ("%%" is "%"), after checking --force-overwrites and
-# --print after_move:filepath, and prints the file's name.
+# --print after_move:filepath, and prints the file's name.  A download of
+# ...endless writes FILE.pid and goes on until it is killed.
 
 fake_main () {
 	local dir="${1}"
@@ -47,6 +48,10 @@ fake_main () {
 		*novideo*)
 			echo "ERROR: [twitter] 123: No video could be found in this tweet" >&2
 			exit 1
+			;;
+		*endless*)
+			printf '%s' "$$" > "${template//%%/%}.pid"
+			exec sleep 30
 			;;
 		*slow*)
 			sleep 30

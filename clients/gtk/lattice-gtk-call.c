@@ -1890,7 +1890,7 @@ lattice_gtk_call_update(
 		gtk_revealer_set_reveal_child(GTK_REVEALER(chat->call_banner), FALSE);
 
 	/* the page: the call while we are in it */
-	if (chat->room_id != NULL)
+	if (chat->room_id != NULL && chat->call_view != NULL)
 	{
 		view_bind(chat->call_view, joined_here ? call : NULL);
 		gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), joined_here ? "call" : "room");
@@ -2142,9 +2142,15 @@ on_active_joined(
 #endif
 }
 
-/* A pane's call view goes with the window. */
-static void
-call_view_free(
+/*
+ * lattice_gtk_call_view_free:
+ *
+ * A pane's call view goes, with the window or with its pane alone: while the
+ * widgets are there when it is the pane, for the view follows the window's
+ * surface and a call that goes on without it.  The second time does nothing.
+ */
+void
+lattice_gtk_call_view_free(
 	LatticeGtkChat *chat
 ){
 	LatticeGtkCallView *view = chat->call_view;
@@ -2193,7 +2199,7 @@ lattice_gtk_call_stop(
 	}
 	self->phone_turns = FALSE;
 	/* every pane's call view */
-	lattice_gtk_tiles_foreach(self, call_view_free);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_call_view_free);
 }
 
 /*

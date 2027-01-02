@@ -52,7 +52,7 @@ With =media.strip_metadata= (default on, security-flagged) every image is stripp
 | Kind | What goes |
 |------+-----------|
 | MP4, MOV, 3GP, M4A | tags, the maker's own boxes, all dates, and every track that is neither picture nor sound with its samples: an action camera's GPS log, a phone's timed metadata, but subtitles and chapters too |
-| AVIF, HEIC, HEIF, JPEG XL, JPEG 2000 | Exif and XMP |
+| AVIF, HEIC, HEIF, JPEG XL, JPEG 2000 | Exif and XMP; of a JPEG XL made from a JPEG also what would make that JPEG again (=jbrd=), which has its comments and IPTC (the picture stays as it is) |
 | Matroska, WebM | tags, attachments, title, date |
 | AVI | INFO, the date, the camera's own chunks |
 | TIFF | Exif, GPS, XMP, IPTC, maker, model, names, dates, comments; the coordinates of a GeoTIFF |

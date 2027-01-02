@@ -30,6 +30,7 @@ struct _LatticeDaemonNotifier
 	LatticeDaemonOpenRoom   open;
 	gpointer                user_data;
 	gboolean                watched; /* the watches are a client's to tell of */
+	guint                   next;     /* keys of the notifications of no room */
 };
 
 static void lattice_daemon_notifier_iface_init(LatticeNotifierInterface *iface);
@@ -130,7 +131,11 @@ on_signal(
 		{
 			g_autofree gchar *token = g_steal_pointer(&self->token);
 
-			self->open(parts[0], parts[1], token, self->user_data);
+			/* of no room: just the window */
+			if (*parts[0] == '\0')
+				self->open(NULL, NULL, token, self->user_data);
+			else
+				self->open(parts[0], parts[1], token, self->user_data);
 		}
 		return;
 	}
@@ -196,6 +201,7 @@ notifier_show(
 	LatticeDaemonNotifier *self = LATTICE_DAEMON_NOTIFIER(notifier);
 	const gchar *account = lattice_notification_get_account_id(notification);
 	const gchar *room = lattice_notification_get_room_id(notification);
+	gboolean of_room = account != NULL && room != NULL;
 	const gchar *body = lattice_notification_get_body(notification);
 	LatticeNotificationReason reason = lattice_notification_get_reason(notification);
 	g_autofree gchar *text = NULL;
@@ -207,7 +213,7 @@ notifier_show(
 	if (self->watched && reason == LATTICE_NOTIFICATION_REASON_WATCH)
 		return TRUE;
 	/* the user is looking at it */
-	if (self->shows != NULL && self->shows(account, room, self->user_data))
+	if (of_room && self->shows != NULL && self->shows(account, room, self->user_data))
 		return TRUE;
 	if (self->bus == NULL)
 	{
@@ -216,7 +222,8 @@ notifier_show(
 	}
 	/* the body may be read as markup: a message is not */
 	text = g_markup_escape_text(body != NULL ? body : "New message", -1);
-	key = g_strdup_printf("%s\n%s", account, room);
+	/* of no room (a plugin's): it takes the place of no other */
+	key = of_room ? g_strdup_printf("%s\n%s", account, room) : g_strdup_printf("\n%u", ++self->next);
 	g_variant_builder_init(&actions, G_VARIANT_TYPE("as"));
 	g_variant_builder_add(&actions, "s", "default");
 	g_variant_builder_add(&actions, "s", "Open");

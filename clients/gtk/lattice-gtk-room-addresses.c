@@ -110,7 +110,7 @@ on_addresses_loaded(
 	if (addresses == NULL)
 	{
 		if (!a->gone && !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-			adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(a->local), error->message);
+			lattice_gtk_group_set_description_plain(a->local, error->message);
 		return;
 	}
 	if (a->gone)

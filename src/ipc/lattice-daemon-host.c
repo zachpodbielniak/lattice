@@ -685,6 +685,13 @@ show_widgets(
 }
 
 gboolean
+lattice_daemon_host_follows_plugins(
+	LatticeHost *self
+){
+	return self->plugins && !self->peer->locked;
+}
+
+gboolean
 lattice_daemon_host_shows(
 	LatticeHost           *self,
 	LatticeWidgetInstance *widget

@@ -1636,6 +1636,22 @@ EDITOR
 	fi
 	grep -E '^gui-smoke: panes' "${tiles_log}" | sed 's/^gui-smoke: /gui-smoke: 1280x720: /'
 
+	# a call in the second pane, and the pane closes while it goes on
+	tools/lattice-headless.sh --size 1920x1080 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1920x1080 LATTICE_GUI_SMOKE_TILES=call \
+		LATTICE_SCREENSHOT_WAIT_MS=3000 LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-tiles-call.png")" \
+		"${build}/lattice" --demo --backend gtk > "${tiles_log}" 2>&1 || { tail -20 "${tiles_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: the second pane shows call$' "${tiles_log}" ||
+		! grep -q '^gui-smoke: after closing a pane with a call, panes \*!lattice-dev:lattice.demo$' "${tiles_log}" ||
+		grep -E 'CRITICAL|Gtk-WARNING' "${tiles_log}" >&2
+	then
+		grep '^gui-smoke:' "${tiles_log}" >&2
+		echo 'gui-smoke: a pane with a call does not close cleanly' >&2
+		exit 1
+	fi
+	echo 'gui-smoke: a pane with a call closes cleanly'
+
 	# a video link in the chat: its thumbnail shows before Play (the demo's
 	# colour bars, no network); the demo's test stream plays inline and its
 	# frames reach the picture (yt-dlp is not run in the demo); a second

@@ -673,9 +673,11 @@ scrub_iso(
 			if (!scrub_meta(s, &box))
 				return FALSE;
 		}
-		/* what is needed: of a film, of a JPEG XL and of a JPEG 2000 */
+		/* what is needed: of a film, of a JPEG XL and of a JPEG 2000.
+		 * Not "jbrd", what is missing to make the JPEG again that a JPEG XL
+		 * was made from: its comments and IPTC are in there, packed */
 		else if (!type_in(box.type, "ftyp styp mdat mfra sidx ssix pdin wide") &&
-		         !type_in(box.type, "JXL  jxlc jxlp jxli jxll jbrd jP   jp2h jp2c"))
+		         !type_in(box.type, "JXL  jxlc jxlp jxli jxll jP   jp2h jp2c"))
 			box_blank(s, &box);
 	}
 	/* a dropped track's samples in fragments were not looked for */

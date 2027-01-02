@@ -65,6 +65,7 @@ typedef struct
 	guint                 width;
 	guint                 height;
 	guint                 stride;
+	gboolean              hidden;       /* media.hidden_rooms: nothing of it is fetched or drawn unasked */
 	gboolean              seen;         /* drawn since it was last looked at */
 	gint64                seen_at;
 } Film;
@@ -636,7 +637,7 @@ on_resolved(
 		f->length = lattice_video_info_get_duration(info);
 		g_free(f->title);
 		f->title = g_strdup(lattice_video_info_get_title(info));
-		if (!f->poster_asked && lattice_video_info_get_thumbnail_url(info) != NULL)
+		if (!f->poster_asked && !f->hidden && lattice_video_info_get_thumbnail_url(info) != NULL)
 		{
 			f->poster_asked = TRUE;
 			lattice_video_fetch_thumbnail_async(f->self->app, info, NULL, on_poster, film_ref(f));
@@ -944,11 +945,12 @@ paint_picture(
 
 	f->seen = TRUE;
 	lrg_paint_list_rect(list, x, y, width, height, radius, &black);
-	if (texture == NULL)
+	/* hidden: black until the user plays it, without even the blur */
+	if (texture == NULL && !f->hidden)
 		poster_again(f);
-	if (texture == NULL)
+	if (texture == NULL && !f->hidden)
 		texture = lattice_lrg_media_adopted(self, f->key, FALSE);
-	if (texture == NULL && item != NULL && f->file)
+	if (texture == NULL && item != NULL && f->file && !f->hidden)
 		texture = lattice_lrg_media_blurhash(self, lattice_timeline_item_get_media_blurhash(item));
 	if (texture != NULL)
 	{
@@ -998,6 +1000,17 @@ paint_picture(
 	}
 }
 
+/* The poster of a page that was looked up while its media was hidden. */
+static void
+poster_late(
+	Film *f
+){
+	if (f->hidden || f->poster_asked || f->info == NULL || lattice_video_info_get_thumbnail_url(f->info) == NULL)
+		return;
+	f->poster_asked = TRUE;
+	lattice_video_fetch_thumbnail_async(f->self->app, f->info, NULL, on_poster, film_ref(f));
+}
+
 static gfloat
 box_height(
 	Film   *f,
@@ -1038,8 +1051,10 @@ lattice_lrg_video_paint(
 	if (f == NULL)
 		return;
 	h = box_height(f, width);
+	f->hidden = !lattice_app_get_media_shown(self->app, view->pane != NULL ? view->pane->room_id : NULL, item);
+	poster_late(f);
 	/* what may be asked for before Play is the user's to say; a file is never */
-	if (!f->file && f->state == FILM_IDLE && !f->poster_asked)
+	if (!f->file && !f->hidden && f->state == FILM_IDLE && !f->poster_asked)
 	{
 		g_autofree gchar *load = lattice_config_get_string(self->config, "media.video.load");
 		g_autofree gchar *posters = lattice_config_get_string(self->config, "media.video.thumbnails");

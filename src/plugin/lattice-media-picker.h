@@ -18,8 +18,8 @@ G_BEGIN_DECLS
 /**
  * LATTICE_MEDIA_PICKER_MAX_ITEMS:
  *
- * The most pictures one picker holds, over all its groups; more are
- * refused (%LATTICE_ERROR_DENIED).
+ * The most pictures one picker holds, over all its groups; more are left
+ * out, without an error.
  */
 #define LATTICE_MEDIA_PICKER_MAX_ITEMS (200)
 

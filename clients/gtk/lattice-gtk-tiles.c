@@ -325,7 +325,8 @@ lattice_gtk_tiles_focus(
 	LatticeGtkBackend *self,
 	LatticeGtkChat    *chat
 ){
-	if (chat == NULL || chat == self->chat)
+	/* a pane that was closed by this very click is none any more */
+	if (chat == NULL || chat == self->chat || chat->widgets_gone)
 		return;
 	self->chat = chat;
 	lattice_gtk_threads_follow_pane(self);
@@ -531,14 +532,18 @@ lattice_gtk_tiles_close(
 	/* the keyboard goes to the focused pane before the closed one's
 	 * widgets leave, so GTK does not hand it (and the focus) elsewhere */
 	lattice_gtk_composer_focus(self->chat);
-	/* out of the tree; its draft is saved while the widgets are there;
-	 * then the widgets go (their destroy handler still writes to the
-	 * chat), and the chat last */
+	/* its call's view goes while it is in the window, whose surface it
+	 * follows; then out of the tree; its draft is saved while the widgets
+	 * are there; then the widgets go, and the chat last.  GTK may hold the
+	 * widgets a little longer (the click that closed the pane is still
+	 * being handed on): they are not to be touched all the same */
+	lattice_gtk_call_view_free(chat);
 	root = g_object_ref(chat->root);
 	lattice_gtk_tiles_relayout(self);
 	detach(root);
 	lattice_gtk_composer_unbind(chat);
 	g_object_unref(root);
+	chat->widgets_gone = TRUE;
 	lattice_gtk_chat_free(chat);
 	lattice_gtk_threads_follow_pane(self);
 	lattice_gtk_sidebar_follow_open_room(self);

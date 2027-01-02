@@ -55,9 +55,10 @@ function on_command(ev)
 	local count = tonumber(lattice.storage_get("count") or "0") + 1
 	lattice.storage_set("count", tostring(count))
 	local name = "r" .. count
+	-- first: it fails with 16 timers waiting, and then there is no reminder
+	lattice.set_timer(name, seconds)
 	texts[name] = text
 	due[name] = os.time() + seconds
-	lattice.set_timer(name, seconds)
 	push()
 	return string.format("I'll remind you in %s%s: %s", amount, unit, text)
 end

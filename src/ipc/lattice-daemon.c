@@ -67,7 +67,31 @@ struct _LatticeDaemon
 	gchar                 *present_room;
 
 	GFileMonitor          *socket_watch;
+	GPtrArray             *shows;         /* PluginShow: no client could show them yet */
 };
+
+/* the most of them kept, one per plugin */
+#define MAX_SHOWS (8)
+
+/* What a plugin that runs here has for the user to read (lattice.show()). */
+typedef struct
+{
+	gchar *id;
+	gchar *title;
+	gchar *text;
+} PluginShow;
+
+static void
+plugin_show_free(
+	gpointer data
+){
+	PluginShow *show = data;
+
+	g_free(show->id);
+	g_free(show->title);
+	g_free(show->text);
+	g_free(show);
+}
 
 static void lattice_daemon_prompt_iface_init(LatticeSecretPromptInterface *iface);
 
@@ -119,6 +143,7 @@ lattice_daemon_finalize(
 	g_ptr_array_unref(self->peers);
 	g_ptr_array_unref(self->watches);
 	g_ptr_array_unref(self->asking);
+	g_ptr_array_unref(self->shows);
 	g_free(self->path);
 	g_free(self->present_account);
 	g_free(self->present_room);
@@ -175,6 +200,7 @@ lattice_daemon_init(
 	self->peers = g_ptr_array_new();
 	self->watches = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_watch_free);
 	self->asking = g_ptr_array_new_with_free_func(g_object_unref);
+	self->shows = g_ptr_array_new_with_free_func(plugin_show_free);
 }
 
 /**
@@ -362,6 +388,83 @@ lattice_daemon_is_shown_internal(
 	return FALSE;
 }
 
+/*
+ * send_shows:
+ *
+ * What the plugins here have to show goes to one client that can: the one
+ * the user is at, else any whose lock is open.  Until there is one it
+ * waits.
+ */
+static void
+send_shows(
+	LatticeDaemon *self
+){
+	LatticePeer *to = NULL;
+	guint i;
+
+	for (i = 0; i < self->peers->len; i++)
+	{
+		LatticePeer *peer = self->peers->pdata[i];
+
+		if (peer->greeted && peer->told && peer->library && !peer->locked && (to == NULL || (peer->active && !to->active)))
+			to = peer;
+	}
+	if (to == NULL)
+		return;
+	for (i = 0; i < self->shows->len; i++)
+	{
+		PluginShow *show = self->shows->pdata[i];
+		JsonObject *params = json_object_new();
+
+		lattice_ipc_set_string(params, "id", show->id);
+		lattice_ipc_set_string(params, "title", show->title);
+		lattice_ipc_set_string(params, "text", show->text);
+		lattice_ipc_link_notify(to->link, "plugins.show", params);
+	}
+	g_ptr_array_set_size(self->shows, 0);
+}
+
+/*
+ * on_plugin_show:
+ *
+ * A plugin's timer that ran here (a digest) has text to read.  A client
+ * that follows the plugins is told by its host (lattice-daemon-host.c).
+ */
+static void
+on_plugin_show(
+	LatticePluginManager *manager,
+	const gchar          *plugin_id,
+	const gchar          *title,
+	const gchar          *text,
+	gpointer              user_data
+){
+	LatticeDaemon *self = user_data;
+	PluginShow *show;
+	guint i;
+
+	(void)manager;
+	for (i = 0; i < self->peers->len; i++)
+	{
+		if (lattice_daemon_host_follows_plugins(((LatticePeer *)self->peers->pdata[i])->host) &&
+		    !lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app)))
+			return;
+	}
+	/* a newer one of the same plugin takes the place of the older */
+	for (i = self->shows->len; i > 0; i--)
+	{
+		if (g_strcmp0(((PluginShow *)self->shows->pdata[i - 1])->id, plugin_id) == 0)
+			g_ptr_array_remove_index(self->shows, i - 1);
+	}
+	if (self->shows->len >= MAX_SHOWS)
+		g_ptr_array_remove_index(self->shows, 0);
+	show = g_new0(PluginShow, 1);
+	show->id = g_strdup(plugin_id);
+	show->title = g_strdup(title);
+	show->text = g_strdup(text);
+	g_ptr_array_add(self->shows, show);
+	send_shows(self);
+}
+
 void
 lattice_daemon_peer_changed_internal(
 	LatticeDaemon *self,
@@ -370,6 +473,7 @@ lattice_daemon_peer_changed_internal(
 	(void)peer;
 	update_lock(self);
 	update_active(self);
+	send_shows(self);
 }
 
 static void
@@ -1125,6 +1229,7 @@ lattice_daemon_start(
 
 	g_signal_connect_object(lattice_app_get_accounts(self->app), "passphrase-gate", G_CALLBACK(on_verifier_known), self,
 	                        0);
+	g_signal_connect_object(lattice_app_get_plugins(self->app), "show", G_CALLBACK(on_plugin_show), self, 0);
 	/* the message_received hooks of plugins run here, once per message */
 	lattice_plugin_manager_load_all(lattice_app_get_plugins(self->app));
 

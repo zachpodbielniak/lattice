@@ -59,7 +59,7 @@ fail(
 	Preview      *preview,
 	const GError *error
 ){
-	adw_status_page_set_description(ADW_STATUS_PAGE(preview->failed), error->message);
+	lattice_gtk_status_page_set_description_plain(preview->failed, error->message);
 	gtk_stack_set_visible_child_name(GTK_STACK(preview->stack), "failed");
 }
 

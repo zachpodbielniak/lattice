@@ -425,8 +425,12 @@ struct _LatticeGtkChat
 	GObject                   *spelling;        /* SpellingTextBufferAdapter (LIBSPELLING), or NULL */
 	gulong                     spelling_id;     /* changed::composer.spellcheck */
 	gboolean                   composer_bound;
+	gboolean                   restoring;       /* kept text is being put back, not typed */
+	gboolean                   composing;       /* an input method has a word that is no text yet */
 	gulong                     drafts_loaded_id; /* waiting for the drafts file, while bound */
 	gboolean                   widgets_gone;    /* the window was destroyed */
+	gboolean                   root_there;      /* root is not finalized yet: its handlers have the chat */
+	gboolean                   freed;           /* lattice_gtk_chat_free() was called */
 	GtkWidget                 *voice_button;    /* the microphone, or NULL (no GStreamer) */
 	GtkWidget                 *placeholder;
 	AdwDialog                 *sticker_dialog;  /* the open sticker picker, weak */
@@ -544,6 +548,12 @@ lattice_gtk_group_set_title_plain(
 void
 lattice_gtk_group_set_description_plain(
 	GtkWidget   *group,
+	const gchar *text
+);
+
+void
+lattice_gtk_status_page_set_description_plain(
+	GtkWidget   *page,
 	const gchar *text
 );
 
@@ -2067,7 +2077,7 @@ lattice_gtk_media_load_original(
 	const gchar       *mxc,
 	gboolean           animate,
 	void             (*done)(GtkWidget *picture, gpointer data),
-	void             (*failed)(GtkWidget *picture, const gchar *why, gpointer data),
+	void             (*failed)(GtkWidget *picture, gboolean arrived, const gchar *why, gpointer data),
 	gpointer           data
 );
 
@@ -2714,6 +2724,11 @@ lattice_gtk_call_banner_new(
 
 GtkWidget *
 lattice_gtk_call_view_new(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_call_view_free(
 	LatticeGtkChat *chat
 );
 

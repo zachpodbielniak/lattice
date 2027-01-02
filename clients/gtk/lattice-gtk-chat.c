@@ -1383,7 +1383,6 @@ lattice_gtk_chat_update_welcome(
 	LatticeTheme *theme;
 	g_autofree gchar *desc = NULL;
 	g_autofree gchar *label = NULL;
-	g_autofree gchar *escaped = NULL;
 
 	if (chat == NULL || chat->welcome == NULL || !ADW_IS_STATUS_PAGE(chat->welcome) || chat->welcome_actions == NULL)
 		return;
@@ -1404,8 +1403,7 @@ lattice_gtk_chat_update_welcome(
 		                       lattice_theme_get_label(theme), lattice_get_version());
 	/* a status page's description is markup: the account's label (its
 	 * display name, as the homeserver gives it) and a theme's label are text */
-	escaped = g_markup_escape_text(desc, -1);
-	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), escaped);
+	lattice_gtk_status_page_set_description_plain(chat->welcome, desc);
 	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL &&
 	                       !chat->backend->accounts_loading);
 	/* with an account (or the demo), the dashboard where this pane holds it.
@@ -1466,6 +1464,26 @@ on_root_destroy(
 	(void)widget;
 	chat = user_data;
 	chat->widgets_gone = TRUE;
+}
+
+/*
+ * The pane's widget is no more.  A pane that is closed by a click or a key
+ * in it is freed while GTK still hands that event on, and holds the widget
+ * until it is done: the widget's handlers have the chat until then, and it
+ * goes here, after the last of them.
+ */
+static void
+on_root_final(
+	gpointer  user_data,
+	GObject  *where
+){
+	LatticeGtkChat *chat = user_data;
+
+	(void)where;
+	chat->widgets_gone = TRUE;
+	chat->root_there = FALSE;
+	if (chat->freed)
+		g_free(chat);
 }
 
 /* The header's room info button opens or closes the room info pane. */
@@ -1747,6 +1765,8 @@ chat_build(
 	lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));
 	read_options(chat);
 	g_signal_connect(chat->root, "destroy", G_CALLBACK(on_root_destroy), chat);
+	chat->root_there = TRUE;
+	g_object_weak_ref(G_OBJECT(chat->root), on_root_final, chat);
 	return chat;
 }
 
@@ -1782,7 +1802,8 @@ lattice_gtk_chat_new_thread(
  * lattice_gtk_chat_free:
  *
  * Saves the draft and lets go of the room; the widgets belong to the
- * window.
+ * window.  @chat is not to be used afterwards, though what is left of it
+ * stays as long as its widget does (on_root_final()).
  */
 void
 lattice_gtk_chat_free(
@@ -1791,6 +1812,7 @@ lattice_gtk_chat_free(
 	if (chat == NULL)
 		return;
 	close_room(chat);
+	lattice_gtk_call_view_free(chat);
 	if (!chat->widgets_gone)
 		lattice_gtk_composer_emoji_stop(chat);
 	/* the toolbar may outlive the chat: it must not write here then */
@@ -1805,9 +1827,12 @@ lattice_gtk_chat_free(
 	chat->spelling_id = 0;
 	g_clear_object(&chat->spelling);
 	g_clear_object(&chat->buffer);
-	g_ptr_array_unref(chat->attachments);
-	g_free(chat->room_placeholder);
-	g_free(chat);
+	g_clear_pointer(&chat->attachments, g_ptr_array_unref);
+	g_clear_pointer(&chat->room_placeholder, g_free);
+	chat->widgets_gone = TRUE;
+	chat->freed = TRUE;
+	if (!chat->root_there)
+		g_free(chat);
 }
 
 /* ── what an action was started for ──────────────────────────────────── */

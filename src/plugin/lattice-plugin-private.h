@@ -448,6 +448,9 @@ lattice_plugin_network_allows_internal(
 #define LATTICE_PLUGIN_MAX_TIMERS (16)
 /* lattice.http_get: requests in flight per plugin, body bytes kept */
 #define LATTICE_PLUGIN_HTTP_MAX_INFLIGHT (4)
+/* and those that wait for one of them to end: a dashboard full of one
+ * plugin's widgets asks for all of them at once */
+#define LATTICE_PLUGIN_HTTP_MAX_WAITING (32)
 #define LATTICE_PLUGIN_HTTP_MAX_BYTES (64 * 1024)
 
 G_GNUC_INTERNAL gboolean

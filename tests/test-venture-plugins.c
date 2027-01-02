@@ -725,6 +725,26 @@ test_digest(void)
 
 /* ── the token stays with its server ──────────────────────────────────── */
 
+/* Every venture plugin again: their site is another one. */
+static void
+approve_suite(
+	Fixture *f
+){
+	GListModel *list = lattice_plugin_manager_get_plugins(f->plugins);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticePlugin) plugin = g_list_model_get_item(list, i);
+
+		if (!g_str_has_prefix(lattice_plugin_get_id(plugin), "venture-"))
+			continue;
+		g_assert_true(lattice_plugin_manager_approve(f->plugins, plugin, &error));
+		g_assert_no_error(error);
+	}
+}
+
 /* the server changed: the token saved for the old one is not sent to the
  * new one (nor kept as "saved" for it); without a server: said so */
 static void
@@ -752,6 +772,23 @@ test_token_bound_to_server(void)
 	g_assert_nonnull(req);
 	g_assert_nonnull(strstr(req, "| - |"));
 	g_assert_null(mock_find(f.mock, "GET /api/v1/health"));
+
+	/* an entity's id is its server's: the name is looked up at each */
+	mock_answer(f.mock, "GET /api/v1/organization", ORGS);
+	mock_answer(f.mock, "GET /api/v1/reports/pnl", PNL);
+	mock_answer(other, "GET /api/v1/organization",
+	            "200\n{\"total\":1,\"count\":1,\"records\":[{\"id\":77,\"name\":\"Bellhaven Books\"}]}");
+	mock_answer(other, "GET /api/v1/reports/pnl", PNL);
+	approve_suite(&f);
+	lattice_plugin_manager_load_all(f.plugins);
+	run_and_wait(&f, "/venture-pnl @Bellhaven_Books");
+	g_assert_nonnull(mock_find(other, "GET /api/v1/reports/pnl?period=this_month&organization_id=77 |"));
+	g_assert_true(lattice_plugin_manager_set_setting(f.plugins, "venture-core", "server", f.mock->base, &error));
+	lattice_plugin_manager_load_all(f.plugins);
+	approve_suite(&f);
+	lattice_plugin_manager_load_all(f.plugins);
+	run_and_wait(&f, "/venture-pnl @Bellhaven_Books");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/reports/pnl?period=this_month&organization_id=1 |"));
 
 	/* no server at all */
 	g_assert_true(lattice_plugin_manager_set_setting(f.plugins, "venture-core", "server", NULL, &error));

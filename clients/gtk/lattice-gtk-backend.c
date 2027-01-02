@@ -326,6 +326,23 @@ lattice_gtk_group_set_description_plain(
 	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group), escaped);
 }
 
+/*
+ * lattice_gtk_status_page_set_description_plain:
+ *
+ * The same for a status page's description.  What a server says (an error's
+ * text, a name) goes through one of these, never to the widget itself.
+ */
+void
+lattice_gtk_status_page_set_description_plain(
+	GtkWidget   *page,
+	const gchar *text
+){
+	g_autofree gchar *escaped = NULL;
+
+	escaped = g_markup_escape_text(text != NULL ? text : "", -1);
+	adw_status_page_set_description(ADW_STATUS_PAGE(page), escaped);
+}
+
 static void
 on_config_saved(
 	GObject      *source,
@@ -1928,6 +1945,53 @@ smoke_tiles(
 			end_buttons = (gint)i;
 	g_print("gui-smoke: panes %s; window buttons on pane %d\n", three, end_buttons);
 	lattice_gtk_tiles_close(self, lattice_gtk_tiles_find(self, "!hq:matrix.org"));
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * smoke_tiles_call_close / smoke_tiles_call:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_TILES=call, --demo): the design room
+ * opens in a second pane and joins its call there; then the pane closes
+ * while the call goes on, and the call changes once more.  Nothing of the
+ * closed pane may be touched (0.78.0 went on using its call page).
+ */
+static gboolean
+smoke_tiles_call_done(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autofree gchar *left = describe_panes(self);
+
+	g_print("gui-smoke: after closing a pane with a call, panes %s\n", left);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+smoke_tiles_call_close(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	LatticeGtkChat *pane = lattice_gtk_tiles_find(self, "!design:lattice.demo");
+
+	g_print("gui-smoke: the second pane shows %s\n",
+	        pane != NULL ? gtk_stack_get_visible_child_name(GTK_STACK(pane->stack)) : "nothing");
+	if (pane != NULL)
+		lattice_gtk_tiles_close(self, pane);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_call_update);
+	g_timeout_add(300, smoke_tiles_call_done, self);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+smoke_tiles_call(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	lattice_gtk_tiles_open(self, "!design:lattice.demo", self->chat);
+	lattice_gtk_call_screenshot(self, "video");
+	g_timeout_add(900, smoke_tiles_call_close, self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -3909,6 +3973,8 @@ on_activate(
 			smoke_groups(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TILES"), "1") == 0)
 			g_timeout_add(300, smoke_tiles, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TILES"), "call") == 0)
+			g_timeout_add(300, smoke_tiles_call, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_EDITOR_CLOSE"), "1") == 0)
 			g_timeout_add(300, smoke_editor_close, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "1") == 0 ||

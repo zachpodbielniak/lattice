@@ -282,6 +282,14 @@ fn staged_note(body: str) -> own str {
 
 /* ── entities ─────────────────────────────────────────────────────────── */
 
+/* where the id of the entity called @name is kept: another server has
+ * others by the same name */
+fn entity_key(name: str) -> own str {
+	let server = opt("server");
+
+	return "entity:${server}:${name.lower()}".dup();
+}
+
 /*
  * org_now:
  *
@@ -295,7 +303,7 @@ fn org_now(args: str) -> own ?str {
 	if entity == "" || is_number(entity) {
 		return some entity;
 	}
-	return storage_get("entity:${entity.lower()}");
+	return storage_get(entity_key(entity));
 }
 
 /*
@@ -384,7 +392,7 @@ fn resume_org(state: str, status: str, body: str) -> own str {
 		show("/${command}", "${w} (/venture-entities lists them)");
 		return "".dup();
 	}
-	storage_set("entity:${name.lower()}", id);
+	storage_set(entity_key(name), id);
 	return "${command}\n${args}".dup();
 }
 
@@ -825,7 +833,7 @@ fn widget_resume(state: str, status: str, body: str) -> own str {
 		widget_update(instance, w_error(w));
 		return "".dup();
 	}
-	storage_set("entity:${name.lower()}", id);
+	storage_set(entity_key(name), id);
 	return "${widget}\n${instance}".dup();
 }
 

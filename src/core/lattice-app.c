@@ -599,8 +599,9 @@ lattice_app_class_init(
 	 * @title: one line of plain text
 	 * @body: plain text
 	 *
-	 * A plugin asked for a notification; frontends show it subject to
-	 * `notifications.*`.
+	 * A plugin asked for a notification.  The app shows it itself
+	 * through the frontend's #LatticeNotifier, subject to
+	 * `notifications.*`; this is for who wants to know besides.
 	 */
 	signals[SIGNAL_PLUGIN_NOTIFICATION] = g_signal_new("plugin-notification", G_TYPE_FROM_CLASS(klass),
 	                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 3,
@@ -1309,6 +1310,40 @@ on_plugin_send_message(
 		g_message("plugin %s: message not sent: %s", plugin_id, error->message);
 }
 
+/*
+ * notify_of_plugin:
+ *
+ * A plugin's notification, through the notifier of this process: the
+ * frontend's where a command or a timer ran there, the daemon's for the
+ * hooks it runs.  Message text stays out as everywhere else
+ * (notifications.show_content): a plugin that reads messages may have put
+ * some in @body.  One without `read_messages` has only its own words.
+ */
+static void
+notify_of_plugin(
+	LatticeApp  *self,
+	const gchar *plugin_id,
+	const gchar *title,
+	const gchar *body
+){
+	LatticeNotifier *notifier = lattice_account_manager_get_notifier(self->accounts);
+	LatticePlugin *plugin = lattice_plugin_manager_lookup(self->plugins, plugin_id);
+	g_autoptr(LatticeNotification) notification = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (notifier == NULL || !lattice_config_get_boolean(self->config, "notifications.enabled"))
+		return;
+	if (body == NULL || *body == '\0')
+		body = "Open lattice to see it";
+	else if (!lattice_config_get_boolean(self->config, "notifications.show_content") &&
+	         (plugin == NULL || lattice_plugin_has_capability(plugin, "read_messages")))
+		body = "Open lattice to read it";
+	notification = lattice_notification_new(NULL, NULL, NULL, title, body, LATTICE_NOTIFICATION_REASON_PLUGIN);
+	lattice_notification_set_sound(notification, lattice_config_get_boolean(self->config, "notifications.sound"));
+	if (!lattice_notifier_show(notifier, notification, &error))
+		g_debug("plugin %s: notification not shown: %s", plugin_id, error != NULL ? error->message : "no window");
+}
+
 static void
 on_plugin_notification(
 	LatticePluginManager *manager,
@@ -1322,12 +1357,14 @@ on_plugin_notification(
 	(void)manager;
 	self = LATTICE_APP(user_data);
 	/* the app lock is closed: a plugin's text waits behind it too */
-	if (self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock))
+	if ((self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock)) ||
+	    lattice_account_manager_get_content_locked_internal(self->accounts))
 	{
-		g_signal_emit(self, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, "lattice", NULL);
-		return;
+		title = "lattice";
+		body = NULL;
 	}
 	g_signal_emit(self, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, title, body);
+	notify_of_plugin(self, plugin_id, title, body);
 }
 
 static void
@@ -1338,9 +1375,18 @@ on_plugin_show(
 	const gchar          *text,
 	gpointer              user_data
 ){
-	LatticeApp *self = LATTICE_APP(user_data);
-
 	(void)manager;
+	lattice_app_plugin_show_internal(LATTICE_APP(user_data), plugin_id, title, text);
+}
+
+/* Text of a plugin to read: one that runs here, or in the daemon. */
+void
+lattice_app_plugin_show_internal(
+	LatticeApp  *self,
+	const gchar *plugin_id,
+	const gchar *title,
+	const gchar *text
+){
 	/* behind a closed app lock nothing is shown */
 	if (self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock))
 		return;

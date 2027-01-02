@@ -26,6 +26,9 @@ G_BEGIN_DECLS
  *   highlight count
  * @LATTICE_NOTIFICATION_REASON_WATCH: a new match of a watched smart
  *   folder (#LatticeSmartFolders; the title is the folder's name)
+ * @LATTICE_NOTIFICATION_REASON_PLUGIN: a plugin's own (lattice.notify());
+ *   it names no account and no room, and takes the place of no other.
+ *   Since: 0.78.1
  *
  * Why a message notified.  Append-only.
  */
@@ -35,7 +38,8 @@ typedef enum
 	LATTICE_NOTIFICATION_REASON_DIRECT,
 	LATTICE_NOTIFICATION_REASON_MENTION,
 	LATTICE_NOTIFICATION_REASON_HIGHLIGHT,
-	LATTICE_NOTIFICATION_REASON_WATCH
+	LATTICE_NOTIFICATION_REASON_WATCH,
+	LATTICE_NOTIFICATION_REASON_PLUGIN
 } LatticeNotificationReason;
 
 GType

@@ -25,6 +25,14 @@ lattice_app_run_group_command_internal(
 	gpointer                data
 );
 
+G_GNUC_INTERNAL void
+lattice_app_plugin_show_internal(
+	LatticeApp  *self,
+	const gchar *plugin_id,
+	const gchar *title,
+	const gchar *text
+);
+
 G_GNUC_INTERNAL LatticeDemoSource *
 lattice_app_get_demo_source_internal(
 	LatticeApp *self

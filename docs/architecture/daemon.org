@@ -192,7 +192,7 @@ Everything =lattice --standalone= does works through the daemon. These run somew
 
 - *Calls* run in the daemon, because the media keys come from the encryption engine. The microphone, camera and speakers are the daemon's computer's, and the screen-sharing question of the desktop comes from it.
 - *Exports* are written by the daemon, to a path on its side.
-- *Plugins*: =message_received= and room hooks run in the daemon, once per message; commands and widgets run in the client. Both may write one plugin's storage: each write merges what changed into the file under a lock, and the others read it again.
+- *Plugins*: =message_received= and room hooks run in the daemon, once per message; commands and widgets run in the client. A timer set while a plugin starts runs in both. What one that ran in the daemon has to say reaches the user all the same: a notification is the daemon's, and text to read (=lattice.show()=) goes as =plugins.show= to one client with the library whose app lock is open, the one the user is at if there is one; until there is one, the newest of each plugin (at most eight) waits. Both may write one plugin's storage: each write merges what changed into the file under a lock, and the others read it again.
 
 * Tests
 
@@ -204,6 +204,7 @@ Everything =lattice --standalone= does works through the daemon. These run somew
 - =tests/test-plugin-lua.c=, =storage-shared=: two processes' worth of plugins on one storage file.
 - =tests/test-daemon.c=: daemon and clients in one process against the mock homeserver: snapshots against live, two clients, signing in, reconnecting, the gate, the passphrase, settings, the socket, hostile input. =rooms-kept= starts the daemon again with its store closed, =rooms-gone= with nothing in it, =room-joined= makes a room in one of three clients, =older= and =older-replies= end the history with an empty page while another client watches, =settings-shared= has two clients and the daemon on one file.
 - =tests/test-tray.c=, =/tray/daemon-icon=.
+- =tests/test-daemon.c=, =plugin-text=: text of a plugin in the daemon waits for a client, and goes to one of two; =tests/test-daemon-notify.c=, =of-no-room=: two notifications of a plugin stand beside each other, and a click opens the window.
 - =make daemon-smoke=: the built program, headless: a terminal starts the daemon, a script signs in, two terminals and a window at once, restart, stop.
 
 - =tests/test-lrgui-live.c= (=LRG_BACKEND=1=): the libregnum frontend as a client: signing in, the passphrase in the middle of it, notifications by focus, the lock, a restart. =make LRG_BACKEND=1 lrg-smoke= does the first and an encrypted message with real programs.

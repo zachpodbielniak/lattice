@@ -20,13 +20,14 @@
  *   - the plugin is refused (LATTICE_ERROR_DENIED or _INVALID, and stays
  *     loaded) for: no media grant, a URL outside its network scope, plain
  *     http to another host, credentials, an over-long URL, a {key}
- *     placeholder, the 201st picture, an over-long or unprintable next
+ *     placeholder, an over-long or unprintable next
  *     token, a negative size, an unknown or another plugin's picker id,
  *     opening a picker outside on_command;
  *   - a second picker of the same plugin closes the first; closing one
  *     cancels it and later additions are dropped.
  */
 
+#include "lattice-test-time.h"
 #include "plugin-test-util.h"
 
 #include <libsoup/soup.h>
@@ -274,6 +275,7 @@ static const gchar TALLOW_SOURCE[] =
 	"\t\tfor i in 0..201 {\n"
 	"\t\t\tmedia_picker_add(id, \"E\", \"n${i}\", \"BASE/preview.gif\", \"BASE/pick.gif\", 0, 0);\n"
 	"\t\t}\n"
+	"\t\tmedia_picker_done(id, \"E\", \"\", \"\");\n"
 	"\t}\n"
 	"\tif ev.command == \"evil-token\" {\n"
 	"\t\tmedia_picker_done(id, \"E\", \"\", \"t\".repeat(300));\n"
@@ -300,7 +302,27 @@ static const gchar TALLOW_SOURCE[] =
 /* The Lua plugin: hostile text (a stranger's titles) through the bindings. */
 static const gchar LUA_SOURCE[] =
 	"lattice.register_command('lua-pick', 'a picker from Lua')\n"
+	"lattice.register_command('many', 'more requests than run at a time')\n"
+	"lattice.register_command('lua-broken', 'an answer it fails on')\n"
+	"local answers, broken = 0, false\n"
+	"function on_http_response(ev)\n"
+	"  if broken then lattice.notify('no', 'grant') end\n"
+	"  answers = answers + 1\n"
+	"  lattice.storage_set('answers', ev.args .. ' ' .. answers)\n"
+	"end\n"
 	"function on_command(ev)\n"
+	"  if ev.command == 'many' then\n"
+	"    if ev.args == 'said' then return lattice.storage_get('answers') or '' end\n"
+	"    for i = 1, tonumber(ev.args) do lattice.http_get('BASE/pick.gif') end\n"
+	"    return 'asked'\n"
+	"  end\n"
+	"  if ev.command == 'lua-broken' then\n"
+	"    broken = true\n"
+	"    local id = lattice.media_picker_open('Broken')\n"
+	"    lattice.media_picker_group(id, 'G')\n"
+	"    lattice.http_get('BASE/pick.gif')\n"
+	"    return id\n"
+	"  end\n"
 	"  local id = lattice.media_picker_open('Lua\\n\\226\\128\\174gnp.exe')\n"
 	"  lattice.media_picker_group(id, '\\226\\128\\174evil\\ngroup\\1')\n"
 	"  lattice.media_picker_add(id, '\\226\\128\\174evil\\ngroup\\1', 'A\\tB\\226\\128\\174<b>C</b>\\1\\r\\nD',\n"
@@ -387,8 +409,9 @@ fixture_setup(
 	if (lattice_plugin_runtime_is_supported("lua"))
 	{
 		lua = with_base(LUA_SOURCE, f->site->base);
-		d2 = write_plugin_extra(f->root, "picker-l", "lua", "[\"commands\", \"network\", \"media\"]",
-		                        "[\"command\"]", network, lua);
+		d2 = write_plugin_extra(f->root, "picker-l", "lua",
+		                        "[\"commands\", \"network\", \"media\", \"storage\"]",
+		                        "[\"command\", \"http_response\"]", network, lua);
 	}
 
 	f->config = lattice_config_new();
@@ -733,11 +756,16 @@ test_refusals(void)
 	refused(&f, "/evil-cred", LATTICE_ERROR_INVALID);
 	refused(&f, "/evil-long", LATTICE_ERROR_INVALID);
 	refused(&f, "/evil-key", LATTICE_ERROR_INVALID);
-	refused(&f, "/evil-many", LATTICE_ERROR_DENIED);
 	refused(&f, "/evil-token", LATTICE_ERROR_INVALID);
 	refused(&f, "/evil-token-space", LATTICE_ERROR_INVALID);
 	refused(&f, "/evil-size", LATTICE_ERROR_INVALID);
 	refused(&f, "/evil-id", LATTICE_ERROR_DENIED);
+
+	/* one too many is left out, and the group still ends */
+	first = open_picker(&f, "/evil-many");
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_media_picker_get_items(first, "E")), ==,
+	                 LATTICE_MEDIA_PICKER_MAX_ITEMS);
+	g_assert_false(lattice_media_picker_get_group_loading(first, "E"));
 
 	/* another plugin's picker id */
 	if (lattice_plugin_runtime_is_supported("lua"))
@@ -782,6 +810,51 @@ test_hostile_text(void)
 	g_assert_nonnull(item);
 	g_assert_cmpstr(lattice_media_picker_item_get_title(item), ==, "A B <b>C</b> D");
 	g_assert_cmpstr(lattice_media_picker_get_group_status(picker, "evil group"), ==, "all good");
+	fixture_teardown(&f);
+}
+
+/* more requests than run at a time: the others wait and come too, up to a
+ * bound; an answer the plugin fails on leaves no group loading */
+static void
+test_many_requests(void)
+{
+	Fixture f = { 0 };
+	LatticeMediaPicker *picker;
+	g_autofree gchar *said = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 until = g_get_monotonic_time() + lattice_test_patience(30);
+
+	if (!fixture_setup(&f))
+		return;
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		fixture_teardown(&f);
+		g_test_skip("no Lua runtime");
+		return;
+	}
+	g_assert_true(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/many 9", NULL, &error));
+	g_assert_no_error(error);
+	while (g_strcmp0(said, "200 9") != 0 && g_get_monotonic_time() < until)
+	{
+		g_main_context_iteration(NULL, FALSE);
+		g_clear_pointer(&said, g_free);
+		g_assert_true(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/many said", &said, &error));
+	}
+	g_assert_cmpstr(said, ==, "200 9");
+	g_assert_cmpuint(f.site->hits, ==, 9);
+	/* not without end */
+	g_assert_false(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/many 100", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+
+	lattice_plugin_manager_load_all(f.plugins);
+	picker = open_picker(&f, "/lua-broken");
+	g_assert_true(lattice_media_picker_get_group_loading(picker, "G"));
+	until = g_get_monotonic_time() + lattice_test_patience(30);
+	while (lattice_media_picker_get_group_loading(picker, "G") && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_false(lattice_media_picker_get_group_loading(picker, "G"));
+	g_assert_nonnull(lattice_media_picker_get_group_status(picker, "G"));
 	fixture_teardown(&f);
 }
 
@@ -999,6 +1072,7 @@ main(
 	g_test_add_func("/picker/untrusted-bytes", test_untrusted_bytes);
 	g_test_add_func("/picker/refusals", test_refusals);
 	g_test_add_func("/picker/hostile-text", test_hostile_text);
+	g_test_add_func("/picker/many-requests", test_many_requests);
 	g_test_add_func("/picker/second-closes-first", test_second_closes_first);
 	g_test_add_func("/picker/cards", test_cards);
 	g_test_add_func("/picker/manifest", test_manifest);

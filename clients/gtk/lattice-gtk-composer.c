@@ -2038,6 +2038,19 @@ composer_view(
 
 /* ── keys ────────────────────────────────────────────────────────────── */
 
+/* What an input method is composing, before it is text. */
+static void
+on_preedit_changed(
+	GtkTextView *view,
+	const gchar *preedit,
+	gpointer     user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	(void)view;
+	chat->composing = preedit != NULL && *preedit != '\0';
+}
+
 static gboolean
 on_key_pressed(
 	GtkEventControllerKey *controller,
@@ -2056,6 +2069,12 @@ on_key_pressed(
 	chat = user_data;
 	shift = (state & GDK_SHIFT_MASK) != 0;
 	ctrl = (state & GDK_CONTROL_MASK) != 0;
+
+	/* an input method has every key while it composes: its Return takes the
+	 * word and its arrows choose one; they are not ours to send with.  An
+	 * on-screen keyboard composes all the time, and its Return is a Return */
+	if (chat->composing && !lattice_gtk_touch_keyboard_up(chat->backend))
+		return FALSE;
 
 	/* the completion list has the keys while it shows */
 	if (completion_visible(chat))
@@ -2180,7 +2199,7 @@ on_buffer_changed(
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(buffer) == 0);
 	completion_update(chat);
 	/* typing notifications: debounced and gated by the library */
-	if (chat->composer_bound && chat->room_id != NULL)
+	if (chat->composer_bound && !chat->restoring && chat->room_id != NULL)
 		lattice_app_set_typing(chat->backend->app, chat->room_id, gtk_text_buffer_get_char_count(buffer) > 0);
 }
 
@@ -2230,6 +2249,18 @@ keep_text(
 	return FALSE;
 }
 
+/* Puts a conversation's kept text back: nobody types it, so nobody is told
+ * that somebody does. */
+static void
+restore_text(
+	LatticeGtkChat *chat,
+	const gchar    *text
+){
+	chat->restoring = TRUE;
+	lattice_gtk_composer_set_text(chat, text);
+	chat->restoring = FALSE;
+}
+
 /* the drafts file came in: an untouched composer shows the room's draft */
 static void
 on_drafts_loaded(
@@ -2245,7 +2276,7 @@ on_drafts_loaded(
 	if (!chat->composer_bound || chat->thread_root != NULL || chat->room_id == NULL ||
 	    lattice_chat_controller_get_editing(chat->controller) != NULL || gtk_text_buffer_get_char_count(chat->buffer) != 0)
 		return;
-	lattice_gtk_composer_set_text(chat, lattice_chat_controller_get_draft(chat->controller, LATTICE_DRAFT_STORE(drafts)));
+	restore_text(chat, lattice_chat_controller_get_draft(chat->controller, LATTICE_DRAFT_STORE(drafts)));
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(chat->buffer) == 0);
 }
 
@@ -2300,7 +2331,7 @@ lattice_gtk_composer_bind(
 		g_object_set_data_full(controller, BEFORE_EDIT, g_strdup(draft != NULL ? draft : ""), g_free);
 		draft = g_object_get_data(controller, EDIT_TEXT);
 	}
-	lattice_gtk_composer_set_text(chat, draft);
+	restore_text(chat, draft);
 	/* the drafts file is still being read (off the UI thread): the
 	 * room's draft comes in when it is */
 	if (chat->thread_root == NULL && !lattice_draft_store_get_loaded(drafts) && chat->drafts_loaded_id == 0)
@@ -2358,6 +2389,8 @@ lattice_gtk_composer_unbind(
 	if (!chat->composer_bound || chat->controller == NULL || chat->room_id == NULL)
 		return;
 	lattice_gtk_composer_save_draft(chat);
+	/* who leaves the room no longer types in it */
+	lattice_app_set_typing(chat->backend->app, chat->room_id, FALSE);
 	chat->composer_bound = FALSE;
 	drafts_wait_stop(chat);
 	if (chat->reply_notify_id != 0)
@@ -2683,6 +2716,7 @@ lattice_gtk_composer_new(
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), chat);
 	gtk_widget_add_controller(GTK_WIDGET(chat->text), keys);
+	g_signal_connect(chat->text, "preedit-changed", G_CALLBACK(on_preedit_changed), chat);
 
 	/*
 	 * EXTERNAL, not AUTOMATIC: a scrollbar's own minimum height would make

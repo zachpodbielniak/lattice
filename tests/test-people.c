@@ -382,6 +382,9 @@ test_shared_text(void)
 	/* never a command, also not one after spaces */
 	check_shared(NULL, NULL, "/leave", "//leave");
 	check_shared(NULL, NULL, " \n/leave", "//leave");
+	/* nor after a draft of nothing but spaces, which goes */
+	check_shared(" \n", NULL, "/leave", "//leave");
+	check_shared("  ", NULL, "x", "x");
 	check_shared("a", NULL, "/leave", "a\n/leave");
 	check_shared(NULL, NULL, "a\xff", "a\xef\xbf\xbd");
 }

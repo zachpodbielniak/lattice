@@ -689,8 +689,12 @@ typedef struct
 	gchar                *id;
 	gchar                *url;
 	gboolean              file;      /* a lattice.file_*() call, not a request */
+	guint                 number;    /* the order they were asked for in */
+	struct _Fetch        *waiting;   /* owned: not sent yet, too many are on their way */
 	GCancellable         *cancellable;
 } PluginRequest;
+
+static void fetch_free(struct _Fetch *f);
 
 static void
 plugin_request_free(
@@ -700,6 +704,7 @@ plugin_request_free(
 
 	g_cancellable_cancel(r->cancellable);
 	g_object_unref(r->cancellable);
+	g_clear_pointer(&r->waiting, fetch_free);
 	g_free(r->plugin);
 	g_free(r->id);
 	g_free(r->url);
@@ -3851,7 +3856,7 @@ lattice_plugin_manager_cancel_timer_internal(
 
 /* ── the network capability (lattice.http_get) ───────────────────────── */
 
-typedef struct
+typedef struct _Fetch
 {
 	LatticePluginManager *self;    /* ref */
 	gchar                *id;
@@ -3886,6 +3891,33 @@ fetch_free(
 }
 
 static SoupSession *plugin_session(LatticePluginManager *self, GError **error);
+static void fetch_next(LatticePluginManager *self, const gchar *plugin_id);
+
+/*
+ * end_loading_pickers:
+ *
+ * @plugin_id failed on an answer that may have been for its open picker: no
+ * group of it is left loading for ever.  One whose answer is still to come
+ * is filled then all the same.
+ */
+static void
+end_loading_pickers(
+	LatticePluginManager *self,
+	const gchar          *plugin_id
+){
+	g_autoptr(GPtrArray) open = g_ptr_array_new_with_free_func(g_object_unref);
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	/* telling of it may close one */
+	g_hash_table_iter_init(&iter, self->pickers);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (g_strcmp0(lattice_media_picker_get_plugin_id(value), plugin_id) == 0)
+			g_ptr_array_add(open, g_object_ref(value));
+	for (i = 0; i < open->len; i++)
+		lattice_media_picker_end_loading_internal(open->pdata[i], "the plugin could not read the answer");
+}
 
 /* Hands the answer to the plugin: ev.name = the id, ev.args = the status, ev.body = the text. */
 static void
@@ -3905,6 +3937,8 @@ fetch_deliver(
 	}
 	plugin = g_strdup(r->plugin);
 	g_hash_table_remove(f->self->requests, f->id);
+	/* before the plugin asks for more: who waited longer goes first */
+	fetch_next(f->self, plugin);
 	status = g_strdup_printf("%u", (f->error == NULL && f->message != NULL) ? soup_message_get_status(f->message) : 0u);
 	text = (f->error != NULL) ? g_strdup(f->error)
 	                          : g_utf8_make_valid((const gchar *)(f->buffer != NULL ? f->buffer : (guint8 *)""),
@@ -3915,7 +3949,10 @@ fetch_deliver(
 	g_variant_dict_insert(&dict, "body", "s", text);
 	/* re-entrancy: a running plugin call means the answer is dropped, never queued without bound */
 	if (f->self->depth == 0)
-		(void)deliver(f->self, plugin, LATTICE_PLUGIN_HOOK_HTTP_RESPONSE, g_variant_dict_end(&dict));
+	{
+		if (!deliver(f->self, plugin, LATTICE_PLUGIN_HOOK_HTTP_RESPONSE, g_variant_dict_end(&dict)))
+			end_loading_pickers(f->self, plugin);
+	}
 	else
 		g_variant_dict_clear(&dict);
 	fetch_free(f);
@@ -4192,12 +4229,14 @@ plugin_session(
 	return self->http;
 }
 
-/* Requests (or, @file, file calls) @plugin has in flight. */
+/* Requests (or, @file, file calls) @plugin has in flight; @waiting: those
+ * that wait for one of them to end. */
 static guint
-count_inflight(
+count_requests(
 	LatticePluginManager *self,
-	LatticePlugin        *plugin,
-	gboolean              file
+	const gchar          *plugin_id,
+	gboolean              file,
+	gboolean              waiting
 ){
 	GHashTableIter iter;
 	gpointer value;
@@ -4205,10 +4244,52 @@ count_inflight(
 
 	g_hash_table_iter_init(&iter, self->requests);
 	while (g_hash_table_iter_next(&iter, NULL, &value))
-		if (((PluginRequest *)value)->file == file &&
-		    g_strcmp0(((PluginRequest *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
+		if (((PluginRequest *)value)->file == file && (((PluginRequest *)value)->waiting != NULL) == waiting &&
+		    g_strcmp0(((PluginRequest *)value)->plugin, plugin_id) == 0)
 			n++;
 	return n;
+}
+
+/*
+ * fetch_next:
+ *
+ * Sends what @plugin_id has waited with longest, as far as there is room.
+ * The settings may have changed since it was asked for: a site that is no
+ * longer the plugin's gets nothing.
+ */
+static void
+fetch_next(
+	LatticePluginManager *self,
+	const gchar          *plugin_id
+){
+	while (count_requests(self, plugin_id, FALSE, FALSE) < LATTICE_PLUGIN_HTTP_MAX_INFLIGHT)
+	{
+		LatticePlugin *plugin = lattice_plugin_manager_lookup(self, plugin_id);
+		PluginRequest *next = NULL;
+		GHashTableIter iter;
+		gpointer value;
+		Fetch *f;
+
+		g_hash_table_iter_init(&iter, self->requests);
+		while (g_hash_table_iter_next(&iter, NULL, &value))
+		{
+			PluginRequest *r = value;
+
+			if (r->waiting != NULL && g_strcmp0(r->plugin, plugin_id) == 0 &&
+			    (next == NULL || r->number < next->number))
+				next = r;
+		}
+		if (next == NULL)
+			return;
+		f = g_steal_pointer(&next->waiting);
+		if (plugin == NULL || !lattice_plugin_network_allows_internal(plugin, next->url))
+		{
+			f->error = g_strdup("the plugin may no longer ask this site");
+			g_idle_add(fetch_fail_later, f);
+			continue;
+		}
+		fetch_start(self, plugin, next->url, f, next);
+	}
 }
 
 /* A new in-flight entry for @plugin; its id is what the result carries. */
@@ -4223,7 +4304,8 @@ add_request(
 
 	r->manager = self;
 	r->plugin = g_strdup(lattice_plugin_get_id(plugin));
-	r->id = g_strdup_printf("%s-%u", file ? "file" : "req", ++self->next_request);
+	r->number = ++self->next_request;
+	r->id = g_strdup_printf("%s-%u", file ? "file" : "req", r->number);
 	r->url = g_strdup(what);
 	r->file = file;
 	r->cancellable = g_cancellable_new();
@@ -4240,7 +4322,8 @@ add_request(
  * lattice.http_get(url) / lattice.http_post(url, body, type): a request
  * to an https:// URL (no credentials in it) whose origin the manifest's
  * network: list holds, through matrix.proxy, at most
- * LATTICE_PLUGIN_HTTP_MAX_INFLIGHT per plugin, redirects not followed
+ * LATTICE_PLUGIN_HTTP_MAX_INFLIGHT per plugin at a time (up to
+ * LATTICE_PLUGIN_HTTP_MAX_WAITING more wait their turn), redirects not followed
  * (a redirect could leave the approved sites), the answer's body cut to
  * LATTICE_PLUGIN_HTTP_MAX_BYTES; the answer arrives as
  * on_http_response(ev) (ev.name the returned id, ev.args the HTTP status
@@ -4263,6 +4346,7 @@ lattice_plugin_manager_http_request_internal(
 	SoupSession *session;
 	PluginRequest *r;
 	Fetch *f;
+	gboolean waits;
 
 	if (!lattice_plugin_has_hook(plugin, LATTICE_PLUGIN_HOOK_HTTP_RESPONSE))
 	{
@@ -4319,10 +4403,11 @@ lattice_plugin_manager_http_request_internal(
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: not a content type", function);
 		return NULL;
 	}
-	if (count_inflight(self, plugin, FALSE) >= LATTICE_PLUGIN_HTTP_MAX_INFLIGHT)
+	waits = count_requests(self, lattice_plugin_get_id(plugin), FALSE, FALSE) >= LATTICE_PLUGIN_HTTP_MAX_INFLIGHT;
+	if (waits && count_requests(self, lattice_plugin_get_id(plugin), FALSE, TRUE) >= LATTICE_PLUGIN_HTTP_MAX_WAITING)
 	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.%s: at most %d requests at a time",
-		            function, LATTICE_PLUGIN_HTTP_MAX_INFLIGHT);
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.%s: %d requests are waiting already",
+		            function, LATTICE_PLUGIN_HTTP_MAX_WAITING);
 		return NULL;
 	}
 	session = plugin_session(self, error);
@@ -4343,7 +4428,10 @@ lattice_plugin_manager_http_request_internal(
 		                                         bytes);
 	}
 	soup_message_headers_replace(soup_message_get_request_headers(f->message), "Accept", "application/json");
-	fetch_start(self, plugin, url, f, r);
+	if (waits)
+		r->waiting = f;
+	else
+		fetch_start(self, plugin, url, f, r);
 	return g_strdup(r->id);
 }
 
@@ -5490,7 +5578,7 @@ lattice_plugin_manager_file_internal(
 		            LATTICE_PLUGIN_FILE_MAX_BYTES);
 		return NULL;
 	}
-	if (count_inflight(self, plugin, TRUE) >= LATTICE_PLUGIN_FILE_MAX_INFLIGHT)
+	if (count_requests(self, lattice_plugin_get_id(plugin), TRUE, FALSE) >= LATTICE_PLUGIN_FILE_MAX_INFLIGHT)
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.file_%s: at most %d at a time", op,
 		            LATTICE_PLUGIN_FILE_MAX_INFLIGHT);
