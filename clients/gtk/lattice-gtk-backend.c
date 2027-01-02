@@ -844,6 +844,23 @@ smoke_keys_settle(
 	return G_SOURCE_REMOVE;
 }
 
+/*
+ * smoke_glide_layout:
+ *
+ * LATTICE_GUI_SMOKE_GLIDE_LAYOUT=1: the transcript's first move after the
+ * keys meets a layout that changes, as a row measured just then does.
+ */
+static void
+smoke_glide_layout(
+	GtkAdjustment *adj,
+	gpointer       user_data
+){
+	g_signal_handlers_disconnect_by_func(adj, smoke_glide_layout, user_data);
+	g_print("gui-smoke: layout changed %.0f px above the bottom\n",
+	        gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj) - gtk_adjustment_get_value(adj));
+	g_object_notify(G_OBJECT(adj), "upper");
+}
+
 /* LATTICE_GUI_SMOKE_WAIT_MS passed (the least wait): now until settled. */
 static gboolean
 smoke_keys_settle_start(
@@ -965,6 +982,9 @@ smoke_keys_typed(
 			}
 		}
 	}
+	if (g_getenv("LATTICE_GUI_SMOKE_GLIDE_LAYOUT") != NULL && self->chat != NULL)
+		g_signal_connect_after(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller)),
+		                       "value-changed", G_CALLBACK(smoke_glide_layout), self);
 	for (i = 0; keys[i] != NULL; i++)
 		if (*keys[i] != '\0')
 			smoke_feed(self, keys[i], typing);

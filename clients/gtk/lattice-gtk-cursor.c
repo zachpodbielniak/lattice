@@ -439,9 +439,9 @@ on_smooth_tick(
 	gdouble next;
 
 	chat->smooth_last = now;
-	/* the user scrolled meanwhile (the wheel, a drag): theirs wins */
-	if (ABS(value - chat->smooth_set) > 2.0)
-		goto done;
+	/* rows measured meanwhile moved the value (the reader's own scrolling
+	 * ends the glide where it is noticed): the way left stays the same */
+	chat->smooth_target += value - chat->smooth_set;
 	chat->smooth_target = CLAMP(chat->smooth_target, gtk_adjustment_get_lower(adj), MAX(top, 0.0));
 	next = value + (chat->smooth_target - value) * (1.0 - exp(-SMOOTH_RATE * CLAMP(dt, 0.0, 0.1)));
 	if (ABS(chat->smooth_target - next) < 0.5)
@@ -451,7 +451,6 @@ on_smooth_tick(
 	chat->smooth_set = gtk_adjustment_get_value(adj);
 	if (next != chat->smooth_target && chat->smooth_set == next)
 		return G_SOURCE_CONTINUE;
-done:
 	chat->smooth_tick_id = 0;
 	chat->smooth_last = 0;
 	return G_SOURCE_REMOVE;
@@ -493,9 +492,21 @@ lattice_gtk_chat_smooth_scroll(
 }
 
 /*
+ * lattice_gtk_chat_smooth_remaining:
+ *
+ * How far the glide still goes, in pixels (negative: up; 0: none).
+ */
+gdouble
+lattice_gtk_chat_smooth_remaining(
+	LatticeGtkChat *chat
+){
+	return chat->smooth_tick_id != 0 ? chat->smooth_target - chat->smooth_set : 0.0;
+}
+
+/*
  * lattice_gtk_chat_smooth_stop:
  *
- * No glide (the room changes, the pane goes).
+ * No glide (the room changes, the pane goes, something else scrolls).
  */
 void
 lattice_gtk_chat_smooth_stop(

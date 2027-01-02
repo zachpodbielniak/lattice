@@ -766,6 +766,7 @@ scroll_by(
 	if (self->chat == NULL)
 		return;
 	adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
+	lattice_gtk_chat_smooth_stop(self->chat);
 	lattice_gtk_chat_reader_scrolls(self->chat);
 	gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + pages * gtk_adjustment_get_page_size(adj));
 }

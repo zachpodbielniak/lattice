@@ -445,7 +445,7 @@ struct _LatticeGtkChat
 	guint                      jump_id;           /* a jump to a message coming to rest */
 	guint                      smooth_tick_id;
 	gdouble                    smooth_target;   /* where the glide is going */
-	gdouble                    smooth_set;      /* what it set last (to see the user scroll) */
+	gdouble                    smooth_set;      /* what it set last (to see rows being measured) */
 	gint64                     smooth_last;     /* the last frame's time */
 
 	/* threads */
@@ -2232,6 +2232,11 @@ lattice_gtk_wheel_stop(
 	GtkWidget *scroller
 );
 
+gdouble
+lattice_gtk_wheel_remaining(
+	GtkWidget *scroller
+);
+
 /* lattice-gtk-cursor.c */
 LatticeGtkChat *
 lattice_gtk_cursor_pane(
@@ -2291,6 +2296,11 @@ void
 lattice_gtk_chat_smooth_scroll(
 	LatticeGtkChat *chat,
 	gdouble         pixels
+);
+
+gdouble
+lattice_gtk_chat_smooth_remaining(
+	LatticeGtkChat *chat
 );
 
 void

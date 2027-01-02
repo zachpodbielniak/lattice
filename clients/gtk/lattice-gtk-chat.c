@@ -64,6 +64,21 @@ stop_glide(
 }
 
 /*
+ * gliding_up:
+ *
+ * Whether a key's or the wheel's glide takes the reader up just now.  Its
+ * first pixels still count as the bottom (the follower's threshold), and a
+ * layout that changes then must not take the view back there.
+ */
+static gboolean
+gliding_up(
+	LatticeGtkChat *chat
+){
+	return !chat->widgets_gone &&
+	       (lattice_gtk_chat_smooth_remaining(chat) < 0.0 || lattice_gtk_wheel_remaining(chat->scroller) < 0.0);
+}
+
+/*
  * keep_at_bottom:
  *
  * Shows the newest row: GtkListView first brings the last item into view
@@ -149,6 +164,7 @@ lattice_gtk_chat_leave_bottom(
 	LatticeGtkChat *chat
 ){
 	lattice_follow_leave_bottom(chat->follow);
+	lattice_gtk_chat_smooth_stop(chat);
 	lattice_gtk_wheel_stop(chat->scroller);
 	stop_glide(chat);
 	g_clear_handle_id(&chat->jump_id, g_source_remove);
@@ -304,7 +320,8 @@ on_layout_changed(
 	chat = user_data;
 	adj = GTK_ADJUSTMENT(object);
 	if (lattice_follow_layout_changed(chat->follow, gtk_adjustment_get_value(adj),
-	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)))
+	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)) &&
+	    !gliding_up(chat))
 		keep_at_bottom(chat);	/* still shorter than the view: older history until it is not */
 	fill_history(chat);
 }
@@ -323,6 +340,8 @@ on_user_scroll(
 	(void)controller;
 	(void)dx;
 	chat = user_data;
+	/* the hand wins over a key's glide */
+	lattice_gtk_chat_smooth_stop(chat);
 	chat->user_scroll_until = g_get_monotonic_time() + USER_SCROLL_WINDOW_US;
 	/* up while already at the top: the value cannot change, so
 	 * value-changed never asks for older history; ask here */
@@ -343,6 +362,7 @@ on_wheel_glide(
 ){
 	LatticeGtkChat *chat = user_data;
 
+	lattice_gtk_chat_smooth_stop(chat);
 	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
 }
 
@@ -361,6 +381,7 @@ on_touch_scroll(
 	LatticeGtkChat *chat = user_data;
 	GtkAdjustment *adj;
 
+	lattice_gtk_chat_smooth_stop(chat);
 	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
 	adj = vadjustment(chat);
 	if (pulled > TOUCH_PULL_PX && chat->thread_root == NULL &&
@@ -386,6 +407,7 @@ on_scrollbar_pressed(
 	(void)x;
 	(void)y;
 	chat = user_data;
+	lattice_gtk_chat_smooth_stop(chat);
 	/* a drag can last; renewed on every value change while it does */
 	chat->user_scroll_until = G_MAXINT64;
 }
@@ -495,7 +517,8 @@ on_items_changed(
 	{
 		if (own)
 			stop_glide(chat);
-		keep_at_bottom(chat);
+		if (own || !gliding_up(chat))
+			keep_at_bottom(chat);
 	}
 	lattice_gtk_chat_mark_seen(chat);
 }

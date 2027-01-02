@@ -1383,6 +1383,11 @@ EDITOR
 		echo "gui-smoke: C-y glided to ${glide_one}, 3 C-y to ${glide_three}: not the same, or not up" >&2
 		exit 1
 	fi
+	# a row measured while the glide is still close to the bottom does not
+	# take it back there
+	cursor_run '3 C-y' glide-layout LATTICE_GUI_SMOKE_GLIDE_LAYOUT=1
+	keys_expect 'gui-smoke: layout changed'
+	keys_expect "gui-smoke: transcript scrolled to ${glide_three/ / of }"
 	echo 'gui-smoke: message cursor: k, 5k, g g, G, l j h, r, e, RET, C-y and 3 C-y: as expected'
 	# ui.keymap none (the default; this run pins doom above): desktop keys,
 	# no chords and no normal state

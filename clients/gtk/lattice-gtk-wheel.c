@@ -256,3 +256,21 @@ lattice_gtk_wheel_stop(
 	if (w != NULL)
 		wheel_stop(w);
 }
+
+/*
+ * lattice_gtk_wheel_remaining:
+ * @scroller: a scrolled window given to lattice_gtk_wheel_attach() (any
+ *   other is ignored)
+ *
+ * How far a wheel's glide still goes, in pixels (negative: up; 0: none).
+ */
+gdouble
+lattice_gtk_wheel_remaining(
+	GtkWidget *scroller
+){
+	GtkWidget *child = GTK_IS_SCROLLED_WINDOW(scroller) ? gtk_scrolled_window_get_child(GTK_SCROLLED_WINDOW(scroller))
+	                                                    : NULL;
+	Wheel *w = child != NULL ? g_object_get_data(G_OBJECT(child), "lattice-wheel") : NULL;
+
+	return w != NULL ? w->remaining : 0.0;
+}
