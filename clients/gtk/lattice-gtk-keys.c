@@ -766,6 +766,7 @@ scroll_by(
 	if (self->chat == NULL)
 		return;
 	adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
+	lattice_gtk_chat_reader_scrolls(self->chat);
 	gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + pages * gtk_adjustment_get_page_size(adj));
 }
 
@@ -816,7 +817,11 @@ cmd_scroll(
 	else if (strcmp(how, "half-up") == 0)
 		scroll_by(self, -0.5 * count);
 	else if (strcmp(how, "top") == 0)
+	{
+		lattice_gtk_chat_leave_bottom(self->chat);
+		lattice_gtk_chat_reader_scrolls(self->chat);
 		gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller)), 0.0);
+	}
 	else
 		lattice_gtk_chat_scroll_to_bottom(self->chat);
 }

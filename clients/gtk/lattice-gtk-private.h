@@ -1622,6 +1622,16 @@ lattice_gtk_chat_scroll_to_bottom(
 );
 
 void
+lattice_gtk_chat_leave_bottom(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_chat_reader_scrolls(
+	LatticeGtkChat *chat
+);
+
+void
 lattice_gtk_chat_scroll_to_message(
 	LatticeGtkChat *chat,
 	guint           position

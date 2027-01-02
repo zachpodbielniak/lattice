@@ -128,24 +128,51 @@ on_jump_rest(
 }
 
 /*
+ * lattice_gtk_chat_leave_bottom:
+ *
+ * The transcript is about to go to a place of the reader's choice (a found
+ * message, the message cursor).  Rows far from the ones on screen are
+ * measured on the way, which changes the layout: following the bottom stops
+ * first, or that would scroll straight back to the end.  Where the jump ends
+ * at the bottom after all, it is followed again.
+ */
+void
+lattice_gtk_chat_leave_bottom(
+	LatticeGtkChat *chat
+){
+	lattice_follow_leave_bottom(chat->follow);
+	lattice_gtk_wheel_stop(chat->scroller);
+	stop_glide(chat);
+	g_clear_handle_id(&chat->jump_id, g_source_remove);
+	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
+}
+
+/*
+ * lattice_gtk_chat_reader_scrolls:
+ *
+ * A key scrolls the transcript, or it glides on after one: the reader's
+ * scroll, like the wheel's (a layout that changes meanwhile does not take
+ * them back to the bottom).
+ */
+void
+lattice_gtk_chat_reader_scrolls(
+	LatticeGtkChat *chat
+){
+	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
+}
+
+/*
  * lattice_gtk_chat_scroll_to_message:
  *
- * Shows the row at @position (a message that was searched for).  Rows far
- * from the ones on screen are measured on the way, which changes the
- * layout: following the bottom stops first, or that would scroll straight
- * back to the end.
+ * Shows the row at @position (a message that was searched for).
  */
 void
 lattice_gtk_chat_scroll_to_message(
 	LatticeGtkChat *chat,
 	guint           position
 ){
-	lattice_follow_leave_bottom(chat->follow);
-	lattice_gtk_wheel_stop(chat->scroller);
-	stop_glide(chat);
+	lattice_gtk_chat_leave_bottom(chat);
 	gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_FOCUS, NULL);
-	g_clear_handle_id(&chat->jump_id, g_source_remove);
-	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
 }
 
 /* ── older history ───────────────────────────────────────────────────── */

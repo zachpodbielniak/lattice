@@ -250,7 +250,10 @@ select_position(
 	if (last)
 		lattice_gtk_chat_scroll_to_bottom(chat);
 	else
+	{
+		lattice_gtk_chat_leave_bottom(chat);
 		gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_NONE, NULL);
+	}
 	lattice_gtk_cursor_refresh(chat);
 }
 
@@ -443,6 +446,7 @@ on_smooth_tick(
 	next = value + (chat->smooth_target - value) * (1.0 - exp(-SMOOTH_RATE * CLAMP(dt, 0.0, 0.1)));
 	if (ABS(chat->smooth_target - next) < 0.5)
 		next = chat->smooth_target;
+	lattice_gtk_chat_reader_scrolls(chat);
 	gtk_adjustment_set_value(adj, next);
 	chat->smooth_set = gtk_adjustment_get_value(adj);
 	if (next != chat->smooth_target && chat->smooth_set == next)
@@ -471,6 +475,7 @@ lattice_gtk_chat_smooth_scroll(
 	if (chat == NULL || chat->widgets_gone)
 		return;
 	adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(chat->scroller));
+	lattice_gtk_chat_reader_scrolls(chat);
 	g_object_get(gtk_widget_get_settings(chat->scroller), "gtk-enable-animations", &animate, NULL);
 	if (!animate)
 	{
