@@ -171,6 +171,7 @@ make                                     # deps, liblattice (.a, .so, .pc, GIR/t
 make lib                                 # liblattice only
 make tests                               # build and run the hermetic suite (`make test` is an alias)
 make DEBUG=1 ASAN=1 UBSAN=1 tests        # debug + AddressSanitizer + UBSan (GIR off automatically)
+make valgrind [T="account plugin-*"]     # test programs under Valgrind, for what a change touches (opt-in, slow); docs/development/valgrind.org
 make gir                                 # build/release/Lattice-1.0.gir and .typelib
 make gi-check                            # exercise the typelib from python3-gobject (scratch HOME, no display)
 make ANDROID=1 [ANDROID_ARCH=x86_64] LIBREDROID_DIR=/path all  # the GTK frontend as an APK, build/release-android-aarch64/

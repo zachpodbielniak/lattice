@@ -739,8 +739,14 @@ else
 TEST_MEMORY_LIMIT ?= 4194304
 endif
 
-.PHONY: tests test  ## Build and run the hermetic test suite (test is an alias)
+# TEST_WRAPPER goes before each program, inside its sandbox (make valgrind).
+TEST_WRAPPER ?=
+
+.PHONY: tests test tests-built  ## Build and run the hermetic test suite (test is an alias)
 tests test: $(TEST_BINS)
+# tests-built: the same run of programs that are built already.  It builds
+# nothing, so several can go side by side.
+tests test tests-built:
 	@ran=0; failed=0; \
 	for t in $(TEST_BINS); do \
 		sandbox=$$(mktemp -d "$${TMPDIR:-/tmp}/lattice-test.XXXXXX") && \
@@ -751,14 +757,30 @@ tests test: $(TEST_BINS)
 			XDG_CONFIG_HOME="$$sandbox/home/.config" XDG_DATA_HOME="$$sandbox/home/.local/share" \
 			XDG_CACHE_HOME="$$sandbox/home/.cache" XDG_CONFIG_DIRS="$$sandbox/etc-xdg" \
 			XDG_RUNTIME_DIR="$$sandbox/tmp" G_DEBUG=fatal-criticals \
+			$(if $(LATTICE_TEST_SLOW),LATTICE_TEST_SLOW="$(LATTICE_TEST_SLOW)") \
 			LSAN_OPTIONS="suppressions=$(CURDIR)/tests/lsan.supp" \
-			LATTICE_TEST_SRCDIR="$(CURDIR)" $$t ); then :; else failed=$$((failed + 1)); echo "FAIL: $$t"; fi; \
+			LATTICE_TEST_SRCDIR="$(CURDIR)" $(TEST_WRAPPER) $$t ); then :; else failed=$$((failed + 1)); echo "FAIL: $$t"; fi; \
 		ran=$$((ran + 1)); rm -rf "$$sandbox"; \
 	done; \
 	expected=$(words $(TEST_BINS)); \
 	if [ $$ran -ne $$expected ]; then echo "tests: only $$ran of $$expected binaries ran" >&2; exit 1; fi; \
 	if [ $$failed -ne 0 ]; then echo "tests: $$failed of $$ran binaries failed" >&2; exit 1; fi; \
 	echo "tests: all $$ran binaries passed"
+
+# The test programs under Valgrind's memcheck, which also sees reads of
+# memory nobody wrote and the insides of libraries, unlike ASan.  Slow, so
+# not a part of release-check: docs/development/valgrind.org.
+VALGRIND_NOJIT = $(OUTDIR)/tests/valgrind-nojit.so
+$(VALGRIND_NOJIT): tests/valgrind-nojit.c
+	@mkdir -p $(@D)
+	$(CC) -std=gnu89 -Wall -Wextra -Wmissing-prototypes -O1 -g -fPIC -shared $< -o $@
+
+.PHONY: valgrind-nojit
+valgrind-nojit: $(VALGRIND_NOJIT)
+
+.PHONY: valgrind  ## Test programs under Valgrind: all, or T="account plugin-*" (slow)
+valgrind:
+	tools/lattice-valgrind.sh $(if $(JOBS),-j $(JOBS)) $(foreach t,$(T),'$(t)')
 
 # ── checks ─────────────────────────────────────────────────────────────
 #

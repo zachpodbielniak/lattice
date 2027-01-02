@@ -14,6 +14,7 @@
  */
 
 #include "lattice-test-ai.h"
+#include "lattice-test-time.h"
 
 /* ── gathering and prompting ─────────────────────────────────────────── */
 
@@ -241,7 +242,7 @@ test_catch_up_widget(
 				lattice_app_get_widget_registry(f->app), "ai.catch_up", NULL, NULL, &error);
 			LatticeWidgetData *shown;
 			LatticeWidgetItem *ask;
-			gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+			gint64 until = g_get_monotonic_time() + lattice_test_patience(10);
 
 			g_assert_no_error(error);
 			/* on screen: invalidation redraws it */
@@ -264,7 +265,7 @@ test_catch_up_widget(
 			/* forgotten (the app lock closing does this): only the button is left */
 			lattice_ai_forget_catch_up(f->ai);
 			g_assert_null(lattice_ai_get_last_catch_up(f->ai, NULL));
-			until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+			until = g_get_monotonic_time() + lattice_test_patience(10);
 			while (lattice_widget_data_get_n_items(lattice_widget_instance_get_data(w)) != 1 &&
 			       g_get_monotonic_time() < until)
 				g_main_context_iteration(NULL, FALSE);
@@ -610,7 +611,7 @@ static void
 spin_until_result(
 	Sink *k
 ){
-	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+	gint64 deadline = g_get_monotonic_time() + lattice_test_patience(20);
 
 	while (k->result == NULL && k->query == NULL && k->confirm == NULL && g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, TRUE);
@@ -944,7 +945,7 @@ static void
 spin_until_answered(
 	Order *o
 ){
-	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+	gint64 deadline = g_get_monotonic_time() + lattice_test_patience(20);
 
 	while (o->result == NULL && o->failed == NULL && g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, TRUE);
@@ -1135,7 +1136,7 @@ test_triage_app_locked(
 	g_autoptr(GError) error = NULL;
 	LatticeAppLock *lock = lattice_app_get_app_lock(f->app);
 	LatticeNotifier *notifier;
-	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+	gint64 deadline = g_get_monotonic_time() + lattice_test_patience(20);
 
 	lattice_app_set_notifier(f->app, LATTICE_NOTIFIER(frontend));
 	notifier = lattice_account_manager_get_notifier(lattice_app_get_accounts(f->app));

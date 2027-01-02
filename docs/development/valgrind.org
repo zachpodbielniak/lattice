@@ -1,0 +1,45 @@
+#+title: Valgrind
+#+description: The test programs under Valgrind's memcheck: when to run it, reading what it finds, suppressions
+#+created: 2027-01-01
+
+* Running it
+
+#+begin_src sh
+make valgrind                            # every test program
+make valgrind T=media                    # one
+make valgrind T="account e2ee plugin-*"  # those a change touches; patterns are fine
+make valgrind T=media JOBS=1
+tools/lattice-valgrind.sh --list         # the names
+#+end_src
+
+It needs the Fedora package =valgrind=. The programs are built with =DEBUG=1= and run in the sandbox of =make tests= ([[file:testing.org][testing.org]]), several at a time: half the processors, and no more than one for each 3 GiB of free memory.
+
+* When
+
+It is not a part of =make release-check=: that runs the same programs with AddressSanitizer and UBSan. Run =make valgrind T=...= for what a new feature or a changed component touches, and all of it from time to time, for example after a submodule was updated.
+
+What it sees and the sanitizers do not:
+
+- reads of memory that nobody wrote, with the place where that memory came from;
+- errors inside the libraries under =deps/=, which are always built without sanitizers, and inside the system's libraries when one of ours hands them bad memory.
+
+What it does not see: overflows of arrays on the stack and of global ones. AddressSanitizer does, so neither replaces the other.
+
+* What it reports
+
+A program fails on a memory error, on memory that is *definitely* lost, and when one of its own checks fails. Memory that is still reachable at the end is not reported: GLib keeps its types and caches by design.
+
+Each program leaves its logs in =build/debug/valgrind/=:
+
+| File | What |
+|------+------|
+| =NAME.log= | what the test printed |
+| =NAME.PID.memcheck= | what Valgrind found; PID is the number of the process |
+
+Programs run many times slower than usual, so the tests' deadlines are 40 times as long (=LATTICE_TEST_SLOW=, =lattice_test_patience()= in =tests/lattice-test-time.h=). A test that fails without a memory error ("the test itself") mostly has a deadline of its own: wait for the event in the test, and take the deadline from =lattice_test_patience()=. =app-lock=, =daemon= and =games= take longest, as they derive keys from passphrases and shuffle cards with cryptography. A program is ended after an hour (=LATTICE_VALGRIND_TIMEOUT=, in seconds), or when it takes more than 6 GiB.
+
+GLib's regular expressions run without PCRE2's compiler to machine code (=tests/valgrind-nojit.c=, loaded for these runs only): that code reads strings 16 bytes at a time, past their end, which is harmless but would bury real findings.
+
+* Suppressions
+
+=tests/valgrind.supp= holds faults of other people's libraries, next to the files GLib and GTK install. Each entry has its reason and names the library it belongs to. An entry never names a function of lattice or of a library of ours: those are fixed. Valgrind prints a ready entry after each finding; cut it down to the frames that belong to that library.

@@ -65,6 +65,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:development/appimage.org][appimage.org]] — =make appimage=: one file for other Linux distributions, what is in it, how it finds its files.
   - [[file:development/android.org][android.org]] — =make ANDROID=1=: the GTK frontend as an Android app, what it has and lacks, how the build works.
   - [[file:development/testing.org][testing.org]] — the hermetic sandbox and what each test binary covers.
+  - [[file:development/valgrind.org][valgrind.org]] — the test programs under Valgrind.
   - [[file:development/release.org][release.org]] — versioning, the release gate, tags, submodule pins.
   - [[file:development/screenshots.org][screenshots.org]] — rendering the documentation screenshots.
   - [[file:development/integration.org][integration.org]] — the opt-in E2EE run against a real Synapse.

@@ -31,6 +31,7 @@
  */
 
 #include <lattice.h>
+#include "lattice-test-time.h"
 #include <glib/gstdio.h>
 #include <matrix-glib.h>
 #include <string.h>
@@ -458,7 +459,7 @@ test_option_from_outside(void)
 		g_assert_true(lattice_config_set_boolean(other, "security.app_lock", FALSE, &error));
 		g_assert_true(lattice_config_save(other, &error));
 	}
-	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	until = g_get_monotonic_time() + lattice_test_patience(10);
 	while (lattice_app_lock_get_enabled(lock))
 	{
 		g_assert_cmpint(g_get_monotonic_time(), <, until);
@@ -764,7 +765,7 @@ check_passphrase(
 	g_clear_object(&result);
 
 	/* the verifier is derived in the background */
-	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	deadline = g_get_monotonic_time() + lattice_test_patience(30);
 	while (lattice_app_lock_get_method(lock) != LATTICE_APP_LOCK_METHOD_PASSPHRASE &&
 	       g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, FALSE);
@@ -833,7 +834,7 @@ test_passphrase_checked(void)
 	g_autofree gchar *secrets = g_build_filename(dir, "secrets", NULL);
 	g_autoptr(MatrixSecretStorePassphrase) names = NULL;
 	g_autofree gchar *check = NULL;
-	gint64 deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	gint64 deadline = g_get_monotonic_time() + lattice_test_patience(30);
 
 	/* a new store: chosen, so typed twice */
 	g_assert_true(opens_with(dir, "the right one", TRUE));
@@ -1022,7 +1023,7 @@ static void
 await_file(
 	const gchar *path
 ){
-	gint64 deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	gint64 deadline = g_get_monotonic_time() + lattice_test_patience(30);
 
 	while (!g_file_test(path, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, FALSE);
@@ -1073,7 +1074,7 @@ test_system_key_new(void)
 
 	/* the app lock takes the same key, and only that */
 	lock = lattice_app_get_app_lock(app);
-	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	deadline = g_get_monotonic_time() + lattice_test_patience(30);
 	while (lattice_app_lock_get_method(lock) != LATTICE_APP_LOCK_METHOD_PASSPHRASE &&
 	       g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, FALSE);

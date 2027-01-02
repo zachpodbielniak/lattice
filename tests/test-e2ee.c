@@ -623,6 +623,8 @@ party_restart(
 	lattice_account_manager_stop_all(p->manager);
 	g_clear_object(&p->account);
 	g_clear_object(&p->manager);
+	/* as at the end of the program: what was being written is written */
+	lattice_io_flush();
 	p->manager = lattice_account_manager_new(config);
 	lattice_account_manager_set_data_dir(p->manager, p->dir);
 	g_assert_true(lattice_account_manager_set_secret_store(p->manager, p->secrets, &error));
@@ -650,6 +652,20 @@ party_quit(
 		g_ptr_array_set_size(p->th->daemons, 0);
 	lattice_io_flush();
 	party_restart(p, config);
+}
+
+/* whether @text went out; %FALSE when the user would be asked first */
+static gboolean
+sends_without_asking(
+	LatticeChatController *controller,
+	const gchar           *text
+){
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_chat_controller_send_text(controller, text, NULL, &error))
+		return TRUE;
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	return FALSE;
 }
 
 /*
@@ -692,8 +708,9 @@ test_send_anyway_remembered(void)
 	party_wait_ready(alice, E2_ROOM);
 	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
 	after = party_controller(alice, E2_ROOM);
-	g_assert_true(lattice_chat_controller_send_text(after, "after a restart", NULL, &error));
-	g_assert_no_error(error);
+	/* what was accepted is read in the background, and until then it asks:
+	 * nobody answers here, so it goes out only if that was remembered */
+	TH_WAIT_UNTIL(sends_without_asking(after, "after a restart"));
 	g_assert_null(lattice_chat_controller_get_unverified(after));
 
 	g_clear_object(&after);
