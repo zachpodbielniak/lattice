@@ -1373,12 +1373,16 @@ EDITOR
 	cursor_run 'g g j' menu LATTICE_GUI_SMOKE_KEYS_AFTER='RET'
 	keys_expect "gui-smoke: selected \$dev-02 in the room, row marked"
 	keys_expect 'menu open'
-	local glide_one glide_three
+	# within 2 px: the rows' heights are rounded as they are measured
+	local glide_one glide_three glide_layout
+	glide_same () {
+		[[ -n "${1}" && -n "${2}" ]] && (( ${1} - ${2} <= 2 && ${2} - ${1} <= 2 ))
+	}
 	cursor_run 'C-y C-y C-y' glide
 	glide_one="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of [0-9]*$/\1/p' "${keys_log}")"
 	cursor_run '3 C-y' glide-count
 	glide_three="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of \([0-9]*\)$/\1 \2/p' "${keys_log}")"
-	if [[ -z "${glide_one}" || "${glide_three%% *}" != "${glide_one}" || "${glide_three%% *}" -ge "${glide_three##* }" ]]
+	if ! glide_same "${glide_one}" "${glide_three%% *}" || [[ "${glide_three%% *}" -ge "${glide_three##* }" ]]
 	then
 		echo "gui-smoke: C-y glided to ${glide_one}, 3 C-y to ${glide_three}: not the same, or not up" >&2
 		exit 1
@@ -1387,7 +1391,12 @@ EDITOR
 	# take it back there
 	cursor_run '3 C-y' glide-layout LATTICE_GUI_SMOKE_GLIDE_LAYOUT=1
 	keys_expect 'gui-smoke: layout changed'
-	keys_expect "gui-smoke: transcript scrolled to ${glide_three/ / of }"
+	glide_layout="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of [0-9]*$/\1/p' "${keys_log}")"
+	if ! glide_same "${glide_layout}" "${glide_three%% *}"
+	then
+		echo "gui-smoke: 3 C-y glided to ${glide_layout} as the layout changed, to ${glide_three} without" >&2
+		exit 1
+	fi
 	echo 'gui-smoke: message cursor: k, 5k, g g, G, l j h, r, e, RET, C-y and 3 C-y: as expected'
 	# ui.keymap none (the default; this run pins doom above): desktop keys,
 	# no chords and no normal state

@@ -423,6 +423,8 @@ lattice_gtk_cursor_leave_thread(
 
 /* how fast the view closes on where it is going (1/s): ~90 % in 130 ms */
 #define SMOOTH_RATE (18.0)
+/* a value this close to the one that was set is that one, rounded */
+#define SMOOTH_ROUNDING_PX (2.0)
 
 static gboolean
 on_smooth_tick(
@@ -440,8 +442,11 @@ on_smooth_tick(
 
 	chat->smooth_last = now;
 	/* rows measured meanwhile moved the value (the reader's own scrolling
-	 * ends the glide where it is noticed): the way left stays the same */
-	chat->smooth_target += value - chat->smooth_set;
+	 * ends the glide where it is noticed): the way left stays the same.
+	 * GtkListView rounding the value to whole pixels is no such move: taken
+	 * for one at every frame, it would add up */
+	if (ABS(value - chat->smooth_set) > SMOOTH_ROUNDING_PX)
+		chat->smooth_target += value - chat->smooth_set;
 	chat->smooth_target = CLAMP(chat->smooth_target, gtk_adjustment_get_lower(adj), MAX(top, 0.0));
 	next = value + (chat->smooth_target - value) * (1.0 - exp(-SMOOTH_RATE * CLAMP(dt, 0.0, 0.1)));
 	if (ABS(chat->smooth_target - next) < 0.5)
