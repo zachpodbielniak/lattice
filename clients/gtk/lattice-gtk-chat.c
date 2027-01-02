@@ -96,13 +96,21 @@ keep_at_bottom(
  * lattice_gtk_chat_scroll_to_bottom:
  *
  * The reader asked for the newest row (the pill, a key, a message sent, a
- * room opened): it wins over a glide after a finger too.
+ * room opened): it wins over a glide under way and over a jump that has not
+ * come to rest (`g g` and then `G`).  The bottom is followed from here on,
+ * so rows measured only now do not leave the view short of it.
  */
 void
 lattice_gtk_chat_scroll_to_bottom(
 	LatticeGtkChat *chat
 ){
 	stop_glide(chat);
+	lattice_gtk_chat_smooth_stop(chat);
+	g_clear_handle_id(&chat->jump_id, g_source_remove);
+	/* a scrollbar held down stays the reader's until it is let go */
+	if (chat->user_scroll_until != G_MAXINT64)
+		chat->user_scroll_until = 0;
+	lattice_follow_jump_to_bottom(chat->follow);
 	keep_at_bottom(chat);
 }
 
@@ -409,7 +417,6 @@ on_pill_clicked(
 
 	(void)button;
 	chat = user_data;
-	lattice_follow_jump_to_bottom(chat->follow);
 	lattice_gtk_chat_scroll_to_bottom(chat);
 }
 
@@ -1013,7 +1020,6 @@ lattice_gtk_chat_reload(
 	gtk_list_view_set_model(chat->view, NULL);
 	selection = GTK_SELECTION_MODEL(gtk_no_selection_new(g_object_ref(G_LIST_MODEL(chat->timeline))));
 	gtk_list_view_set_model(chat->view, selection);
-	lattice_follow_jump_to_bottom(chat->follow);
 	lattice_gtk_chat_scroll_to_bottom(chat);
 }
 
