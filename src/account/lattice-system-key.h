@@ -28,6 +28,10 @@ G_DECLARE_INTERFACE(LatticeSystemKey, lattice_system_key, LATTICE, SYSTEM_KEY, G
  * @open_finish: the secret; @outdated is set to %TRUE when it should be
  *   sealed again (the system can ask for the user now, and could not when
  *   it was sealed)
+ * @set_ask_user: (nullable): whether an @open_async that starts from now
+ *   on must have the system ask for the user, whatever the key's own
+ *   protection is.  %NULL: it does so wherever the system can.
+ *   Since: 0.78.1
  *
  * What a frontend implements where the operating system has a key store
  * that asks for the user itself (Android: the fingerprint or the screen
@@ -47,6 +51,7 @@ struct _LatticeSystemKeyInterface
 	void    (*open_async)(LatticeSystemKey *self, GBytes *sealed, GCancellable *cancellable,
 	                      GAsyncReadyCallback callback, gpointer user_data);
 	gchar  *(*open_finish)(LatticeSystemKey *self, GAsyncResult *result, gboolean *outdated, GError **error);
+	void    (*set_ask_user)(LatticeSystemKey *self, gboolean ask);
 };
 
 void
@@ -67,6 +72,15 @@ lattice_system_key_seal_finish(
 
 void
 lattice_system_key_open_async(
+	LatticeSystemKey    *self,
+	GBytes              *sealed,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_system_key_open_for_user_async(
 	LatticeSystemKey    *self,
 	GBytes              *sealed,
 	GCancellable        *cancellable,

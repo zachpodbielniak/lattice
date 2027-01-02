@@ -1046,7 +1046,7 @@ lattice_account_manager_reveal_async_internal(
 		g_object_unref(task);
 		return;
 	}
-	lattice_system_key_open_async(self->system_key, self->sealed, cancellable, on_revealed, task);
+	lattice_system_key_open_for_user_async(self->system_key, self->sealed, cancellable, on_revealed, task);
 }
 
 gchar *
@@ -1390,6 +1390,11 @@ on_store_looked_at(
 		ask_passphrase(self, task, state);
 	else if (state == STORE_NEW)
 		make_passphrase(self, task);
+	/* with the app lock on the start is an unlocking too: not without the
+	 * user, though the key might open by itself */
+	else if (self->sealed != NULL && lattice_config_get_boolean(self->config, "security.app_lock"))
+		lattice_system_key_open_for_user_async(self->system_key, self->sealed, g_task_get_cancellable(task),
+		                                       on_system_key_opened, task);
 	else if (self->sealed != NULL)
 		lattice_system_key_open_async(self->system_key, self->sealed, g_task_get_cancellable(task),
 		                              on_system_key_opened, task);
