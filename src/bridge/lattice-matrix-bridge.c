@@ -6074,7 +6074,13 @@ lattice_matrix_bridge_set_status(
 	{
 		g_autofree gchar *trimmed = g_strstrip(g_strdup(status != NULL ? status : ""));
 
-		self->own_status = *trimmed != '\0' ? g_utf8_substring(trimmed, 0, 256) : NULL;
+		/* g_utf8_substring() does not stop at the end of a shorter text */
+		if (*trimmed == '\0')
+			self->own_status = NULL;
+		else if (g_utf8_strlen(trimmed, -1) > 256)
+			self->own_status = g_utf8_substring(trimmed, 0, 256);
+		else
+			self->own_status = g_steal_pointer(&trimmed);
 	}
 	self->put_presence = (gint)own_presence(self);
 	matrix_client_set_presence_async(self->client, own_presence(self),

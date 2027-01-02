@@ -1225,12 +1225,13 @@ lattice_timeline_model_remove_local_echo(
 	LatticeTimelineModel *self,
 	const gchar          *txn_id
 ){
-	LatticeTimelineItem *item;
+	g_autoptr(LatticeTimelineItem) item = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), FALSE);
 	if (txn_id == NULL)
 		return FALSE;
-	item = g_hash_table_lookup(self->by_txn, txn_id);
+	/* held to the end: @txn_id may be the row's own */
+	g_set_object(&item, g_hash_table_lookup(self->by_txn, txn_id));
 	if (item == NULL || lattice_timeline_item_get_event_id(item) != NULL)
 		return FALSE;
 	journal(self, LATTICE_TIMELINE_OP_REMOVE_ECHO, NULL, txn_id, NULL, 0, NULL);
