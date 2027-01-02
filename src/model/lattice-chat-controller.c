@@ -2294,6 +2294,7 @@ lattice_chat_controller_discard(
 	GError                **error
 ){
 	LatticeTimelineItem *item;
+	g_autofree gchar *id = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
 	item = lattice_timeline_model_lookup_txn(self->timeline, txn_id);
@@ -2302,9 +2303,11 @@ lattice_chat_controller_discard(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no unsent message to discard");
 		return FALSE;
 	}
-	g_hash_table_remove(self->unsent, txn_id);
-	g_signal_emit(self, signals[SIGNAL_DISCARD], 0, txn_id);
-	lattice_timeline_model_remove_local_echo(self->timeline, txn_id);
+	/* @txn_id is mostly the row's own, and the row goes with the signal */
+	id = g_strdup(txn_id);
+	g_hash_table_remove(self->unsent, id);
+	g_signal_emit(self, signals[SIGNAL_DISCARD], 0, id);
+	lattice_timeline_model_remove_local_echo(self->timeline, id);
 	return TRUE;
 }
 

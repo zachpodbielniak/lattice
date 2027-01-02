@@ -1,0 +1,59 @@
+# tests/valgrind.supp - Valgrind suppressions for `make valgrind`
+#
+# Only faults inside third-party libraries lattice cannot fix go here, each
+# with its reason and tied to that library.  Never one that names a function
+# of lattice, matrix-glib or another library of ours.
+
+# Duktape, which libproxy runs, shrinks blocks with realloc(p, 0) on purpose.
+{
+   duktape-realloc-zero
+   Memcheck:ReallocZero
+   fun:realloc
+   obj:*/libduktape.so*
+}
+
+# glibc's dynamic linker replaces its list of open libraries on dlclose()
+# and keeps the old one.
+{
+   glibc-dlclose-scope
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   ...
+   fun:_dl_close_worker
+   fun:_dl_close
+}
+
+# The same linker, when a module could not be opened.
+{
+   glibc-dlopen-deps
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   ...
+   fun:_dl_map_object_deps
+   fun:dl_open_worker_begin
+}
+
+# GLib's table of quarks is replaced when it is full and the old one kept,
+# as another thread may be reading it.
+{
+   glib-quark-table
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   fun:g_malloc
+   obj:*/libglib-2.0.so*
+   fun:call_init
+}
+
+# GStreamer's PulseAudio device provider loses its pa_context when no server
+# answers, as in the sandbox (also in tests/lsan.supp).
+{
+   gst-pulse-provider-context
+   Memcheck:Leak
+   match-leak-kinds: definite
+   ...
+   fun:pa_context_new_with_proplist
+   obj:*/libgstpulseaudio.so
+}

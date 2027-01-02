@@ -18,6 +18,7 @@
 #define LATTICE_TEST_HOMESERVER_H
 
 #include <lattice.h>
+#include "lattice-test-time.h"
 #include "mock-homeserver.c"
 
 #include <string.h>
@@ -28,7 +29,7 @@
 #define TH_BOB_TOKEN     "syt_bob_SECRETTOKEN_42d1e8"
 #define TH_SSO_TOKEN     "sso_login_token_GOOD"
 #define TH_SYNC_PATH     "/_matrix/client/v3/sync"
-#define TH_WAIT_US       (20 * G_USEC_PER_SEC)
+#define TH_WAIT_US       (lattice_test_patience(20))
 
 typedef struct
 {

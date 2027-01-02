@@ -11,6 +11,7 @@
  */
 
 #include <lattice.h>
+#include "lattice-test-time.h"
 #include <glib/gstdio.h>
 #include <string.h>
 
@@ -354,7 +355,7 @@ wait_for_written(
 	LatticeMinibuffer *mb,
 	const gchar       *path
 ){
-	gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	gint64 until = g_get_monotonic_time() + lattice_test_patience(5);
 
 	while (!g_str_has_prefix(lattice_minibuffer_get_message(mb) != NULL ? lattice_minibuffer_get_message(mb) : "",
 	                         "Wrote") && g_get_monotonic_time() < until)
@@ -657,7 +658,7 @@ test_save_video(void)
 	keys(f.mb, "RET C-u");
 	lattice_minibuffer_insert(f.mb, target);
 	keys(f.mb, "M-RET");
-	until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	until = g_get_monotonic_time() + lattice_test_patience(5);
 	while (!g_str_has_prefix(lattice_minibuffer_get_message(f.mb) != NULL ? lattice_minibuffer_get_message(f.mb) : "",
 	                         "Could not") && g_get_monotonic_time() < until)
 		g_main_context_iteration(NULL, FALSE);
@@ -690,7 +691,7 @@ wait_message(
 	LatticeMinibuffer *mb,
 	const gchar       *text
 ){
-	gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	gint64 until = g_get_monotonic_time() + lattice_test_patience(5);
 
 	while (g_strcmp0(lattice_minibuffer_get_message(mb), text) != 0 && g_get_monotonic_time() < until)
 		g_main_context_iteration(NULL, FALSE);
@@ -955,7 +956,7 @@ test_message_actions(void)
 	keys(f.mb, "M-RET");
 	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Reacted with \xf0\x9f\x9a\x80");
 	{
-		gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		gint64 until = g_get_monotonic_time() + lattice_test_patience(5);
 		gboolean found = FALSE;
 
 		/* the reaction shows on the row a main-loop turn later */
@@ -1011,7 +1012,7 @@ test_message_actions(void)
 	keys(f.mb, "RET");
 	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Removed");
 	{
-		gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		gint64 until = g_get_monotonic_time() + lattice_test_patience(5);
 		LatticeTimelineItem *gone = lattice_timeline_model_lookup(timeline, "$dev-04", NULL);
 
 		while (gone != NULL && lattice_timeline_item_get_kind(gone) != LATTICE_TIMELINE_ITEM_KIND_REDACTED &&
@@ -1218,7 +1219,7 @@ test_search_demo_note(void)
 	g_assert_true(lattice_commands_run(f.cmds, "search-room"));
 	g_assert_null(lattice_minibuffer_get_note(f.mb));
 	lattice_minibuffer_insert(f.mb, "hike");
-	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	until = g_get_monotonic_time() + lattice_test_patience(10);
 	while (lattice_commands_get_searching(f.cmds) && g_get_monotonic_time() < until)
 		g_main_context_iteration(NULL, TRUE);
 	g_assert_nonnull(lattice_minibuffer_get_note(f.mb));
@@ -1246,7 +1247,7 @@ test_search_waits(void)
 	lattice_minibuffer_insert(f.mb, "hike");
 	/* typed: the debounce (then the query) is still to come */
 	g_assert_true(lattice_commands_get_searching(f.cmds));
-	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	until = g_get_monotonic_time() + lattice_test_patience(10);
 	while (lattice_commands_get_searching(f.cmds) && g_get_monotonic_time() < until)
 		g_main_context_iteration(NULL, TRUE);
 	g_assert_false(lattice_commands_get_searching(f.cmds));
@@ -1545,7 +1546,7 @@ test_sticker_picker(void)
 	/* the local packs load meanwhile: said, then not */
 	if (!lattice_sticker_store_is_loaded(store))
 	{
-		gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		gint64 until = g_get_monotonic_time() + lattice_test_patience(5);
 
 		g_assert_nonnull(lattice_minibuffer_get_note(f.mb));
 		while (!lattice_sticker_store_is_loaded(store) && g_get_monotonic_time() < until)

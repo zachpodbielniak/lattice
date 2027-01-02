@@ -15,6 +15,7 @@
  */
 
 #include <lattice.h>
+#include "lattice-test-time.h"
 #include "matrix-glib.h"
 
 #include <string.h>
@@ -142,7 +143,7 @@ pump_until(
 ){
 	gint64 deadline;
 
-	deadline = g_get_monotonic_time() + TIMEOUT_S * G_USEC_PER_SEC;
+	deadline = g_get_monotonic_time() + lattice_test_patience(TIMEOUT_S);
 	while (g_get_monotonic_time() < deadline)
 	{
 		gboolean computing;
@@ -1089,7 +1090,7 @@ test_poker_session_gone(void)
 {
 	Table *t = table_new(LATTICE_GAME_KIND_POKER, 2);
 	g_autoptr(GError) error = NULL;
-	gint64 deadline = g_get_monotonic_time() + TIMEOUT_S * G_USEC_PER_SEC;
+	gint64 deadline = g_get_monotonic_time() + lattice_test_patience(TIMEOUT_S);
 
 	second_session(t);
 	lattice_game_set_takeover_internal(t->games[2], 50);
@@ -1266,7 +1267,7 @@ test_demo(void)
 	g_assert_true(lattice_game_is_own_turn(chess));
 	g_assert_cmpint(lattice_game_get_own_seat(chess), ==, 1);
 
-	deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+	deadline = g_get_monotonic_time() + lattice_test_patience(60);
 	while (!demo_ready(timeline) && g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, TRUE);
 	g_assert_true(demo_ready(timeline));
@@ -1274,7 +1275,7 @@ test_demo(void)
 	/* our move; Alice's bot answers */
 	g_assert_true(lattice_game_chess_move(chess, "b8c6", &error));
 	g_assert_no_error(error);
-	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	deadline = g_get_monotonic_time() + lattice_test_patience(30);
 	while (lattice_game_get_n_actions(chess) < 6 && g_get_monotonic_time() < deadline)
 		g_main_context_iteration(NULL, TRUE);
 	g_assert_cmpuint(lattice_game_get_n_actions(chess), >=, 6);

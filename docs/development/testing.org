@@ -8,6 +8,7 @@
 #+begin_src sh
 make tests                          # build and run everything (`make test` is an alias)
 make DEBUG=1 ASAN=1 UBSAN=1 tests   # debug build with AddressSanitizer and UBSan
+make valgrind T="media plugin-*"    # under Valgrind, without T all of them: valgrind.org
 #+end_src
 
 Every =tests/test-*.c= is picked up automatically (configuration, themes, importing themes and backends; logging, the external editor, spelling, voice messages, the app lock; the rendering and model suites; plugins and stickers; accounts, the bridge, sync modes, notifications, threads, polls, locations, spaces, moderation, emotes, end-to-end encryption, account administration, dehydrated devices, sign in with QR, QR codes, export and media), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
