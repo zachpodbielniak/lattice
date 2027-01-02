@@ -954,10 +954,9 @@ handle_theme(
 		/* ui.tab_width, read by lattice.css's tab-size (an integer
 		 * from the schema's 1..16, never text from elsewhere), and the
 		 * library's rules for ui.code_style */
-		g_autofree gchar *style = lattice_config_get_string(config, "ui.code_style");
 		gchar *with_tabs = g_strdup_printf("%s\n:root { --lattice-tab-width: %d; }\n%s", css,
 		                                   (gint)CLAMP(lattice_config_get_int(config, "ui.tab_width"), 1, 16),
-		                                   lattice_code_style_get_web_css(lattice_code_style_from_string(style)));
+		                                   lattice_code_style_get_web_css(lattice_code_style_from_config(config)));
 
 		g_free(css);
 		css = with_tabs;

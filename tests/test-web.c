@@ -745,11 +745,11 @@ test_security_headers(void)
 		g_assert_nonnull(strstr(css->body, "--window-bg-color: #"));
 		g_assert_nonnull(strstr(css->body, "--accent-color: #"));
 	}
-	/* ui.code_style: Slack's look is the default */
+	/* ui.code_style: the theme's look is the default */
 	{
 		g_autoptr(Reply) css = request("GET", "/theme.css", NULL, TRUE, NULL);
 
-		g_assert_nonnull(strstr(css->body, lattice_code_style_get_web_css(LATTICE_CODE_STYLE_SLACK)));
+		g_assert_nonnull(strstr(css->body, lattice_code_style_get_web_css(LATTICE_CODE_STYLE_THEME)));
 	}
 	/* htmx is served from here */
 	{

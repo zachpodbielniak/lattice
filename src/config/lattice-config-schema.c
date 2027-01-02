@@ -57,10 +57,14 @@ static const LatticeConfigOption schema[] = {
 	  "Interface font as a Pango description. Empty uses the desktop font." },
 	{ "ui.monospace_font", T, CM, "", NULL, 0, 0, "JetBrains Mono 10",
 	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
-	{ "ui.code_style", E, NF, "slack", "plain|slack|claude-code", 0, 0, NULL,
-	  "How inline code and code blocks in messages look (GTK, terminal, web): plain is the code font alone; slack "
+	{ "ui.code_style", E, NF, "theme", "theme|plain|slack|claude-code", 0, 0, NULL,
+	  "How inline code and code blocks in messages look (GTK, terminal, web): theme puts inline code "
+	  "on a pill and blocks in a box, all in the colours of ui.theme; plain is the code font alone; slack "
 	  "writes inline code red (orange on dark) in a bordered pill and puts blocks in a box; claude-code puts inline code "
 	  "on a grey pill and blocks in a rounded box." },
+	{ "ui.corporate_code_style", B, NF, "false", NULL, 0, 0, NULL,
+	  "Inline code in red or orange whatever your theme says, as in that app your employer pays for. The same as "
+	  "ui.code_style: slack, which it overrides. Off, your own theme decides, as it should." },
 	{ "ui.chat_width", I, NF, "0", NULL, 0, 4000, NULL,
 	  "Width of the message column (GTK and libregnum): 0 follows the window (ui.chat_fill of the conversation's width); "
 	  "a number is a fixed maximum in pixels (at least 360), wider windows centre it." },
@@ -671,13 +675,23 @@ lattice_config_schema_lookup(
 	return NULL;
 }
 
+/* Titles that say more than the key does. */
+static const struct
+{
+	const gchar *key;
+	const gchar *title;
+} titles[] = {
+	{ "ui.corporate_code_style", "Use popular closed-source corporate messaging app styling for inline code and "
+	                             "codeblocks instead of applied theme" },
+};
+
 /**
  * lattice_config_option_get_title:
  * @option: a schema entry
  *
  * A short title for a settings row, from the last part of the key:
  * `ui.show_avatars` is "Show avatars", `matrix.sync_timeout` is "Sync
- * timeout".  Frontends that build their settings from the schema use it
+ * timeout".  A few options have a title of their own.  Frontends that build their settings from the schema use it
  * for every option alike.
  *
  * Returns: (transfer full): the title
@@ -689,8 +703,12 @@ lattice_config_option_get_title(
 	const gchar *last;
 	gchar *title;
 	gchar *p;
+	guint i;
 
 	g_return_val_if_fail(option != NULL, NULL);
+	for (i = 0; i < G_N_ELEMENTS(titles); i++)
+		if (strcmp(titles[i].key, option->key) == 0)
+			return g_strdup(titles[i].title);
 	last = strrchr(option->key, '.');
 	last = (last != NULL) ? last + 1 : option->key;
 	title = g_strdup(last);

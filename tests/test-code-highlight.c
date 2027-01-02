@@ -440,6 +440,7 @@ test_style_plain(void)
 
 	g_assert_cmpint(lattice_code_style_from_string("slack"), ==, LATTICE_CODE_STYLE_SLACK);
 	g_assert_cmpint(lattice_code_style_from_string("claude-code"), ==, LATTICE_CODE_STYLE_CLAUDE_CODE);
+	g_assert_cmpint(lattice_code_style_from_string("theme"), ==, LATTICE_CODE_STYLE_THEME);
 	g_assert_cmpint(lattice_code_style_from_string("plain"), ==, LATTICE_CODE_STYLE_PLAIN);
 	g_assert_cmpint(lattice_code_style_from_string("Slack {}"), ==, LATTICE_CODE_STYLE_PLAIN);
 	g_assert_cmpint(lattice_code_style_from_string(NULL), ==, LATTICE_CODE_STYLE_PLAIN);
@@ -450,7 +451,8 @@ test_style_plain(void)
 static void
 test_style_blocks(void)
 {
-	const LatticeCodeStyle styles[] = { LATTICE_CODE_STYLE_SLACK, LATTICE_CODE_STYLE_CLAUDE_CODE };
+	const LatticeCodeStyle styles[] = { LATTICE_CODE_STYLE_SLACK, LATTICE_CODE_STYLE_CLAUDE_CODE,
+	                                    LATTICE_CODE_STYLE_THEME };
 	const gchar *colors[] = { "#111111", "#222222", "#333333", "#444444", "#555555", "#666666", "#777777",
 	                          "#888888", NULL };
 	guint s;
@@ -664,8 +666,18 @@ test_style_live(void)
 	                                                          LATTICE_TIMELINE_ITEM_KIND_TEXT);
 	LatticeTimelineItem *item;
 
-	g_assert_true(lattice_config_set_string(config, "ui.code_style", "slack", NULL));
+	/* the user's theme, unless the corporate look is asked for */
 	app = lattice_app_new(config);
+	g_assert_cmpint(lattice_render_style_get_code_style(lattice_render_style_get_default()), ==,
+	                LATTICE_CODE_STYLE_THEME);
+	g_assert_true(lattice_config_set_boolean(config, "ui.corporate_code_style", TRUE, NULL));
+	g_assert_cmpint(lattice_render_style_get_code_style(lattice_render_style_get_default()), ==,
+	                LATTICE_CODE_STYLE_SLACK);
+	g_assert_true(lattice_config_set_boolean(config, "ui.corporate_code_style", FALSE, NULL));
+	g_assert_cmpint(lattice_render_style_get_code_style(lattice_render_style_get_default()), ==,
+	                LATTICE_CODE_STYLE_THEME);
+	/* a choice from before there was a theme look stays */
+	g_assert_true(lattice_config_set_string(config, "ui.code_style", "slack", NULL));
 	g_assert_cmpint(lattice_render_style_get_code_style(lattice_render_style_get_default()), ==,
 	                LATTICE_CODE_STYLE_SLACK);
 	lattice_event_data_set_body(data, "`a`", "<code>a</code>");
@@ -688,7 +700,8 @@ test_style_live(void)
 static void
 test_style_web(void)
 {
-	const LatticeCodeStyle styles[] = { LATTICE_CODE_STYLE_SLACK, LATTICE_CODE_STYLE_CLAUDE_CODE };
+	const LatticeCodeStyle styles[] = { LATTICE_CODE_STYLE_SLACK, LATTICE_CODE_STYLE_CLAUDE_CODE,
+	                                    LATTICE_CODE_STYLE_THEME };
 	guint i;
 
 	g_assert_cmpstr(lattice_code_style_get_web_css(LATTICE_CODE_STYLE_PLAIN), ==, "");
@@ -700,9 +713,11 @@ test_style_web(void)
 
 		g_assert_null(strstr(css, "#"));
 		g_assert_null(strstr(css, "url("));
-		/* inline code stands on a ground of its own in both looks */
+		/* inline code stands on a ground of its own in all of them */
 		g_assert_nonnull(strstr(css, "background: color-mix("));
 		g_assert_nonnull(strstr(css, "[data-mx-spoiler] code { color: inherit;"));
+		/* only the corporate look has colours of its own */
+		g_assert_true((strstr(css, "rgb(") != NULL) == (styles[i] == LATTICE_CODE_STYLE_SLACK));
 		for (p = css; *p != '\0'; p++)
 		{
 			depth += (*p == '{') - (*p == '}');

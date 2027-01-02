@@ -38,7 +38,7 @@
  * code_pair:
  *
  * The pair of code in the look the user chose (ui.code_style).  A cell
- * has no border, so Slack's pill and box are their background; Claude
+ * has no border, so the theme's and Slack's pill and box are their background; Claude
  * Code's inline code is the text's colour on it, its blocks plain text.  A
  * table's grid is no code: it looks the same in all of them.
  */
@@ -57,6 +57,8 @@ code_pair(
 		return block ? PAIR_CODE_BOX : PAIR_CODE_PILL;
 	case LATTICE_CODE_STYLE_CLAUDE_CODE:
 		return block ? PAIR_VIEW : PAIR_CODE_BOX;
+	case LATTICE_CODE_STYLE_THEME:
+		return block ? PAIR_CODE_BOX : PAIR_CODE;
 	case LATTICE_CODE_STYLE_PLAIN:
 	default:
 		return PAIR_CODE;

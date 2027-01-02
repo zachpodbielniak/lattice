@@ -162,6 +162,9 @@ test_structure_css(void)
 	/* ui.code_style: Slack's two colours are names a style.css may set */
 	g_assert_nonnull(strstr(css, "@define-color lattice_code_slack_light "));
 	g_assert_nonnull(strstr(css, "@define-color lattice_code_slack_dark "));
+	/* and the default look's are the theme's */
+	g_assert_nonnull(strstr(css, "@define-color lattice_code_inline_fg @accent_color;"));
+	g_assert_nonnull(strstr(css, "@define-color lattice_code_block_bg @view_bg_color;"));
 }
 
 /* ui.font / ui.monospace_font: rules only for set, plain family names. */

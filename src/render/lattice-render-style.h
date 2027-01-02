@@ -23,6 +23,8 @@ G_BEGIN_DECLS
  *   colour, blocks in a bordered box, highlighted
  * @LATTICE_CODE_STYLE_CLAUDE_CODE: inline code on a grey pill; blocks in a
  *   rounded box under their language, highlighted
+ * @LATTICE_CODE_STYLE_THEME: inline code on a pill and blocks in a box, in
+ *   the theme's accent and view colours, highlighted (the default)
  *
  * How inline code and code blocks in messages look (`ui.code_style`).
  * Append-only.
@@ -31,7 +33,8 @@ typedef enum
 {
 	LATTICE_CODE_STYLE_PLAIN,
 	LATTICE_CODE_STYLE_SLACK,
-	LATTICE_CODE_STYLE_CLAUDE_CODE
+	LATTICE_CODE_STYLE_CLAUDE_CODE,
+	LATTICE_CODE_STYLE_THEME
 } LatticeCodeStyle;
 
 GType
@@ -41,6 +44,11 @@ lattice_code_style_get_type(void) G_GNUC_CONST;
 LatticeCodeStyle
 lattice_code_style_from_string(
 	const gchar *value
+);
+
+LatticeCodeStyle
+lattice_code_style_from_config(
+	LatticeConfig *config
 );
 
 const gchar *

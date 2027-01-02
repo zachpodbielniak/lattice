@@ -215,13 +215,20 @@ static const gchar structure_css[] =
 	/* code in a message (ui.code_style).  Ink, ground and edge are the
 	 * colours of inline code's text, pill and border: invisible nodes of
 	 * their own, since a label's text has none (lattice-gtk-code.c).
-	 * Slack's pill and all blocks stand on the view's colour, whatever
+	 * The theme's and Slack's pill and all blocks stand on the view's colour, whatever
 	 * bubble they are in.  Slack
 	 * writes inline code red on light and orange on dark; a theme may
 	 * define the two names itself */
 	"@define-color lattice_code_slack_light rgb(224,30,90);\n"
 	"@define-color lattice_code_slack_dark rgb(232,145,45);\n"
+	/* the default look: a theme may define these three as well */
+	"@define-color lattice_code_inline_fg @accent_color;\n"
+	"@define-color lattice_code_inline_bg mix(@view_bg_color, @accent_color, 0.10);\n"
+	"@define-color lattice_code_block_bg @view_bg_color;\n"
 	".lattice-code-text label { line-height: 1.4; }\n"
+	".lattice-code-ink.theme { color: @lattice_code_inline_fg; }\n"
+	".lattice-code-ground.theme { color: @lattice_code_inline_bg; }\n"
+	".lattice-code-edge.theme { color: mix(@lattice_code_inline_bg, @lattice_code_inline_fg, 0.25); }\n"
 	".lattice-code-ink.slack { color: @lattice_code_slack_light; }\n"
 	".lattice-code-ink.slack.dark { color: @lattice_code_slack_dark; }\n"
 	".lattice-code-ground.slack { color: mix(@view_bg_color, @view_fg_color, 0.05); }\n"
@@ -231,6 +238,9 @@ static const gchar structure_css[] =
 	".lattice-code-ground.claude-code { color: alpha(currentColor, 0.15); }\n"
 	".lattice-code-edge.claude-code { color: transparent; }\n"
 	".lattice-code-block { color: @view_fg_color; }\n"
+	".lattice-code-block.theme { background-color: @lattice_code_block_bg;"
+	" border: 1px solid mix(@lattice_code_block_bg, @accent_color, 0.3); border-radius: 8px; padding: 8px 12px;"
+	" margin: 2px 0; }\n"
 	".lattice-code-block.slack { background-color: mix(@view_bg_color, @view_fg_color, 0.04);"
 	" border: 1px solid mix(@view_bg_color, @view_fg_color, 0.2); border-radius: 5px; padding: 8px 12px;"
 	" margin: 2px 0; }\n"
