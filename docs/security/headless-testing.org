@@ -12,7 +12,7 @@ Why it matters: a GUI program started in the developer's session can connect to 
 * Usage
 
 #+begin_example
-tools/lattice-headless.sh [--size WxH] <command> [args...]
+tools/lattice-headless.sh [--size WxH] [--time SECONDS] <command> [args...]
 #+end_example
 
 #+begin_src sh
@@ -20,7 +20,7 @@ tools/lattice-headless.sh env LATTICE_SCREENSHOT=/tmp/a.png build/release/lattic
 tools/lattice-headless.sh --size 1440x900 build/release/lattice --backend gtk
 #+end_src
 
-The default virtual monitor is 1280x800. The command's exit status is returned. Exit status 77 (the conventional "skipped" code) means no suitable =xvfb-run=, or no =mutter= or =dbus-run-session= (Fedora packages: =mutter=, =dbus-daemon=). The whole run is bounded by a 120-second timeout (=timeout --kill-after=5 120=).
+The default virtual monitor is 1280x800. The command's exit status is returned. Exit status 77 (the conventional "skipped" code) means no suitable =xvfb-run=, or no =mutter= or =dbus-run-session= (Fedora packages: =mutter=, =dbus-daemon=). The whole run is bounded: 120 seconds, or what =--time= says (=make gui-drive= asks for 400, as it drives five programs one after another).
 
 * It runs through xvfb-run
 
