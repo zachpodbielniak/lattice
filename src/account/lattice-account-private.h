@@ -576,6 +576,14 @@ lattice_account_peek_timeline_internal(
 	const gchar    *room_id
 );
 
+/* The packs @room_id itself has (LatticeStickerPack), whatever the settings
+ * show in the pickers. */
+G_GNUC_INTERNAL GPtrArray *
+lattice_account_list_room_packs_internal(
+	LatticeAccount *account,
+	const gchar    *room_id
+);
+
 /* The packs of @room_id ("": the account's own) as emotes.open answers. */
 G_GNUC_INTERNAL JsonObject *
 lattice_account_emotes_describe_internal(

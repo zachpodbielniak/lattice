@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Usage: lattice-headless.sh [--size WxH] <command> [args...]
+# Usage: lattice-headless.sh [--size WxH] [--time SECONDS] <command> [args...]
 #
 # Every GUI test, screenshot or smoke run of lattice goes through this,
 # and this goes through xvfb-run: the headless-mutter one from Zach's
@@ -35,7 +35,7 @@ set -euo pipefail
 
 usage () {
 	echo 'lattice-headless.sh requires a command'
-	echo 'lattice-headless.sh [--size WxH] <command> [args...]'
+	echo 'lattice-headless.sh [--size WxH] [--time SECONDS] <command> [args...]'
 	exit 1
 }
 
@@ -75,12 +75,22 @@ find_xvfb_run () {
 
 main () {
 	local size="1280x800"
+	local limit=120
 	local xvfb
 
-	if [[ $# -ge 2 && "${1}" == "--size" ]]
-	then
-		size="${2}"
+	while [[ $# -ge 2 ]]
+	do
+		case "${1}" in
+			--size) size="${2}" ;;
+			--time) limit="${2}" ;;
+			*) break ;;
+		esac
 		shift 2
+	done
+	if [[ ! "${limit}" =~ ^[1-9][0-9]*$ ]]
+	then
+		echo "lattice-headless: --time takes a number of seconds, not ${limit}" >&2
+		exit 1
 	fi
 	if [[ $# -lt 1 ]]
 	then
@@ -106,12 +116,12 @@ main () {
 	# names) must not leak in and change what lattice draws (window
 	# buttons, ui.window_buttons auto); a run that wants a tiling session
 	# passes GOWL_SOCKET or the like with its command.  The whole run is
-	# bounded.  LATTICE_HEADLESS=1 (the child only) lets the scripts that
+	# bounded (--time).  LATTICE_HEADLESS=1 (the child only) lets the scripts that
 	# inject real input (tests/gi/real-keys.py, real-drag.py) refuse to
 	# run anywhere else.
 	exec env -u GOWL_SOCKET -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET -u I3SOCK \
 		XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome DESKTOP_SESSION=gnome LATTICE_HEADLESS=1 \
-		timeout --kill-after=5 120 \
+		timeout --kill-after=5 "${limit}" \
 		"${xvfb}" --size "${size}" -- "$@"
 }
 

@@ -2910,6 +2910,7 @@ typedef struct
 	gchar       *written;
 	gboolean     can_merge;
 	GSubprocess *process;
+	GError      *error;      /* what the caller is told once yt-dlp has ended */
 } Download;
 
 static void
@@ -2923,6 +2924,7 @@ download_free(
 	g_free(d->path);
 	g_free(d->written);
 	g_clear_object(&d->process);
+	g_clear_error(&d->error);
 	g_free(d);
 }
 
@@ -2947,6 +2949,20 @@ download_seal(
 	g_task_return_pointer(task, g_strdup(d->written), g_free);
 }
 
+/* yt-dlp has ended: it writes nothing more, and its folder may be wiped. */
+static void
+on_ytdlp_stopped(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	Download *d = g_task_get_task_data(task);
+
+	(void)g_subprocess_wait_finish(G_SUBPROCESS(source), result, NULL);
+	g_task_return_error(task, g_steal_pointer(&d->error));
+}
+
 static void
 on_downloaded(
 	GObject      *source,
@@ -2965,7 +2981,11 @@ on_downloaded(
 
 	if (!g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &out, &err, &error))
 	{
-		g_task_return_error(task, g_steal_pointer(&error));
+		/* cancelled: that only stops reading what yt-dlp says, and it
+		 * would go on downloading */
+		d->error = g_steal_pointer(&error);
+		g_subprocess_force_exit(G_SUBPROCESS(source));
+		g_subprocess_wait_async(G_SUBPROCESS(source), NULL, on_ytdlp_stopped, g_steal_pointer(&task));
 		return;
 	}
 	if (!g_subprocess_get_successful(G_SUBPROCESS(source)))
@@ -3023,6 +3043,9 @@ on_ffmpeg_known(
 
 	(void)source;
 	d->can_merge = g_task_propagate_boolean(G_TASK(result), NULL);
+	/* cancelled while ffmpeg was looked for: yt-dlp is not started at all */
+	if (g_task_return_error_if_cancelled(task))
+		return;
 	argv = lattice_video_download_argv(lattice_app_get_config(d->app), d->page_url, d->path, d->can_merge, &error);
 	if (argv == NULL)
 	{

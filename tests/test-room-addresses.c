@@ -357,15 +357,19 @@ test_command(void)
 	g_assert_true(lattice_commands_run(commands, "room-address unpublish #fat"));
 	TH_WAIT_UNTIL(mock_homeserver_count(f.th->mock, STATE_PATH) == 2);
 	g_assert_null(strstr(last_body(&f, STATE_PATH), "alt_aliases"));
-	g_assert_true(lattice_commands_run(commands, "room-address main none"));
+	/* the main address is published too: unpublished like any other */
+	g_assert_true(lattice_commands_run(commands, "room-address unpublish grill"));
 	TH_WAIT_UNTIL(mock_homeserver_count(f.th->mock, STATE_PATH) == 3);
+	g_assert_null(strstr(last_body(&f, STATE_PATH), "grill"));
+	g_assert_true(lattice_commands_run(commands, "room-address main none"));
+	TH_WAIT_UNTIL(mock_homeserver_count(f.th->mock, STATE_PATH) == 4);
 	g_assert_null(strstr(last_body(&f, STATE_PATH), "\"alias\""));
 	/* nonsense says so, and sends nothing */
 	g_assert_true(lattice_commands_run(commands, "room-address paint beef"));
 	g_assert_true(lattice_commands_run(commands, "room-address add no good"));
 	g_assert_true(lattice_commands_run(commands, "room-address publish"));
 	th_spin(50);
-	g_assert_cmpuint(mock_homeserver_count(f.th->mock, STATE_PATH), ==, 3);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, STATE_PATH), ==, 4);
 	g_clear_object(&commands);
 	fixture_clear(&f);
 }

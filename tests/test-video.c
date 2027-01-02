@@ -16,6 +16,8 @@
 #include <lattice.h>
 #include <glib/gstdio.h>
 #include <libsoup/soup.h>
+#include <errno.h>
+#include <signal.h>
 #include <string.h>
 
 static const gchar *sites[] = { "youtube.com", "youtu.be", "x.com", "odysee.com", NULL };
@@ -1350,6 +1352,61 @@ test_download(void)
 	download(app, "https://x.com/someone/status/novideo", target, &d);
 	g_assert_error(d.error, LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA);
 	g_clear_error(&d.error);
+
+#ifndef G_OS_WIN32
+	/* cancelled: yt-dlp is stopped, and has ended when that is said */
+	{
+		g_autoptr(GCancellable) cancel = g_cancellable_new();
+		g_autofree gchar *endless = g_build_filename(out_dir, "endless.mp4", NULL);
+		g_autofree gchar *pid_path = NULL;
+		g_autofree gchar *pid = NULL;
+		gint64 until = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+		GDir *made;
+		const gchar *name;
+
+		memset(&d, 0, sizeof d);
+		lattice_video_download_async(app, "https://youtube.com/watch?v=endless", endless, cancel, on_downloaded, &d);
+		/* where it writes is lattice's business: the pid is in there */
+		while (pid == NULL && !d.done && g_get_monotonic_time() < until)
+		{
+			g_main_context_iteration(NULL, FALSE);
+			g_usleep(1000);
+			made = g_dir_open(out_dir, 0, NULL);
+			while (pid == NULL && (name = g_dir_read_name(made)) != NULL)
+			{
+				g_autofree gchar *inner = g_build_filename(out_dir, name, NULL);
+
+				if (g_str_has_suffix(name, ".pid"))
+					pid_path = g_strdup(inner);
+				else if (g_file_test(inner, G_FILE_TEST_IS_DIR))
+				{
+					GDir *sub = g_dir_open(inner, 0, NULL);
+					const gchar *leaf;
+
+					while (sub != NULL && (leaf = g_dir_read_name(sub)) != NULL)
+						if (g_str_has_suffix(leaf, ".pid"))
+							pid_path = g_build_filename(inner, leaf, NULL);
+					g_clear_pointer(&sub, g_dir_close);
+				}
+				if (pid_path != NULL && g_file_get_contents(pid_path, &pid, NULL, NULL) && *pid == '\0')
+					g_clear_pointer(&pid, g_free);
+				if (pid == NULL)
+					g_clear_pointer(&pid_path, g_free);
+			}
+			g_dir_close(made);
+		}
+		g_assert_nonnull(pid);
+		g_cancellable_cancel(cancel);
+		while (!d.done && g_get_monotonic_time() < until)
+			g_main_context_iteration(NULL, TRUE);
+		g_assert_true(d.done);
+		g_assert_error(d.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+		g_clear_error(&d.error);
+		g_assert_cmpint(kill((pid_t)g_ascii_strtoll(pid, NULL, 10), 0), ==, -1);
+		g_assert_cmpint(errno, ==, ESRCH);
+		g_remove(pid_path);
+	}
+#endif
 
 	demo = lattice_app_new(demo_config);
 	lattice_app_activate_demo(demo);

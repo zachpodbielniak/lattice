@@ -211,7 +211,9 @@ on_picker_activate(
 	Picker *p = user_data;
 	GtkWidget *row;
 
-	(void)search;
+	/* ::search-changed comes a moment after the typing: without this a
+	 * quick Return takes the first room of the list as it was before */
+	on_picker_search(search, p);
 	for (row = gtk_widget_get_first_child(p->list); row != NULL; row = gtk_widget_get_next_sibling(row))
 	{
 		if (GTK_IS_LIST_BOX_ROW(row) && gtk_widget_get_child_visible(row))

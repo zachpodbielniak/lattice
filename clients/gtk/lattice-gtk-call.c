@@ -733,7 +733,11 @@ rebuild_grid(
 		gtk_grid_remove(GTK_GRID(view->grid), child);
 	g_ptr_array_set_size(view->tiles, 0);
 	if (view->call == NULL)
+	{
+		/* an empty stage: nothing of this call shows in the next one */
+		update_stage(view);
 		return;
+	}
 	list = lattice_call_get_participants(view->call);
 	n = g_list_model_get_n_items(list);
 	for (i = 0; i < n; i++)
@@ -1609,6 +1613,13 @@ view_bind(
 		g_clear_signal_handler(&view->notify_id, view->call);
 		g_clear_object(&view->call);
 		view->share_pending = FALSE;
+		/* who presents in the call that goes: their screen's frames are
+		 * not this view's any more, which may be about to be freed */
+		if (view->presenter != NULL)
+		{
+			g_clear_signal_handler(&view->presenter_frame_id, view->presenter);
+			g_clear_object(&view->presenter);
+		}
 	}
 	if (call != NULL)
 	{
@@ -1616,6 +1627,12 @@ view_bind(
 		view->items_id = g_signal_connect(lattice_call_get_participants(call), "items-changed",
 		                                  G_CALLBACK(on_participants_changed), view);
 		view->notify_id = g_signal_connect(call, "notify", G_CALLBACK(on_view_call_notify), view);
+	}
+	/* the window is destroyed: there is nothing to lay out */
+	if (view->chat->widgets_gone)
+	{
+		g_ptr_array_set_size(view->tiles, 0);
+		return;
 	}
 	rebuild_grid(view);
 	update_controls(view);
@@ -1890,7 +1907,7 @@ lattice_gtk_call_update(
 		gtk_revealer_set_reveal_child(GTK_REVEALER(chat->call_banner), FALSE);
 
 	/* the page: the call while we are in it */
-	if (chat->room_id != NULL)
+	if (chat->room_id != NULL && chat->call_view != NULL)
 	{
 		view_bind(chat->call_view, joined_here ? call : NULL);
 		gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), joined_here ? "call" : "room");
@@ -2142,9 +2159,15 @@ on_active_joined(
 #endif
 }
 
-/* A pane's call view goes with the window. */
-static void
-call_view_free(
+/*
+ * lattice_gtk_call_view_free:
+ *
+ * A pane's call view goes, with the window or with its pane alone: while the
+ * widgets are there when it is the pane, for the view follows the window's
+ * surface and a call that goes on without it.  The second time does nothing.
+ */
+void
+lattice_gtk_call_view_free(
 	LatticeGtkChat *chat
 ){
 	LatticeGtkCallView *view = chat->call_view;
@@ -2193,7 +2216,7 @@ lattice_gtk_call_stop(
 	}
 	self->phone_turns = FALSE;
 	/* every pane's call view */
-	lattice_gtk_tiles_foreach(self, call_view_free);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_call_view_free);
 }
 
 /*

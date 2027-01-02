@@ -9,6 +9,9 @@
 
 #include <lattice.h>
 #include <string.h>
+#include <time.h>
+
+#include "lattice-test-time.h"
 
 /*
  * The sanitizer's view of @html, without the code highlighter's spans,
@@ -481,11 +484,14 @@ test_hostile_input(void)
 	for (i = 0; units[i] != NULL; i++)
 	{
 		g_autofree gchar *text = fill(units[i]);
-		gint64 start = g_get_monotonic_time();
+		clock_t start = clock();
 
 		render_bounded(text);
-		/* generous: quadratic behaviour takes minutes here */
-		g_assert_cmpint(g_get_monotonic_time() - start, <, 10 * G_USEC_PER_SEC);
+		/* generous: quadratic behaviour takes minutes here.  The
+		 * program's own processor time: what else the computer is busy
+		 * with does not count */
+		g_assert_cmpint((gint64)(clock() - start) * G_USEC_PER_SEC / CLOCKS_PER_SEC, <,
+		                lattice_test_patience(10));
 	}
 
 	/* exactly at the cap: rendered; one byte over: sent as typed */

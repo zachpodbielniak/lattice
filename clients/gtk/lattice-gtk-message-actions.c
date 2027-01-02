@@ -464,7 +464,9 @@ on_forward_activate(
 	Forward *f = user_data;
 	GtkWidget *child;
 
-	(void)entry;
+	/* ::search-changed comes a moment after the typing: without this a
+	 * quick Enter takes the first room of the list as it was before */
+	on_forward_search(entry, f);
 	for (child = gtk_widget_get_first_child(f->list); child != NULL; child = gtk_widget_get_next_sibling(child))
 		if (GTK_IS_LIST_BOX_ROW(child) && gtk_widget_get_child_visible(child))
 		{

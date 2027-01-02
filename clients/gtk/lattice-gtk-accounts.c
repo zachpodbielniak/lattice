@@ -54,6 +54,11 @@ notification_id(
 	const gchar *account_id,
 	const gchar *room_id
 ){
+	static guint next = 0;
+
+	/* of no room (a plugin's): it takes the place of no other */
+	if (room_id == NULL)
+		return g_strdup_printf("lattice-plugin-%u", ++next);
 	return g_strdup_printf("lattice-%s-%s", account_id != NULL ? account_id : "", room_id != NULL ? room_id : "");
 }
 
@@ -92,7 +97,8 @@ notifier_show(
 		return TRUE;
 #ifdef LATTICE_GTK_IOS
 	/* out of sight Apple tells of it: not twice */
-	if (!lattice_gtk_window_in_front(self->backend->window) &&
+	if (lattice_notification_get_room_id(notification) != NULL &&
+	    !lattice_gtk_window_in_front(self->backend->window) &&
 	    lattice_gtk_push_active(self->backend, lattice_notification_get_account_id(notification)))
 		return TRUE;
 #endif

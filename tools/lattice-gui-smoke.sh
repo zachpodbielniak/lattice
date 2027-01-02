@@ -1373,14 +1373,30 @@ EDITOR
 	cursor_run 'g g j' menu LATTICE_GUI_SMOKE_KEYS_AFTER='RET'
 	keys_expect "gui-smoke: selected \$dev-02 in the room, row marked"
 	keys_expect 'menu open'
-	local glide_one glide_three
+	# within 6 px: the transcript grows by 3 when its last rows are
+	# measured, before a glide or after it (1451 and 1454 px here); a C-y
+	# that went missing is 27 px
+	local glide_one glide_three glide_layout
+	glide_same () {
+		[[ -n "${1}" && -n "${2}" ]] && (( ${1} - ${2} <= 6 && ${2} - ${1} <= 6 ))
+	}
 	cursor_run 'C-y C-y C-y' glide
 	glide_one="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of [0-9]*$/\1/p' "${keys_log}")"
 	cursor_run '3 C-y' glide-count
 	glide_three="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of \([0-9]*\)$/\1 \2/p' "${keys_log}")"
-	if [[ -z "${glide_one}" || "${glide_three%% *}" != "${glide_one}" || "${glide_three%% *}" -ge "${glide_three##* }" ]]
+	if ! glide_same "${glide_one}" "${glide_three%% *}" || [[ "${glide_three%% *}" -ge "${glide_three##* }" ]]
 	then
 		echo "gui-smoke: C-y glided to ${glide_one}, 3 C-y to ${glide_three}: not the same, or not up" >&2
+		exit 1
+	fi
+	# a row measured while the glide is still close to the bottom does not
+	# take it back there
+	cursor_run '3 C-y' glide-layout LATTICE_GUI_SMOKE_GLIDE_LAYOUT=1
+	keys_expect 'gui-smoke: layout changed'
+	glide_layout="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of [0-9]*$/\1/p' "${keys_log}")"
+	if ! glide_same "${glide_layout}" "${glide_three%% *}"
+	then
+		echo "gui-smoke: 3 C-y glided to ${glide_layout} as the layout changed, to ${glide_three} without" >&2
 		exit 1
 	fi
 	echo 'gui-smoke: message cursor: k, 5k, g g, G, l j h, r, e, RET, C-y and 3 C-y: as expected'
@@ -1635,6 +1651,22 @@ EDITOR
 		exit 1
 	fi
 	grep -E '^gui-smoke: panes' "${tiles_log}" | sed 's/^gui-smoke: /gui-smoke: 1280x720: /'
+
+	# a call in the second pane, and the pane closes while it goes on
+	tools/lattice-headless.sh --size 1920x1080 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1920x1080 LATTICE_GUI_SMOKE_TILES=call \
+		LATTICE_SCREENSHOT_WAIT_MS=3000 LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-tiles-call.png")" \
+		"${build}/lattice" --demo --backend gtk > "${tiles_log}" 2>&1 || { tail -20 "${tiles_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: the second pane shows call$' "${tiles_log}" ||
+		! grep -q '^gui-smoke: after closing a pane with a call, panes \*!lattice-dev:lattice.demo$' "${tiles_log}" ||
+		grep -E 'CRITICAL|Gtk-WARNING' "${tiles_log}" >&2
+	then
+		grep '^gui-smoke:' "${tiles_log}" >&2
+		echo 'gui-smoke: a pane with a call does not close cleanly' >&2
+		exit 1
+	fi
+	echo 'gui-smoke: a pane with a call closes cleanly'
 
 	# a video link in the chat: its thumbnail shows before Play (the demo's
 	# colour bars, no network); the demo's test stream plays inline and its

@@ -182,6 +182,7 @@ m_client_state(
 		g_free(peer->focus);
 		peer->focus = account != NULL && room != NULL ? g_strdup_printf("%s\n%s", account, room) : NULL;
 	}
+	peer->told = TRUE;
 	lattice_daemon_peer_changed_internal(peer->daemon, peer);
 	lattice_ipc_call_return(call, NULL);
 }

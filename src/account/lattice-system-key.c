@@ -89,6 +89,40 @@ lattice_system_key_open_async(
 }
 
 /**
+ * lattice_system_key_open_for_user_async: (finish-func open_finish)
+ * @self: a #LatticeSystemKey
+ * @sealed: what lattice_system_key_seal_finish() returned
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_system_key_open_finish()
+ * @user_data: data for @callback
+ *
+ * Decrypts @sealed for an app lock: the system asks for the user (the
+ * fingerprint, the face, the screen lock) even where the key would open
+ * without.  Only a device that has nothing to ask with opens it unasked.
+ *
+ * Since: 0.78.1
+ */
+void
+lattice_system_key_open_for_user_async(
+	LatticeSystemKey    *self,
+	GBytes              *sealed,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	LatticeSystemKeyInterface *iface;
+
+	g_return_if_fail(LATTICE_IS_SYSTEM_KEY(self));
+	g_return_if_fail(sealed != NULL);
+	iface = LATTICE_SYSTEM_KEY_GET_IFACE(self);
+	if (iface->set_ask_user != NULL)
+		iface->set_ask_user(self, TRUE);
+	lattice_system_key_open_async(self, sealed, cancellable, callback, user_data);
+	if (iface->set_ask_user != NULL)
+		iface->set_ask_user(self, FALSE);
+}
+
+/**
  * lattice_system_key_open_finish:
  * @self: a #LatticeSystemKey
  * @result: the #GAsyncResult

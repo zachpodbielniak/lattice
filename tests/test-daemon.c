@@ -1463,6 +1463,93 @@ test_present(void)
 }
 
 static void
+on_plugin_text(
+	LatticeApp  *app,
+	const gchar *plugin_id,
+	const gchar *title,
+	const gchar *text,
+	gpointer     user_data
+){
+	GString *seen = user_data;
+
+	(void)app;
+	g_string_append_printf(seen, "%s|%s|%s;", plugin_id, title, text);
+}
+
+/* Text of a plugin whose timer ran in the daemon: to one client, and kept
+ * until there is one. */
+static void
+test_plugin_text(void)
+{
+	static const gchar manifest[] =
+		"id: show-test\nname: Show\nversion: \"1.0.0\"\ndescription: For the test\nruntime: lua\nentry: main.lua\n"
+		"capabilities:\n  - commands\nhooks:\n  - command\n";
+	static const gchar script[] =
+		"lattice.register_command('digest', 'x')\n"
+		"function on_command(ev) lattice.show('Digest', ev.args) end\n";
+	Side side;
+	Client one;
+	Client two;
+	ThServer *th;
+	g_autofree gchar *plugins = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *yaml = NULL;
+	g_autofree gchar *lua = NULL;
+	g_autoptr(GString) first = g_string_new(NULL);
+	g_autoptr(GString) second = g_string_new(NULL);
+	g_autoptr(GError) error = NULL;
+	const gchar *path[] = { NULL, NULL };
+	LatticePluginManager *manager;
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("no Lua runtime");
+		return;
+	}
+	th = th_server_new(FALSE);
+	plugins = th_fresh_dir();
+	dir = g_build_filename(plugins, "show-test", NULL);
+	yaml = g_build_filename(dir, "plugin.yaml", NULL);
+	lua = g_build_filename(dir, "main.lua", NULL);
+	path[0] = plugins;
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(yaml, manifest, -1, NULL));
+	g_assert_true(g_file_set_contents(lua, script, -1, NULL));
+	side_init(&side, th);
+	manager = lattice_app_get_plugins(side.app);
+	lattice_plugin_manager_set_search_path(manager, path);
+	lattice_plugin_manager_reload(manager);
+	g_assert_true(lattice_plugin_manager_approve(manager, lattice_plugin_manager_lookup(manager, "show-test"), &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_reload(manager);
+
+	/* nobody there: the newest waits */
+	g_assert_true(lattice_plugin_manager_run_command(manager, ROOM, "/digest old", NULL, &error));
+	g_assert_true(lattice_plugin_manager_run_command(manager, ROOM, "/digest new", NULL, &error));
+	g_assert_no_error(error);
+	client_start(&one, &side, "gtk4");
+	g_signal_connect(one.app, "plugin-show", G_CALLBACK(on_plugin_text), first);
+	client_load(&one);
+	TH_WAIT_UNTIL(first->len > 0);
+	g_assert_cmpstr(first->str, ==, "show-test|Digest|new;");
+	g_string_truncate(first, 0);
+
+	/* two there: one of them, once */
+	client_start(&two, &side, "tui");
+	g_signal_connect(two.app, "plugin-show", G_CALLBACK(on_plugin_text), second);
+	client_load(&two);
+	th_spin(50);
+	g_assert_true(lattice_plugin_manager_run_command(manager, ROOM, "/digest third", NULL, &error));
+	TH_WAIT_UNTIL(first->len + second->len > 0);
+	th_spin(50);
+	g_assert_cmpuint(first->len + second->len, ==, strlen("show-test|Digest|third;"));
+	client_clear(&two);
+	client_clear(&one);
+	side_clear(&side);
+	th_server_free(th);
+}
+
+static void
 passphrase_side_start(
 	Side *side
 ){
@@ -2613,6 +2700,7 @@ main(
 	g_test_add_func("/daemon/socket", test_socket);
 	g_test_add_func("/daemon/attach-refused", test_attach_refused);
 	g_test_add_func("/daemon/present", test_present);
+	g_test_add_func("/daemon/plugin-text", test_plugin_text);
 	g_test_add_func("/daemon/host/games", test_host_games);
 	g_test_add_func("/daemon/host/board", test_host_board);
 	g_test_add_func("/daemon/host/settings", test_host_settings);

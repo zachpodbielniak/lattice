@@ -1968,13 +1968,13 @@ page_fill_rows(
 			name = page_title(opt->key, &icon);
 			fill->group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
 			adw_preferences_group_set_title(fill->group, name != NULL ? name : title);
-			adw_preferences_group_set_description(fill->group, summary);
+			lattice_gtk_group_set_description_plain(GTK_WIDGET(fill->group), summary);
 			adw_preferences_page_add(page, fill->group);
 			if (g_strcmp0(opt->key, "ui") == 0)
 			{
 				g_autofree gchar *where = saved_to(self);
 
-				adw_preferences_group_set_description(fill->group, where);
+				lattice_gtk_group_set_description_plain(GTK_WIDGET(fill->group), where);
 			}
 			if (g_strcmp0(opt->key, "ai") == 0)
 				fill->ai_group = fill->group;

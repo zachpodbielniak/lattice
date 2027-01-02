@@ -4678,15 +4678,26 @@ run_room_address(
 		g_auto(GStrv) others = lattice_room_get_other_addresses(room);
 		g_autoptr(GPtrArray) next = g_ptr_array_new();
 		gboolean first = strcmp(what, "main") == 0;
+		const gchar *main_address = first ? address : lattice_room_get_canonical_alias(room);
 		guint i;
 
+		/* the whole list is written: one that is not known yet would be
+		 * written empty */
+		if (!lattice_room_get_ready(room))
+		{
+			say(self, "The room is still loading: try again in a moment");
+			return;
+		}
+		/* the main address is published too, and goes like any other */
+		if (strcmp(what, "unpublish") == 0 && g_strcmp0(main_address, address) == 0)
+			main_address = NULL;
 		for (i = 0; others[i] != NULL; i++)
 			if (strcmp(what, "unpublish") != 0 || g_strcmp0(others[i], address) != 0)
 				g_ptr_array_add(next, others[i]);
 		if (strcmp(what, "publish") == 0)
 			g_ptr_array_add(next, address);
 		g_ptr_array_add(next, NULL);
-		lattice_room_publish_addresses_async(room, first ? address : lattice_room_get_canonical_alias(room),
+		lattice_room_publish_addresses_async(room, main_address,
 		                                     (const gchar * const *)next->pdata, NULL, on_address_done,
 		                                     g_object_ref(self));
 	}

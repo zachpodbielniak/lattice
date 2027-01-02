@@ -683,7 +683,8 @@ job_start(
  * @room_id: (nullable): the room being written in, or %NULL
  *
  * The packs whose emoji the user may change here: their own, and the
- * room's when lattice_account_can_publish_room_pack() allows it.  Unlike
+ * room's when lattice_account_can_publish_room_pack() allows it, also with
+ * `stickers.show_room_packs` off.  Unlike
  * lattice_account_get_emote_packs() the list stays as it is when packs
  * change.
  *
@@ -699,6 +700,7 @@ lattice_account_list_own_emoji(
 	GListStore *out;
 	GListModel *packs;
 	gboolean may;
+	gboolean seen = FALSE;
 	guint i;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
@@ -712,6 +714,16 @@ lattice_account_list_own_emoji(
 		if (lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_USER ||
 		    (may && g_strcmp0(lattice_sticker_pack_get_room_id(pack), room_id) == 0))
 			g_list_store_append(out, pack);
+		seen = seen || (room_id != NULL && g_strcmp0(lattice_sticker_pack_get_room_id(pack), room_id) == 0);
+	}
+	/* kept out of the list above by the settings: still theirs to change,
+	 * and an addition must build on what the pack has */
+	if (may && !seen)
+	{
+		g_autoptr(GPtrArray) own = lattice_account_list_room_packs_internal(self, room_id);
+
+		for (i = 0; i < own->len; i++)
+			g_list_store_append(out, own->pdata[i]);
 	}
 	return G_LIST_MODEL(out);
 }

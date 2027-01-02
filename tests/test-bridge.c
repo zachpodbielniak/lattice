@@ -1167,6 +1167,21 @@ picture_avif(void)
 	return b;
 }
 
+/* A JPEG XL made from a JPEG, with what is needed to make that one again:
+ * its comments are in there. */
+static GByteArray *
+picture_jxl(void)
+{
+	GByteArray *b = g_byte_array_new();
+
+	put_box(b, "JXL ", "\x0D\x0A\x87\x0A");
+	put_box(b, "ftyp", "jxl \1\1\1\1jxl ");
+	put_box(b, "jbrd", "LEAK of the JPEG's comment");
+	put_box(b, "Exif", "LEAK of the camera");
+	put_box(b, "jxlc", "THE PICTURE");
+	return b;
+}
+
 static GByteArray *
 film_mkv(void)
 {
@@ -1230,7 +1245,8 @@ test_attachment_location(void)
 		const gchar *name;
 		GByteArray *(*make)(void);
 	} files[] = {
-		{ "holiday.mp4", film_mp4 }, { "holiday.avif", picture_avif }, { "holiday.webm", film_mkv },
+		{ "holiday.mp4", film_mp4 }, { "holiday.avif", picture_avif },
+		{ "holiday.jxl", picture_jxl }, { "holiday.webm", film_mkv },
 		{ "holiday.avi", film_avi }, { "holiday.tif", picture_tiff }
 	};
 	guint i;
@@ -2369,7 +2385,9 @@ test_plugin_hooks(void)
 	g_autofree gchar *source = NULL;
 	g_autofree gchar *mpath = NULL;
 	g_autofree gchar *spath = NULL;
+	g_autoptr(TestNotifier) notifier = NULL;
 	LatticePluginManager *plugins;
+	LatticeNotification *shown;
 	const gchar *grants[] = { "watcher:read_messages", "watcher:notify", "watcher:send_messages", NULL };
 	const gchar *search[2];
 	guint sends;
@@ -2400,6 +2418,8 @@ test_plugin_hooks(void)
 	g_assert_true(lattice_config_set_string_list(f.config, "plugins.grants", grants, &error));
 	g_assert_no_error(error);
 
+	notifier = g_object_new(TEST_TYPE_NOTIFIER, NULL);
+	lattice_app_set_notifier(f.app, LATTICE_NOTIFIER(notifier));
 	plugins = lattice_app_get_plugins(f.app);
 	search[0] = root;
 	search[1] = NULL;
@@ -2410,6 +2430,27 @@ test_plugin_hooks(void)
 	/* room_opened: the room id and name, nothing else */
 	lattice_app_open_room(f.app, MAIN_ROOM);
 	g_assert_true(seen_contains(seen, "opened|" MAIN_ROOM " Main Hall"));
+	/* and the user sees it: without the text, which a plugin that reads
+	 * messages may have from one, unless that is allowed */
+	g_assert_cmpuint(notifier->shown->len, ==, 1);
+	shown = notifier->shown->pdata[0];
+	g_assert_cmpint(lattice_notification_get_reason(shown), ==, LATTICE_NOTIFICATION_REASON_PLUGIN);
+	g_assert_null(lattice_notification_get_room_id(shown));
+	g_assert_cmpstr(lattice_notification_get_title(shown), ==, "opened");
+	g_assert_null(strstr(lattice_notification_get_body(shown), "Main Hall"));
+	g_assert_true(lattice_config_set_boolean(f.config, "notifications.show_content", TRUE, NULL));
+	lattice_app_open_room(f.app, DM_ROOM);
+	lattice_app_open_room(f.app, MAIN_ROOM);
+	shown = notifier->shown->pdata[notifier->shown->len - 1];
+	g_assert_cmpstr(lattice_notification_get_body(shown), ==, MAIN_ROOM " Main Hall");
+	{
+		guint before = notifier->shown->len;
+
+		g_assert_true(lattice_config_set_boolean(f.config, "notifications.enabled", FALSE, NULL));
+		lattice_app_open_room(f.app, DM_ROOM);
+		g_assert_cmpuint(notifier->shown->len, ==, before);
+		g_assert_true(lattice_config_set_boolean(f.config, "notifications.enabled", TRUE, NULL));
+	}
 
 	/* message_received for live messages only; the send goes out as the user */
 	sends = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/");

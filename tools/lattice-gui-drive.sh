@@ -146,7 +146,8 @@ main () {
 	scratch="$(mktemp -d "${outdir}/gui-drive.XXXXXX")"
 	mkdir -p "${scratch}/home/.config"
 	rc=0
-	"${HERE}/lattice-headless.sh" --size 1280x800 env -u GTK_A11Y -u NO_AT_BRIDGE \
+	# five programs are driven one after another: more time than one run gets
+	"${HERE}/lattice-headless.sh" --size 1280x800 --time 400 env -u GTK_A11Y -u NO_AT_BRIDGE \
 		"${HERE}/lattice-gui-drive.sh" --inside "${scratch}" "$(realpath "${outdir}/lattice")" || rc=$?
 	if grep -E 'Gtk-(WARNING|CRITICAL)|-CRITICAL' "${scratch}/lattice.log"
 	then

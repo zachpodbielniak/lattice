@@ -64,6 +64,21 @@ stop_glide(
 }
 
 /*
+ * gliding_up:
+ *
+ * Whether a key's or the wheel's glide takes the reader up just now.  Its
+ * first pixels still count as the bottom (the follower's threshold), and a
+ * layout that changes then must not take the view back there.
+ */
+static gboolean
+gliding_up(
+	LatticeGtkChat *chat
+){
+	return !chat->widgets_gone &&
+	       (lattice_gtk_chat_smooth_remaining(chat) < 0.0 || lattice_gtk_wheel_remaining(chat->scroller) < 0.0);
+}
+
+/*
  * keep_at_bottom:
  *
  * Shows the newest row: GtkListView first brings the last item into view
@@ -96,13 +111,21 @@ keep_at_bottom(
  * lattice_gtk_chat_scroll_to_bottom:
  *
  * The reader asked for the newest row (the pill, a key, a message sent, a
- * room opened): it wins over a glide after a finger too.
+ * room opened): it wins over a glide under way and over a jump that has not
+ * come to rest (`g g` and then `G`).  The bottom is followed from here on,
+ * so rows measured only now do not leave the view short of it.
  */
 void
 lattice_gtk_chat_scroll_to_bottom(
 	LatticeGtkChat *chat
 ){
 	stop_glide(chat);
+	lattice_gtk_chat_smooth_stop(chat);
+	g_clear_handle_id(&chat->jump_id, g_source_remove);
+	/* a scrollbar held down stays the reader's until it is let go */
+	if (chat->user_scroll_until != G_MAXINT64)
+		chat->user_scroll_until = 0;
+	lattice_follow_jump_to_bottom(chat->follow);
 	keep_at_bottom(chat);
 }
 
@@ -128,24 +151,52 @@ on_jump_rest(
 }
 
 /*
+ * lattice_gtk_chat_leave_bottom:
+ *
+ * The transcript is about to go to a place of the reader's choice (a found
+ * message, the message cursor).  Rows far from the ones on screen are
+ * measured on the way, which changes the layout: following the bottom stops
+ * first, or that would scroll straight back to the end.  Where the jump ends
+ * at the bottom after all, it is followed again.
+ */
+void
+lattice_gtk_chat_leave_bottom(
+	LatticeGtkChat *chat
+){
+	lattice_follow_leave_bottom(chat->follow);
+	lattice_gtk_chat_smooth_stop(chat);
+	lattice_gtk_wheel_stop(chat->scroller);
+	stop_glide(chat);
+	g_clear_handle_id(&chat->jump_id, g_source_remove);
+	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
+}
+
+/*
+ * lattice_gtk_chat_reader_scrolls:
+ *
+ * A key scrolls the transcript, or it glides on after one: the reader's
+ * scroll, like the wheel's (a layout that changes meanwhile does not take
+ * them back to the bottom).
+ */
+void
+lattice_gtk_chat_reader_scrolls(
+	LatticeGtkChat *chat
+){
+	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
+}
+
+/*
  * lattice_gtk_chat_scroll_to_message:
  *
- * Shows the row at @position (a message that was searched for).  Rows far
- * from the ones on screen are measured on the way, which changes the
- * layout: following the bottom stops first, or that would scroll straight
- * back to the end.
+ * Shows the row at @position (a message that was searched for).
  */
 void
 lattice_gtk_chat_scroll_to_message(
 	LatticeGtkChat *chat,
 	guint           position
 ){
-	lattice_follow_leave_bottom(chat->follow);
-	lattice_gtk_wheel_stop(chat->scroller);
-	stop_glide(chat);
+	lattice_gtk_chat_leave_bottom(chat);
 	gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_FOCUS, NULL);
-	g_clear_handle_id(&chat->jump_id, g_source_remove);
-	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
 }
 
 /* ── older history ───────────────────────────────────────────────────── */
@@ -269,7 +320,8 @@ on_layout_changed(
 	chat = user_data;
 	adj = GTK_ADJUSTMENT(object);
 	if (lattice_follow_layout_changed(chat->follow, gtk_adjustment_get_value(adj),
-	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)))
+	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)) &&
+	    !gliding_up(chat))
 		keep_at_bottom(chat);	/* still shorter than the view: older history until it is not */
 	fill_history(chat);
 }
@@ -288,6 +340,8 @@ on_user_scroll(
 	(void)controller;
 	(void)dx;
 	chat = user_data;
+	/* the hand wins over a key's glide */
+	lattice_gtk_chat_smooth_stop(chat);
 	chat->user_scroll_until = g_get_monotonic_time() + USER_SCROLL_WINDOW_US;
 	/* up while already at the top: the value cannot change, so
 	 * value-changed never asks for older history; ask here */
@@ -308,6 +362,7 @@ on_wheel_glide(
 ){
 	LatticeGtkChat *chat = user_data;
 
+	lattice_gtk_chat_smooth_stop(chat);
 	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
 }
 
@@ -326,6 +381,7 @@ on_touch_scroll(
 	LatticeGtkChat *chat = user_data;
 	GtkAdjustment *adj;
 
+	lattice_gtk_chat_smooth_stop(chat);
 	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
 	adj = vadjustment(chat);
 	if (pulled > TOUCH_PULL_PX && chat->thread_root == NULL &&
@@ -351,6 +407,7 @@ on_scrollbar_pressed(
 	(void)x;
 	(void)y;
 	chat = user_data;
+	lattice_gtk_chat_smooth_stop(chat);
 	/* a drag can last; renewed on every value change while it does */
 	chat->user_scroll_until = G_MAXINT64;
 }
@@ -382,7 +439,6 @@ on_pill_clicked(
 
 	(void)button;
 	chat = user_data;
-	lattice_follow_jump_to_bottom(chat->follow);
 	lattice_gtk_chat_scroll_to_bottom(chat);
 }
 
@@ -461,7 +517,8 @@ on_items_changed(
 	{
 		if (own)
 			stop_glide(chat);
-		keep_at_bottom(chat);
+		if (own || !gliding_up(chat))
+			keep_at_bottom(chat);
 	}
 	lattice_gtk_chat_mark_seen(chat);
 }
@@ -986,7 +1043,6 @@ lattice_gtk_chat_reload(
 	gtk_list_view_set_model(chat->view, NULL);
 	selection = GTK_SELECTION_MODEL(gtk_no_selection_new(g_object_ref(G_LIST_MODEL(chat->timeline))));
 	gtk_list_view_set_model(chat->view, selection);
-	lattice_follow_jump_to_bottom(chat->follow);
 	lattice_gtk_chat_scroll_to_bottom(chat);
 }
 
@@ -1383,7 +1439,6 @@ lattice_gtk_chat_update_welcome(
 	LatticeTheme *theme;
 	g_autofree gchar *desc = NULL;
 	g_autofree gchar *label = NULL;
-	g_autofree gchar *escaped = NULL;
 
 	if (chat == NULL || chat->welcome == NULL || !ADW_IS_STATUS_PAGE(chat->welcome) || chat->welcome_actions == NULL)
 		return;
@@ -1404,8 +1459,7 @@ lattice_gtk_chat_update_welcome(
 		                       lattice_theme_get_label(theme), lattice_get_version());
 	/* a status page's description is markup: the account's label (its
 	 * display name, as the homeserver gives it) and a theme's label are text */
-	escaped = g_markup_escape_text(desc, -1);
-	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), escaped);
+	lattice_gtk_status_page_set_description_plain(chat->welcome, desc);
 	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL &&
 	                       !chat->backend->accounts_loading);
 	/* with an account (or the demo), the dashboard where this pane holds it.
@@ -1466,6 +1520,26 @@ on_root_destroy(
 	(void)widget;
 	chat = user_data;
 	chat->widgets_gone = TRUE;
+}
+
+/*
+ * The pane's widget is no more.  A pane that is closed by a click or a key
+ * in it is freed while GTK still hands that event on, and holds the widget
+ * until it is done: the widget's handlers have the chat until then, and it
+ * goes here, after the last of them.
+ */
+static void
+on_root_final(
+	gpointer  user_data,
+	GObject  *where
+){
+	LatticeGtkChat *chat = user_data;
+
+	(void)where;
+	chat->widgets_gone = TRUE;
+	chat->root_there = FALSE;
+	if (chat->freed)
+		g_free(chat);
 }
 
 /* The header's room info button opens or closes the room info pane. */
@@ -1747,6 +1821,8 @@ chat_build(
 	lattice_gtk_composer_set_narrow(chat, composer_is_narrow(chat));
 	read_options(chat);
 	g_signal_connect(chat->root, "destroy", G_CALLBACK(on_root_destroy), chat);
+	chat->root_there = TRUE;
+	g_object_weak_ref(G_OBJECT(chat->root), on_root_final, chat);
 	return chat;
 }
 
@@ -1782,7 +1858,8 @@ lattice_gtk_chat_new_thread(
  * lattice_gtk_chat_free:
  *
  * Saves the draft and lets go of the room; the widgets belong to the
- * window.
+ * window.  @chat is not to be used afterwards, though what is left of it
+ * stays as long as its widget does (on_root_final()).
  */
 void
 lattice_gtk_chat_free(
@@ -1791,6 +1868,7 @@ lattice_gtk_chat_free(
 	if (chat == NULL)
 		return;
 	close_room(chat);
+	lattice_gtk_call_view_free(chat);
 	if (!chat->widgets_gone)
 		lattice_gtk_composer_emoji_stop(chat);
 	/* the toolbar may outlive the chat: it must not write here then */
@@ -1805,9 +1883,12 @@ lattice_gtk_chat_free(
 	chat->spelling_id = 0;
 	g_clear_object(&chat->spelling);
 	g_clear_object(&chat->buffer);
-	g_ptr_array_unref(chat->attachments);
-	g_free(chat->room_placeholder);
-	g_free(chat);
+	g_clear_pointer(&chat->attachments, g_ptr_array_unref);
+	g_clear_pointer(&chat->room_placeholder, g_free);
+	chat->widgets_gone = TRUE;
+	chat->freed = TRUE;
+	if (!chat->root_there)
+		g_free(chat);
 }
 
 /* ── what an action was started for ──────────────────────────────────── */

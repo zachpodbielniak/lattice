@@ -817,6 +817,24 @@ test_builtin(void)
 	g_assert_cmpstr(out, ==, "Usage: /remind 10m text");
 	g_clear_pointer(&out, g_free);
 
+	/* as many as a plugin may have wait: one more is refused, and is not
+	 * in the list as if it were to come */
+	{
+		guint n;
+
+		for (n = 0; n < 16; n++)
+		{
+			out = run_command(manager, "/remind 1h later", &error);
+			g_assert_no_error(error);
+			g_clear_pointer(&out, g_free);
+		}
+		out = run_command(manager, "/remind 1h one too many", &error);
+		g_assert_null(out);
+		g_assert_nonnull(error);
+		g_clear_error(&error);
+		expect_state(manager, "reminder", LATTICE_PLUGIN_STATE_LOADED);
+	}
+
 	/* org-capture: into ~/Documents/notes/00_inbox/lattice.org */
 	g_assert_cmpint(g_mkdir_with_parents(inbox, 0700), ==, 0);
 	out = run_command(manager, "/capture buy tallow", &error);

@@ -91,6 +91,7 @@ typedef struct
 	LatticeGifAutoplay  mode;
 	gboolean            animate; /* the room lets animations play */
 	GBytes             *bytes;   /* kept for the still fallback */
+	GCancellable       *cancel;  /* the cell shows something else now */
 } CellLoad;
 
 static void
@@ -99,6 +100,7 @@ cell_load_free(
 ){
 	g_weak_ref_clear(&load->picture);
 	g_clear_pointer(&load->bytes, g_bytes_unref);
+	g_clear_object(&load->cancel);
 	g_free(load);
 }
 
@@ -116,7 +118,7 @@ on_still(
 
 	(void)source;
 	rgba = lattice_media_decode_image_finish(result, &w, &h, NULL);
-	if (rgba != NULL && picture != NULL)
+	if (rgba != NULL && picture != NULL && !g_cancellable_is_cancelled(load->cancel))
 	{
 		g_autoptr(GdkTexture) texture = gdk_memory_texture_new((gint)w, (gint)h, GDK_MEMORY_R8G8B8A8, rgba,
 		                                                       (gsize)w * 4);
@@ -139,12 +141,18 @@ on_frames(
 
 	(void)source;
 	frames = lattice_media_decode_animation_finish(result, NULL);
+	/* the cell was given to another picture while this one was decoded */
+	if (g_cancellable_is_cancelled(load->cancel))
+	{
+		cell_load_free(load);
+		return;
+	}
 	if (frames == NULL)
 	{
 		GBytes *bytes = g_steal_pointer(&load->bytes);
 
 		/* no glycin, or a format only gdk-pixbuf reads: the first frame */
-		lattice_media_decode_image_async(bytes, CELL_W * 2, CELL_H * 2, NULL, on_still, load);
+		lattice_media_decode_image_async(bytes, CELL_W * 2, CELL_H * 2, load->cancel, on_still, load);
 		g_bytes_unref(bytes);
 		return;
 	}
@@ -180,11 +188,11 @@ on_preview(
 	{
 		GBytes *bytes = g_steal_pointer(&load->bytes);
 
-		lattice_media_decode_image_async(bytes, CELL_W * 2, CELL_H * 2, NULL, on_still, load);
+		lattice_media_decode_image_async(bytes, CELL_W * 2, CELL_H * 2, load->cancel, on_still, load);
 		g_bytes_unref(bytes);
 		return;
 	}
-	lattice_media_decode_animation_async(load->bytes, CELL_W * 2, CELL_H * 2, NULL, on_frames, load);
+	lattice_media_decode_animation_async(load->bytes, CELL_W * 2, CELL_H * 2, load->cancel, on_frames, load);
 }
 
 static void on_cell_clicked(GtkButton *button, gpointer user_data);
@@ -359,6 +367,7 @@ on_bind(
 	load = g_new0(CellLoad, 1);
 	g_weak_ref_init(&load->picture, picture);
 	load->mode = mode;
+	load->cancel = g_object_ref(cancel);
 	load->animate = lattice_gtk_media_can_animate(view->backend, lattice_media_picker_get_room_id(view->picker));
 	g_object_set_data_full(G_OBJECT(picture), "lattice-pick-cancel", g_object_ref(cancel), g_object_unref);
 	lattice_media_picker_load_preview_async(view->picker, item, cancel, on_preview, load);

@@ -85,6 +85,12 @@ lattice_media_picker_done_internal(
 	GError             **error
 );
 
+G_GNUC_INTERNAL void
+lattice_media_picker_end_loading_internal(
+	LatticeMediaPicker *self,
+	const gchar        *status
+);
+
 G_GNUC_INTERNAL guint
 lattice_media_picker_count_internal(
 	LatticeMediaPicker *self

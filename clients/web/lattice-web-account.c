@@ -368,7 +368,7 @@ switch_row(
 	lattice_web_adopt(form, label);
 	if (ask)
 	{
-		g_autofree gchar *yes = lattice_web_vals("key", s->key, "on", switch_is_on(self, s) ? NULL : "1",
+		g_autofree gchar *yes = lattice_web_vals("key", s->key, "on", switch_is_on(self, s) ? "0" : "1",
 		                                         "sure", "1", NULL);
 		HtmxDiv *question = htmx_div_new();
 		HtmxDiv *answers = htmx_div_new();
@@ -721,8 +721,9 @@ handle_theme(
 	return lattice_web_html(render_part(self, PAGE_LOOK, error != NULL ? error->message : NULL, NULL));
 }
 
-/* POST /account/set (key, on, sure): one switch of the table; without a
- * key nothing changes ("Leave it"). */
+/* POST /account/set (key, on, sure): one switch of the table, on with on=1
+ * only (a cleared checkbox sends no "on", the button that confirms on=0);
+ * without a key nothing changes ("Leave it"). */
 static HtmxResponse *
 handle_set(
 	HtmxRequest *request,
@@ -745,7 +746,7 @@ handle_set(
 		return lattice_web_html(render_part(self, PAGE_SETTINGS, NULL, NULL));
 	if (s == NULL)
 		return lattice_web_not_found();
-	value = lattice_web_param(request, "on") != NULL ? s->on : s->off;
+	value = g_strcmp0(lattice_web_param(request, "on"), "1") == 0 ? s->on : s->off;
 	if (lattice_web_param(request, "sure") == NULL && lattice_config_needs_confirmation(config, s->key, value))
 		return lattice_web_html(render_part(self, PAGE_SETTINGS, NULL, s->key));
 	set = g_strcmp0(s->on, "true") == 0

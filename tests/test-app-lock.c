@@ -873,6 +873,8 @@ struct _TestKey
 	gboolean outdated;
 	guint    sealed;
 	guint    opened;
+	guint    asked;       /* of those opened: with the user asked for */
+	gboolean ask;
 };
 
 static void test_key_iface_init(LatticeSystemKeyInterface *iface);
@@ -953,10 +955,19 @@ test_key_open_async(
 	g_autoptr(GTask) task = g_task_new(key, cancellable, callback, user_data);
 
 	TEST_KEY(key)->opened++;
+	TEST_KEY(key)->asked += TEST_KEY(key)->ask ? 1 : 0;
 	if (TEST_KEY(key)->open_error != NULL)
 		g_task_return_error(task, g_error_copy(TEST_KEY(key)->open_error));
 	else
 		g_task_return_pointer(task, flipped(g_bytes_get_data(sealed, NULL), g_bytes_get_size(sealed)), g_free);
+}
+
+static void
+test_key_set_ask_user(
+	LatticeSystemKey *key,
+	gboolean          ask
+){
+	TEST_KEY(key)->ask = ask;
 }
 
 static gchar *
@@ -978,6 +989,7 @@ test_key_iface_init(
 	iface->seal_finish = test_key_seal_finish;
 	iface->open_async = test_key_open_async;
 	iface->open_finish = test_key_open_finish;
+	iface->set_ask_user = test_key_set_ask_user;
 }
 
 /* Whatever was started in the background is done, and on disk. */
@@ -988,6 +1000,9 @@ settle(void)
 	lattice_io_flush();
 	while (g_main_context_iteration(NULL, FALSE));
 }
+
+/* whether the next start has the app lock on */
+static gboolean start_locked = FALSE;
 
 /* One start of lattice with @key and the store in @dir. */
 static LatticeApp *
@@ -1003,6 +1018,7 @@ start_with_key(
 	GAsyncResult *result = NULL;
 
 	g_assert_true(lattice_config_set_string(config, "security.secret_backend", "passphrase", NULL));
+	g_assert_true(lattice_config_set_boolean(config, "security.app_lock", start_locked, NULL));
 	app = lattice_app_new(config);
 	manager = lattice_app_get_accounts(app);
 	lattice_account_manager_set_data_dir(manager, dir);
@@ -1011,6 +1027,7 @@ start_with_key(
 	prompt_asked = 0;
 	key->sealed = 0;
 	key->opened = 0;
+	key->asked = 0;
 	lattice_account_manager_unlock_async(manager, NULL, store_result, &result);
 	await(&result);
 	(void)lattice_account_manager_unlock_finish(manager, result, error);
@@ -1094,6 +1111,9 @@ test_system_key_new(void)
 	g_assert_no_error(error);
 	g_assert_false(lattice_app_lock_get_locked(lock));
 	g_clear_object(&result);
+	/* both times the system was told to ask for the user */
+	g_assert_cmpuint(key->opened, ==, 2);
+	g_assert_cmpuint(key->asked, ==, 2);
 
 	/* not while it is open */
 	lattice_account_manager_start_over_async(manager, NULL, store_result, &result);
@@ -1110,6 +1130,16 @@ test_system_key_new(void)
 	g_assert_cmpuint(prompt_asked, ==, 0);
 	g_assert_cmpuint(key->opened, ==, 1);
 	g_assert_cmpuint(key->sealed, ==, 0);
+	g_assert_cmpuint(key->asked, ==, 0);
+	g_object_unref(app);
+
+	/* and one with the app lock on: not without the user */
+	start_locked = TRUE;
+	app = start_with_key(dir, key, &error);
+	start_locked = FALSE;
+	g_assert_no_error(error);
+	g_assert_cmpuint(key->opened, ==, 1);
+	g_assert_cmpuint(key->asked, ==, 1);
 	g_object_unref(app);
 
 	/* the phone has a screen lock now: sealed again, still nobody's */

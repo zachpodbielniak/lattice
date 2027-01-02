@@ -250,7 +250,10 @@ select_position(
 	if (last)
 		lattice_gtk_chat_scroll_to_bottom(chat);
 	else
+	{
+		lattice_gtk_chat_leave_bottom(chat);
 		gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_NONE, NULL);
+	}
 	lattice_gtk_cursor_refresh(chat);
 }
 
@@ -420,6 +423,8 @@ lattice_gtk_cursor_leave_thread(
 
 /* how fast the view closes on where it is going (1/s): ~90 % in 130 ms */
 #define SMOOTH_RATE (18.0)
+/* a value this close to the one that was set is that one, rounded */
+#define SMOOTH_ROUNDING_PX (2.0)
 
 static gboolean
 on_smooth_tick(
@@ -436,18 +441,21 @@ on_smooth_tick(
 	gdouble next;
 
 	chat->smooth_last = now;
-	/* the user scrolled meanwhile (the wheel, a drag): theirs wins */
-	if (ABS(value - chat->smooth_set) > 2.0)
-		goto done;
+	/* rows measured meanwhile moved the value (the reader's own scrolling
+	 * ends the glide where it is noticed): the way left stays the same.
+	 * GtkListView rounding the value to whole pixels is no such move: taken
+	 * for one at every frame, it would add up */
+	if (ABS(value - chat->smooth_set) > SMOOTH_ROUNDING_PX)
+		chat->smooth_target += value - chat->smooth_set;
 	chat->smooth_target = CLAMP(chat->smooth_target, gtk_adjustment_get_lower(adj), MAX(top, 0.0));
 	next = value + (chat->smooth_target - value) * (1.0 - exp(-SMOOTH_RATE * CLAMP(dt, 0.0, 0.1)));
 	if (ABS(chat->smooth_target - next) < 0.5)
 		next = chat->smooth_target;
+	lattice_gtk_chat_reader_scrolls(chat);
 	gtk_adjustment_set_value(adj, next);
 	chat->smooth_set = gtk_adjustment_get_value(adj);
 	if (next != chat->smooth_target && chat->smooth_set == next)
 		return G_SOURCE_CONTINUE;
-done:
 	chat->smooth_tick_id = 0;
 	chat->smooth_last = 0;
 	return G_SOURCE_REMOVE;
@@ -471,6 +479,7 @@ lattice_gtk_chat_smooth_scroll(
 	if (chat == NULL || chat->widgets_gone)
 		return;
 	adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(chat->scroller));
+	lattice_gtk_chat_reader_scrolls(chat);
 	g_object_get(gtk_widget_get_settings(chat->scroller), "gtk-enable-animations", &animate, NULL);
 	if (!animate)
 	{
@@ -488,9 +497,21 @@ lattice_gtk_chat_smooth_scroll(
 }
 
 /*
+ * lattice_gtk_chat_smooth_remaining:
+ *
+ * How far the glide still goes, in pixels (negative: up; 0: none).
+ */
+gdouble
+lattice_gtk_chat_smooth_remaining(
+	LatticeGtkChat *chat
+){
+	return chat->smooth_tick_id != 0 ? chat->smooth_target - chat->smooth_set : 0.0;
+}
+
+/*
  * lattice_gtk_chat_smooth_stop:
  *
- * No glide (the room changes, the pane goes).
+ * No glide (the room changes, the pane goes, something else scrolls).
  */
 void
 lattice_gtk_chat_smooth_stop(

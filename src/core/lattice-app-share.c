@@ -215,6 +215,7 @@ lattice_app_merge_shared_text(
 ){
 	const gchar *shared = (text != NULL && *text != '\0') ? text : subject;
 	g_autofree gchar *valid = NULL;
+	g_autofree gchar *written = NULL;
 
 	if (draft == NULL)
 		draft = "";
@@ -224,7 +225,10 @@ lattice_app_merge_shared_text(
 	g_strstrip(valid);
 	if (*valid == '\0')
 		return g_strdup(draft);
-	if (*draft == '\0')
+	/* blanks alone are no draft: sending drops them, and a command would be
+	 * left at the start */
+	written = g_strstrip(g_strdup(draft));
+	if (*written == '\0')
 		return g_strconcat(*valid == '/' ? "/" : "", valid, NULL);
 	return g_strconcat(draft, g_str_has_suffix(draft, "\n") ? "" : "\n", valid, NULL);
 }

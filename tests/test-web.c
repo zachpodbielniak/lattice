@@ -3330,6 +3330,21 @@ test_account_set(void)
 		g_assert_null(strstr(on->body, question));
 		g_assert_true(switch_on("media.strip_metadata"));
 	}
+	/* what the page's buttons send: "0" is off, not just something */
+	{
+		g_autoptr(Reply) asked = post_csrf("/account/set", "key=media.strip_metadata&on=0");
+		g_autoptr(Reply) off = NULL;
+		g_autoptr(Reply) on = NULL;
+
+		g_assert_nonnull(strstr(asked->body, question));
+		g_assert_true(switch_on("media.strip_metadata"));
+		off = post_csrf("/account/set", "key=media.strip_metadata&on=0&sure=1");
+		g_assert_cmpuint(off->status, ==, 200);
+		g_assert_false(switch_on("media.strip_metadata"));
+		on = post_csrf("/account/set", "key=media.strip_metadata&on=1");
+		g_assert_cmpuint(on->status, ==, 200);
+		g_assert_true(switch_on("media.strip_metadata"));
+	}
 	/* an option that is not in the table, whatever comes with it */
 	{
 		static const gchar *const refused[] = {

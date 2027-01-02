@@ -1292,8 +1292,10 @@ on_search_activate(
 ){
 	LatticeGtkBackend *self;
 
-	(void)entry;
 	self = user_data;
+	/* ::search-changed comes a moment after the typing: a quick Enter would
+	 * open the first match of what was typed before */
+	on_search_changed(entry, self);
 	lattice_gtk_sidebar_select_first(self);
 	if (self->chat->room_id != NULL)
 		lattice_gtk_composer_focus(self->chat);

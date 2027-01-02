@@ -114,6 +114,8 @@ fn find(picker: str, page: i64) {
 	if inflight() >= 4 {
 		let busy = "Too many requests at once: try again in a moment.";
 		both_done(picker, busy, busy, "${page}");
+		/* it was not asked for: "More" asks for the same page again */
+		storage_set("asked", "${page - 1}");
 		return;
 	}
 	let query = storage_get("q:${picker}") ?? "".dup();

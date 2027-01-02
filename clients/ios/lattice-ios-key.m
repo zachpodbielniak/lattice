@@ -44,6 +44,7 @@ struct _LatticeIosKey
 	gboolean      asks;
 	const gchar  *method;      /* a static string, set from a queue: atomic */
 	void         *observers;   /* a retained NSArray */
+	gboolean      ask_user;  /* an opening that starts now is for the app lock */
 };
 
 enum
@@ -67,7 +68,8 @@ typedef struct
 {
 	gchar    *name;
 	gchar    *secret;  /* wiped */
-	gboolean  asks;
+	gboolean  asks;    /* the item's own protection */
+	gboolean  user;    /* the app lock: ask, whatever that is */
 } Job;
 
 static void
@@ -235,8 +237,13 @@ open_item(
 	}
 	about = CFBridgingRelease(found);
 	job->asks = [about[(__bridge id)kSecAttrLabel] isEqual:LABEL_ASKS];
-	if (job->asks)
+	if (job->asks || job->user)
 		context = ask_user(@"Unlock lattice", &error);
+	/* a phone without a passcode has nobody to ask for, and an item that is
+	 * not protected opens there: refusing would only lock the user out.  Any
+	 * other answer but yes keeps it closed */
+	if (!job->asks && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED))
+		g_clear_error(&error);
 	if (error != NULL || !read_secret(job, context, &error))
 		g_task_return_error(task, error);
 	else
@@ -392,7 +399,18 @@ key_open_async(
 		return;
 	}
 	job->name = g_strdup(text + strlen(SEALED_PREFIX));
+	job->user = LATTICE_IOS_KEY(key)->ask_user;
 	run_job(task, job, open_item);
+}
+
+/* The app lock: Face ID, Touch ID or the passcode, also when the switch that
+ * has iOS guard the item itself is off. */
+static void
+key_set_ask_user(
+	LatticeSystemKey *key,
+	gboolean          ask
+){
+	LATTICE_IOS_KEY(key)->ask_user = ask;
 }
 
 static gchar *
@@ -424,6 +442,7 @@ lattice_ios_key_iface_init(
 	iface->seal_finish = key_seal_finish;
 	iface->open_async = key_open_async;
 	iface->open_finish = key_open_finish;
+	iface->set_ask_user = key_set_ask_user;
 }
 
 /* ── asking for the user ─────────────────────────────────────────────── */

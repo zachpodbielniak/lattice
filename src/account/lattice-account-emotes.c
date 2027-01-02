@@ -369,24 +369,17 @@ on_media_config(
 
 #define ENABLED_KEY "lattice-emote-enabled"
 #define PUBLISH_KEY "lattice-emote-publish"
+#define HIDDEN_KEY  "lattice-emote-hidden"
 
-/* What the daemon has for one room ("": the account's own). */
-static void
-take_packs(
-	LatticeAccount *account,
-	JsonObject     *params
+/* Packs as the daemon described them. */
+static GPtrArray *
+read_pack_list(
+	JsonArray *list
 ){
-	EmoteState *st = emote_state(account);
-	const gchar *room_id = lattice_ipc_get_string(params, "room");
-	JsonArray *list = lattice_ipc_get_array(params, "packs");
-	GListStore *store = room_id != NULL ? g_hash_table_lookup(st->models, room_id) : NULL;
-	g_autoptr(GPtrArray) packs = NULL;
+	GPtrArray *packs = g_ptr_array_new_with_free_func(g_object_unref);
 	guint i;
 
-	if (store == NULL || list == NULL)
-		return;
-	packs = g_ptr_array_new_with_free_func(g_object_unref);
-	for (i = 0; i < json_array_get_length(list); i++)
+	for (i = 0; list != NULL && i < json_array_get_length(list); i++)
 	{
 		JsonNode *node = json_array_get_element(list, i);
 		JsonObject *o = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
@@ -403,11 +396,68 @@ take_packs(
 			lattice_ipc_get_string(o, "room"), lattice_ipc_get_string(o, "state_key"));
 		g_ptr_array_add(packs, pack);
 	}
+	return packs;
+}
+
+/*
+ * lattice_account_list_room_packs_internal:
+ *
+ * The packs @room_id itself has, whatever stickers.show_room_packs says:
+ * who may change them has to see them.
+ */
+GPtrArray *
+lattice_account_list_room_packs_internal(
+	LatticeAccount *account,
+	const gchar    *room_id
+){
+	GPtrArray *packs = g_ptr_array_new_with_free_func(g_object_unref);
+	EmoteState *st = emote_state(account);
+	GListStore *store = g_hash_table_lookup(st->models, room_id);
+	GPtrArray *hidden = store != NULL ? g_object_get_data(G_OBJECT(store), HIDDEN_KEY) : NULL;
+	MatrixRoom *room = find_room(st->client, room_id);
+	guint i;
+
+	/* a client of the daemon: what it sent beside the list */
+	for (i = 0; hidden != NULL && i < hidden->len; i++)
+		g_ptr_array_add(packs, g_object_ref(hidden->pdata[i]));
+	if (room != NULL)
+	{
+		g_autoptr(GListModel) mpacks = matrix_room_get_emote_packs(room);
+
+		for (i = 0; i < g_list_model_get_n_items(mpacks); i++)
+		{
+			g_autoptr(MatrixEmotePack) mpack = g_list_model_get_item(mpacks, i);
+			LatticeStickerPack *pack = convert_pack(mpack);
+
+			if (pack != NULL)
+				g_ptr_array_add(packs, pack);
+		}
+	}
+	return packs;
+}
+
+/* What the daemon has for one room ("": the account's own). */
+static void
+take_packs(
+	LatticeAccount *account,
+	JsonObject     *params
+){
+	EmoteState *st = emote_state(account);
+	const gchar *room_id = lattice_ipc_get_string(params, "room");
+	JsonArray *list = lattice_ipc_get_array(params, "packs");
+	GListStore *store = room_id != NULL ? g_hash_table_lookup(st->models, room_id) : NULL;
+	g_autoptr(GPtrArray) packs = NULL;
+
+	if (store == NULL || list == NULL)
+		return;
+	packs = read_pack_list(list);
 	add_builtin(packs);
 	/* before the list: who hears of it asks at once */
 	g_object_set_data(G_OBJECT(store), PUBLISH_KEY, GINT_TO_POINTER(lattice_ipc_get_bool(params, "can_publish")));
 	g_object_set_data_full(G_OBJECT(store), ENABLED_KEY, lattice_ipc_get_strv(params, "enabled"),
 	                       (GDestroyNotify)g_strfreev);
+	g_object_set_data_full(G_OBJECT(store), HIDDEN_KEY, read_pack_list(lattice_ipc_get_array(params, "hidden")),
+	                       (GDestroyNotify)g_ptr_array_unref);
 	g_list_store_splice(store, 0, g_list_model_get_n_items(G_LIST_MODEL(store)), packs->pdata, packs->len);
 }
 
@@ -469,7 +519,29 @@ lattice_account_emotes_reopen_remote_internal(
 		ask_packs(account, key);
 }
 
-/* What lattice_account_get_emote_packs() has for @room_id, for a client. */
+/* One pack for a client, or NULL. */
+static JsonObject *
+describe_pack(
+	LatticeStickerPack *pack
+){
+	g_autofree gchar *content = lattice_sticker_pack_to_msc2545_json(pack, NULL);
+	JsonObject *o;
+
+	if (content == NULL)
+		return NULL;
+	o = json_object_new();
+	lattice_ipc_set_string(o, "id", lattice_sticker_pack_get_id(pack));
+	lattice_ipc_set_string(o, "content", content);
+	if (lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_ROOM)
+	{
+		lattice_ipc_set_string(o, "room", lattice_sticker_pack_get_room_id(pack));
+		lattice_ipc_set_string(o, "state_key", lattice_sticker_pack_get_state_key(pack));
+	}
+	return o;
+}
+
+/* What lattice_account_get_emote_packs() has for @room_id, for a client;
+ * "hidden": the room's own packs where the settings keep them out of it. */
 JsonObject *
 lattice_account_emotes_describe_internal(
 	LatticeAccount *account,
@@ -484,28 +556,34 @@ lattice_account_emotes_describe_internal(
 	for (i = 0; i < g_list_model_get_n_items(packs); i++)
 	{
 		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
-		g_autofree gchar *content = NULL;
 		JsonObject *o;
 
 		/* the client has its own */
 		if (lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_BUILTIN)
 			continue;
-		content = lattice_sticker_pack_to_msc2545_json(pack, NULL);
-		if (content == NULL)
+		o = describe_pack(pack);
+		if (o == NULL)
 			continue;
-		o = json_object_new();
-		lattice_ipc_set_string(o, "id", lattice_sticker_pack_get_id(pack));
-		lattice_ipc_set_string(o, "content", content);
-		if (lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_ROOM)
-		{
-			lattice_ipc_set_string(o, "room", lattice_sticker_pack_get_room_id(pack));
-			lattice_ipc_set_string(o, "state_key", lattice_sticker_pack_get_state_key(pack));
-			if (lattice_account_get_emote_room_enabled(account, lattice_sticker_pack_get_room_id(pack),
-			                                           lattice_sticker_pack_get_state_key(pack)))
-				g_ptr_array_add(enabled, g_strdup_printf("%s\n%s", lattice_sticker_pack_get_room_id(pack),
-				                                         lattice_sticker_pack_get_state_key(pack)));
-		}
+		if (lattice_sticker_pack_get_source(pack) == LATTICE_STICKER_PACK_SOURCE_ROOM &&
+		    lattice_account_get_emote_room_enabled(account, lattice_sticker_pack_get_room_id(pack),
+		                                           lattice_sticker_pack_get_state_key(pack)))
+			g_ptr_array_add(enabled, g_strdup_printf("%s\n%s", lattice_sticker_pack_get_room_id(pack),
+			                                         lattice_sticker_pack_get_state_key(pack)));
 		json_array_add_object_element(list, o);
+	}
+	if (*room_id != '\0' && !show_room_packs(account))
+	{
+		g_autoptr(GPtrArray) own = lattice_account_list_room_packs_internal(account, room_id);
+		JsonArray *hidden = json_array_new();
+
+		for (i = 0; i < own->len; i++)
+		{
+			JsonObject *o = describe_pack(own->pdata[i]);
+
+			if (o != NULL)
+				json_array_add_object_element(hidden, o);
+		}
+		json_object_set_array_member(object, "hidden", hidden);
 	}
 	g_ptr_array_add(enabled, NULL);
 	lattice_ipc_set_string(object, "room", room_id);

@@ -21,6 +21,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "core/lattice-app-groups-private.h"
 #include "ipc/lattice-remote-private.h"
 
 #include <errno.h>
@@ -59,6 +60,7 @@ struct _LatticeDaemonClient
 	gboolean               active;
 	gchar                 *focus_account;
 	gchar                 *focus_room;
+	GWeakRef               app;          /* whose client this is, if of an app */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeDaemonClient, lattice_daemon_client, G_TYPE_OBJECT)
@@ -139,6 +141,7 @@ lattice_daemon_client_finalize(
 	g_free(self->name);
 	g_free(self->focus_account);
 	g_free(self->focus_room);
+	g_weak_ref_clear(&self->app);
 	g_clear_object(&self->cancellable);
 	G_OBJECT_CLASS(lattice_daemon_client_parent_class)->finalize(object);
 }
@@ -205,6 +208,7 @@ lattice_daemon_client_init(
 ){
 	self->cancellable = g_cancellable_new();
 	self->active = TRUE;
+	g_weak_ref_init(&self->app, NULL);
 }
 
 /**
@@ -479,6 +483,16 @@ on_event(
 		lattice_account_manager_take_verifier_internal(self->manager, lattice_ipc_get_string(params, "verifier"),
 		                                               self->answered);
 		self->answered = FALSE;
+	}
+	else if (strcmp(event, "plugins.show") == 0)
+	{
+		g_autoptr(LatticeApp) app = g_weak_ref_get(&self->app);
+
+		/* a plugin's timer that ran in the daemon */
+		if (app != NULL && lattice_ipc_get_string(params, "id") != NULL)
+			lattice_app_plugin_show_internal(app, lattice_ipc_get_string(params, "id"),
+			                                 lattice_ipc_get_string(params, "title"),
+			                                 lattice_ipc_get_string(params, "text"));
 	}
 	else if (strcmp(event, "qr.state") == 0)
 		g_signal_emit(self, signals[SIGNAL_QR_STATE], 0, params);
@@ -835,8 +849,14 @@ lattice_daemon_client_attach(
 	const gchar * const       *daemon_argv,
 	GError                   **error
 ){
+	LatticeDaemonClient *self;
+
 	g_return_val_if_fail(LATTICE_IS_APP(app), NULL);
-	return lattice_daemon_client_attach_accounts(lattice_app_get_accounts(app), name, flags, daemon_argv, error);
+	self = lattice_daemon_client_attach_accounts(lattice_app_get_accounts(app), name, flags, daemon_argv, error);
+	/* nothing was read from the daemon yet: that is for the main loop */
+	if (self != NULL)
+		g_weak_ref_set(&self->app, app);
+	return self;
 }
 
 /**

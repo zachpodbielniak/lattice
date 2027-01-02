@@ -640,15 +640,18 @@ on_loaded(
 	fit(data);
 }
 
-/* The image arrived and there is nothing to draw: why, under the empty view. */
+/* There is nothing to draw: why, under the empty view.  A file that arrived
+ * and cannot be drawn here can still be kept. */
 static void
 on_unshowable(
 	GtkWidget   *picture,
+	gboolean     arrived,
 	const gchar *why,
 	gpointer     data
 ){
 	GtkWidget *view = gtk_widget_get_ancestor(picture, ADW_TYPE_TOOLBAR_VIEW);
-	g_autofree gchar *text = g_strdup_printf("Cannot show it: %s. Save as\xe2\x80\xa6 keeps the file.", why);
+	g_autofree gchar *text = g_strdup_printf(arrived ? "Cannot show it: %s. Save as\xe2\x80\xa6 keeps the file."
+	                                                 : "Cannot fetch it: %s. Close it and open it again to retry.", why);
 	GtkWidget *label;
 
 	(void)data;

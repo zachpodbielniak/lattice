@@ -546,9 +546,10 @@ lattice_media_picker_open_group_internal(
  * lattice_media_picker_add_internal:
  *
  * lattice.media_picker_add(), the URLs and texts already checked and
- * cleaned by the manager.  Refused past LATTICE_MEDIA_PICKER_MAX_ITEMS.
- * A closed picker takes nothing, without an error (the user closed it
- * while the plugin was still adding).
+ * cleaned by the manager.  A picker that is full
+ * (LATTICE_MEDIA_PICKER_MAX_ITEMS) takes nothing more, and a closed one
+ * nothing at all, both without an error: that would end the plugin's call
+ * in the middle, with the group still loading.
  */
 gboolean
 lattice_media_picker_add_internal(
@@ -567,11 +568,7 @@ lattice_media_picker_add_internal(
 	if (self->closed)
 		return TRUE;
 	if (self->count >= LATTICE_MEDIA_PICKER_MAX_ITEMS)
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "a picker holds at most %d pictures",
-		            LATTICE_MEDIA_PICKER_MAX_ITEMS);
-		return FALSE;
-	}
+		return TRUE;
 	g = ensure_group(self, group, error);
 	if (g == NULL)
 		return FALSE;
@@ -621,11 +618,7 @@ lattice_media_picker_add_card_internal(
 	if (self->closed)
 		return TRUE;
 	if (self->count >= LATTICE_MEDIA_PICKER_MAX_ITEMS)
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "a picker holds at most %d choices",
-		            LATTICE_MEDIA_PICKER_MAX_ITEMS);
-		return FALSE;
-	}
+		return TRUE;
 	g = ensure_group(self, group, error);
 	if (g == NULL)
 		return FALSE;
@@ -715,6 +708,28 @@ lattice_media_picker_done_internal(
 	g->next = (next != NULL && *next != '\0') ? g_strdup(next) : NULL;
 	g_signal_emit(self, signals[SIGNAL_GROUP_CHANGED], 0, g->name);
 	return TRUE;
+}
+
+/*
+ * lattice_media_picker_end_loading_internal:
+ *
+ * The plugin failed: every group still loading ends with @status, and may
+ * be filled all the same by an answer that comes later.
+ */
+void
+lattice_media_picker_end_loading_internal(
+	LatticeMediaPicker *self,
+	const gchar        *status
+){
+	guint i;
+
+	for (i = 0; !self->closed && i < self->groups->len; i++)
+	{
+		Group *g = g_ptr_array_index(self->groups, i);
+
+		if (g->loading)
+			(void)lattice_media_picker_done_internal(self, g->name, status, NULL, NULL);
+	}
 }
 
 /* the number of pictures over every group */

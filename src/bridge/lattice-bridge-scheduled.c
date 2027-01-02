@@ -144,6 +144,7 @@ remove_item(
 ){
 	guint position;
 
+	g_hash_table_remove(self->now, lattice_scheduled_message_get_id(m));
 	if (find(self, lattice_scheduled_message_get_id(m), &position) != NULL)
 		g_list_store_remove(self->items, position);
 }
@@ -387,6 +388,10 @@ arm(
 		    lattice_scheduled_message_get_state(m) == LATTICE_SCHEDULED_STATE_WAITING)
 			next = MIN(next, lattice_scheduled_message_get_send_at(m));
 	}
+	/* "send now" of a room that was not ready yet: looked at again soon,
+	 * whenever it was meant to go, and by whoever set the timer last */
+	if (g_hash_table_size(self->now) > 0)
+		next = MIN(next, now + NOT_READY_MS);
 	if (next == G_MAXINT64)
 		return;
 	/* at most a minute at a time: a suspended machine wakes up on time */
